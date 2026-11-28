@@ -1,0 +1,45 @@
+{
+ "about": "What the benchmark this package's ranking came from prints for these inputs: its compare report's 'all' line for each case of TestCompareMatchesEvalA2, and its exact-search router's strings for each query of test_router_is_eval_a2s_verbatim. Frozen once from the benchmark; the tests compare against it.",
+ "compare_all_lines": [
+  "all       n= 12  \u0394MRR -0.091 [-0.272, +0.012]  \u0394R@1 -1  \u0394R@5 -1  wins 1 / losses 2  p=1.000  \u2192 no measurable difference",
+  "all       n= 60  \u0394MRR +0.019 [-0.063, +0.101]  \u0394R@1 +1  \u0394R@5 -1  wins 13 / losses 12  p=1.000  \u2192 no measurable difference",
+  "all       n=290  \u0394MRR +0.002 [-0.031, +0.035]  \u0394R@1 +4  \u0394R@5 -4  wins 37 / losses 46  p=0.380  \u2192 no measurable difference",
+  "all       n= 40  \u0394MRR +0.500 [+0.500, +0.500]  \u0394R@1 +40  \u0394R@5 +0  wins 40 / losses 0  p=0.000  \u2192 A better",
+  "all       n= 40  \u0394MRR +0.167 [+0.083, +0.267]  \u0394R@1 +10  \u0394R@5 +0  wins 10 / losses 0  p=0.002  \u2192 A better"
+ ],
+ "router": [
+  [
+   "find \"glass jar\" in appliances.md, order 123456789 and #61",
+   [
+    "glass jar",
+    "appliances.md",
+    "123456789",
+    "#61"
+   ]
+  ],
+  [
+   "the QT-2718 model",
+   [
+    "QT-2718"
+   ]
+  ],
+  [
+   "plain words",
+   []
+  ],
+  [
+   "\u201ccurly quoted run\u201d and `code run`",
+   [
+    "curly quoted run",
+    "code run"
+   ]
+  ],
+  [
+   "TICKET #64 item r2d2x",
+   [
+    "#64",
+    "r2d2x"
+   ]
+  ]
+ ]
+}

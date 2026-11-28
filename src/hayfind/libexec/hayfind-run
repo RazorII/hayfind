@@ -1,0 +1,36 @@
+#!/usr/bin/env python3
+"""hayfind-run NAME [ARG …]: run one of the package's modules as its own program.
+
+    "$VENV" <code>/hayfind/libexec/hayfind-run embed run --model main --incremental
+    /usr/bin/python3 <code>/hayfind/libexec/hayfind-run notify job "subject" "body"
+
+NAME is one of the names below, nothing else. The module runs as __main__ (runpy, alter_sys), so its own
+`if __name__ == "__main__":` block runs as it would for the file itself. The package is imported from the
+folder three levels above this file's real path, as the hayfind shim does. Safe under -I. stdlib only.
+"""
+import os
+import runpy
+import sys
+
+NAMES = ("server", "embed", "replay", "collect", "fetch", "report", "notify", "gpu", "config", "derived")
+
+_HERE = os.path.dirname(os.path.realpath(__file__))
+ROOT = os.path.dirname(os.path.dirname(_HERE))
+
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1] not in NAMES:
+        print("usage: hayfind-run %s [ARG …]" % "|".join(NAMES), file=sys.stderr)
+        return 2
+    if sys.path and sys.path[0] and os.path.realpath(sys.path[0]) == _HERE:
+        sys.path[0] = ROOT
+    else:
+        sys.path.insert(0, ROOT)
+    name = sys.argv[1]
+    sys.argv = [sys.argv[0]] + sys.argv[2:]
+    runpy.run_module("hayfind." + name, run_name="__main__", alter_sys=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

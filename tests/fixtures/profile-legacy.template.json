@@ -1,0 +1,10 @@
+{
+  "contract": "profile", "contract_version": 1,
+  "tier": "large",
+  "models": {"embedder": "nemotron3-8b", "challenger": "f2llm-v2-4b", "reranker": "nemotron35-rerank-8b"},
+  "roots": ["{ROOT}"],
+  "sources": {"claude_transcripts": true, "apple_notes": true, "apple_reminders": true},
+  "readers": {"convo": {"projects": "{PROJECTS}"}},
+  "tags": {"marker_file": "CLAUDE.md", "depth": 2},
+  "pages": {"fetch": true}
+}

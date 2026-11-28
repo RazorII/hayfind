@@ -1,0 +1,23 @@
+#!/usr/bin/env python3
+"""hayfind: the command line, for deployed and development runs.
+
+    /usr/bin/python3 <code>/hayfind/libexec/hayfind search "<question>"
+
+Always run with an explicit interpreter. The package is imported from the folder three levels above this
+file's real path (the deploy's code-<stamp>/, or a work tree's src/), so a run stays on the code it started
+from. Safe under -I. stdlib only; Python 3.9 and later.
+"""
+import os
+import sys
+
+_HERE = os.path.dirname(os.path.realpath(__file__))
+ROOT = os.path.dirname(os.path.dirname(_HERE))
+if sys.path and sys.path[0] and os.path.realpath(sys.path[0]) == _HERE:
+    sys.path[0] = ROOT
+else:
+    sys.path.insert(0, ROOT)
+
+from hayfind import cli  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(cli.main())

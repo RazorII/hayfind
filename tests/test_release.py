@@ -1,0 +1,1287 @@
+"""The release script and what a release ships beside the code.
+
+* **scripts/release.sh**, run by its path in its own checkout, takes the version, the wheel and the notes file,
+  and refuses to tag unless, cheapest check first: HEAD says the version everywhere it writes it (the package, the
+  plugin and every install pin), the wheel is exactly HEAD's src/hayfind/ at that version with the dist-info
+  hatchling writes from HEAD's pyproject.toml, the notes are there and hold no placeholder, the tree is clean on
+  main, the tag will carry RazorII's name and noreply address, immutable releases are on, HEAD is GitHub's main
+  (whose commits were checked where they were pushed) and ci-ok passed on it, the strict repo-level tests ran with
+  nothing skipped, the real-model gate passed last, and the wheel and the notes are still the files checked. It
+  pushes main and the tag in one ``--atomic`` push, creates the release as a draft with the notes file, uploads
+  the wheel as its one asset, reads the draft back, publishes it with the approved title and notes, not as a
+  pre-release, and checks it again; a rerun takes the release as it finds it. These are run here, in a scratch
+  repository with stand-ins for the remote, GitHub's command line, pytest and the real-model gate: nothing here
+  reaches the network or a real remote.
+* **The documents a stranger reads** are there (README, PRIVACY, SECURITY, CONTRIBUTING, SUPPORT, CLAUDE.md, LICENSE
+  and the benchmark page) and say what they must: how to install (this release's wheel with uv, the PATH step, then
+  setup; never a checkout), the Full Disk Access choice, that nothing leaves the Mac, where to report a
+  vulnerability. Under HAYFIND_RELEASE_STRICT=1 (release.sh sets it) a left-over TBD, TODO or [pending] marker in
+  them fails.
+
+Runs in the venv suite only: a release is made with the full development environment.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+import _harness  # noqa: F401  (refuses a real HOME)
+
+SUITE = "venv"
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts" / "release.sh"
+STRICT = os.environ.get("HAYFIND_RELEASE_STRICT") == "1"
+PUBLISHER = "RazorII"
+NOREPLY = "1577315+RazorII@users.noreply.github.com"
+DOCS = ("README.md", "PRIVACY.md", "SECURITY.md", "CONTRIBUTING.md", "SUPPORT.md", "CLAUDE.md", "LICENSE",
+        "docs/benchmarks.md")
+# A marker that says a document isn't finished: a word, or the benchmark page's placeholder for a measured value.
+UNFINISHED = ((re.compile(r"\bTBD\b"), "TBD"), (re.compile(r"\bTODO\b"), "TODO"), (re.compile(r"\bFIXME\b"), "FIXME"),
+              (re.compile(r"\bXXX\b"), "XXX"), (re.compile(r"\[pending\]"), "[pending]"))
+VERSION_LINE = re.compile(r'^__version__ = "(\d+\.\d+\.\d+)"$', re.M)
+SLUG = "RazorII/hayfind"
+REPO_URL = "https://github.com/" + SLUG
+
+
+def real_git():
+    found = shutil.which("git", path="/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin")
+    if not found:
+        raise unittest.SkipTest("no git here")
+    return found
+
+
+GIT_STUB = r"""#!/bin/bash
+# git, as the release script meets it, with the remote played here: ls-remote, fetch and push never leave the
+# machine; everything else is the real git. GitHub's main is the commit named in $STUB_DIR/remote-main (none while
+# that file is missing). Every call is logged. STUB_PUSH_WRITES: a file the push appends a line to, as anything
+# between the push and the release could change it.
+log="$STUB_DIR/calls.log"
+echo "git $*" >> "$log"
+case "$1" in
+  ls-remote)
+    if [[ " $* " == *" --tags "* ]]; then
+      grep -q "^git push" "$log" && exit 0
+      exit 2
+    fi
+    [ -z "${STUB_REMOTE_RC:-}" ] || exit "$STUB_REMOTE_RC"
+    [ -s "$STUB_DIR/remote-main" ] && exit 0
+    exit 2 ;;
+  fetch)
+    [ -s "$STUB_DIR/remote-main" ] || { echo "the stand-in remote has no main" >&2; exit 1; }
+    gitdir="$("$REAL_GIT" rev-parse --git-dir)" || exit 1
+    printf '%s\t\tbranch main of the stand-in remote\n' "$(cat "$STUB_DIR/remote-main")" > "$gitdir/FETCH_HEAD"
+    exit 0 ;;
+  pull|remote)
+    echo "the stand-in remote takes no $1" >&2
+    exit 1 ;;
+  push)
+    [ -z "${STUB_PUSH_WRITES:-}" ] || printf 'changed after the push\n' >> "$STUB_PUSH_WRITES"
+    exit "${STUB_PUSH_RC:-0}" ;;
+esac
+exec "$REAL_GIT" "$@"
+"""
+
+GH_STUB = r"""#!/bin/bash
+# GitHub's command line, played by gh.py beside this.
+exec "$REAL_PYTHON" -I -B "$(dirname "$0")/gh.py" "$@"
+"""
+
+GH_PY = r'''"""GitHub's command line as the release script meets it. The repository's one release (or none), with its draft,
+immutable and pre-release flags, its title, its notes and its assets, is kept in $STUB_DIR/gh-state.json. Every
+call is logged.
+
+STUB_IMMUTABLE: the immutable-releases answer. STUB_CI: ci-ok's conclusion on any commit (success, failure,
+in_progress, or missing). STUB_DIGEST: what an uploaded asset's digest is (sha256, null, or none for no field).
+STUB_RELEASE_IMMUTABLE=0: a release published while immutable releases don't hold."""
+import hashlib
+import json
+import os
+import sys
+
+D = os.environ["STUB_DIR"]
+STATE = os.path.join(D, "gh-state.json")
+args = sys.argv[1:]
+with open(os.path.join(D, "calls.log"), "a", encoding="utf-8") as f:
+    f.write("gh %s\n" % " ".join(args))
+
+
+def load():
+    if not os.path.exists(STATE):
+        return None
+    with open(STATE, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def save(rel):
+    with open(STATE, "w", encoding="utf-8") as f:
+        json.dump(rel, f)
+
+
+def answer(obj):
+    print(json.dumps(obj))
+    sys.exit(0)
+
+
+def fail(msg, code=1, body=None):
+    if body is not None:
+        print(json.dumps(body))
+    sys.stderr.write(msg + "\n")
+    sys.exit(code)
+
+
+def option(name):
+    return args[args.index(name) + 1] if name in args else None
+
+
+if args[:1] == ["api"]:
+    path = args[1]
+    if path.endswith("/immutable-releases"):
+        print(os.environ.get("STUB_IMMUTABLE") or '{"enabled": true}')
+        sys.exit(0)
+    if "/check-runs" in path:
+        sha = path.split("/commits/")[1].split("/")[0]
+        ci = os.environ.get("STUB_CI", "success")
+        runs = [{"id": 3, "name": "tests", "head_sha": sha, "status": "completed", "conclusion": "success"}]
+        if ci != "missing":
+            done = ci != "in_progress"
+            runs.append({"id": 7, "name": "ci-ok", "head_sha": sha, "status": "completed" if done else "in_progress",
+                         "conclusion": ci if done else None})
+        answer({"total_count": len(runs), "check_runs": runs})
+    rel = load()
+    if "/releases/tags/" in path:
+        if rel and rel["tag_name"] == path.rsplit("/", 1)[1] and not rel["draft"]:
+            answer(rel)
+        fail("gh: Not Found (HTTP 404)", body={"message": "Not Found", "status": "404"})
+    if path.split("?")[0].endswith("/releases"):
+        answer([rel] if rel else [])
+if args[:2] == ["release", "create"]:
+    notes = option("--notes-file")
+    if "--draft" not in args or not notes or not os.path.isabs(notes):
+        fail("the stand-in takes a draft with an absolute --notes-file", 4)
+    with open(notes, encoding="utf-8") as f:
+        body = f.read()
+    save({"tag_name": args[2], "draft": True, "immutable": False, "name": option("--title"),
+          "prerelease": "--prerelease" in args, "body": body, "assets": []})
+    sys.exit(0)
+if args[:2] == ["release", "upload"]:
+    rel = load()
+    path = args[3]
+    if not os.path.isabs(path):
+        fail("the stand-in takes an absolute path to upload", 4)
+    if not rel or not rel["draft"]:
+        fail("HTTP 422: a published immutable release takes no new asset")
+    name = os.path.basename(path)
+    if any(a["name"] == name for a in rel["assets"]):
+        fail("HTTP 422: an asset named %s already exists" % name)
+    with open(path, "rb") as f:
+        data = f.read()
+    asset = {"name": name, "size": len(data), "state": "uploaded", "content_type": "application/octet-stream"}
+    digest = os.environ.get("STUB_DIGEST", "sha256")
+    if digest == "sha256":
+        asset["digest"] = "sha256:" + hashlib.sha256(data).hexdigest()
+    elif digest == "null":
+        asset["digest"] = None
+    rel["assets"].append(asset)
+    save(rel)
+    sys.exit(0)
+if args[:2] == ["release", "edit"]:
+    rel = load()
+    if not rel or rel["tag_name"] != args[2]:
+        fail("HTTP 404: no release %s" % args[2])
+    notes = option("--notes-file")
+    if notes is not None:
+        if not os.path.isabs(notes):
+            fail("the stand-in takes an absolute --notes-file", 4)
+        with open(notes, encoding="utf-8") as f:
+            rel["body"] = f.read()
+    if option("--title") is not None:
+        rel["name"] = option("--title")
+    if "--prerelease=false" in args:
+        rel["prerelease"] = False
+    elif "--prerelease" in args or "--prerelease=true" in args:
+        rel["prerelease"] = True
+    if "--draft=false" in args:
+        rel["draft"] = False
+        rel["immutable"] = os.environ.get("STUB_RELEASE_IMMUTABLE", "1") == "1"
+    save(rel)
+    sys.exit(0)
+fail("unexpected gh call", 3)
+'''
+
+PY_STUB = r"""#!/bin/bash
+# The release's Python: pytest is played here (its exit and its report); anything else is the real Python, and a
+# call of the release script's helper is logged by its command.
+log="$STUB_DIR/calls.log"
+if [[ " $* " == *" -m pytest "* ]]; then
+  echo "pytest strict=${HAYFIND_RELEASE_STRICT:-0} $*" >> "$log"
+  prev=""
+  for a in "$@"; do
+    if [ "$prev" = --junitxml ]; then
+      printf '<testsuites><testsuite tests="9" skipped="%s" failures="0" errors="0"/></testsuites>\n' \
+        "${STUB_SKIPPED:-0}" > "$a"
+    fi
+    prev="$a"
+  done
+  exit "${STUB_PYTEST_RC:-0}"
+fi
+prev=""
+for a in "$@"; do
+  if [[ "$prev" == */helper.py ]]; then
+    echo "helper $a" >> "$log"
+    break
+  fi
+  prev="$a"
+done
+exec "$REAL_PYTHON" "$@"
+"""
+
+MODELS_STUB = """#!/bin/bash
+echo "models-local $* PYTHON=${PYTHON:-}" >> "$STUB_DIR/calls.log"
+exit "${STUB_MODELS_RC:-0}"
+"""
+
+README_TEXT = """# hayfind
+
+Install:
+
+    uv tool install --python 3.14 {wheel}
+
+The source is at https://github.com/RazorII/hayfind, and its security policy at
+https://github.com/RazorII/hayfind/security/advisories/new.
+"""
+PLUGIN_README_TEXT = """# hayfind for Claude
+
+    uv tool install --python 3.14 {archive}
+"""
+SKILL_TEXT = """---
+name: hayfind
+description: Search the Mac.
+---
+This skill needs **hayfind {v} or newer**.
+
+    uv tool install --python 3.14 {wheel}
+    uv tool install --force --python 3.14 {archive}
+"""
+# The stand-in project, spelled unlike its METADATA (a name and extra in another case, spaces around ==,
+# Requires-Python in the other order, markers in double quotes), so a wheel passes only when the check compares
+# what hatchling makes of it, not the spelling.
+PYPROJECT_TEXT = """[project]
+name = "hayfind"
+dynamic = ["version"]
+requires-python = ">=3.9,<3.15"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = ['tomli>=1.1; python_version < "3.11"']
+
+[project.optional-dependencies]
+store = ["numpy==2.4.6", "sqlite-vec==0.1.9"]
+models = [
+  "numpy==2.4.6",
+  "Sentence_Transformers[Image] == 6.1.0",
+  'einops==0.8.2; python_version >= "3.11"',
+]
+test = ["pytest==8.4.2"]
+
+[project.scripts]
+hayfind = "hayfind.cli:main"
+
+[tool.hatch.version]
+path = "src/hayfind/__init__.py"
+"""
+LICENSE_TEXT = "MIT License\n\nCopyright (c) 2026 %s\n" % PUBLISHER
+# What hatchling 1.33.0 writes for it (hatchling/metadata/spec.py, construct_metadata_file_2_5): normalised and
+# sorted requirements in single quotes, and an extra's requirement with a marker of its own as
+# `<req>; (<marker>) and extra == '<extra>'`.
+METADATA_TEXT = """Metadata-Version: 2.5
+Name: hayfind
+Version: %s
+License-Expression: MIT
+License-File: LICENSE
+Requires-Python: <3.15,>=3.9
+Requires-Dist: tomli>=1.1; python_version < '3.11'
+Provides-Extra: models
+Requires-Dist: einops==0.8.2; (python_version >= '3.11') and extra == 'models'
+Requires-Dist: numpy==2.4.6; extra == 'models'
+Requires-Dist: sentence-transformers[image]==6.1.0; extra == 'models'
+Provides-Extra: store
+Requires-Dist: numpy==2.4.6; extra == 'store'
+Requires-Dist: sqlite-vec==0.1.9; extra == 'store'
+Provides-Extra: test
+Requires-Dist: pytest==8.4.2; extra == 'test'
+
+hayfind
+"""
+WHEEL_TEXT = "Wheel-Version: 1.0\nGenerator: hatchling 1.33.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
+ENTRY_POINTS_TEXT = "[console_scripts]\nhayfind = hayfind.cli:main\n"
+
+
+def wheel_url(v):
+    return "%s/releases/download/v%s/hayfind-%s-py3-none-any.whl" % (REPO_URL, v, v)
+
+
+def archive_url(v):
+    return "%s/archive/refs/tags/v%s.tar.gz" % (REPO_URL, v)
+
+
+def write_exec(p, text):
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text, encoding="utf-8")
+    p.chmod(0o755)
+
+
+def write_wheel(path, version, files, metadata=None, extra=(), dist=None):
+    """A wheel holding files ({path under hayfind/: (bytes, executable)}) and the dist-info hatchling writes for
+    the stand-in project at version (METADATA, WHEEL, entry_points.txt, licenses/LICENSE, RECORD), its METADATA
+    text replaced by metadata when given; dist replaces (bytes) or leaves out (None) dist-info files by their name
+    inside it; then the extra (name, bytes) entries."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    di = "hayfind-%s.dist-info/" % version
+    meta = metadata if metadata is not None else METADATA_TEXT % version
+    own = {"METADATA": meta.encode("utf-8"), "WHEEL": WHEEL_TEXT.encode("utf-8"),
+           "entry_points.txt": ENTRY_POINTS_TEXT.encode("utf-8"), "licenses/LICENSE": LICENSE_TEXT.encode("utf-8"),
+           "RECORD": b""}
+    own.update(dist or {})
+    with zipfile.ZipFile(str(path), "w", zipfile.ZIP_DEFLATED) as z:
+        def put(name, data, mode=0o100644):
+            zi = zipfile.ZipInfo(name, date_time=(2020, 2, 2, 0, 0, 0))
+            zi.create_system = 3
+            zi.external_attr = mode << 16
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            z.writestr(zi, data)
+        for rel, (data, exe) in sorted(files.items()):
+            put("hayfind/" + rel, data, 0o100755 if exe else 0o100644)
+        for name, data in own.items():
+            if data is not None:
+                put(di + name, data)
+        for name, data in extra:
+            put(name, data)
+    return path
+
+
+class Repo(object):
+    """A scratch repository holding the release script, a package at `version` with its plugin and install pins,
+    stand-ins on PATH, GitHub's main at HEAD, a wheel built from HEAD and approved notes."""
+
+    def __init__(self, version="1.2.3", models=True):
+        self.version = version
+        self.base = Path(os.path.realpath(tempfile.mkdtemp(prefix="hf-rel-", dir="/tmp")))
+        self.repo = self.base / "repo"
+        self.stubs = self.base / "stubs"
+        self.git = real_git()
+        write_exec(self.repo / "scripts" / "release.sh", SCRIPT.read_text(encoding="utf-8"))
+        if models:
+            write_exec(self.repo / "scripts" / "models-local.sh", MODELS_STUB)
+        pkg = self.repo / "src" / "hayfind"
+        pkg.mkdir(parents=True)
+        (pkg / "__init__.py").write_text('"""x"""\n__version__ = "%s"\n' % version)
+        (pkg / "core.py").write_text("ANSWER = 42\n")
+        (pkg / "data.json").write_text('{"a": 1}\n')
+        write_exec(pkg / "libexec" / "run", "#!/bin/sh\necho run\n")
+        (self.repo / "tests").mkdir()
+        (self.repo / "tests" / "test_release.py").write_text("# played by the pytest stand-in\n")
+        (self.repo / "pyproject.toml").write_text(PYPROJECT_TEXT)
+        (self.repo / "LICENSE").write_text(LICENSE_TEXT)
+        self.write_pins(version)
+        write_exec(self.stubs / "git", GIT_STUB)
+        write_exec(self.stubs / "gh", GH_STUB)
+        (self.stubs / "gh.py").write_text(GH_PY, encoding="utf-8")
+        write_exec(self.stubs / "python", PY_STUB)
+        (self.base / "home").mkdir()
+        self.g("init", "-q", "-b", "main")
+        self.g("config", "user.name", PUBLISHER)
+        self.g("config", "user.email", NOREPLY)
+        self.g("add", "-A")
+        self.g("commit", "-q", "-m", "first")
+        self.pushed()
+        self.wheel = write_wheel(self.base / "dist" / ("hayfind-%s-py3-none-any.whl" % version), version,
+                                 self.head_files())
+        self.notes = self.base / "notes.md"
+        self.notes.write_text("hayfind %s\n\nThe first release: search the Mac from Claude.\n" % version)
+
+    def write_pins(self, v, readme=None, plugin_readme=None, skill=None, plugin_version=None):
+        urls = {"v": v, "wheel": wheel_url(v), "archive": archive_url(v)}
+        (self.repo / "README.md").write_text((README_TEXT if readme is None else readme).format(**urls))
+        plugin = self.repo / "claude-plugin"
+        (plugin / ".claude-plugin").mkdir(parents=True, exist_ok=True)
+        (plugin / ".claude-plugin" / "plugin.json").write_text(
+            json.dumps({"name": "hayfind", "version": plugin_version or v}, indent=2) + "\n")
+        (plugin / "README.md").write_text((PLUGIN_README_TEXT if plugin_readme is None else plugin_readme).format(**urls))
+        (plugin / "skills" / "hayfind").mkdir(parents=True, exist_ok=True)
+        (plugin / "skills" / "hayfind" / "SKILL.md").write_text((SKILL_TEXT if skill is None else skill).format(**urls))
+
+    def env(self, **kw):
+        e = {"PATH": "%s:/usr/bin:/bin" % self.stubs, "HOME": str(self.base / "home"), "LANG": "en_US.UTF-8",
+             "GIT_CONFIG_NOSYSTEM": "1", "STUB_DIR": str(self.base), "REAL_GIT": self.git,
+             "REAL_PYTHON": sys.executable, "PYTHON": str(self.stubs / "python"), "TMPDIR": str(self.base)}
+        e.update({k: str(v) for k, v in kw.items()})
+        return e
+
+    def g(self, *args):
+        r = subprocess.run([self.git, "-C", str(self.repo)] + list(args), capture_output=True, text=True,
+                           env=self.env(), timeout=60)
+        if r.returncode != 0:
+            raise AssertionError("git %s: %s" % (" ".join(args), r.stderr))
+        return r.stdout.strip()
+
+    def pushed(self):
+        """GitHub's main is HEAD now."""
+        (self.base / "remote-main").write_text(self.g("rev-parse", "HEAD") + "\n")
+
+    def commit(self, message="more", pushed=True):
+        self.g("add", "-A")
+        self.g("commit", "-q", "-m", message)
+        if pushed:
+            self.pushed()
+
+    def head_files(self):
+        """{path under src/hayfind/: (bytes, executable)} as HEAD has them."""
+        out = subprocess.run([self.git, "-C", str(self.repo), "ls-tree", "-r", "-z", "HEAD", "--", "src/hayfind/"],
+                             capture_output=True, env=self.env(), timeout=60, check=True).stdout
+        files = {}
+        for rec in out.split(b"\0"):
+            if not rec:
+                continue
+            meta, name = rec.split(b"\t", 1)
+            mode, _, obj = meta.decode().split(" ")
+            data = subprocess.run([self.git, "-C", str(self.repo), "cat-file", "blob", obj], capture_output=True,
+                                  env=self.env(), timeout=60, check=True).stdout
+            files[name.decode()[len("src/hayfind/"):]] = (data, mode == "100755")
+        return files
+
+    def asset(self, **change):
+        data = self.wheel.read_bytes()
+        a = {"name": self.wheel.name, "size": len(data), "state": "uploaded",
+             "digest": "sha256:" + hashlib.sha256(data).hexdigest()}
+        a.update(change)
+        return a
+
+    def seed(self, draft, assets, immutable=None, **change):
+        """GitHub holds this release of v<version> already: with the approved title and notes, not a
+        pre-release, unless change says otherwise."""
+        rel = {"tag_name": "v" + self.version, "draft": draft, "assets": assets,
+               "immutable": (not draft) if immutable is None else immutable, "name": "hayfind " + self.version,
+               "prerelease": False, "body": self.notes.read_text()}
+        rel.update(change)
+        (self.base / "gh-state.json").write_text(json.dumps(rel))
+
+    def state(self):
+        p = self.base / "gh-state.json"
+        return json.loads(p.read_text()) if p.exists() else None
+
+    def run(self, args, cwd=None, **env):
+        return subprocess.run(["/bin/bash"] + [str(a) for a in args], cwd=str(cwd or self.repo), capture_output=True,
+                              text=True, env=self.env(**env), timeout=120)
+
+    def release(self, version="1.2.3", wheel=None, notes=None, **env):
+        return self.run(["scripts/release.sh", version, "--wheel", wheel or self.wheel,
+                         "--notes-file", notes or self.notes], **env)
+
+    def calls(self):
+        p = self.base / "calls.log"
+        return p.read_text(encoding="utf-8").splitlines() if p.exists() else []
+
+    def forget_calls(self):
+        p = self.base / "calls.log"
+        if p.exists():
+            p.unlink()
+
+    def close(self):
+        shutil.rmtree(str(self.base), ignore_errors=True)
+
+
+def first(calls, prefix, after=-1):
+    """The index of the first call after `after` that starts with prefix, or -1."""
+    for i, c in enumerate(calls):
+        if i > after and c.startswith(prefix):
+            return i
+    return -1
+
+
+class Checks(unittest.TestCase):
+    def assertRefused(self, r, res, said, not_reached=()):
+        """The run failed saying `said`, and nothing was tagged, pushed or released; nor was any call in
+        not_reached made."""
+        self.assertNotEqual(res.returncode, 0, res.stdout)
+        self.assertIn(said, res.stderr)
+        self.assertEqual(r.g("tag", "-l"), "")
+        calls = r.calls()
+        self.assertEqual([c for c in calls if c.startswith(("git push", "gh release"))], [])
+        for prefix in not_reached:
+            self.assertEqual([c for c in calls if c.startswith(prefix)], [], prefix)
+
+
+class TestTheScript(unittest.TestCase):
+    def setUp(self):
+        self.text = SCRIPT.read_text(encoding="utf-8")
+
+    def test_it_is_an_executable_strict_bash_script(self):
+        self.assertTrue(os.stat(str(SCRIPT)).st_mode & stat.S_IXUSR)
+        self.assertTrue(self.text.startswith("#!/usr/bin/env bash\n"))
+        self.assertIn("\nset -euo pipefail\n", self.text)
+
+    def test_it_names_this_repo_and_its_publisher(self):
+        self.assertIn('slug="RazorII/hayfind"', self.text)
+        self.assertIn('publisher="%s"' % PUBLISHER, self.text)
+        self.assertIn('noreply="%s"' % NOREPLY, self.text)
+        self.assertIn("src/hayfind/__init__.py", self.text)
+
+    def test_one_atomic_push_and_nothing_forced_or_unchecked(self):
+        code = [ln.strip() for ln in self.text.splitlines() if not ln.lstrip().startswith("#")]
+        pushes = [ln for ln in code if re.search(r"\bgit push\b", ln)]
+        self.assertEqual(pushes, ['git push --atomic origin HEAD "refs/tags/$tag"'])
+        # The one edit publishes the draft with the approved title and notes; nothing replaces, deletes or forces
+        # anything.
+        self.assertEqual([ln for ln in code if "gh release edit" in ln],
+                         ['gh release edit "$tag" --repo "$slug" --draft=false --title "hayfind $v" --notes-file '
+                          '"$notes" --prerelease=false'])
+        for bad in ("--force", "push -f", "--no-verify", "/usr/bin/git", "--delete", "--clobber", "gh release delete",
+                    "--notes "):
+            self.assertNotIn(bad, self.text)
+
+    def test_the_strict_gate_runs_the_repo_level_tests(self):
+        m = re.search(r"HAYFIND_RELEASE_STRICT=1 .*?pytest(.*?)\|\| rc=\$\?", self.text, re.S)
+        self.assertIsNotNone(m)
+        for f in ("tests/test_release.py", "tests/test_workflows.py", "tests/test_hygiene.py"):
+            self.assertIn(f, m.group(1))
+        self.assertIn("--junitxml", m.group(1))
+
+    def test_the_steps_come_in_order(self):
+        body = self.text[self.text.index("\nset -euo pipefail\n"):]
+        order = ['top="$(git -C "$here" rev-parse --show-toplevel 2>/dev/null)" ||', '-ef "$0" ]', 'cd "$top"',
+                 'helper pins "$v"', 'helper wheel "$v" "$wheel"', 'helper notes "$notes"',
+                 "[ -x scripts/models-local.sh ]", "git status --porcelain", "symbolic-ref",
+                 "git log --format='%an%n%cn'", "/immutable-releases", "/check-runs", "HAYFIND_RELEASE_STRICT=1",
+                 "scripts/models-local.sh --wheel", 'helper unchanged "$wheel" "$wheel_sha"',
+                 'helper unchanged "$notes" "$notes_sha"', "git tag -a", "git push --atomic", "gh release create",
+                 "gh release upload", "gh release edit"]
+        for s in order:
+            self.assertIn(s, body)
+        at = [body.index(s) for s in order]
+        self.assertEqual(at, sorted(at))
+
+    def test_it_works_in_its_own_checkout_with_absolute_paths(self):
+        body = self.text[self.text.index("\nset -euo pipefail\n"):]
+        cd = body.index('cd "$top"')
+        for made_absolute in ('wheel="$(absolute "$wheel")"', 'notes="$(absolute "$notes")"'):
+            self.assertIn(made_absolute, body)
+            self.assertLess(body.index(made_absolute), cd)
+        # A failed command inside cd "$(...)" leaves cd an empty name, which bash takes as "stay here".
+        code = [ln for ln in body.splitlines() if not ln.lstrip().startswith("#")]
+        self.assertEqual([ln for ln in code if re.search(r"\bcd ", ln)], ['cd "$top"'])
+        self.assertIn('--notes-file "$notes"', body)
+        self.assertIn('gh release upload "$tag" "$wheel" --repo "$slug"', body)
+
+
+
+class TestTheVersion(unittest.TestCase):
+    def test_the_package_carries_one_x_y_z_version(self):
+        found = VERSION_LINE.findall((ROOT / "src" / "hayfind" / "__init__.py").read_text(encoding="utf-8"))
+        self.assertEqual(len(found), 1)
+
+    def test_pyproject_reads_it_from_the_package(self):
+        text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        self.assertIn('dynamic = ["version"]', text)
+        self.assertRegex(text, r'\[tool\.hatch\.version\]\npath = "src/hayfind/__init__\.py"')
+
+    def test_the_plugin_says_the_same_version_when_it_is_here(self):
+        pj = ROOT / "claude-plugin" / ".claude-plugin" / "plugin.json"
+        if not pj.is_file():
+            if STRICT:
+                self.fail("the release ships no plugin: %s is missing" % pj.relative_to(ROOT))
+            self.skipTest("no plugin in this tree yet")
+        version = VERSION_LINE.findall((ROOT / "src" / "hayfind" / "__init__.py").read_text(encoding="utf-8"))[0]
+        self.assertEqual(json.loads(pj.read_text(encoding="utf-8")).get("version"), version)
+
+
+class TestTheDocuments(unittest.TestCase):
+    def read(self, name):
+        p = ROOT / name
+        self.assertTrue(p.is_file(), "%s is missing" % name)
+        return p.read_text(encoding="utf-8")
+
+    def test_every_document_is_there(self):
+        for name in DOCS:
+            self.read(name)
+
+    def test_no_document_is_left_unfinished(self):
+        for name in DOCS:
+            text = self.read(name)
+            for pattern, marker in UNFINISHED:
+                if pattern.search(text):
+                    if STRICT:
+                        self.fail("%s still says %s" % (name, marker))
+                    self.skipTest("%s still says %s (a release fails on it)" % (name, marker))
+
+    def test_the_licence_is_mit_by_the_publisher(self):
+        text = self.read("LICENSE")
+        self.assertIn("MIT License", text)
+        self.assertIn(PUBLISHER, text)
+        self.assertIn('authors = [{ name = "%s" }]' % PUBLISHER, self.read("pyproject.toml"))
+
+    def test_the_readme_tells_a_stranger_how_to_install_and_what_stays_on_the_mac(self):
+        text = self.read("README.md")
+        for needed in ("hayfind setup", "Full Disk Access", "/bin/bash", "tier", "nothing leaves"):
+            self.assertIn(needed.lower(), text.lower())
+
+    def test_the_readme_installs_this_releases_wheel_then_puts_it_on_the_path(self):
+        import _plugin_checks as P       # the plugin's install rule, the one the README follows too
+        text = self.read("README.md")
+        version = VERSION_LINE.findall(self.read("src/hayfind/__init__.py"))[0]
+        self.assertEqual(P.install_problems(text, version, "README.md"), [])
+        lines = P.fenced_lines(text)
+        self.assertIn("uv tool install --python 3.14 " + P.wheel_url(version), lines)
+        self.assertIn("uv tool update-shell", lines)                       # the PATH step
+        for needed in ("~/.local/bin", "PATH", "new Terminal window", "uv tool uninstall hayfind"):
+            self.assertIn(needed, text)
+        for line in text.splitlines():                                    # the checkout route is CONTRIBUTING's
+            self.assertNotIn("git clone", line)
+            self.assertNotIn("src/hayfind/libexec/hayfind", line)
+        # what the README would fail on: the archive, another version, no --python 3.14
+        wheel = P.wheel_url(version)
+        for bad in (text.replace(wheel, "https://github.com/RazorII/hayfind/archive/refs/tags/v%s.tar.gz" % version),
+                    text.replace(wheel, P.wheel_url("9.9.9")),
+                    text.replace("--python 3.14 " + wheel, wheel)):
+            self.assertNotEqual(P.install_problems(bad, version, "README.md"), [])
+
+    def test_the_readme_gives_the_search_servers_idle_time_as_the_code_has_it(self):
+        common = self.read("src/hayfind/common.py")
+        found = re.findall(r"^IDLE_EXIT_S = (\d+)$", common, flags=re.M)
+        self.assertEqual(len(found), 1, "common.py's IDLE_EXIT_S isn't one plain number of seconds")
+        idle = int(found[0])
+        self.assertEqual(idle % 60, 0, "IDLE_EXIT_S is no whole number of minutes: reword the README's line")
+        self.assertNotIn("--idle", self.read("src/hayfind/launchd/server.plist.in"))   # the default is what runs
+        self.assertIn("%d minutes without a request" % (idle // 60), self.read("README.md"))
+
+    def test_privacy_and_security_say_what_they_must(self):
+        self.assertIn("never leaves", self.read("PRIVACY.md").lower())
+        sec = self.read("SECURITY.md")
+        self.assertIn("security/advisories/new", sec)
+        self.assertIn("https://github.com/RazorII/hayfind", sec)
+
+    def test_contributing_names_the_test_runner(self):
+        text = self.read("CONTRIBUTING.md")
+        self.assertIn("scripts/run-tests.sh", text)
+        self.assertIn("scripts/test-constraints.txt", text)
+
+
+class TestARelease(Checks):
+    def setUp(self):
+        self.r = Repo()
+        self.addCleanup(self.r.close)
+
+    def test_a_release_tags_pushes_once_and_publishes(self):
+        res = self.r.release()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.r.g("cat-file", "-t", "refs/tags/v1.2.3"), "tag")
+        self.assertEqual(self.r.g("rev-parse", "v1.2.3^{commit}"), self.r.g("rev-parse", "HEAD"))
+        self.assertEqual(self.r.g("for-each-ref", "--format=%(taggername) %(taggeremail)", "refs/tags/v1.2.3"),
+                         "%s <%s>" % (PUBLISHER, NOREPLY))
+        calls = self.r.calls()
+        self.assertEqual([c for c in calls if c.startswith("git push")],
+                         ["git push --atomic origin HEAD refs/tags/v1.2.3"])
+        self.assertEqual([c for c in calls if c.startswith("gh release")], [
+            "gh release create v1.2.3 --repo %s --verify-tag --draft --title hayfind 1.2.3 --notes-file %s"
+            % (SLUG, self.r.notes),
+            "gh release upload v1.2.3 %s --repo %s" % (self.r.wheel, SLUG),
+            "gh release edit v1.2.3 --repo %s --draft=false --title hayfind 1.2.3 --notes-file %s --prerelease=false"
+            % (SLUG, self.r.notes)])
+        strict = [c for c in calls if c.startswith("pytest strict=1")]
+        self.assertEqual(len(strict), 1)
+        for f in ("tests/test_release.py", "tests/test_workflows.py", "tests/test_hygiene.py"):
+            self.assertIn(f, strict[0])
+        self.assertEqual([c for c in calls if c.startswith("models-local")],
+                         ["models-local --wheel %s --tier small PYTHON=%s" % (self.r.wheel, self.r.stubs / "python")])
+        rel = self.r.state()
+        self.assertEqual((rel["draft"], rel["immutable"]), (False, True))
+        self.assertEqual(rel["assets"], [dict(self.r.asset(), content_type="application/octet-stream")])
+        self.assertEqual((rel["body"], rel["name"], rel["prerelease"]), (self.r.notes.read_text(), "hayfind 1.2.3", False))
+        self.assertIn("is published as an immutable release", res.stdout)
+
+    def test_the_steps_come_in_this_order(self):
+        res = self.r.release()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        calls = self.r.calls()
+        steps = ["helper pins", "helper wheel", "helper notes", "git status --porcelain",
+                 "git ls-remote --exit-code --heads origin main", "gh api %s/immutable-releases" % ("repos/" + SLUG),
+                 "gh api repos/%s/commits/%s/check-runs" % (SLUG, self.r.g("rev-parse", "HEAD")),
+                 "pytest strict=1", "models-local --wheel", "git tag -a v1.2.3", "git push --atomic",
+                 "gh release create v1.2.3", "gh release upload v1.2.3 %s " % self.r.wheel, "helper release",
+                 "gh release edit v1.2.3", "helper release"]
+        at = -1
+        for step in steps:
+            found = first(calls, step, at)
+            self.assertGreater(found, at, "%s is missing or out of order in:\n%s" % (step, "\n".join(calls)))
+            at = found
+        # The upload carries exactly the wheel, once, and the draft is read back between the upload and the edit.
+        self.assertEqual(len([c for c in calls if c.startswith("gh release upload")]), 1)
+        upload, edit = first(calls, "gh release upload"), first(calls, "gh release edit")
+        self.assertGreater(first(calls, "gh api repos/%s/releases" % SLUG, upload), upload)
+        self.assertLess(first(calls, "gh api repos/%s/releases" % SLUG, upload), edit)
+
+    def test_a_rerun_after_the_push_only_checks(self):
+        self.assertEqual(self.r.release().returncode, 0)
+        self.r.forget_calls()
+        res = self.r.release()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual([c for c in self.r.calls() if c.startswith("gh release")], [])
+        self.assertIn("is published as an immutable release", res.stdout)
+
+    def test_it_refuses_before_tagging(self):
+        cases = [
+            ("not a version", lambda: self.r.release("1.2"), "not a version"),
+            ("another version", lambda: self.r.release("1.2.4"), "is not at 1.2.4"),
+            ("no wheel named", lambda: self.r.run(["scripts/release.sh", "1.2.3", "--notes-file", self.r.notes]),
+             "usage: scripts/release.sh X.Y.Z --wheel FILE --notes-file FILE"),
+            ("no notes named", lambda: self.r.run(["scripts/release.sh", "1.2.3", "--wheel", self.r.wheel]),
+             "usage: scripts/release.sh X.Y.Z --wheel FILE --notes-file FILE"),
+            ("an unknown option", lambda: self.r.run(["scripts/release.sh", "1.2.3", "--wheel", self.r.wheel,
+                                                       "--notes-file", self.r.notes, "--notes", "x"]),
+             "unknown option --notes"),
+            ("a skipped test", lambda: self.r.release(STUB_SKIPPED=1), "1 skipped"),
+            ("a failed test", lambda: self.r.release(STUB_PYTEST_RC=1), ""),
+            ("the real-model gate", lambda: self.r.release(STUB_MODELS_RC=4), ""),
+            ("immutable releases off", lambda: self.r.release(STUB_IMMUTABLE='{"enabled": false}'),
+             "immutable releases are off"),
+            ("an unreadable remote", lambda: self.r.release(STUB_REMOTE_RC=128), "couldn't ask GitHub"),
+            ("ci-ok failed", lambda: self.r.release(STUB_CI="failure"), "ci-ok on "),
+        ]
+        for what, run, said in cases:
+            with self.subTest(what):
+                self.r.forget_calls()
+                self.assertRefused(self.r, run(), said)
+
+    def test_it_refuses_a_dirty_tree_another_branch_and_another_name(self):
+        (self.r.repo / "stray.txt").write_text("x")
+        res = self.r.release()
+        self.assertIn("commit everything first", res.stderr)
+        (self.r.repo / "stray.txt").unlink()
+        self.r.g("checkout", "-q", "-b", "side")
+        res = self.r.release()
+        self.assertIn("release from main", res.stderr)
+        self.r.g("checkout", "-q", "main")
+        (self.r.repo / "more.txt").write_text("y")
+        self.r.g("add", "more.txt")
+        self.r.g("-c", "user.name=Someone Else", "-c", "user.email=someone@example.com", "commit", "-q", "-m", "x")
+        res = self.r.release()
+        self.assertIn("must be by %s" % PUBLISHER, res.stderr)
+        self.assertEqual(self.r.g("tag", "-l"), "")
+        self.assertEqual([c for c in self.r.calls() if c.startswith("git push")], [])
+
+    def test_another_identity_for_the_tag_is_refused_with_head_on_githubs_main(self):
+        # With HEAD already GitHub's main (Gate 4), the identity the tag will carry is what the check guards.
+        for key, value, said in (("user.name", "Someone Else", "must be by %s" % PUBLISHER),
+                                 ("user.email", "someone@example.com", "must carry %s" % NOREPLY)):
+            with self.subTest(key):
+                self.r.forget_calls()
+                self.r.g("config", key, value)
+                self.assertRefused(self.r, self.r.release(), said, not_reached=("gh ", "pytest", "models-local"))
+                self.r.g("config", key, PUBLISHER if key == "user.name" else NOREPLY)
+
+    def test_it_never_replaces_a_tag_that_is_not_its_own(self):
+        self.r.g("tag", "v1.2.3")                           # lightweight
+        res = self.r.release()
+        self.assertIn("is never replaced", res.stderr)
+        self.assertEqual([c for c in self.r.calls() if c.startswith("git push")], [])
+
+    def test_it_needs_the_real_model_gate(self):
+        r = Repo(models=False)
+        self.addCleanup(r.close)
+        res = r.release()
+        self.assertIn("scripts/models-local.sh is missing", res.stderr)
+        self.assertEqual(r.g("tag", "-l"), "")
+
+
+class TestTheWheel(Checks):
+    """The wheel is HEAD's src/hayfind/ at the version, read from git, or nothing is tagged."""
+
+    CHEAP = ("git status", "git ls-remote", "gh ", "pytest", "models-local")
+
+    def setUp(self):
+        self.r = Repo()
+        self.addCleanup(self.r.close)
+        self.files = self.r.head_files()
+
+    def other(self, name, **kw):
+        files = {k: v for k, v in self.files.items()}
+        change = kw.pop("change", None)
+        if change:
+            change(files)
+        return write_wheel(self.r.base / name / "hayfind-1.2.3-py3-none-any.whl", kw.pop("version", "1.2.3"), files,
+                           **kw)
+
+    def test_the_test_package_has_a_plain_and_an_executable_file(self):
+        self.assertFalse(self.files["core.py"][1])
+        self.assertTrue(self.files["libexec/run"][1])
+
+    def test_a_wheel_that_isnt_heads_package_is_refused(self):
+        def flip_byte(files):
+            data, exe = files["core.py"]
+            files["core.py"] = (data[:-2] + bytes([data[-2] ^ 1]) + data[-1:], exe)
+
+        def set_exec(files):
+            files["core.py"] = (files["core.py"][0], True)
+
+        def clear_exec(files):
+            files["libexec/run"] = (files["libexec/run"][0], False)
+
+        def drop(files):
+            del files["data.json"]
+
+        def add(files):
+            files["extra.py"] = (b"x = 1\n", False)
+
+        renamed = self.r.base / "renamed" / "hayfind-1.2.3-py3-none-macosx_11_0_arm64.whl"
+        renamed.parent.mkdir()
+        shutil.copyfile(str(self.r.wheel), str(renamed))
+        not_zip = self.r.base / "notzip" / "hayfind-1.2.3-py3-none-any.whl"
+        not_zip.parent.mkdir()
+        not_zip.write_text("not a zip\n")
+        meta = "Metadata-Version: 2.4\nName: hayfind\nVersion: %s\n"
+        cases = [
+            ("another name", renamed, "must be named hayfind-1.2.3-py3-none-any.whl"),
+            ("not a zip", not_zip, "isn't a wheel"),
+            ("METADATA's version", self.other("meta", metadata=meta % "1.2.4"), "it says Name: hayfind; Version: 1.2.4"),
+            ("METADATA's name", self.other("name", metadata=meta.replace("hayfind", "hayfound") % "1.2.3"),
+             "it says Name: hayfound; Version: 1.2.3"),
+            ("one byte", self.other("byte", change=flip_byte), "hayfind/core.py differs from HEAD's"),
+            ("an executable bit set", self.other("exec", change=set_exec),
+             "hayfind/core.py's executable bit differs"),
+            ("an executable bit cleared", self.other("noexec", change=clear_exec),
+             "hayfind/libexec/run's executable bit differs"),
+            ("a file missing", self.other("missing", change=drop), "missing hayfind/data.json"),
+            ("an extra file", self.other("extra", change=add), "an extra file hayfind/extra.py"),
+            ("an extra top-level entry", self.other("top", extra=[("hayfind-1.2.3.data/scripts/x", b"x")]),
+             "must hold only hayfind/ and hayfind-1.2.3.dist-info/"),
+            ("a file at the top", self.other("topfile", extra=[("setup.py", b"x")]), "holds a file 'setup.py' at its top"),
+            ("an entry leading out", self.other("dotdot", extra=[("hayfind/../x", b"x")]), "holds an entry named"),
+            ("another version's dist-info", self.other("distinfo", version="1.2.4"),
+             "must hold only hayfind/ and hayfind-1.2.3.dist-info/"),
+        ]
+        for what, wheel, said in cases:
+            with self.subTest(what):
+                self.r.forget_calls()
+                self.assertRefused(self.r, self.r.release(wheel=wheel), said, not_reached=self.CHEAP)
+
+    def test_a_dist_info_that_isnt_what_heads_pyproject_makes_is_refused(self):
+        di = "hayfind-1.2.3.dist-info/"
+
+        def meta(old, new):
+            text = METADATA_TEXT % "1.2.3"
+            self.assertIn(old, text)
+            return text.replace(old, new, 1)
+
+        cases = [
+            ("a moved pin", dict(metadata=meta("numpy==2.4.6; extra == 'store'", "numpy==2.4.5; extra == 'store'")),
+             "METADATA requires numpy==2.4.5; extra == 'store', which pyproject.toml doesn't"),
+            ("an extra requirement", dict(metadata=meta("Provides-Extra: test\n",
+                                                        "Provides-Extra: test\nRequires-Dist: something-unpinned\n")),
+             "METADATA requires something-unpinned, which pyproject.toml doesn't"),
+            ("a requirement missing", dict(metadata=meta("Requires-Dist: pytest==8.4.2; extra == 'test'\n", "")),
+             "METADATA doesn't require pytest==8.4.2 (extra test)"),
+            ("a marker dropped", dict(metadata=meta("tomli>=1.1; python_version < '3.11'", "tomli>=1.1")),
+             "METADATA requires tomli>=1.1, which pyproject.toml doesn't"),
+            ("another Requires-Python", dict(metadata=meta("Requires-Python: <3.15,>=3.9", "Requires-Python: >=3.6")),
+             "METADATA says Requires-Python: >=3.6, not pyproject.toml's >=3.9,<3.15"),
+            ("an extra extra", dict(metadata=meta("Provides-Extra: test\n", "Provides-Extra: test\nProvides-Extra: all\n")),
+             "METADATA provides the extras all, models, store, test"),
+            ("an extra console script", dict(dist={"entry_points.txt": (ENTRY_POINTS_TEXT + "other-tool = os:system\n")
+                                                   .encode()}),
+             "entry_points.txt's [console_scripts] other-tool is os:system"),
+            ("another console script", dict(dist={"entry_points.txt": b"[console_scripts]\nhayfind = os:system\n"}),
+             "entry_points.txt's [console_scripts] hayfind is os:system, not pyproject.toml's hayfind.cli:main"),
+            ("no entry points", dict(dist={"entry_points.txt": None}), "no %sentry_points.txt" % di),
+            ("a stray dist-info file", dict(dist={"stray.txt": b"x"}), "an extra file %sstray.txt" % di),
+            ("another wheel tag", dict(dist={"WHEEL": WHEEL_TEXT.replace("py3-none-any", "py3-none-macosx_11_0_arm64")
+                                              .encode()}),
+             "WHEEL says Tag: py3-none-macosx_11_0_arm64, not py3-none-any"),
+            ("another licence", dict(dist={"licenses/LICENSE": (LICENSE_TEXT + "\n").encode()}),
+             "%slicenses/LICENSE differs from HEAD's LICENSE" % di),
+            ("no licence", dict(dist={"licenses/LICENSE": None}), "no %slicenses/LICENSE" % di),
+        ]
+        for what, kw, said in cases:
+            with self.subTest(what):
+                self.r.forget_calls()
+                self.assertRefused(self.r, self.r.release(wheel=self.other(what.replace(" ", "-"), **kw)), said,
+                                   not_reached=self.CHEAP)
+
+    def test_hatchlings_spelling_of_heads_pyproject_passes(self):
+        # The stand-in pyproject.toml and the METADATA hatchling writes for it spell the same requirements apart.
+        for in_pyproject, in_metadata in (("Sentence_Transformers[Image] == 6.1.0", "sentence-transformers[image]==6.1.0"),
+                                          ('>=3.9,<3.15', "<3.15,>=3.9"),
+                                          ('einops==0.8.2; python_version >= "3.11"',
+                                           "einops==0.8.2; (python_version >= '3.11') and extra == 'models'")):
+            self.assertIn(in_pyproject, PYPROJECT_TEXT)
+            self.assertNotIn(in_pyproject, METADATA_TEXT)
+            self.assertIn(in_metadata, METADATA_TEXT)
+        res = self.r.release()
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_a_pyproject_the_check_cant_read_is_refused(self):
+        (self.r.repo / "pyproject.toml").write_text(PYPROJECT_TEXT.replace('dynamic = ["version"]',
+                                                                           'dynamic = ["version", "dependencies"]'))
+        self.r.commit("dynamic dependencies")
+        self.assertRefused(self.r, self.r.release(), "leaves dependencies dynamic", not_reached=self.CHEAP)
+
+    def test_the_wheel_is_compared_with_head_not_the_work_tree(self):
+        (self.r.repo / "src" / "hayfind" / "core.py").write_text("ANSWER = 43\n")
+        files = dict(self.files, **{"core.py": (b"ANSWER = 43\n", False)})
+        from_work_tree = write_wheel(self.r.base / "worktree" / "hayfind-1.2.3-py3-none-any.whl", "1.2.3", files)
+        self.assertRefused(self.r, self.r.release(wheel=from_work_tree), "hayfind/core.py differs from HEAD's",
+                           not_reached=self.CHEAP)
+        # HEAD's own wheel passes the wheel check; the edit is then refused as a dirty tree.
+        self.r.forget_calls()
+        self.assertRefused(self.r, self.r.release(), "commit everything first", not_reached=("gh ", "pytest"))
+
+    def test_a_wheel_changed_after_the_check_is_never_released(self):
+        # The stand-in gate rewrites the wheel, as anything between the check and the upload could.
+        write_exec(self.r.repo / "scripts" / "models-local.sh",
+                   MODELS_STUB.replace("exit ", 'printf "x" >> "${2}"\nexit '))
+        self.r.commit("a gate that writes")
+        self.assertRefused(self.r, self.r.release(), "changed since it was checked")
+
+
+class TestTheNotes(Checks):
+    CHEAP = ("git status", "git ls-remote", "gh ", "pytest", "models-local")
+
+    def setUp(self):
+        self.r = Repo()
+        self.addCleanup(self.r.close)
+
+    def notes(self, name, text):
+        p = self.r.base / name
+        p.write_text(text, encoding="utf-8")
+        return p
+
+    def test_notes_that_arent_the_approved_text_are_refused(self):
+        cases = [
+            ("no file", self.r.base / "nowhere.md", "no notes file at"),
+            ("empty", self.notes("empty.md", ""), "is empty"),
+            ("blank", self.notes("blank.md", "\n  \n"), "is empty"),
+            ("the old placeholder", self.notes("follow.md", "hayfind 1.2.3. Release notes follow.\n"),
+             "Release notes follow"),
+            ("TBD", self.notes("tbd.md", "hayfind 1.2.3\n\nTBD\n"), "still holds TBD"),
+            ("TODO", self.notes("todo.md", "hayfind 1.2.3\n\nTODO: the list\n"), "still holds TODO"),
+            ("pending", self.notes("pending.md", "Recall: [pending]\n"), "still holds [pending]"),
+        ]
+        for what, notes, said in cases:
+            with self.subTest(what):
+                self.r.forget_calls()
+                self.assertRefused(self.r, self.r.release(notes=notes), said, not_reached=self.CHEAP)
+
+    def test_notes_changed_during_the_gates_are_refused_before_the_tag(self):
+        # The stand-in gate writes the notes, as anything between the cheap checks and the tag could: a placeholder
+        # or any other text, the notes are no longer the ones checked.
+        for what, line in (("a placeholder", "TBD"), ("other text", "Also: something nobody approved.")):
+            with self.subTest(what):
+                r = Repo()
+                self.addCleanup(r.close)
+                write_exec(r.repo / "scripts" / "models-local.sh",
+                           MODELS_STUB.replace("exit ", "printf '%%s\\n' '%s' >> '%s'\nexit " % (line, r.notes)))
+                r.commit("a gate that writes the notes")
+                self.assertRefused(r, r.release(), "changed since it was checked")
+
+    def test_notes_changed_after_the_push_are_never_posted(self):
+        # The release step checks the notes again before it creates the draft.
+        res = self.r.release(STUB_PUSH_WRITES=self.r.notes)
+        self.assertNotEqual(res.returncode, 0, res.stdout)
+        self.assertIn("changed since it was checked", res.stderr)
+        calls = self.r.calls()
+        self.assertEqual([c for c in calls if c.startswith("git push")], ["git push --atomic origin HEAD refs/tags/v1.2.3"])
+        self.assertEqual([c for c in calls if c.startswith("gh release")], [])
+        self.assertIsNone(self.r.state())
+
+    def test_notes_changed_before_publishing_are_never_posted(self):
+        # A draft is found holding the wheel; the notes change after the push: the draft stays a draft.
+        self.r.seed(draft=True, assets=[self.r.asset()])
+        res = self.r.release(STUB_PUSH_WRITES=self.r.notes)
+        self.assertNotEqual(res.returncode, 0, res.stdout)
+        self.assertIn("changed since it was checked", res.stderr)
+        self.assertEqual([c for c in self.r.calls() if c.startswith("gh release")], [])
+        self.assertEqual(self.r.state()["draft"], True)
+
+
+class TestThePins(Checks):
+    """Every install pin HEAD carries names this release, in one of the two forms."""
+
+    CHEAP = ("git status", "git ls-remote", "gh ", "pytest", "models-local")
+
+    def refused_with(self, said, **pins):
+        r = Repo()
+        self.addCleanup(r.close)
+        r.write_pins("1.2.3", **pins)
+        r.commit("pins")
+        self.assertRefused(r, r.release(), said, not_reached=self.CHEAP)
+
+    def test_a_stale_or_unpinned_install_is_refused(self):
+        stale_wheel = README_TEXT.replace("{wheel}", wheel_url("1.2.2"))
+        cases = [
+            ("a stale archive pin in the skill", "SKILL.md installs from %s" % archive_url("1.2.2"),
+             {"skill": SKILL_TEXT.replace("{archive}", archive_url("1.2.2"))}),
+            ("a stale wheel pin in the skill", "SKILL.md installs from %s" % wheel_url("1.2.2"),
+             {"skill": SKILL_TEXT.replace("{wheel}", wheel_url("1.2.2"))}),
+            ("an older named version in the skill", 'says "hayfind 1.2.2 or newer", not 1.2.3',
+             {"skill": SKILL_TEXT.replace("hayfind {v} or newer", "hayfind 1.2.2 or newer")}),
+            ("no named version in the skill", "doesn't say \"hayfind 1.2.3 or newer\"",
+             {"skill": SKILL_TEXT.replace("hayfind {v} or newer", "hayfind")}),
+            ("a stale pin in the README", "README.md installs from %s" % wheel_url("1.2.2"), {"readme": stale_wheel}),
+            ("no pin in the README", "README.md carries no install pinned to v1.2.3",
+             {"readme": "# hayfind\n\nSee https://github.com/RazorII/hayfind.\n"}),
+            ("a stale pin in the plugin's README", "claude-plugin/README.md installs from %s" % archive_url("1.2.2"),
+             {"plugin_readme": PLUGIN_README_TEXT.replace("{archive}", archive_url("1.2.2"))}),
+            ("the latest release in the plugin's README", "releases/latest/download",
+             {"plugin_readme": PLUGIN_README_TEXT.replace(
+                 "{archive}", REPO_URL + "/releases/latest/download/hayfind-1.2.3-py3-none-any.whl")}),
+            ("a git install in the plugin's README", "git+https://github.com/RazorII/hayfind",
+             {"plugin_readme": PLUGIN_README_TEXT.replace("{archive}", "git+https://github.com/RazorII/hayfind@v1.2.3")}),
+            ("a stale ssh install in the plugin's README",
+             "claude-plugin/README.md installs from git+ssh://git@github.com/RazorII/hayfind.git@v0.0.9,",
+             {"plugin_readme": PLUGIN_README_TEXT.replace("{archive}",
+                                                          "git+ssh://git@github.com/RazorII/hayfind.git@v0.0.9")}),
+            ("a stale ssh install with a port", "installs from git+ssh://git@github.com:22/RazorII/hayfind@v0.0.9,",
+             {"plugin_readme": PLUGIN_README_TEXT.replace("{archive}",
+                                                          "git+ssh://git@github.com:22/RazorII/hayfind@v0.0.9")}),
+            ("a stale pin in bold in the skill", "SKILL.md installs from %s," % wheel_url("1.2.2"),
+             {"skill": SKILL_TEXT.replace("{wheel}", "**%s**" % wheel_url("1.2.2"))}),
+            ("the plugin's version", "plugin.json is not at 1.2.3", {"plugin_version": "1.2.2"}),
+        ]
+        for what, said, pins in cases:
+            with self.subTest(what):
+                self.refused_with(said, **pins)
+
+    def test_either_form_pins_the_release(self):
+        r = Repo()
+        self.addCleanup(r.close)
+        r.write_pins("1.2.3", readme=README_TEXT.replace("{wheel}", "{archive}"),
+                     plugin_readme=PLUGIN_README_TEXT.replace("{archive}", "{wheel}"))
+        r.commit("the other forms")
+        res = r.release()
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_markdown_around_a_pin_is_not_part_of_it(self):
+        r = Repo()
+        self.addCleanup(r.close)
+        forms = ["**{wheel}**", "_{wheel}_", "*{wheel}*", "__{wheel}__", "<{wheel}>", "[the wheel]({wheel})",
+                 "| {wheel} |", "`{wheel}`", "**{wheel}**.", "({archive}),"]
+        r.write_pins("1.2.3", readme=README_TEXT + "\n".join(forms) + "\n",
+                     plugin_readme=PLUGIN_README_TEXT + "Or **{wheel}**.\n")
+        r.commit("pins inside Markdown")
+        res = r.release()
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+
+class TestTheGates(Checks):
+    def setUp(self):
+        self.r = Repo()
+        self.addCleanup(self.r.close)
+
+    def test_gate_3_or_gate_4_failing_never_reaches_the_costly_gates(self):
+        def not_on_main():
+            (self.r.repo / "more.txt").write_text("y")
+            self.r.commit("not pushed", pushed=False)
+            return self.r.release()
+
+        def no_main():
+            (self.r.base / "remote-main").unlink()
+            return self.r.release()
+
+        cases = [
+            ("immutable releases off", lambda: self.r.release(STUB_IMMUTABLE='{"enabled": false}'),
+             "immutable releases are off"),
+            ("ci-ok missing", lambda: self.r.release(STUB_CI="missing"), "no ci-ok check run on"),
+            ("ci-ok failed", lambda: self.r.release(STUB_CI="failure"), "concluded failure"),
+            ("ci-ok still running", lambda: self.r.release(STUB_CI="in_progress"), "hasn't finished"),
+            ("HEAD not pushed", not_on_main, "isn't GitHub's main: push and wait for ci-ok"),
+            ("no main on GitHub", no_main, "isn't GitHub's main: push and wait for ci-ok"),
+        ]
+        for what, run, said in cases:
+            with self.subTest(what):
+                self.r.forget_calls()
+                self.assertRefused(self.r, run(), said, not_reached=("pytest", "models-local"))
+
+    def test_gate_2_gets_the_wheel_the_tier_and_the_shared_gpu_lock(self):
+        res = self.r.release(HAYFIND_RELEASE_GPU_LOCK_DIR="gpu-lock")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual([c for c in self.r.calls() if c.startswith("models-local")], [
+            "models-local --wheel %s --tier small --gpu-lock-dir %s --share-gpu-lock PYTHON=%s"
+            % (self.r.wheel, self.r.repo / "gpu-lock", self.r.stubs / "python")])
+
+
+class TestARerun(Checks):
+    """A rerun takes the release as it finds it on GitHub."""
+
+    def setUp(self):
+        self.r = Repo()
+        self.addCleanup(self.r.close)
+
+    def released(self, res, r=None):
+        r = r or self.r
+        self.assertEqual(res.returncode, 0, res.stderr)
+        rel = r.state()
+        self.assertEqual((rel["draft"], rel["immutable"]), (False, True))
+        self.assertEqual([a["name"] for a in rel["assets"]], [r.wheel.name])
+        self.assertEqual((rel["body"], rel["name"], rel["prerelease"]), (r.notes.read_text(), "hayfind 1.2.3", False))
+        return [c for c in r.calls() if c.startswith("gh release")]
+
+    def edit(self, r=None):
+        return ("gh release edit v1.2.3 --repo %s --draft=false --title hayfind 1.2.3 --notes-file %s --prerelease=false"
+                % (SLUG, (r or self.r).notes))
+
+    def test_a_draft_holding_exactly_the_wheel_is_published(self):
+        self.r.seed(draft=True, assets=[self.r.asset()])
+        self.assertEqual(self.released(self.r.release()), [self.edit()])
+
+    def test_an_empty_draft_gets_the_wheel_then_is_published(self):
+        self.r.seed(draft=True, assets=[])
+        self.assertEqual(self.released(self.r.release()), [
+            "gh release upload v1.2.3 %s --repo %s" % (self.r.wheel, SLUG), self.edit()])
+
+    def test_a_draft_is_published_with_the_approved_title_and_notes_whatever_it_said(self):
+        other = {"another body": dict(body="UNAPPROVED TEXT FROM AN EARLIER DRAFT"),
+                 "another title": dict(name="something else"),
+                 "a pre-release": dict(prerelease=True),
+                 "all three": dict(body="Release notes follow.", name="hayfind", prerelease=True)}
+        for what, change in sorted(other.items()):
+            for holding in ("empty", "the wheel"):
+                with self.subTest("%s, %s" % (what, holding)):
+                    r = Repo()
+                    self.addCleanup(r.close)
+                    r.seed(draft=True, assets=[] if holding == "empty" else [r.asset()], **change)
+                    self.assertEqual(self.released(r.release(), r)[-1], self.edit(r))
+
+    def test_a_published_release_that_isnt_the_approved_text_is_refused(self):
+        cases = [("another body", dict(body="UNAPPROVED TEXT"), "its notes aren't the text of"),
+                 ("no body", dict(body=None), "its notes aren't the text of"),
+                 ("another title", dict(name="something else"), "its title is 'something else', not 'hayfind 1.2.3'"),
+                 ("a pre-release", dict(prerelease=True), "it is marked a pre-release")]
+        for what, change, said in cases:
+            with self.subTest(what):
+                self.r.forget_calls()
+                self.r.seed(draft=False, assets=[self.r.asset()], **change)
+                res = self.r.release()
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn("isn't the approved one: " + said, res.stderr)
+                self.assertEqual([c for c in self.r.calls() if c.startswith("gh release")], [])
+
+    def test_a_published_release_whose_notes_differ_in_line_endings_only_is_checked(self):
+        text = self.r.notes.read_text()
+        self.r.seed(draft=False, assets=[self.r.asset()], body=text.replace("\n", "  \r\n") + "\r\n")
+        self.assertEqual(self.r.release().returncode, 0)
+        self.assertEqual([c for c in self.r.calls() if c.startswith("gh release")], [])
+
+    def test_a_published_release_is_only_checked(self):
+        self.r.seed(draft=False, assets=[self.r.asset()])
+        self.assertEqual(self.released(self.r.release()), [])
+
+    def test_a_digest_is_checked_only_when_github_gives_one(self):
+        for digest in ("none", "null"):
+            with self.subTest(digest):
+                r = Repo()
+                self.addCleanup(r.close)
+                res = r.release(STUB_DIGEST=digest)
+                self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_a_draft_holding_anything_else_is_refused(self):
+        cases = [
+            ("another asset", [self.r.asset(name="hayfind-1.2.3.tar.gz")]),
+            ("the wheel and another", [self.r.asset(), self.r.asset(name="SHA256SUMS")]),
+            ("another size", [self.r.asset(size=7)]),
+            ("an unfinished upload", [self.r.asset(state="starter")]),
+            ("another digest", [self.r.asset(digest="sha256:" + "0" * 64)]),
+        ]
+        for what, assets in cases:
+            with self.subTest(what):
+                self.r.forget_calls()
+                self.r.seed(draft=True, assets=assets)
+                res = self.r.release()
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn("delete that draft on GitHub", res.stderr)
+                self.assertEqual([c for c in self.r.calls() if c.startswith(("gh release upload", "gh release edit",
+                                                                                "gh release create"))], [])
+                self.assertEqual(self.r.state()["draft"], True)
+
+    def test_a_published_release_that_is_wrong_is_refused(self):
+        cases = [
+            ("not immutable", dict(draft=False, assets=[self.r.asset()], immutable=False), "isn't immutable"),
+            ("another asset", dict(draft=False, assets=[self.r.asset(name="other.whl")]),
+             "a published release can't change"),
+            ("no asset", dict(draft=False, assets=[]), "a published release can't change"),
+        ]
+        for what, seed, said in cases:
+            with self.subTest(what):
+                self.r.forget_calls()
+                self.r.seed(**seed)
+                res = self.r.release()
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn(said, res.stderr)
+                self.assertEqual([c for c in self.r.calls() if c.startswith("gh release")], [])
+
+    def test_a_release_that_publishes_without_immutability_is_refused(self):
+        res = self.r.release(STUB_RELEASE_IMMUTABLE=0)
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("isn't immutable", res.stderr)
+
+
+class TestThePaths(Checks):
+    def setUp(self):
+        self.r = Repo()
+        self.addCleanup(self.r.close)
+
+    def test_relative_wheel_and_notes_reach_gh_as_absolute_paths(self):
+        res = self.r.run(["scripts/release.sh", "1.2.3", "--wheel", "../dist/" + self.r.wheel.name,
+                          "--notes-file", "../notes.md"])
+        self.assertEqual(res.returncode, 0, res.stderr)
+        calls = self.r.calls()
+        self.assertIn("gh release upload v1.2.3 %s/../dist/%s --repo %s" % (self.r.repo, self.r.wheel.name, SLUG),
+                      calls)
+        self.assertIn("gh release create v1.2.3 --repo %s --verify-tag --draft --title hayfind 1.2.3 --notes-file "
+                      "%s/../notes.md" % (SLUG, self.r.repo), calls)
+        self.assertIn("gh release edit v1.2.3 --repo %s --draft=false --title hayfind 1.2.3 --notes-file "
+                      "%s/../notes.md --prerelease=false" % (SLUG, self.r.repo), calls)
+        self.assertEqual(self.r.state()["assets"][0]["name"], self.r.wheel.name)
+
+    def test_a_run_from_another_folder_works(self):
+        elsewhere = self.r.base / "elsewhere"
+        elsewhere.mkdir()
+        res = self.r.run([self.r.repo / "scripts" / "release.sh", "1.2.3", "--wheel", "../dist/" + self.r.wheel.name,
+                          "--notes-file", "../notes.md"], cwd=elsewhere)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.r.g("rev-parse", "v1.2.3^{commit}"), self.r.g("rev-parse", "HEAD"))
+        calls = self.r.calls()
+        self.assertIn("gh release upload v1.2.3 %s/../dist/%s --repo %s" % (elsewhere, self.r.wheel.name, SLUG), calls)
+        self.assertIn("gh release create v1.2.3 --repo %s --verify-tag --draft --title hayfind 1.2.3 --notes-file "
+                      "%s/../notes.md" % (SLUG, elsewhere), calls)
+
+    def test_a_copy_outside_its_checkout_is_refused_before_anything_is_read(self):
+        # Started from inside a repository it could release, by a copy or a link that isn't that checkout's
+        # scripts/release.sh: refused before any check reads anything.
+        loose = self.r.base / "loose"
+        loose.mkdir()
+        shutil.copyfile(str(SCRIPT), str(loose / "release.sh"))
+        linked = self.r.base / "bin"
+        linked.mkdir()
+        (linked / "release.sh").symlink_to(self.r.repo / "scripts" / "release.sh")
+        at_top = self.r.repo / "release.sh"
+        shutil.copyfile(str(SCRIPT), str(at_top))
+        cases = [("a copy outside any checkout", loose / "release.sh", "isn't in one"),
+                 ("a link on PATH", linked / "release.sh", "isn't in one"),
+                 ("a copy elsewhere in the checkout", at_top, "isn't %s/scripts/release.sh" % self.r.repo)]
+        for what, script, said in cases:
+            with self.subTest(what):
+                self.r.forget_calls()
+                res = self.r.run([script, "1.2.3", "--wheel", self.r.wheel, "--notes-file", self.r.notes])
+                self.assertRefused(self.r, res, said, not_reached=("helper", "git status", "gh ", "models-local"))
+
+
+if __name__ == "__main__":
+    unittest.main()

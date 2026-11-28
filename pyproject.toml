@@ -1,0 +1,84 @@
+[build-system]
+# exact, like every other pin: a wheel or tag archive is built with the backend it was tested with, and with
+# every package the backend pulls in on Python 3.11 and up (pathspec decides which files the wheel holds); the
+# install builds on 3.14. Below 3.11 hatchling also pulls tomli, unpinned until a build there is tested.
+requires = [
+  "hatchling==1.33.0",
+  "packaging==26.3",
+  "pathspec==1.1.1",
+  "pluggy==1.7.0",
+  "tomlkit==0.15.2",
+  "trove-classifiers==2026.9.21.13",
+]
+build-backend = "hatchling.build"
+
+[project]
+name = "hayfind"
+dynamic = ["version"]
+description = "Private search over what is on your Mac: files, notes, reminders and conversations, indexed on the Mac and never sent anywhere."
+requires-python = ">=3.9,<3.15"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "RazorII" }]
+keywords = ["search", "semantic-search", "full-text-search", "embeddings", "local-first", "privacy", "macos"]
+classifiers = [
+  "Environment :: Console",
+  "Operating System :: MacOS",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.9",
+  "Programming Language :: Python :: 3.14",
+  "Topic :: Text Processing :: Indexing",
+  "Topic :: Utilities",
+]
+# The collector, the scheduler and the readers run on the system /usr/bin/python3 with the standard
+# library only, so the core has no dependencies. The vector store and the models are extras, pinned
+# exactly: they decide what the index contains.
+dependencies = []
+
+[project.optional-dependencies]
+store = [
+  "numpy==2.4.6",
+  "sqlite-vec==0.1.9",
+]
+models = [
+  "numpy==2.4.6",
+  "sqlite-vec==0.1.9",
+  "torch==2.13.0",
+  "transformers==5.19.0",
+  "sentence-transformers[image]==6.1.0",
+  "peft==0.21.2",
+  "einops==0.8.2",
+  # setup's models step calls it directly; the version the parity freeze holds beside transformers 5.19.0
+  "huggingface-hub==1.33.0",
+]
+# the test runner, pinned like the rest: a new pytest is taken only after the suite passes on it
+test = ["pytest==8.4.2"]
+
+[project.scripts]
+hayfind = "hayfind.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/RazorII/hayfind"
+Issues = "https://github.com/RazorII/hayfind/issues"
+
+[tool.hatch.version]
+path = "src/hayfind/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/hayfind"]
+
+[tool.hatch.build.targets.sdist]
+exclude = ["/.github", "/legacy"]
+
+# One test file per process: scripts/run-tests.sh runs each file on its own (tests/conftest.py says why).
+[tool.pytest.ini_options]
+minversion = "8.4"
+testpaths = ["tests"]
+pythonpath = ["src", "tests"]
+addopts = "-ra -p no:cacheprovider --strict-markers"
+markers = [
+  "stdlib: the standard-library suite (test_s_* files, or SUITE = \"stdlib\"), Python 3.9 and later",
+  "venv: the venv suite (test_v_* files, or SUITE = \"venv\"), which needs the store extra",
+  "network: may open sockets beyond loopback; every other test runs with the network blocked",
+  "models: needs the real models; never run in CI",
+]

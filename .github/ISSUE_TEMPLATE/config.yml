@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Security or privacy problem
+    url: https://github.com/RazorII/hayfind/security/advisories/new
+    about: Report it privately, never in an issue. That includes your own text turning up in a log, an alert or an error message.
+  - name: Question or idea
+    url: https://github.com/RazorII/hayfind/discussions
+    about: Ask, or suggest something, in Discussions.
+  - name: Testing and reporting guide
+    url: https://github.com/RazorII/hayfind/blob/main/SUPPORT.md
+    about: What a report needs, what never to paste, and the Macs and setups we most want reports from.

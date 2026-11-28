@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  hayfind's search server, socket-activated: launchd owns the state folder's run/server.sock (mode 0600) and
+  starts the server when a search connects to it. No schedule, no RunAtLoad, no KeepAlive: it runs while
+  searches need it and leaves after a few idle minutes. `hayfind setup` renders this template (whole @NAME@
+  strings replaced; HAYFIND_HOME and HAYFIND_PROFILE added when they are not the defaults, HF_HOME and
+  HF_HUB_CACHE when setup's caller has them).
+
+  The server runs on the venv's Python, from the home folder, offline: it reads only the state folder and the
+  model cache, never a protected folder, so it needs no Full Disk Access. It does so on every tier once there is
+  a venv (on a profile that runs no embedder it answers in exact mode and loads nothing), so a change of tier
+  needs no new render. With no venv yet, setup renders it on /usr/bin/python3 -I -B with
+  _HAYFIND_SERVER_STDLIB=1 instead: exact searches, show, mark, forget and status. ProcessType Interactive keeps
+  it off the efficiency cores while it loads a model. The state folder's run/ must exist before this agent is
+  bootstrapped (setup makes it).
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>@LABEL@</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>@VENV_PYTHON@</string>
+    <string>@HAYFIND_RUN@</string>
+    <string>server</string>
+    <string>serve</string>
+    <string>--launchd</string>
+  </array>
+  <key>Sockets</key>
+  <dict>
+    <key>Listener</key>
+    <dict>
+      <key>SockPathName</key>
+      <string>@SOCKET@</string>
+      <key>SockPathMode</key>
+      <integer>384</integer>
+    </dict>
+  </dict>
+  <key>ProcessType</key>
+  <string>Interactive</string>
+  <key>RunAtLoad</key>
+  <false/>
+  <key>WorkingDirectory</key>
+  <string>@HOME@</string>
+  <key>StandardOutPath</key>
+  <string>@LOG_OUT@</string>
+  <key>StandardErrorPath</key>
+  <string>@LOG_ERR@</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>LANG</key>
+    <string>en_US.UTF-8</string>
+    <key>HF_HUB_OFFLINE</key>
+    <string>1</string>
+    <key>TRANSFORMERS_OFFLINE</key>
+    <string>1</string>
+    <key>HF_HUB_DISABLE_TELEMETRY</key>
+    <string>1</string>
+    <key>DO_NOT_TRACK</key>
+    <string>1</string>
+    <key>TOKENIZERS_PARALLELISM</key>
+    <string>false</string>
+    <key>ORT_DISABLE_TELEMETRY</key>
+    <string>1</string>
+  </dict>
+</dict>
+</plist>

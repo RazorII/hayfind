@@ -1,0 +1,823 @@
+"""doctor.py: what stands between this Mac and a working hayfind, checked without changing anything.
+
+    hayfind doctor [--json]
+    exit 0 every run can start (warnings may remain) · 3 something stops a run (a line says `fail`)
+    --json prints {"ok", "version", "checks"}: version is the package's own (hayfind.__version__, what
+    `hayfind --version` prints), so a front end can tell an older install by number
+
+It writes nothing and opens no network connection: the event lines a reader's probe would log are kept in
+memory, and the index is read without writing its files (read_index, which names one race it leaves). Each
+check is one line: its level (ok, info, warn or fail), an id, what it found and, where there is one, the fix:
+  platform        macOS on Apple silicon, not under Rosetta
+  python3         /usr/bin/python3 runs without asking to install the Command Line Tools (the jobs run on it;
+                  without the tools macOS shows an install dialog nobody may be at): warn when they are missing
+  state           the state folder exists (`hayfind setup` makes it); fail when it is missing
+  state_synced    the state folder is in no cloud-synced folder; fail when it is
+  state_place     the state folder is in no folder macOS protects (~/Downloads; the jobs couldn't reach it) and
+                  is neither a home folder nor one holding it; fail otherwise. Both compare folders as the
+                  volume does (letter case ignored on a case-insensitive one)
+  socket_path     the server's socket paths are SOCKET_MAX bytes or less; fail when one is longer
+  time_machine    the state folder is excluded from Time Machine (tmutil isexcluded); warn when not
+  tool.<name>     gitleaks (fail when missing: collect scans for secrets with it), pdftotext and pdfinfo (warn,
+                  named: PDFs aren't read without them), each with how to install it
+  profile         the profile reads; its warnings
+  gpu_lock        the GPU lock folder (the profile's gpu.lock_dir, else the state folder's run/) is a folder this
+                  account can write, and its gpu.lock, when there, one it can open. Every search by meaning and
+                  the index job's embed step take the lock there, so it fails when the folder is missing and no
+                  model process could make it (its parent missing or not writable), isn't a folder or isn't
+                  writable, or the lock can't be opened; it warns when the folder is missing but a model process
+                  would make it, and when another account owns it or other accounts may write in it (another
+                  account could take the lock or plant its files). `hayfind setup` makes it. Info only, on a
+                  profile that runs no model
+  zone            a profile that names a time zone whose UTC offset now differs from the zone the index
+                  recorded (warn: the index's zone wins, so dates follow it, not the profile)
+  log_initiator   the search log takes the owner's searches: a log made before this version keeps the initiator
+                  CHECK it was made with, and one whose CHECK leaves out the profile's log.owner_initiator logs none
+                  of them (warn: the searches are still answered, unlogged); the log is read without a lock or a
+                  write
+  deny_lists      the deny-lists collect's guard reads can be put together: the core's lists plus the DENYLIST_EXTRA
+                  literals of the plug-in folders in the profile's plugin_paths (each folder listed, each plug-in
+                  file read as text with ast, never run). A folder that can't be listed, or a plug-in whose extras
+                  can't be read or could never match, stops every collect at its start (exit 5): fail, naming it
+  reader.<name>   every installed reader: its probe (one real read, from this process: it proves nothing
+                  about launchd's permission) and the permission it needs, or off when the profile switches it
+                  off; a refused reader (warn); a source the profile switches on that no reader serves (warn).
+                  It warns whenever collect's own rule (collect._alert_reason) says a run would alert about the
+                  source. A probe that finds nothing there is info, unless that rule counts the source as
+                  required (a root the profile names, or a source whose documents the index holds): then every
+                  collect fails while it starts and reads the rest, so it warns, saying what is missing and the
+                  fix, never a path; a Notes or Reminders copy the index job makes in raw mode
+                  (HAYFIND_APPLE_RAW=1) that isn't there warns as collect's permission alert does, that Full
+                  Disk Access may have dropped. A files root the probe left out while it read the others warns
+                  too (collect leaves it out and alerts, at most once a day), naming each such root by its place
+                  in roots (its first entry there, duplicates counted) and its last path part, never the path
+                  (the reader rows name none, as collect's alerts don't).
+                  While deny_lists fails, no reader is probed: each one switched on warns "not probed"
+  index_read      info, only when the index has rows in its write-ahead log (index.db-wal) that doctor can't
+                  read without writing the index's files: the zone and reader checks may miss the newest rows
+  job.<kind>      the three launchd jobs: plist installed, its interpreter, script and logs as they must be,
+                  HAYFIND_HOME, HAYFIND_PROFILE, HF_HOME and HF_HUB_CACHE as setup would write them now, loaded.
+                  The server job fails when its interpreter or its program (hayfind-run) doesn't exist (launchd
+                  couldn't start it, and every search through it would fail), and warns when it runs on
+                  /usr/bin/python3 without the stdlib server's flags, or there though a venv exists (setup now
+                  puts it on the venv)
+  launchd_proof   how to prove the /bin/bash Full Disk Access grant from launchd (never from a terminal)
+  telemetry       onnxruntime's telemetry folder in ~/Library/Application Support: ok when there is none; info when
+                  another app made it (hayfind's venv holds no onnxruntime, or nothing in the folder is newer than
+                  the venv); warn only when the venv holds onnxruntime and the folder changed after the venv was made
+
+Under the test hooks (HAYFIND_FAKE_MODELS=1) tmutil and launchctl are only the stand-ins the test names
+(_HAYFIND_TMUTIL, _HAYFIND_LAUNCHCTL); unnamed, each is /usr/bin/false.
+
+Standard library only; runs on /usr/bin/python3 3.9. Importing it does no I/O.
+"""
+from __future__ import annotations
+
+import argparse
+import collections
+import datetime as dt
+import json
+import os
+import platform
+import plistlib
+import sqlite3
+import sys
+from pathlib import Path
+
+from hayfind import config
+from hayfind import labels
+from hayfind import setup as S
+
+EXIT_OK, EXIT_USAGE, EXIT_BLOCKED = 0, 2, 3
+LEVELS = ("ok", "info", "warn", "fail")
+# (tool, what it is for, its level when missing, how to install it)
+TOOLS = (
+    ("gitleaks", "collect scans every document for secrets with it", "fail",
+     "brew install gitleaks, or name it in the profile's tools.gitleaks"),
+    ("pdftotext", "PDFs are read with it", "warn", "brew install poppler, or name it in the profile's tools.pdftotext"),
+    ("pdfinfo", "PDFs' page counts and dates are read with it", "warn",
+     "brew install poppler, or name it in the profile's tools.pdfinfo"),
+)
+TELEMETRY = "Library/Application Support/Microsoft/DeveloperTools/.onnxruntime"
+
+
+class Report(object):
+    def __init__(self):
+        self.rows = []
+
+    def add(self, level, cid, message, hint=None):
+        assert level in LEVELS, level
+        row = {"level": level, "id": cid, "message": message}
+        if hint:
+            row["hint"] = hint
+        self.rows.append(row)
+        return row
+
+    def blocked(self):
+        return any(r["level"] == "fail" for r in self.rows)
+
+# ------------------------------------------------------------------ the checks
+
+
+def check_platform(rep, env):
+    if sys.platform != "darwin":
+        rep.add("fail", "platform", "hayfind runs on macOS; this is %s" % sys.platform)
+        return
+    machine = platform.machine()
+    rc, out, _ = S._run(["/usr/sbin/sysctl", "-n", "sysctl.proc_translated"], timeout=10)
+    if out.strip() == "1":
+        rep.add("warn", "platform", "this Python runs under Rosetta", "run hayfind with an arm64 Python")
+    elif machine != "arm64":
+        rep.add("warn", "platform", "this Mac is %s; the model tiers are measured on Apple silicon" % machine)
+    else:
+        rep.add("ok", "platform", "macOS %s on Apple silicon" % (platform.mac_ver()[0] or "?"))
+
+
+def check_python(rep):
+    """The jobs' /usr/bin/python3 is a shim until the Command Line Tools (or Xcode) are installed; asking
+    xcode-select where they are raises no dialog."""
+    rc, out, _ = S._run(["/usr/bin/xcode-select", "-p"], timeout=10)
+    if rc == 0 and out.strip():
+        rep.add("ok", "python3", "/usr/bin/python3 has the developer tools at %s" % out.strip())
+    else:
+        rep.add("warn", "python3", "the Command Line Tools aren't installed, so /usr/bin/python3, which every job "
+                "runs on, would ask to install them", "xcode-select --install")
+
+
+def check_state(rep, state, env):
+    """The state folder: there, in no synced or protected folder and no home folder, short enough socket paths,
+    excluded from Time Machine."""
+    bad = S.state_place_problem(state, env)
+    if bad and bad[0] == "state_synced":
+        rep.add("fail", "state_synced", bad[1],
+                "move it outside every synced folder and point HAYFIND_HOME at it, then run `hayfind setup`")
+    else:
+        rep.add("ok", "state_synced", "the state folder is in no synced folder")
+    if bad and bad[0] == "state_place":
+        rep.add("fail", "state_place", bad[1],
+                "give it a folder of its own, such as ~/.hayfind, point HAYFIND_HOME at it, then run `hayfind setup`")
+    elif not bad:
+        rep.add("ok", "state_place", "the state folder is in no protected folder and holds no home folder")
+    n = max(len(os.fsencode(p)) for p in S.socket_paths(state))
+    if n > S.SOCKET_MAX:
+        rep.add("fail", "socket_path", "the server's socket path is %d bytes, over %d" % (n, S.SOCKET_MAX),
+                "choose a shorter HAYFIND_HOME")
+    else:
+        rep.add("ok", "socket_path", "the socket paths are %d bytes at most (limit %d)" % (n, S.SOCKET_MAX))
+    if not os.path.isdir(state):
+        rep.add("fail", "state", "the state folder %s doesn't exist" % state, "run `hayfind setup`")
+        return False
+    rep.add("ok", "state", "state folder %s" % state)
+    try:
+        tmutil = S.resolve_tool("tmutil", env)
+    except S.SetupError as e:
+        rep.add("warn", "time_machine", "not checked: %s" % e)
+        return True
+    rc, out, _ = S._run([tmutil, "isexcluded", state], timeout=30)
+    if "[Excluded]" in out:
+        rep.add("ok", "time_machine", "the state folder is excluded from Time Machine")
+    else:
+        rep.add("warn", "time_machine", "the state folder isn't excluded from Time Machine, and it holds the "
+                "text of what it indexes", "run `hayfind setup` (it adds the exclusion)")
+    return True
+
+
+def check_tools(rep, C):
+    for name, why, level, hint in TOOLS:
+        p = C.tool(name)
+        if os.path.isfile(p) and os.access(p, os.X_OK):
+            rep.add("ok", "tool." + name, p)
+        else:
+            rep.add(level, "tool." + name, "%s is missing: %s" % (name, why), hint)
+
+
+def check_profile(rep, prof):
+    src = prof.source or "the defaults (no profile file)"
+    rep.add("ok", "profile", "profile %s" % src)
+    for w in prof.warnings:
+        rep.add("warn", "profile", w)
+
+
+def gpu_lock_problem(folder):
+    """(what is wrong with the GPU lock folder `folder`, whether it stops a model process taking the lock, the fix
+    when it is its own), or (None, False, None). It stops one when the folder isn't there and gpu.py can't make it
+    either (it makes a missing one only in a folder that is there and writable), is something other than a folder,
+    isn't writable, or holds a gpu.lock this account can't open. A folder another account owns or other accounts
+    may write in (setup.shared_lock_dir) doesn't stop one, but another account could take the lock or plant its
+    files: that has its own fix. Read only (stat and access)."""
+    if not os.path.isdir(folder):
+        if os.path.lexists(folder):
+            return "is there but isn't a folder", True, None
+        parent = os.path.dirname(folder.rstrip("/")) or "/"
+        if not os.path.isdir(parent):
+            return "doesn't exist, nor does %s" % parent, True, None
+        if not os.access(parent, os.W_OK | os.X_OK):
+            return "doesn't exist, and %s isn't writable by this account" % parent, True, None
+        return "doesn't exist yet (the first model process makes it, 0700)", False, None
+    if not os.access(folder, os.W_OK | os.X_OK):
+        return "isn't writable by this account", True, None
+    lock = os.path.join(folder, "gpu.lock")
+    if os.path.lexists(lock) and not os.access(lock, os.R_OK | os.W_OK):
+        return "holds a gpu.lock this account can't open", True, None
+    shared = S.shared_lock_dir(folder)
+    if shared:
+        return ("%s, so another account could take the GPU lock or plant its files" % shared, False,
+                "`chmod 700 %s` if it is yours, or name a folder of your own in gpu.lock_dir" % folder)
+    return None, False, None
+
+
+def check_gpu_lock(rep, C, env):
+    """The GPU lock folder (common.GPU_DIR): the profile's gpu.lock_dir, else the state folder's run/ (under the
+    test hooks HAYFIND_GPU_DIR may move it). Every search by meaning and the index job's embed step take the lock
+    there, so a problem that stops a model process fails and any other warns, except on a profile that runs no
+    model."""
+    folder = str(C.GPU_DIR)
+    if C.FAKE_MODELS and env.get("HAYFIND_GPU_DIR"):
+        where, fix = "HAYFIND_GPU_DIR, a test hook", "make it, or unset HAYFIND_GPU_DIR"
+    elif C.SETTINGS.get("gpu.lock_dir"):
+        where = "the profile's gpu.lock_dir"
+        fix = ("run `hayfind setup`, which makes it (0700, with its parents) and checks it, or name a folder of your "
+               "own in gpu.lock_dir")
+    else:
+        where, fix = "the state folder's run/, as gpu.lock_dir is unset", "run `hayfind setup`"
+    why, stops, own_fix = gpu_lock_problem(folder)
+    fix = own_fix or fix
+    if why is None:
+        rep.add("ok", "gpu_lock", "the GPU lock folder %s (%s)" % (folder, where))
+    elif S.exact_only(env):
+        rep.add("info", "gpu_lock", "the GPU lock folder %s (%s) %s; the profile runs no model, so nothing takes the "
+                "lock" % (folder, where, why))
+    elif stops:
+        rep.add("fail", "gpu_lock", "the GPU lock folder %s (%s) %s, so every search by meaning fails and the index "
+                "job can't embed" % (folder, where, why), fix)
+    else:
+        rep.add("warn", "gpu_lock", "the GPU lock folder %s (%s) %s" % (folder, where, why), fix)
+
+
+def _offset(zone_name, when=None):
+    """The zone's UTC offset at `when` (now when None), None when the zone is unknown here."""
+    try:
+        import zoneinfo
+        z = zoneinfo.ZoneInfo(zone_name)
+    except Exception:                                   # noqa: BLE001  (an unknown or unreadable zone)
+        return None
+    return (when or dt.datetime.now(dt.timezone.utc)).astimezone(z).utcoffset()
+
+
+WAL_HEADER = 32               # bytes: a -wal no longer than its header holds no row
+
+
+class _Unopened(object):
+    """An index doctor can't open, handed to the checks in its place: every query raises, as an unreadable
+    index's would, so collect's rule says "unknown" for it only where the rule reads the index."""
+
+    def execute(self, *args):
+        raise sqlite3.OperationalError("the index can't be opened")
+
+    def close(self):
+        pass
+
+
+def read_index(path):
+    """(a connection that reads the index at `path`, whether rows still in its write-ahead log may be missing from
+    what it reads), or (None, False) when there is no index. It writes none of the index's files and takes no lock
+    the index job waits on. Rows a writer has committed but not yet checkpointed are in the -wal, and a reader sees
+    them through the -shm the writer keeps: so when the -wal and the -shm are both there it opens the index
+    read-only with the -shm read-only too (mode=ro&readonly_shm=1), which reads them as any reader does, holding a
+    reader's shared lock for its query alone (a writer goes on writing; a checkpoint at that instant waits that
+    query out) and writing nothing. Any other way would write: a plain or mode=ro open writes the -shm (and makes
+    one that is missing), and readonly_shm without a -wal makes one. Otherwise it opens the index immutable, which
+    reads the main file alone: that is the whole index when no -wal holds a row, and with a -wal that holds rows but
+    no -shm beside it (a writer stopped and its -shm lost), or one the read-only open couldn't read, the second
+    answer is True. An index that can't be opened at all is _Unopened. One window is left: should a writer's last
+    close take the -wal and the -shm away between the check and the open, the venv's SQLite (not Apple's) makes an
+    empty -wal as its open fails, which every reader and writer takes for no log."""
+    if not os.path.isfile(path):
+        return None, False
+    uri = Path(os.path.abspath(path)).as_uri()
+    try:
+        wal = os.stat(path + "-wal").st_size
+    except OSError:
+        wal = None
+    if wal is not None and os.path.exists(path + "-shm"):
+        db = None
+        try:
+            db = sqlite3.connect(uri + "?mode=ro&readonly_shm=1", uri=True, timeout=2)
+            db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchall()
+            return db, False
+        except sqlite3.Error:
+            if db is not None:
+                db.close()
+    try:
+        db = sqlite3.connect(uri + "?immutable=1", uri=True)
+    except sqlite3.Error:                               # e.g. a mode-000 index raises here
+        return _Unopened(), False
+    return db, bool(wal and wal > WAL_HEADER)
+
+
+def _with_index(index_db, fn):
+    """(fn(db), whether rows may be missing) over read_index's connection to the index at `index_db` (db None: there
+    is no index), closed as soon as fn returns, so no reader of doctor's stays open while anything else runs."""
+    db, lag = read_index(index_db) if index_db else (None, False)
+    try:
+        return fn(db), lag
+    finally:
+        if db is not None:
+            db.close()
+
+
+def index_zone(db):
+    """The zone the index records in its meta (None: no index, or none recorded), through read_index's connection
+    `db` (None: there is no index)."""
+    if db is None:
+        return None
+    try:
+        row = db.execute("SELECT value FROM meta WHERE key='timezone'").fetchone()
+        return row[0] if row and row[0] else None
+    except sqlite3.Error:
+        return None
+
+
+def check_zone(rep, prof, index_db):
+    """The zone check; returns whether the index read may have missed rows (read_index)."""
+    named = prof.get("timezone")
+    rec, lag = _with_index(index_db, index_zone)
+    if rec is None:
+        if not os.path.isfile(index_db):
+            rep.add("info", "zone", "no index zone to compare yet")
+        elif lag:                                       # the zone may be among the rows only the WAL holds
+            rep.add("info", "zone", "the index's main file records no zone, and its newest rows are in its "
+                    "write-ahead log, which doctor can't read without writing the index's files (index_read)")
+        else:
+            rep.add("info", "zone", "the index records no zone (a version 1 index: `hayfind migrate`)")
+        return lag
+    if not named:
+        rep.add("ok", "zone", "the index's zone %s (the profile names none)" % rec)
+        return lag
+    a, b = _offset(named), _offset(rec)
+    if a is None or b is None:
+        rep.add("warn", "zone", "the zone %s can't be read on this Mac" % (named if a is None else rec))
+    elif a != b:
+        rep.add("warn", "zone", "the profile names %s (UTC%s now) but the index records %s (UTC%s now): the index's "
+                "zone wins, so its dates stay in %s" % (named, _fmt(a), rec, _fmt(b), rec),
+                "drop timezone from the profile, or set it to the index's; changing an index's zone is a migration")
+    else:
+        rep.add("ok", "zone", "the profile's zone %s and the index's %s have the same offset" % (named, rec))
+    return lag
+
+
+def check_log(rep, log_db):
+    if not os.path.isfile(log_db):
+        rep.add("info", "log_initiator", "no search log yet")
+        return
+    try:
+        from hayfind import searchlog
+        db = sqlite3.connect(Path(os.path.abspath(log_db)).as_uri() + "?immutable=1", uri=True)
+        try:
+            have = searchlog.log_initiators(db)
+        finally:
+            db.close()
+    except Exception as e:                              # noqa: BLE001 — a log that can't be read is said, not fatal
+        rep.add("warn", "log_initiator", "the search log can't be read (%s: %s)" % (type(e).__name__, e))
+        return
+    owner = searchlog.OWNER_INITIATOR
+    if have is None:
+        rep.add("ok", "log_initiator", "the search log takes the owner's searches as %s" % owner)
+    elif owner in have:
+        rep.add("ok", "log_initiator", "the search log's own check takes the owner's searches as %s" % owner)
+    else:
+        rep.add("warn", "log_initiator", "the search log was made taking only the initiators %s, so the owner's "
+                "searches (as %s) are answered but not logged" % (", ".join(have), owner),
+                "set the profile's log.owner_initiator to the owner's name among them")
+
+
+def _fmt(td):
+    mins = int(td.total_seconds() // 60)
+    return "%s%02d:%02d" % ("+" if mins >= 0 else "-", abs(mins) // 60, abs(mins) % 60)
+
+
+def check_deny_lists(rep, C):
+    """The deny-lists as collect's guard puts them together at its start (denylist.load over the profile's
+    plugin_paths, which code run from a deploy reads as the deploy's copies): when that raises DenyListError, collect
+    refuses to start, so this fails, naming the folder or the plug-in file and the fix. Read only: each folder is
+    listed and each plug-in file read as text, never run. True when the lists load."""
+    from hayfind import denylist
+    paths = list(C.SETTINGS.get("plugin_paths") or ())
+    try:
+        got = denylist.load(paths)
+    except denylist.DenyListError as e:
+        fix = "fix that plug-in's DENYLIST_EXTRA, or take its folder out of plugin_paths"
+        for raw in paths:                               # the first folder load stops at, as the guard does
+            try:
+                denylist.load([raw])
+            except denylist.DenyListError as one:
+                try:
+                    os.listdir(os.path.realpath(os.path.expanduser(str(raw))))
+                except OSError:
+                    fix = "restore the folder or take it out of plugin_paths"
+                else:
+                    if isinstance(one.__context__, OSError):     # the folder lists, a plug-in file can't be read
+                        fix = "make that plug-in file readable, or take its folder out of plugin_paths"
+                break
+        rep.add("fail", "deny_lists", "the deny-lists can't be put together, so collect refuses to start: %s"
+                % " ".join(str(e).split()), fix)
+        return False
+    files = sorted({p for found in got.origins.values() for p in found})
+    if not paths:
+        rep.add("ok", "deny_lists", "the core's deny-lists (the profile names no plug-in folder)")
+    elif not files:
+        rep.add("ok", "deny_lists", "the core's deny-lists; the %d plug-in folder(s) add none" % len(paths))
+    else:
+        rep.add("ok", "deny_lists", "the core's deny-lists plus the extras of %d plug-in file(s) in the %d plug-in "
+                "folder(s)" % (len(files), len(paths)))
+    return True
+
+
+FDA_FIX = "grant /bin/bash Full Disk Access, then prove it from launchd (launchd_proof)"
+# The fix for a files root the probe left out, by what the probe found there.
+ROOT_FIXES = {"missing": "make the folder (or mount its volume), or take it out of roots",
+              "denied": "let this account list it (Full Disk Access for /bin/bash, or the folder's permissions), "
+                        "or take it out of roots"}
+
+
+class _Kept(object):
+    """While a probe runs, the event lines it would write (common.log_event) are kept here instead, since doctor
+    writes nothing; the files reader's probe names in them each root it left out ("root-unreachable")."""
+
+    def __init__(self, common):
+        self.common, self.events = common, []
+
+    def __enter__(self):
+        self.real = self.common.log_event
+        self.common.log_event = lambda kind, **fields: self.events.append(dict(fields, kind=kind))
+        return self
+
+    def __exit__(self, *exc):
+        self.common.log_event = self.real
+        return False
+
+
+def _profile_roots(C):
+    """The profile's roots, one per entry and in its order (the first as the files reader reads it, its environment
+    override included), each normalised as that reader normalises the folders it walks (readers/files.py _roots:
+    absolute, normpath, NFC) but none dropped, so a root it left out is named by its entry's place in `roots`: the
+    first entry that is that folder, out of every entry, a duplicate or another spelling counted."""
+    return [os.path.normpath(os.path.abspath(C.nfc(r)))
+            for r in [str(C.FIRST_ROOT)] + [str(p) for p in C.ROOT_PATHS[1:]]]
+
+
+def _left_out(events, places, n):
+    """(what the files probe left out, the fix, how many roots) for its warning: each root it logged as unreachable,
+    named by its place in the profile's roots (`places`: _profile_roots) and its last path part, never the path,
+    since the reader rows name no path (docs/contracts.md 4.2), as collect's alerts name none; `n` (its
+    roots_unreachable) when it logged none."""
+    left = [(str(e.get("root") or ""), e.get("status")) for e in events if e.get("kind") == "root-unreachable"]
+    if not left:
+        return ("%d of the folders the profile lists under roots %s missing or can't be listed"
+                % (n, "is" if n == 1 else "are"), ROOT_FIXES["missing"], n)
+    parts, fixes = [], []
+    for root, status in left:
+        name = os.path.basename(root.rstrip("/")) or root
+        where = ("root %d of %d" % (places.index(root) + 1, len(places))) if root in places else "a root"
+        parts.append("%s (.../%s) %s" % (where, name, "can't be listed" if status == "denied" else "isn't there"))
+        fix = ROOT_FIXES["denied" if status == "denied" else "missing"]
+        if fix not in fixes:
+            fixes.append(fix)
+    return "; ".join(parts), "; ".join(fixes), len(left)
+
+
+def check_readers(rep, C, probe=True, index_db=None):
+    """Each installed reader: its probe (a real read, from here, its event lines kept: _Kept) and the permission it
+    needs, judged by collect's own rule (collect._alert_reason, over read_index's connection to `index_db`, opened
+    once every probe has run and closed at once; None: no index), so a reader warns whenever a collect would alert
+    about it: a probe that finds nothing there warns when the rule counts the source as required, since every
+    collect then fails, or names it as a copy the index job couldn't make, as the permission alert does; a files
+    probe that left roots out warns, naming them. probe=False (the deny-lists can't be put together, so collect
+    reads nothing): no probe runs, and each reader switched on warns that it wasn't probed, so no row reads as
+    healthy while every collect refuses to start. Returns whether the index read may have missed rows."""
+    try:
+        from hayfind import sources
+        reg = sources.registry()
+    except Exception as e:                              # noqa: BLE001  (a plug-in folder that stops the registry)
+        rep.add("fail", "readers", "the readers couldn't be loaded: %s: %s" % (type(e).__name__, e))
+        return False
+    switch = {}
+    fn = getattr(sources, "switch_state", None)
+    if fn is not None:
+        try:
+            switch = dict(fn(C.PROFILE))
+        except Exception:                               # noqa: BLE001
+            switch = {}
+    probed = {}                                         # name -> (its answer, its stats, its kept event lines)
+    for name in reg.names():
+        spec = reg.get(name)
+        if switch.get(name) == "off" or not probe or spec.probe is None:
+            continue
+        stats = collections.Counter()
+        with _Kept(C) as kept:
+            try:
+                got = spec.probe(name, fresh=False, stats=stats)
+            except Exception as e:                      # noqa: BLE001  (a probe that fails is a finding)
+                got = "error: %s: %s" % (type(e).__name__, str(e)[:120])
+        probed[name] = (got, stats, kept.events)
+    judged = {n: v for n, v in probed.items() if v[0] in ("ok", "evicted", "denied", "missing")}
+    L = None
+    if judged:
+        from hayfind import collect as L
+    why, lag = _with_index(index_db, lambda db: {n: L._alert_reason(db, n, got, stats)
+                                                 for n, (got, stats, _) in judged.items()}) if judged else ({}, False)
+    for name in reg.names():
+        spec = reg.get(name)
+        perms = tuple(spec.permissions or ())
+        need = "needs %s" % ", ".join(perms) if perms else "needs no permission"
+        if switch.get(name) == "off":
+            rep.add("info", "reader." + name, "off in the profile (%s)" % need)
+            continue
+        if not probe:
+            rep.add("warn", "reader." + name, "not probed: the deny-lists can't be put together, so collect reads "
+                    "nothing (see deny_lists) (%s)" % need)
+            continue
+        if spec.probe is None:
+            rep.add("info", "reader." + name, "no probe (%s)" % need)
+            continue
+        got, stats, events = probed[name]
+        reason = why.get(name)
+        if got == "denied" and "full_disk_access" in perms:
+            rep.add("warn", "reader." + name, "denied from this process (%s)" % need, FDA_FIX)
+        elif got == "missing" and reason == "denied":   # a raw-mode copy that isn't there: the permission alert
+            rep.add("warn", "reader." + name, "the copy the index job makes of it with /bin/cp isn't there "
+                    "(HAYFIND_APPLE_RAW=1): %s, so every collect fails until it is fixed (%s)"
+                    % (L.PERMISSION_DROPPED, need), FDA_FIX)
+        elif got == "missing" and reason is None:
+            rep.add("info", "reader." + name, "nothing there to read (%s)" % need)
+        elif got == "missing":
+            what, fix = L.MISSING_REQUIRED[reason]
+            rep.add("warn", "reader." + name, "%s, so every collect fails until it is fixed (%s)" % (what, need), fix)
+        elif reason == "roots":
+            what, fix, n = _left_out(events, _profile_roots(C), stats["roots_unreachable"])
+            rep.add("warn", "reader." + name, "%s, so collect leaves %s out, keeping %s documents, and alerts (at "
+                    "most once a day) until it is fixed; it reads the other roots%s (%s)"
+                    % (what, "it" if n == 1 else "them", "its" if n == 1 else "their",
+                       "" if got == "ok" else ", which answer %s" % got, need), fix)
+        elif got == "ok":
+            rep.add("ok", "reader." + name, "ok from this process (%s)" % need)
+        else:
+            rep.add("warn", "reader." + name, "%s (%s)" % (got, need))
+    for name in sorted(n for n, v in switch.items() if v == "missing" and n not in reg.names()):
+        rep.add("warn", "reader." + name, "switched on in the profile, but no installed reader serves it",
+                "install the plug-in that reads it, or take its switch out of the profile's sources")
+    for e in reg.refused:
+        rep.add("warn", "readers", "a reader was refused: %s" % e)
+    return lag
+
+
+def check_jobs(rep, state, env, prefix):
+    """The three jobs as installed in ~/Library/LaunchAgents, and whether launchd has them loaded."""
+    try:
+        launchctl = S.resolve_tool("launchctl", env)
+    except S.SetupError as e:
+        launchctl = None
+        rep.add("warn", "jobs", "launchd not asked: %s" % e)
+    logs = os.path.realpath(config.log_dir(env))
+    documents = os.path.realpath(os.path.join(S.home_dir(env), "Documents"))
+    for kind in labels.KINDS:
+        label = labels.label(kind, prefix)
+        path = os.path.join(S.agents_dir(env), label + ".plist")
+        cid = "job." + kind
+        if not os.path.isfile(path):
+            rep.add("info", cid, "%s isn't installed" % label, "`hayfind setup --load all` installs and loads the jobs")
+            continue
+        try:
+            with open(path, "rb") as f:
+                d = plistlib.load(f)
+        except Exception as e:                          # noqa: BLE001
+            rep.add("fail", cid, "%s can't be read: %s" % (path, type(e).__name__), "run `hayfind setup --load all`")
+            continue
+        bad = []
+        args = d.get("ProgramArguments") or []
+        if kind in S.JOB_SCRIPTS and (not args or args[0] != "/bin/bash"):
+            bad.append("its interpreter isn't /bin/bash, so it would lose a Full Disk Access grant")
+        if kind in S.JOB_SCRIPTS and (len(args) < 2 or not os.path.isfile(str(args[1]))):
+            bad.append("its script %s is gone" % (args[1] if len(args) > 1 else "(none)"))
+        for key in ("StandardOutPath", "StandardErrorPath"):
+            p = os.path.realpath(str(d.get(key) or ""))
+            if not d.get(key) or S._within(p, documents) or not S._within(p, logs):
+                bad.append("its %s isn't in %s (launchd can't log inside ~/Documents)" % (key, config.log_dir(env)))
+        cannot_start = False
+        if kind == "server":
+            socks = [x.get("SockPathName") for x in _listeners(d)]
+            if not any(s and os.path.realpath(s) == os.path.realpath(S.socket_paths(state)[0]) for s in socks):
+                bad.append("its socket isn't this state folder's")
+            bad += server_interpreter_problems(d, state, env)
+            cannot_start = server_cannot_start(d) is not None
+        want = S.non_default_env(env)
+        have = d.get("EnvironmentVariables") or {}
+        for k in (config.ENV_HOME, config.ENV_PROFILE) + S.HF_CACHE_VARS:
+            if have.get(k) != want.get(k):
+                bad.append("its %s isn't this one's" % k)
+        if bad:
+            broken = cannot_start or kind in S.JOB_SCRIPTS and (args[:1] != ["/bin/bash"] or len(args) < 2
+                                                                or not os.path.isfile(str(args[1])))
+            rep.add("fail" if broken else "warn", cid, "%s: %s" % (label, "; ".join(bad)),
+                    "run `hayfind setup --load %s`" % ("server" if kind == "server" else "all"))
+            continue
+        if launchctl is None:
+            rep.add("ok", cid, "%s installed" % label)
+            continue
+        rc, _, _ = S._run([launchctl, "print", "gui/%d/%s" % (os.getuid(), label)], timeout=30)
+        if rc == 0:
+            rep.add("ok", cid, "%s installed and loaded" % label)
+        else:
+            rep.add("warn", cid, "%s is installed but not loaded" % label, "run `hayfind setup --load all`")
+
+
+def server_cannot_start(d):
+    """Why launchd can't start the server job at all, or None: its interpreter (ProgramArguments[0]) doesn't
+    exist, or its program (the hayfind-run it runs, setup.server_program) isn't a file."""
+    args = d.get("ProgramArguments") or []
+    if not args or not os.path.exists(str(args[0])):
+        return ("its interpreter %s doesn't exist, so launchd can't start the server and every search through it "
+                "fails" % (args[0] if args else "(none)"))
+    prog = S.server_program(args)
+    if not (prog and os.path.isfile(prog)):
+        return ("its program %s is gone, so launchd can't start the server and every search through it fails"
+                % (prog or "(none)"))
+    return None
+
+
+def server_interpreter_problems(d, state, env):
+    """What is wrong with the server job's interpreter (empty: nothing): launchd can't start it
+    (server_cannot_start); it is /usr/bin/python3 without -I -B or the STDLIB_SERVER mark (it would try to load a
+    model it can't); or it is /usr/bin/python3 though a venv exists, where setup now renders it: searches by
+    meaning answer no-vectors until the job is loaded again (on a profile that runs no embedder, once the tier
+    changes)."""
+    why = server_cannot_start(d)
+    if why:
+        return [why]
+    args = d.get("ProgramArguments") or []
+    if str(args[0]) != S.SYSTEM_PYTHON:
+        return []
+    out = []
+    if list(args[1:3]) != ["-I", "-B"] or (d.get("EnvironmentVariables") or {}).get(S.STDLIB_SERVER) != "1":
+        out.append("it runs %s without -I -B and %s=1" % (S.SYSTEM_PYTHON, S.STDLIB_SERVER))
+    if not S.server_on_system_python(state, env):
+        if S.exact_only(env):
+            out.append("it runs on %s though a venv exists: it answers now, since the profile runs no embedder, "
+                       "but after a change of tier searches by meaning would answer no-vectors" % S.SYSTEM_PYTHON)
+        else:
+            out.append("it runs on %s though a venv exists and the profile runs a model, so searches by meaning "
+                       "answer no-vectors" % S.SYSTEM_PYTHON)
+    return out
+
+
+def _listeners(d):
+    out = []
+    for v in (d.get("Sockets") or {}).values():
+        for x in (v if isinstance(v, list) else [v]):
+            if isinstance(x, dict):
+                out.append(x)
+    return out
+
+
+def venv_onnxruntime(state):
+    """The onnxruntime package folders the state folder's venv holds (none: hayfind's model processes can't have
+    run it), and the time the venv was made (its pyvenv.cfg's birth, None when there is no venv)."""
+    venv = os.path.join(state, "venv")
+    found = []
+    lib = os.path.join(venv, "lib")
+    for name in (sorted(os.listdir(lib)) if os.path.isdir(lib) else []):
+        sp = os.path.join(lib, name, "site-packages", "onnxruntime")
+        if name.startswith("python") and os.path.isdir(sp):
+            found.append(sp)
+    try:
+        st = os.stat(os.path.join(venv, "pyvenv.cfg"))
+        made = getattr(st, "st_birthtime", st.st_mtime)
+    except OSError:
+        made = None
+    return found, made
+
+
+def newest_change(path, limit=1000):
+    """The newest modification time of `path` and what lies below it (up to `limit` entries, by lstat, nothing
+    opened), None when it can't be read."""
+    try:
+        newest = os.lstat(path).st_mtime
+    except OSError:
+        return None
+    n = 0
+    for dirpath, dirnames, filenames in os.walk(path):
+        for name in dirnames + filenames:
+            n += 1
+            if n > limit:
+                return newest
+            try:
+                newest = max(newest, os.lstat(os.path.join(dirpath, name)).st_mtime)
+            except OSError:
+                pass
+    return newest
+
+
+def _day(t):
+    return dt.datetime.fromtimestamp(t, dt.timezone.utc).strftime("%Y-%m-%d")
+
+
+def check_telemetry(rep, env, state=None):
+    """onnxruntime's telemetry folder, judged by what could have made it: hayfind's model processes run with
+    ORT_DISABLE_TELEMETRY=1, and only from the venv, which holds no onnxruntime unless something else put it
+    there. So the folder warns only when the venv holds onnxruntime and the folder changed after the venv was
+    made; one another app made (no onnxruntime in the venv, or nothing in the folder newer than the venv) is
+    info, naming why it isn't hayfind's."""
+    p = os.path.join(S.home_dir(env), TELEMETRY)
+    if not os.path.lexists(p):
+        rep.add("ok", "telemetry", "no onnxruntime telemetry folder")
+        return
+    state = state or config.state_home(env)
+    ort, made = venv_onnxruntime(state)
+    newest = newest_change(p)
+    when = " (last changed %s)" % _day(newest) if newest is not None else ""
+    if not ort:
+        rep.add("info", "telemetry", "an onnxruntime telemetry folder is at %s%s: another app on this Mac made it, "
+                "since hayfind's venv holds no onnxruntime%s" % (p, when, "" if made is not None else
+                                                                 " (there is no venv yet)"))
+    elif made is not None and newest is not None and newest <= made:
+        rep.add("info", "telemetry", "an onnxruntime telemetry folder is at %s%s, older than hayfind's venv (made "
+                "%s): another app on this Mac made it" % (p, when, _day(made)))
+    else:
+        rep.add("warn", "telemetry", "onnxruntime wrote telemetry data at %s%s, after hayfind's venv was made%s, and "
+                "the venv holds onnxruntime (%s), which hayfind doesn't install"
+                % (p, when, " (%s)" % _day(made) if made is not None else "", ", ".join(ort)),
+                "find what installed onnxruntime into the venv (setup keeps a venv that is there, extra packages "
+                "and all: move the venv folder away and run `hayfind setup --venv` to make it again with only the "
+                "pinned packages); if it was hayfind's own run, report it as a bug: the launchd jobs and the server "
+                "the client starts run with ORT_DISABLE_TELEMETRY=1")
+
+
+def checks(env=None):
+    """The report (see the module doc)."""
+    env = os.environ if env is None else env
+    rep = Report()
+    check_platform(rep, env)
+    check_python(rep)
+    state = config.state_home(env)
+    exists = check_state(rep, state, env)
+    try:
+        from hayfind import common as C
+    except SystemExit as e:                             # common stops on a profile it can't use
+        rep.add("fail", "profile", str(e.code))
+        return rep
+    check_profile(rep, C.PROFILE)
+    check_gpu_lock(rep, C, env)
+    check_tools(rep, C)
+    lag = False
+    if exists:
+        lag = check_zone(rep, C.PROFILE, str(C.P.index_db))
+        check_log(rep, str(C.P.log_db))
+    lists_ok = check_deny_lists(rep, C)
+    lag = check_readers(rep, C, probe=lists_ok, index_db=str(C.P.index_db) if exists else None) or lag
+    if lag:
+        rep.add("info", "index_read", "the index has rows in its write-ahead log (index.db-wal) that doctor can't "
+                "read without writing the index's files (its -shm is missing or can't be read), so the zone and "
+                "reader checks may miss the newest rows", "the next collect reads them all; run doctor again after it")
+    prefix = C.SETTINGS.get("launchd.label_prefix")
+    check_jobs(rep, state, env, prefix)
+    rep.add("info", "launchd_proof", S.fda_text(state, labels.label("index", prefix)))
+    check_telemetry(rep, env, state)
+    return rep
+
+
+def render(rep):
+    lines = []
+    for r in rep.rows:
+        text = r["message"].splitlines() or [""]
+        lines.append("%-4s %s: %s" % (r["level"], r["id"], text[0]))
+        lines.extend("       " + t for t in text[1:])
+        if r.get("hint"):
+            lines.append("       fix: %s" % r["hint"])
+    n = collections.Counter(r["level"] for r in rep.rows)
+    lines.append("doctor: %s (%d fail, %d warn)" % ("BLOCKED" if rep.blocked() else "OK", n["fail"], n["warn"]))
+    return "\n".join(lines)
+
+
+def main(argv=None, env=None):
+    ap = argparse.ArgumentParser(prog="hayfind doctor", description="Check hayfind's setup; change nothing.")
+    ap.add_argument("--json", action="store_true")
+    try:
+        a = ap.parse_args(argv)
+    except SystemExit as e:
+        return EXIT_OK if e.code in (0, None) else EXIT_USAGE
+    return run_main(a, env)
+
+
+def run_main(a, env=None):
+    from hayfind import __version__        # read when doctor runs (a test may patch it)
+    rep = checks(env)
+    if a.json:
+        print(json.dumps({"ok": not rep.blocked(), "version": __version__, "checks": rep.rows}, ensure_ascii=False,
+                         indent=1))
+    else:
+        print(render(rep))
+    return EXIT_BLOCKED if rep.blocked() else EXIT_OK
+
+
+if __name__ == "__main__":
+    sys.exit(main())

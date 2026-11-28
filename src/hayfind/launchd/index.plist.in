@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  hayfind's index job: launchd starts it every 15 minutes, and the job decides from what it can read with
+  system tools whether to collect, embed or do nothing. `hayfind setup` renders this template: each string
+  that is a whole @NAME@ is replaced, and EnvironmentVariables gains HAYFIND_HOME and HAYFIND_PROFILE when
+  they are not the defaults, and HF_HOME and HF_HUB_CACHE when setup's caller has them. Comments don't survive
+  rendering.
+
+  ProgramArguments[0] is /bin/bash, named explicitly: under launchd the interpreter it names is the process
+  macOS checks for Full Disk Access, and only Apple's own programs it starts (/usr/bin/python3, /bin/cp)
+  share that grant. Every protected read happens on /usr/bin/python3, never on the venv.
+  stdout and stderr go to ~/Library/Logs/hayfind: launchd can't open a log inside ~/Documents.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>@LABEL@</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>@SCRIPT@</string>
+  </array>
+  <key>StartInterval</key>
+  <integer>900</integer>
+  <key>RunAtLoad</key>
+  <false/>
+  <key>WorkingDirectory</key>
+  <string>@HOME@</string>
+  <key>StandardOutPath</key>
+  <string>@LOG_OUT@</string>
+  <key>StandardErrorPath</key>
+  <string>@LOG_ERR@</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>@PATH@</string>
+    <key>LANG</key>
+    <string>en_US.UTF-8</string>
+    <key>HF_HUB_OFFLINE</key>
+    <string>1</string>
+    <key>TRANSFORMERS_OFFLINE</key>
+    <string>1</string>
+    <key>HF_HUB_DISABLE_TELEMETRY</key>
+    <string>1</string>
+    <key>DO_NOT_TRACK</key>
+    <string>1</string>
+    <key>TOKENIZERS_PARALLELISM</key>
+    <string>false</string>
+    <key>ORT_DISABLE_TELEMETRY</key>
+    <string>1</string>
+  </dict>
+</dict>
+</plist>

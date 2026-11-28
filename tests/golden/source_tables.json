@@ -1,0 +1,328 @@
+{
+ "format": 1,
+ "old_commit": "b95eddb66780",
+ "tables": {
+  "ALIASES": {
+   "modules": [
+    "hayfind.collect"
+   ],
+   "origin": {
+    "line": 62,
+    "module": "collect"
+   },
+   "value": {
+    "chats": "convo",
+    "conversation": "convo",
+    "conversations": "convo",
+    "convo": "convo",
+    "file": "file",
+    "files": "file",
+    "note": "note",
+    "notes": "note",
+    "page": "page",
+    "pages": "page",
+    "purchase": "purchase",
+    "purchases": "purchase",
+    "reminder": "reminder",
+    "reminders": "reminder",
+    "row": "purchase",
+    "rows": "purchase"
+   }
+  },
+  "EXTRA_KEYS": {
+   "modules": [
+    "hayfind.sources",
+    "hayfind.common"
+   ],
+   "origin": {
+    "line": 143,
+    "module": "common"
+   },
+   "value": {
+    "convo": {
+     "__tuple__": [
+      "project",
+      "cwd",
+      "title_source"
+     ]
+    },
+    "file": {
+     "__tuple__": [
+      "folder",
+      "ext",
+      "pdf_title",
+      "eml_from",
+      "eml_to",
+      "eml_subject"
+     ]
+    },
+    "note": {
+     "__tuple__": [
+      "folder"
+     ]
+    },
+    "page": {
+     "__tuple__": [
+      "url",
+      "fetched_at",
+      "origin",
+      "wayback_ts",
+      "snapshot"
+     ]
+    },
+    "purchase": {
+     "__tuple__": [
+      "store",
+      "file",
+      "row_key",
+      "order_status"
+     ]
+    },
+    "reminder": {
+     "__tuple__": [
+      "list",
+      "open",
+      "due",
+      "done",
+      "store"
+     ]
+    }
+   }
+  },
+  "GROUPED_SOURCES": {
+   "modules": [
+    "hayfind.sources",
+    "hayfind.common"
+   ],
+   "origin": {
+    "line": 111,
+    "module": "common"
+   },
+   "value": {
+    "__tuple__": [
+     "file",
+     "page"
+    ]
+   }
+  },
+  "HEADER_PREFIXES": {
+   "modules": [
+    "hayfind.sources",
+    "hayfind.common"
+   ],
+   "origin": {
+    "line": 125,
+    "module": "common"
+   },
+   "value": {
+    "__tuple__": [
+     "Session: ",
+     "File: ",
+     "Page: ",
+     "Note: ",
+     "Reminder · ",
+     "Purchase: "
+    ]
+   }
+  },
+  "ORDER": {
+   "modules": [
+    "hayfind.collect"
+   ],
+   "origin": {
+    "line": 60,
+    "module": "collect"
+   },
+   "value": {
+    "__tuple__": [
+     "convo",
+     "file",
+     "purchase",
+     "note",
+     "reminder",
+     "page"
+    ]
+   }
+  },
+  "PROTECTED": {
+   "modules": [
+    "hayfind.collect"
+   ],
+   "origin": {
+    "line": 61,
+    "module": "collect"
+   },
+   "value": {
+    "__tuple__": [
+     "convo",
+     "file",
+     "purchase",
+     "note",
+     "reminder"
+    ]
+   }
+  },
+  "READERS": {
+   "modules": [
+    "hayfind.collect"
+   ],
+   "origin": {
+    "line": 58,
+    "module": "collect"
+   },
+   "value": {
+    "convo": "hayfind.readers.convo",
+    "file": "hayfind.readers.files",
+    "note": "hayfind.readers.apple",
+    "page": "hayfind.readers.pages",
+    "purchase": "hayfind.readers.rows",
+    "reminder": "hayfind.readers.apple"
+   }
+  },
+  "SOURCES": {
+   "modules": [
+    "hayfind.sources",
+    "hayfind.common"
+   ],
+   "origin": {
+    "line": 110,
+    "module": "common"
+   },
+   "value": {
+    "__tuple__": [
+     "convo",
+     "page",
+     "file",
+     "purchase",
+     "note",
+     "reminder"
+    ]
+   }
+  },
+  "SOURCE_ALIASES": {
+   "modules": [
+    "hayfind.cmd_search",
+    "hayfind.cli"
+   ],
+   "origin": {
+    "line": 53,
+    "module": "cli"
+   },
+   "value": {
+    "chat": "convo",
+    "chats": "convo",
+    "conversation": "convo",
+    "conversations": "convo",
+    "convo": "convo",
+    "file": "file",
+    "files": "file",
+    "note": "note",
+    "notes": "note",
+    "page": "page",
+    "pages": "page",
+    "purchase": "purchase",
+    "purchases": "purchase",
+    "reminder": "reminder",
+    "reminders": "reminder",
+    "row": "purchase",
+    "rows": "purchase"
+   }
+  },
+  "SOURCE_LABELS": {
+   "modules": [
+    "hayfind.sources",
+    "hayfind.common"
+   ],
+   "origin": {
+    "line": 122,
+    "module": "common"
+   },
+   "value": {
+    "convo": "Session",
+    "file": "File",
+    "note": "Note",
+    "page": "Page",
+    "purchase": "Purchase",
+    "reminder": "Reminder"
+   }
+  },
+  "STAT_KEYS": {
+   "modules": [
+    "hayfind.sources",
+    "hayfind.common"
+   ],
+   "origin": {
+    "line": 130,
+    "module": "common"
+   },
+   "value": {
+    "collect": {
+     "__tuple__": [
+      "docs_changed",
+      "docs_unchanged",
+      "docs_deleted",
+      "deletes_refused_cap",
+      "docs_kept_unlisted",
+      "chunks_added",
+      "chunks_deleted",
+      "evicted_skipped",
+      "evicted_dirs",
+      "unlisted_dirs",
+      "refused",
+      "refused_secret_path",
+      "redactions",
+      "chunks_withheld",
+      "meta_withheld",
+      "pdf_no_text",
+      "too_big",
+      "stores_copied",
+      "errors",
+      "docs_missing"
+     ]
+    },
+    "job": {
+     "__tuple__": [
+      "steps_ok",
+      "steps_failed",
+      "embed_exit",
+      "challenger_exit",
+      "replay_exit",
+      "deferred_battery",
+      "deferred_gpu",
+      "deployed"
+     ]
+    },
+    "pages": {
+     "__tuple__": [
+      "queued",
+      "fetched_ok",
+      "thin",
+      "blocked",
+      "dead",
+      "routed",
+      "skipped",
+      "wayback_ok",
+      "wayback_retry",
+      "errors"
+     ]
+    }
+   }
+  },
+  "STAT_PREFIXES": {
+   "modules": [
+    "hayfind.sources",
+    "hayfind.common"
+   ],
+   "origin": {
+    "line": 140,
+    "module": "common"
+   },
+   "value": {
+    "__tuple__": [
+     "access.",
+     "redactions."
+    ]
+   }
+  }
+ }
+}

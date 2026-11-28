@@ -1,0 +1,161 @@
+name: Test report
+description: How hayfind ran on your Mac, good or bad.
+title: "Test report: "
+labels: ["test report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for testing. A report helps when everything worked too: it tells us one more Mac is fine. What we most want to hear about:
+
+        - Macs with 8 GB of memory: whether search by meaning ever finishes its first build.
+        - 16 GB laptops, fanless ones above all: heat, memory pressure and how long the first build takes.
+        - 24 GB and 48 GB Macs, the smallest that get tier 2 and tier 3, and larger Macs on tier 3.
+        - Desktops left on, and laptops that sleep when idle.
+        - Intel Macs, with exact search.
+        - Text not in English, folders of 10,000 files or more, online-only files in cloud folders, external drives and network shares, and a gitleaks other than 8.30.1.
+
+        The full list is in [What we'd like tested](https://github.com/RazorII/hayfind/blob/main/SUPPORT.md#what-wed-like-tested). Something broken gets a [bug report](https://github.com/RazorII/hayfind/issues/new?template=1-bug.yml) of its own, and a search that missed a [search result report](https://github.com/RazorII/hayfind/issues/new?template=2-search-result.yml).
+
+        This issue is public. Never paste text from your files, search results, real search questions, or file and folder names.
+  - type: input
+    id: version
+    attributes:
+      label: hayfind version
+      description: "`hayfind --version`. From a checkout, add the commit: `git rev-parse --short HEAD`."
+      placeholder: hayfind X.Y.Z
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+      description: "`sw_vers -productVersion`"
+    validations:
+      required: true
+  - type: input
+    id: mac
+    attributes:
+      label: Mac, chip and memory
+      description: |
+        `sysctl -n hw.model machdep.cpu.brand_string` and `echo "$(( $(sysctl -n hw.memsize) / 1073741824 )) GB"`.
+      placeholder: Mac14,2, Apple M2, 8 GB
+    validations:
+      required: true
+  - type: dropdown
+    id: use
+    attributes:
+      label: How the Mac is used
+      multiple: true
+      options:
+        - a laptop, mostly on power
+        - a laptop, mostly on battery
+        - a laptop that sleeps when idle
+        - a desktop, left on
+        - busy most of the day (many apps, an IDE, virtual machines)
+    validations:
+      required: true
+  - type: dropdown
+    id: tier
+    attributes:
+      label: Tier
+      description: "`hayfind models show` says which. If you changed the tier or the embedder setup picked, say so below."
+      options:
+        - 0, exact search only
+        - 1, small
+        - 2, medium
+        - 3, large
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How you installed it
+      options:
+        - uv tool install, as the README says
+        - through the Claude Code plugin
+        - a wheel I built
+        - a checkout of the repository
+    validations:
+      required: true
+  - type: textarea
+    id: tools
+    attributes:
+      label: Tool versions
+      description: "`uv --version; gitleaks version; pdftotext -v 2>&1 | head -1` (and `claude --version` if you used the plugin). They print nothing private."
+      render: text
+    validations:
+      required: true
+  - type: dropdown
+    id: tried
+    attributes:
+      label: What you tried
+      multiple: true
+      options:
+        - a fresh install, exact search only
+        - a fresh install with search by meaning (setup --venv)
+        - the first index and the first build of search by meaning
+        - Full Disk Access, proved from launchd
+        - text not in English
+        - a large folder
+        - cloud folders (iCloud Drive, Dropbox, Google Drive, OneDrive)
+        - external drives or network shares
+        - a gitleaks other than 8.30.1
+        - an upgrade over an older version
+        - uninstalling
+        - the Claude Code plugin
+        - the SciFact benchmark
+        - the test suites, from a checkout
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What worked, and what didn't
+      description: Link any bug or search result report you opened for it.
+    validations:
+      required: true
+  - type: textarea
+    id: numbers
+    attributes:
+      label: Numbers
+      description: All optional, all safe to share. How long install and setup took; how long until `hayfind status` showed a finished collect, and until its vectors line said `0 missing`; a first search after a pause and one right after it (with a made-up question and `--no-log`, and only the first line, the one with the time, since the results under it are your own files); swap before and after the first build (`sysctl vm.swapusage`); whether the Mac got hot.
+      placeholder: |
+        setup --venv:
+        first collect finished after:
+        vectors at 0 missing after:
+        first search after a pause:
+        search right after:
+        swap before / after the first build:
+  - type: textarea
+    id: indexed
+    attributes:
+      label: What you indexed
+      description: Counts only. The `index:` line of `hayfind status` and the document counts under it (with your plug-ins' names replaced), and the rough mix (mostly PDFs, mostly Markdown, years of Claude Code conversations).
+      render: text
+  - type: textarea
+    id: macos-shows
+    attributes:
+      label: What macOS showed
+      description: A notice about background items when setup loaded the jobs, whether hayfind's alerts showed up as notifications and under which name, and any permission dialog.
+  - type: textarea
+    id: doctor
+    attributes:
+      label: hayfind doctor, cleaned
+      description: |
+        Run this, then read every line and replace what's left by hand, as [Cleaning doctor and status output](https://github.com/RazorII/hayfind/blob/main/SUPPORT.md#cleaning-doctor-and-status-output) says.
+
+        `hayfind doctor 2>&1 | sed -e "s|$HOME|~|g" -e 's|(\.\.\./[^)]*)|(.../folder)|g'`
+      render: text
+  - type: textarea
+    id: benchmark
+    attributes:
+      label: Benchmark result
+      description: If you ran the SciFact benchmark, attach the file `scripts/bench_scifact.py combine` wrote. It refuses paths, names and questions, so it can go in as it is.
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Before you submit
+      options:
+        - label: I read everything above as it will be posted. It holds no text from my files, no real search question, and none of my file names, folder names or paths.
+          required: true

@@ -1,0 +1,1686 @@
+"""setup.py: set hayfind up on this Mac (docs/contracts.md, parts 4.2 and 4.3).
+
+    hayfind setup [--plan] [--prefix P] [--root PATH …] [--venv] [--models] [--no-deploy]
+                  [--load server|all | --unload]
+    exit 0 done · 1 a step failed · 2 usage (a root that is no folder), or a test hook refused · 3 refused: this
+    state folder can't be used
+
+Every step is safe to repeat, in this order:
+  1. The state folder (HAYFIND_HOME, else ~/.hayfind). Refused when it sits in a cloud-synced folder (iCloud
+     Drive; ~/Documents and ~/Desktop, which iCloud may sync and macOS protects; a Dropbox, Google Drive,
+     OneDrive or Box folder), in ~/Downloads (macOS protects it, so the jobs couldn't reach it), when it is the
+     home folder, the root or a folder holding the home folder, and when its socket path would be longer than
+     SOCKET_MAX bytes. Folders are compared as the volume compares names: on a case-insensitive volume (APFS's
+     default) ~/documents is ~/Documents. It is made 0700 and excluded from Time Machine (tmutil addexclusion,
+     confirmed with isexcluded) before anything lands in it; then its folders, each 0700.
+  2. The log folder, ~/Library/Logs/hayfind (launchd can't write a log inside ~/Documents).
+  3. The profile, ~/.config/hayfind/profile.json, written only when there is none, never over one: the tier
+     this Mac's memory picks (tiers.memsize_bytes and tiers.pick; tier 0, exact search with no model, with a
+     note when the tier table can't be read) and its models. memory.reranker_min_free_gib is left out, so the
+     contract's null rule applies (the larger of the tier's floor and 3/8 of the Mac's memory). A profile
+     HAYFIND_PROFILE names must exist already (a named profile that is missing is an error everywhere, so a
+     typo can't drop the roots): setup reads it and never makes it.
+     --root PATH (repeatable) names a folder to index: each must be a folder that exists, outside the state
+     folder. A new profile gets them as its roots; an existing one (named or not) gets those it doesn't hold
+     yet, after its own, every other key kept as written (one rename, the file's mode kept). Setup says which of
+     them sit where macOS protects (~/Documents, ~/Desktop, ~/Downloads, iCloud Drive, a cloud storage folder,
+     another volume), which the index job reads only once /bin/bash has Full Disk Access (8.).
+     The GPU lock folder the profile's gpu.lock_dir names (unset: the state folder's run/, made in 1.), made
+     0700 with every missing folder its path goes through when it isn't there, at the very path the lock uses
+     (a `..` included); one that is there is only checked, never changed. Refused (exit 3, before anything is
+     made when the profile is already there) when it is a home folder or holds one, lies in another account's
+     home folder or in a system folder (/System, /Library, /usr but /usr/local, /bin, /sbin, /etc, /var but its
+     temp folders, /Applications, /cores, /dev), or, under the test hooks, in the account's own home outside
+     HOME. One that can't be made or written, or one that is there but another account owns or other accounts
+     may write in, is a problem (exit 1): every search by meaning and the index job's embed step take the lock
+     there.
+  4. The deploy (unless --no-deploy): deploy.sh copies the package and the plug-in folders the profile names
+     out of any synced folder into the state folder's code-<stamp>/.
+  5. With --venv: the venv, through uv, for the tiers that run a model, on CPython VENV_PYTHON_VERSION exactly,
+     with the models extra's pins (VENV_PINS) installed under the constraints file shipped beside this module
+     (venv-constraints.txt: every package the venv ends up with, transitive ones included, at an exact
+     version), so a fresh venv holds the set this release was tested with, and its packages compiled to
+     bytecode (what uv installs, with --compile-bytecode; a kept venv's packages by its own interpreter), offline,
+     so the first search or embed doesn't write thousands of .pyc files first; then the models step. A venv that
+     is there is kept only when its own interpreter says it is that Python; one on any other is made again in
+     place. A constraints file that is missing, or holds a line that isn't an exact name==version, stops setup
+     (exit 1) before anything is made, and so does a uv setup can't find (uv_problem): uv is the profile's
+     tools.uv, else the first on PATH, else the first of UV_PLACES that is a program, so a run with a bare PATH
+     (ssh, cron, launchd) still finds Homebrew's.
+  6. With --models (or --venv): the pinned revisions of the models the profile runs (tiers.current(): the space
+     searches use, one being built beside it, the challenger and the reranker; none on tier 0) are downloaded
+     on the venv when their files aren't there yet, then each is proved to resolve offline: its files, as
+     models.weights_present reads them, and its config.json through huggingface_hub with HF_HUB_OFFLINE=1.
+     Only the files the model's loader reads are downloaded (HUB_CODE's loader_files, from the revision's own
+     listing and its modules.json: the root's configs, tokenizer files, chat templates, model card, code and
+     weights in one format, and every module folder modules.json names), never the repository's exports in
+     other formats (an onnx/ folder) or its images. The one step that downloads models; nothing else ever
+     does. The weights go to the Hugging Face cache models.hub_cache names (HF_HUB_CACHE, else HF_HOME/hub,
+     else ~/.cache/huggingface/hub), the hub pointed at it, and the jobs carry the same variables (7.).
+  7. The three launchd jobs, rendered from launchd/*.plist.in into the state folder's launchd/ folder. Nothing
+     is loaded: --load installs the server job, or all three, into ~/Library/LaunchAgents and bootstraps them;
+     --unload boots all three out and removes them. A non-default HAYFIND_HOME or HAYFIND_PROFILE, and an
+     HF_HOME or HF_HUB_CACHE this process has, is written into every job, so launchd's runs read the same state,
+     profile and model weights as this one. The server job runs on the venv's Python whenever there is a venv,
+     whatever the tier: launchd starts it again as it was rendered after a change of tier (the server leaves for
+     moved settings), and a venv server on a profile that runs no embedder answers in exact mode and loads
+     nothing. With no venv yet it runs on /usr/bin/python3 -I -B marked _HAYFIND_SERVER_STDLIB: exact searches,
+     show, mark, forget and status. (client.server_python picks /usr/bin/python3 on tier 0 too, for a direct
+     server it starts itself, since it picks again at every start.) An installed job that differs from this
+     render is named, with the --load that installs the new one.
+  8. What Full Disk Access means here (fda_text): nothing is needed by default.
+
+--plan writes nothing and says what setup would do, the models step's models by name, pinned revision and download
+size among it (plan_models: the sizes tiers.json records for each model's pinned revision).
+
+The setup hooks the profile's plug-in folders declare (hayfind.hooks.SetupHook): each one's job() is handed a copy
+of every rendered job before it is written (apply_job_hooks) and may answer a changed one with the same Label;
+its before_load() is asked before --load installs anything. A hook that says no, fails or can't be read refuses
+the load (exit 3).
+
+Under the test hooks (HAYFIND_FAKE_MODELS=1) tmutil, launchctl and uv are reached only through stand-ins the
+test names (_HAYFIND_TMUTIL, _HAYFIND_LAUNCHCTL, _HAYFIND_UV), each by the absolute path it resolves to; one the
+test doesn't name is /usr/bin/false, and one that is the real tool is refused, as is a HOME at the account's
+own home folder. The models step's download and offline proof go only through the stand-in _HAYFIND_HUB
+(called as `<it> download|resolve REPO REVISION`, never the network). hw.memsize is tiers.memsize_bytes's:
+HAYFIND_FAKE_MEMSIZE_GB stands in for it, the one memory hook every command shares.
+
+Standard library only; runs on /usr/bin/python3 3.9. Importing it does no I/O.
+"""
+from __future__ import annotations
+
+import argparse
+import copy
+import json
+import os
+import plistlib
+import pwd
+import re
+import shutil
+import subprocess
+import sys
+import unicodedata
+from pathlib import Path
+
+from hayfind import config
+from hayfind import labels
+
+PKG = Path(__file__).resolve().parent
+TEMPLATES = PKG / "launchd"
+LIBEXEC = PKG / "libexec"
+
+EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_REFUSED = 0, 1, 2, 3
+SOCKET_MAX = 103                     # a unix socket path's bytes; the kernel's sun_path holds 104 with its NUL
+STATE_DIRS = ("run", "logs", "state", "stores", "staging", "pages", "pages/snap", "vec", "launchd")
+LOG_NAMES = {"index": "launchd", "server": "server", "freshness": "freshness"}
+JOB_SCRIPTS = {"index": "run_job.sh", "freshness": "freshness_check.sh"}
+TIER_NAMES = config.TIERS            # tier 0..3 by index: exact, small, medium, large
+REAL = {"tmutil": "/usr/bin/tmutil", "launchctl": "/bin/launchctl"}
+UV_PLACES = ("/opt/homebrew/bin/uv", "/usr/local/bin/uv", "~/.local/bin/uv", "~/.cargo/bin/uv")  # uv's file paths
+NOT_FOUND = "/nonexistent/not-on-path/"      # resolve_tool's answer for a tool it finds nowhere, never a program
+VENV_PYTHON_VERSION = "3.14.8"               # exact: the interpreter the constraints were resolved and tested on
+VENV_PYTHON = "cpython " + VENV_PYTHON_VERSION  # what VENV_PYTHON_PROBE prints on that interpreter
+VENV_PYTHON_PROBE = "import sys; print(sys.implementation.name, '%d.%d.%d' % sys.version_info[:3])"
+VENV_CONSTRAINTS = PKG / "venv-constraints.txt"
+SYSTEM_PYTHON = "/usr/bin/python3"
+STDLIB_SERVER = "_HAYFIND_SERVER_STDLIB"     # client.STDLIB_SERVER: a server on SYSTEM_PYTHON, with no model
+DOWNLOAD_TIMEOUT_S = 6 * 3600                # one model's download
+# The models step's two programs. HUB_CODE runs on the venv (huggingface_hub): `download REPO REVISION` fetches,
+# of that revision's snapshot, the files the model's loader reads (loader_files, from the revision's listing and
+# its modules.json); `resolve REPO REVISION` finds its config.json in the cache with the hub offline. Run as a
+# program (`python -I -B -c HUB_CODE ...`) it does one of the two; run with any other __name__ it only defines its
+# functions, which the tests call against a stand-in hub. Standard library and huggingface_hub only, Python 3.9 and
+# up; it never imports hayfind (models sets the hub offline at import). PLAN_CODE runs on this interpreter in a
+# child, so it reads the profile as it is on disk now: the models the profile runs, as JSON (models_wanted).
+HUB_CODE = r"""import glob, json, logging, posixpath, sys
+
+# What a model's loader reads, by sentence-transformers' and transformers' own layout. In the repository's root
+# (the root module's folder): every config (*.json: the model's, sentence-transformers' own, the tokenizer's, the
+# processor's, the weights' index), the tokenizer's vocabularies (*.txt, *.model, *.tiktoken), the chat templates
+# (*.jinja, and additional_chat_templates/), the model card sentence-transformers reads (README.md), the
+# repository's own code (*.py, which its auto_map names and a row with remote_code runs), and the weights in one
+# format: every *.safetensors, else pytorch_model*.bin (models.WEIGHT_RE's two kinds). Every file of each module
+# folder modules.json names, which sentence-transformers may read as a whole. Nothing else: exports in other
+# formats (an onnx/ or openvino/ folder, *.h5, *.msgpack, *.gguf), images and the rest stay on the hub.
+ROOT_SUFFIXES = (".json", ".txt", ".model", ".tiktoken", ".jinja", ".py")
+ROOT_NAMES = ("README.md",)
+TEMPLATES = "additional_chat_templates/"
+
+
+class Refused(Exception):
+    pass
+
+
+def module_folders(modules):
+    # The folders modules.json names (its modules' paths, the root's empty one left out), each once. Refused for
+    # a modules.json that isn't a list of modules, or a path that leads out of the repository.
+    if modules is None:
+        return []
+    if not isinstance(modules, list):
+        raise Refused("modules.json isn't a list of modules")
+    out = []
+    for m in modules:
+        if not isinstance(m, dict):
+            raise Refused("modules.json holds an entry that isn't a module")
+        p = m.get("path") or ""
+        if not isinstance(p, str):
+            raise Refused("modules.json holds a module whose path isn't text")
+        norm = posixpath.normpath(p) if p else "."
+        if p.startswith("/") or "\\" in p or norm == ".." or norm.startswith("../"):
+            raise Refused("modules.json names a folder outside the repository")
+        if norm != "." and norm not in out:
+            out.append(norm)
+    return out
+
+
+def is_weights(path):
+    name = path.rsplit("/", 1)[-1]
+    return name.endswith(".safetensors") or (name.startswith("pytorch_model") and name.endswith(".bin"))
+
+
+def loader_files(listing, modules=None):
+    # The paths of `listing` (the revision's files: path -> size) its loader reads, sorted; `modules` is its
+    # modules.json as parsed, None when it has none.
+    folders = module_folders(modules)
+    safetensors = any("/" not in p and p.endswith(".safetensors") for p in listing)
+    out = set()
+    for p in listing:
+        name = p.rsplit("/", 1)[-1]
+        if any(p.startswith(d + "/") for d in folders):
+            out.add(p)
+        elif "/" not in p:
+            if name.startswith("pytorch_model") and (name.endswith(".bin") or name.endswith(".bin.index.json")):
+                if not safetensors:
+                    out.add(p)
+            elif name.endswith(".safetensors") or name.endswith(ROOT_SUFFIXES) or name in ROOT_NAMES:
+                out.add(p)
+        elif p.startswith(TEMPLATES) and p.count("/") == 1 and name.endswith(".jinja"):
+            out.add(p)
+    return sorted(out)
+
+
+class NoTokenNotice(logging.Filter):
+    # Drops one record: the hub server's notice (its X-HF-Warning header) asking for an HF_TOKEN. The download
+    # needs no token; every other warning the hub logs, its retries and its other notices, still shows.
+    def filter(self, record):
+        return not (record.funcName == "_warn_on_warning_headers" and "HF_TOKEN" in record.getMessage())
+
+
+def download(repo, rev):
+    logging.getLogger("huggingface_hub.utils._http").addFilter(NoTokenNotice())
+    from huggingface_hub import HfApi, hf_hub_download, snapshot_download
+    listing = {}
+    for f in HfApi().list_repo_tree(repo, recursive=True, revision=rev):
+        size = getattr(f, "size", None)
+        if isinstance(size, int) and not isinstance(size, bool):
+            listing[f.path] = size
+    if "config.json" not in listing:
+        raise Refused("%s@%s holds no config.json" % (repo, rev[:8]))
+    modules = None
+    if "modules.json" in listing:
+        with open(hf_hub_download(repo, "modules.json", revision=rev), encoding="utf-8") as fh:
+            try:
+                modules = json.load(fh)
+            except ValueError:
+                raise Refused("%s@%s: its modules.json doesn't parse" % (repo, rev[:8]))
+    files = loader_files(listing, modules)
+    if not any(is_weights(p) for p in files):
+        raise Refused("%s@%s: no weights file among the files its loader reads" % (repo, rev[:8]))
+    sys.stderr.write("%s@%s: %d of the revision's %d files, %.1f GB: the ones its loader reads\n"
+                     % (repo, rev[:8], len(files), len(listing), sum(listing[p] for p in files) / 1e9))
+    sys.stderr.flush()
+    print(snapshot_download(repo, revision=rev, allow_patterns=[glob.escape(p) for p in files]))
+
+
+def resolve(repo, rev):
+    from huggingface_hub import try_to_load_from_cache
+    hit = try_to_load_from_cache(repo, "config.json", revision=rev)
+    if not isinstance(hit, str):
+        sys.exit("%s@%s: config.json doesn't resolve offline" % (repo, rev[:8]))
+    print(hit)
+
+
+def main(argv):
+    if len(argv) != 3 or argv[0] not in ("download", "resolve"):
+        sys.exit("usage: download|resolve REPO REVISION")
+    op, repo, rev = argv
+    try:
+        (download if op == "download" else resolve)(repo, rev)
+    except Refused as e:
+        sys.exit(str(e))
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
+"""
+PLAN_CODE = r"""import json, sys
+sys.path.insert(0, sys.argv[1])
+from hayfind import setup
+print(json.dumps(setup.models_wanted()))
+"""
+# The venv's pins, exact (pyproject.toml's `models` extra holds the same). huggingface-hub is pinned too because
+# the models step calls it directly (HUB_CODE: snapshot_download, try_to_load_from_cache); 1.33.0 is the version
+# the parity freeze holds beside transformers 5.19.0, so the pin moves nothing. They are installed under
+# VENV_CONSTRAINTS, which holds each of them at the same version and every package they pull in, exactly.
+VENV_PINS = ("numpy==2.4.6", "sqlite-vec==0.1.9", "torch==2.13.0", "transformers==5.19.0",
+             "sentence-transformers[image]==6.1.0", "peft==0.21.2", "einops==0.8.2", "huggingface-hub==1.33.0")
+HF_CACHE_VARS = ("HF_HOME", "HF_HUB_CACHE")  # the Hugging Face cache's overrides (contract 4.2), carried into jobs
+# A constraints line: a lower-case name (PEP 503 normalised) and one exact version, nothing else.
+EXACT_PIN = re.compile(r"[a-z0-9][a-z0-9.-]*==[0-9][0-9A-Za-z.]*\Z")
+# Folders a GPU lock folder is never made in: (folder, the folders below it that stay allowed). Compared resolved
+# (/etc, /var and /tmp are links into /private), as the volume compares names.
+SYSTEM_FOLDERS = (
+    ("/System", ()), ("/Library", ()), ("/bin", ()), ("/sbin", ()), ("/usr", ("/usr/local",)),
+    ("/private/etc", ()), ("/private/var", ("/private/var/folders", "/private/var/tmp")), ("/Applications", ()),
+    ("/cores", ()), ("/dev", ()),
+)
+USERS = "/Users"                             # where macOS keeps the accounts' home folders
+SHARED_USERS = ("Shared",)                   # in USERS, the folder every account shares: no one's home
+
+# Folders a state folder must never sit in: (path relative to the home folder, what it is). A home folder's
+# own OneDrive... and Dropbox... folders count too (synced_place).
+SYNCED = (
+    ("Library/Mobile Documents", "iCloud Drive"),
+    ("Library/CloudStorage", "a cloud storage folder (Dropbox, Google Drive, OneDrive, Box)"),
+    ("Documents", "~/Documents, which iCloud Drive may sync and macOS protects"),
+    ("Desktop", "~/Desktop, which iCloud Drive may sync and macOS protects"),
+    ("iCloud Drive", "iCloud Drive"),
+    ("Google Drive", "Google Drive"),
+    ("My Drive", "Google Drive"),
+    ("Box", "Box"),
+    ("Box Sync", "Box"),
+)
+SYNCED_PREFIXES = (("Dropbox", "Dropbox"), ("OneDrive", "OneDrive"))
+# Folders macOS protects (a launchd job reads them only with Full Disk Access): the jobs never run a script
+# from one, they run the deployed copy instead, and a state folder is never put in one.
+PROTECTED = ("Documents", "Desktop", "Downloads", "Library/Mobile Documents", "Library/CloudStorage")
+_PC_CASE_SENSITIVE = 11              # Darwin's pathconf name, which Python's os.pathconf_names doesn't list
+
+
+class SetupError(Exception):
+    """A step that can't go on: `code` is the exit code (EXIT_USAGE, EXIT_REFUSED or EXIT_FAILED)."""
+
+    def __init__(self, message, code=EXIT_FAILED):
+        Exception.__init__(self, message)
+        self.code = code
+
+# ------------------------------------------------------------------ where things are
+
+
+def _nfc(s):
+    return unicodedata.normalize("NFC", s) if s else s
+
+
+def _env(env):
+    return os.environ if env is None else env
+
+
+def is_fake(env=None):
+    return _env(env).get("HAYFIND_FAKE_MODELS") == "1"
+
+
+def home_dir(env=None):
+    """The home folder the jobs run in: $HOME, else the account's."""
+    env = _env(env)
+    return config.expand(env.get("HOME") or pwd.getpwuid(os.getuid()).pw_dir, env)
+
+
+def account_home():
+    return pwd.getpwuid(os.getuid()).pw_dir
+
+
+def real(p):
+    """`p` with every symlink resolved, NFC-normalised (a path that doesn't exist yet keeps its tail)."""
+    return _nfc(os.path.realpath(str(p)))
+
+
+def ignores_case(path):
+    """True when the volume holding `path` (its deepest folder that exists) compares names without letter case,
+    as APFS and HFS+ do by default; True too when that can't be told, so a refusal errs on the safe side."""
+    p = os.path.abspath(str(path))
+    while not os.path.exists(p) and os.path.dirname(p) != p:
+        p = os.path.dirname(p)
+    try:
+        return os.pathconf(p, _PC_CASE_SENSITIVE) == 0
+    except (OSError, ValueError):
+        return True
+
+
+def _fold(s, fold):
+    return s.casefold() if fold else s
+
+
+def _within(path, folder):
+    """True when `path` is `folder` or lies below it, both already resolved, compared as the volume holding
+    `folder` compares names (~/documents is ~/Documents on a case-insensitive one)."""
+    fold = ignores_case(folder)
+    path, folder = _fold(path, fold), _fold(folder, fold)
+    return path == folder or path.startswith(folder.rstrip("/") + "/")
+
+
+def synced_place(path, env=None):
+    """What cloud-synced folder `path` sits in (resolved), or None."""
+    p = real(path)
+    home = real(home_dir(env))
+    for rel, what in SYNCED:
+        if _within(p, real(os.path.join(home, rel))):
+            return what
+    if _within(p, home) and not _within(home, p):
+        first = p[len(home.rstrip("/")) + 1:].split("/", 1)[0]
+        fold = ignores_case(home)
+        for prefix, what in SYNCED_PREFIXES:
+            if _fold(first, fold).startswith(_fold(prefix, fold)):
+                return what
+    return None
+
+
+def protected_where(path, env=None):
+    """The folder macOS protects that `path` (resolved) sits in, as ~/<name>, or None."""
+    p = real(path)
+    home = real(home_dir(env))
+    for r in PROTECTED:
+        if _within(p, real(os.path.join(home, r))):
+            return "~/" + r
+    return None
+
+
+def protected_place(path, env=None):
+    """True when `path` (resolved) is in a folder macOS protects or a synced one."""
+    return synced_place(path, env) is not None or protected_where(path, env) is not None
+
+
+def holds_home(path, env=None):
+    """The home folder `path` (resolved) is, or holds ($HOME, or the account's own), else None. The root holds
+    every one."""
+    p = real(path)
+    for h in (home_dir(env), account_home()):
+        if h and _within(real(h), p):
+            return h
+    return None
+
+
+def state_place_problem(state, env=None):
+    """(check id, what is wrong) for a state folder that can't be used where it is, else None: in a synced folder
+    ("state_synced"), in one macOS protects or at or above a home folder ("state_place")."""
+    where = synced_place(state, env)
+    if where:
+        return "state_synced", "the state folder %s is in %s" % (state, where)
+    where = protected_where(state, env)
+    if where:
+        return "state_place", ("the state folder %s is in %s, which macOS protects: the launchd jobs couldn't "
+                               "reach it without Full Disk Access" % (state, where))
+    h = holds_home(state, env)
+    if h:
+        return "state_place", ("the state folder %s is the home folder %s or holds it: setup would make it 0700 "
+                               "and exclude it from Time Machine" % (state, h))
+    return None
+
+
+def socket_paths(state):
+    """The two socket paths a state folder holds: launchd's and the direct server's."""
+    return (os.path.join(state, "run", "server.sock"), os.path.join(state, "run", "server-direct.sock"))
+
+
+def socket_too_long(state):
+    """The longest socket path of `state` in bytes when it is over SOCKET_MAX, else None."""
+    n = max(len(os.fsencode(p)) for p in socket_paths(state))
+    return n if n > SOCKET_MAX else None
+
+
+def profile_path(env=None):
+    """(the profile file this setup reads, whether a variable named it): HAYFIND_PROFILE, else the default."""
+    env = _env(env)
+    raw = env.get(config.ENV_PROFILE)
+    if raw is not None:
+        return config.expand(raw, env), True
+    return config.expand(config.DEFAULT_PATH, env), False
+
+
+def non_default_env(env=None):
+    """{HAYFIND_HOME, HAYFIND_PROFILE, HF_HOME, HF_HUB_CACHE}: each of the first two this process has that isn't
+    the default, and each of the last two it has at all (HF_CACHE_VARS), as an absolute path, so a launchd job
+    reads the same state, profile and model weights (the models step fills the cache these name, hub_cache)."""
+    env = _env(env)
+    out = {}
+    state = config.state_home(env)
+    if os.path.normpath(state) != os.path.normpath(config.expand(config.DEFAULT_HOME, env)):
+        out[config.ENV_HOME] = os.path.abspath(state)
+    raw = env.get(config.ENV_PROFILE)
+    if raw and raw.strip():
+        prof = config.expand(raw, env)
+        if os.path.normpath(prof) != os.path.normpath(config.expand(config.DEFAULT_PATH, env)):
+            out[config.ENV_PROFILE] = os.path.abspath(prof)
+    for k in HF_CACHE_VARS:
+        raw = env.get(k)
+        if raw and raw.strip():
+            out[k] = os.path.abspath(config.expand(raw, env))
+    return out
+
+
+def hub_cache(env=None):
+    """The Hugging Face hub cache for `env`, by models.hub_cache's rule (HF_HUB_CACHE, else HF_HOME/hub, else
+    ~/.cache/huggingface/hub), absolute: where the models step downloads and the jobs and servers look."""
+    env = _env(env)
+    if env.get("HF_HUB_CACHE"):
+        return os.path.abspath(config.expand(env["HF_HUB_CACHE"], env))
+    if env.get("HF_HOME"):
+        return os.path.join(os.path.abspath(config.expand(env["HF_HOME"], env)), "hub")
+    return os.path.join(home_dir(env), ".cache", "huggingface", "hub")
+
+# ------------------------------------------------------------------ the tools (stand-ins under the test hooks)
+
+
+def resolve_tool(name, env=None):
+    """The program setup runs for `name` (tmutil, launchctl, uv). Outside the test hooks: the real one (uv: the
+    profile's tools.uv, else the first on PATH, else the first of UV_PLACES that is a program, so a bare PATH, as
+    ssh, cron and launchd give, still finds Homebrew's; NOT_FOUND + name when there is none, which uv_problem
+    explains). Under them: only the stand-in the test names in _HAYFIND_<NAME>, by the absolute path it resolves to
+    (a bare name through PATH), /usr/bin/false when it names none; SetupError (usage) for one that is the real tool
+    or resolves to nothing absolute."""
+    env = _env(env)
+    if not is_fake(env):
+        if name in REAL:
+            return REAL[name]
+        v = profile_tool(name, env)
+        if v:
+            return v
+        dirs = [d for d in (env.get("PATH") or "").split(os.pathsep) if d.startswith("/")]
+        found = shutil.which(name, path=os.pathsep.join(dirs)) if dirs else None
+        if found:
+            return found
+        for p in (UV_PLACES if name == "uv" else ()):
+            p = config.expand(p, env)
+            if os.path.isfile(p) and os.access(p, os.X_OK):
+                return p
+        return NOT_FOUND + name
+    v = env.get("_HAYFIND_" + name.upper()) or "/usr/bin/false"
+    if "\n" in v or v.startswith("-"):
+        raise SetupError("refused: the %s stand-in is no program" % name, EXIT_USAGE)
+    if not os.path.isabs(v):
+        found = shutil.which(v, path=env.get("PATH") or "/usr/bin:/bin") if os.sep not in v else None
+        if not found or not os.path.isabs(found):
+            raise SetupError("refused: the %s stand-in is neither an absolute path nor a command on PATH" % name,
+                             EXIT_USAGE)
+        v = found
+    if name in REAL:
+        reals = [REAL[name]]
+    elif name == "uv":
+        reals = [config.expand(p, {"HOME": account_home()}) for p in UV_PLACES]
+    else:
+        reals = []
+    for r in reals:
+        try:
+            if os.path.realpath(v) == os.path.realpath(r) or (os.path.exists(r) and os.path.samefile(v, r)):
+                raise SetupError("refused: the %s stand-in is the real %s" % (name, name), EXIT_USAGE)
+        except OSError:
+            pass
+    return v
+
+
+def profile_tool(name, env=None):
+    """The profile's tools.<name>, None when it names none or the profile can't be read (step 3 says why)."""
+    try:
+        return config.effective(config.load(env=_env(env)), _env(env)).get("tools." + name) or None
+    except config.ProfileError:
+        return None
+
+
+def uv_problem(uv, env=None):
+    """Why setup can't run `uv` (resolve_tool's answer), in words a new user can act on, or None when it is a
+    program: --venv stops on it before anything is made (exit 1)."""
+    if uv and os.path.isfile(uv) and os.access(uv, os.X_OK):
+        return None
+    env = _env(env)
+    if is_fake(env):
+        return "the uv stand-in %s isn't a program" % uv
+    named = profile_tool("uv", env)
+    if named:
+        return ("the profile's tools.uv names %s, which isn't a program on this Mac: correct it, or take it out so "
+                "setup looks for uv on PATH and in %s" % (named, _uv_places_text()))
+    return ("uv isn't installed, or setup can't find it: it looked on PATH (%s) and in %s. Install it (`brew install "
+            "uv`, or the installer on https://docs.astral.sh/uv/), or name it in the profile's tools.uv, then run "
+            "setup again" % (env.get("PATH") or "empty", _uv_places_text()))
+
+
+def _uv_places_text():
+    places = [os.path.dirname(p) for p in UV_PLACES]
+    return ", ".join(places[:-1]) + " and " + places[-1]
+
+
+def check_test_home(env=None):
+    """Under the test hooks a HOME at the account's own home folder is refused (its LaunchAgents are real)."""
+    env = _env(env)
+    if is_fake(env):
+        home = env.get("HOME")
+        if not home or _within(real(home), real(account_home())) and _within(real(account_home()), real(home)):
+            raise SetupError("refused: the test hooks (HAYFIND_FAKE_MODELS=1) never run against the account's own "
+                             "home; give HOME a temp folder", EXIT_USAGE)
+
+
+def _run(argv, timeout=120, env=None, cwd=None):
+    try:
+        r = subprocess.run([str(a) for a in argv], capture_output=True, text=True, timeout=timeout,
+                           stdin=subprocess.DEVNULL, env=env, cwd=cwd)
+        return r.returncode, r.stdout, r.stderr
+    except (OSError, subprocess.SubprocessError) as e:
+        return 127, "", str(e)
+
+# ------------------------------------------------------------------ the tier
+
+
+def memsize():
+    """This Mac's memory in bytes (hw.memsize), None when it can't be read: tiers.memsize_bytes, the one reading
+    setup, `models show` and `profile set-tier auto` share (with fake models HAYFIND_FAKE_MEMSIZE_GB, in GiB,
+    stands in for it, read from this process's environment). None too when the tier module can't be imported."""
+    try:
+        from hayfind import tiers
+    except ImportError:
+        return None
+    return tiers.memsize_bytes()
+
+
+_NO_MODULE = object()
+
+
+def _tier0(note):
+    return {"tier": 0, "name": TIER_NAMES[0], "embedder": None, "reranker": None, "dtype": None,
+            "reranker_min_free_gib": None, "note": note}
+
+
+def choose_tier(mem_bytes, tiers=_NO_MODULE):
+    """{tier, name, embedder, reranker, dtype, reranker_min_free_gib, note}: tiers.pick(mem_bytes), from the
+    package's tier table (imported here, lazily). Tier 0 (exact search, no model) with a note when the table
+    isn't installed, the memory can't be read, or pick() fails or answers outside tiers 0-3."""
+    if tiers is _NO_MODULE:
+        try:
+            from hayfind import tiers                                        # noqa: F811
+        except ImportError as e:
+            return _tier0("the tier table can't be read (%s): tier 0, exact search with no model; run setup again "
+                          "once it can, or set the profile's tier" % e)
+    if tiers is None:
+        return _tier0("the tier table isn't installed: tier 0, exact search with no model")
+    if mem_bytes is None:
+        return _tier0("this Mac's memory couldn't be read: tier 0, exact search with no model")
+    try:
+        d = dict(tiers.pick(mem_bytes))
+        n = d.get("tier")
+        if isinstance(n, bool) or not isinstance(n, int) or not 0 <= n < len(TIER_NAMES):
+            raise ValueError("pick() answered tier %r" % (n,))
+    except Exception as e:                                      # noqa: BLE001  (any failure: the safe tier)
+        return _tier0("the tier table failed (%s: %s): tier 0, exact search with no model" % (type(e).__name__, e))
+    name = d.get("name") if d.get("name") in TIER_NAMES else TIER_NAMES[n]
+    return {"tier": n, "name": name, "embedder": d.get("embedder"), "reranker": d.get("reranker"),
+            "dtype": d.get("dtype"), "reranker_min_free_gib": d.get("reranker_min_free_gib"), "note": None}
+
+
+def initial_profile(choice, prefix=None, roots=()):
+    """The profile a first setup writes: the tier and its models, the roots when any are given (--root), and a
+    label prefix when one is given. memory.reranker_min_free_gib is left out: the contract's null rule (the
+    larger of the tier's floor and 3/8 of the Mac's memory) gives the floor."""
+    d = {"contract": config.CONTRACT, "contract_version": config.CONTRACT_VERSION, "tier": choice["name"],
+         "models": {"embedder": choice.get("embedder"), "reranker": choice.get("reranker")}}
+    if roots:
+        d["roots"] = list(roots)
+    if prefix:
+        d["launchd"] = {"label_prefix": labels.check_prefix(prefix)}
+    config.loads(json.dumps(d))                                   # a ProfileError here is a bug in this module
+    return d
+
+
+def check_roots(paths, state, env=None):
+    """The --root folders as the profile will hold them: each expanded (~ and a relative path against the
+    working folder) and normalised, in the order given, without repeats. SetupError (usage) for one that isn't a
+    folder that exists, or that is the state folder or lies in it."""
+    out, seen = [], set()
+    st = real(state)
+    for raw in paths or ():
+        p = os.path.normpath(os.path.abspath(config.expand(raw, _env(env))))
+        if not os.path.isdir(p):
+            raise SetupError("--root %s: no folder there" % raw, EXIT_USAGE)
+        if _within(real(p), st):
+            raise SetupError("--root %s: that is the state folder, or inside it" % raw, EXIT_USAGE)
+        key = _fold(real(p), ignores_case(p))
+        if key not in seen:
+            seen.add(key)
+            out.append(_nfc(p))
+    return out
+
+
+def root_access(path, env=None):
+    """Where macOS protects a root (what is there is read under launchd only once /bin/bash has Full Disk Access),
+    as a phrase, or None: "in ~/<name>" for one inside a protected folder, "on another volume" for one under
+    /Volumes; else "holds …" naming the protected folders that exist below it (the home folder holds ~/Documents)
+    and "other volumes" for one that holds /Volumes (the root)."""
+    p = real(path)
+    where = protected_where(path, env)
+    if where:
+        return "in " + where
+    if _within(p, "/Volumes"):
+        return "on another volume"
+    home = home_dir(env)
+    held = ["~/" + r for r in PROTECTED
+            if os.path.lexists(os.path.join(home, r)) and _within(real(os.path.join(home, r)), p)]
+    if _within("/Volumes", p):
+        held.append("other volumes")
+    if not held:
+        return None
+    return "holds " + (held[0] if len(held) == 1 else "%s and %s" % (", ".join(held[:-1]), held[-1]))
+
+
+def roots_text(roots, env=None):
+    """One line per root: whether the index job needs Full Disk Access to read it."""
+    lines = []
+    for r in roots:
+        where = root_access(r, env)
+        if where:
+            lines.append("  root %s: %s, which macOS protects: the index job reads %s only once /bin/bash has Full "
+                         "Disk Access (8.)" % (r, where, "them" if where.startswith("holds") else "it"))
+        else:
+            lines.append("  root %s: no Full Disk Access needed" % r)
+    return lines
+
+
+def add_roots(path, roots, env=None):
+    """Adds the roots an existing profile at `path` doesn't hold yet, after its own: every other key kept as
+    written, the file written in one rename with its mode (following a link to the file it names), and checked
+    to load before anything changes. Returns the roots added. SetupError (refused) when the profile can't be
+    read, isn't an object or wouldn't load."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            raw = json.load(f)
+    except (OSError, ValueError) as e:
+        raise SetupError("the profile %s can't be read to add roots: %s" % (path, e), EXIT_REFUSED)
+    if not isinstance(raw, dict):
+        raise SetupError("the profile %s isn't a JSON object" % path, EXIT_REFUSED)
+    have = raw.get("roots") if isinstance(raw.get("roots"), list) else []
+    held = set()
+    for h in have:
+        if isinstance(h, str):
+            x = os.path.normpath(config.expand(h, _env(env)))
+            held.add(_fold(real(x), ignores_case(x)))
+    added = [r for r in roots if _fold(real(r), ignores_case(r)) not in held]
+    if not added:
+        return []
+    raw["roots"] = list(have) + added
+    text = json.dumps(raw, indent=2, ensure_ascii=False) + "\n"
+    try:
+        config.loads(text, source=path, env=_env(env))
+    except config.ProfileError as e:
+        raise SetupError("the profile %s wouldn't load with these roots: %s" % (path, e), EXIT_REFUSED)
+    target = os.path.realpath(path)
+    try:
+        mode = os.stat(target).st_mode & 0o777
+    except OSError:
+        mode = 0o600
+    _write_file(target, text.encode("utf-8"), mode)
+    return added
+
+
+def write_profile(path, data):
+    """Write the profile at `path` only when nothing is there (never over a file, a link or a folder): True when
+    written. Its folder is made 0700 when missing; the file is 0600."""
+    if os.path.lexists(path):
+        return False
+    folder = os.path.dirname(path)
+    if folder and not os.path.isdir(folder):
+        os.makedirs(folder, mode=0o700)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(json.dumps(data, indent=2) + "\n")
+    return True
+
+# ------------------------------------------------------------------ the launchd jobs
+
+
+def jobs_package(state, env=None):
+    """The package folder the index and freshness jobs run their scripts from: this package where it is, unless
+    it is a deploy of this state folder (then through the `code` link, which survives pruning) or sits in a
+    folder macOS protects or syncs (then the deployed copy too, which deploy.sh refreshes from here)."""
+    pkg = real(PKG)
+    if _within(pkg, real(state)) or protected_place(pkg, env):
+        return os.path.join(state, "code", "hayfind")
+    return str(PKG)
+
+
+def job_values(kind, state, env=None, prefix=None):
+    """The @NAME@ values of one job's template."""
+    env = _env(env)
+    home = home_dir(env)
+    logs = config.log_dir(env)
+    v = {"LABEL": labels.label(kind, prefix), "HOME": home,
+         "LOG_OUT": os.path.join(logs, "%s.out.log" % LOG_NAMES[kind]),
+         "LOG_ERR": os.path.join(logs, "%s.err.log" % LOG_NAMES[kind])}
+    if kind in JOB_SCRIPTS:
+        v["SCRIPT"] = os.path.join(jobs_package(state, env), "libexec", JOB_SCRIPTS[kind])
+        try:
+            v["PATH"] = config.effective(config.load(env=env), env)["path"]
+        except config.ProfileError:
+            v["PATH"] = ":".join(config.BASE_PATH)
+    else:
+        v["VENV_PYTHON"] = os.path.join(state, "venv", "bin", "python")
+        v["HAYFIND_RUN"] = os.path.join(state, "code", "hayfind", "libexec", "hayfind-run")
+        v["SOCKET"] = socket_paths(state)[0]
+    return v
+
+
+def _fill(node, values):
+    if isinstance(node, dict):
+        return {k: _fill(x, values) for k, x in node.items()}
+    if isinstance(node, list):
+        return [_fill(x, values) for x in node]
+    if isinstance(node, str) and len(node) > 2 and node[0] == "@" and node[-1] == "@":
+        name = node[1:-1]
+        if name not in values:
+            raise SetupError("the %s template names @%s@, which setup doesn't fill" % ("launchd", name))
+        return values[name]
+    return node
+
+
+def exact_only(env=None):
+    """True when the profile in force runs no embedder (tiers.select's exact_only: tier 0, or no usable
+    embedder); False when it can't be read or the tier data can't say (as client.server_python takes it)."""
+    try:
+        from hayfind import tiers
+        return bool(tiers.select(config.load(env=_env(env)))["exact_only"])
+    except Exception:                                           # noqa: BLE001
+        return False
+
+
+def server_on_system_python(state, env=None):
+    """Why the server job runs on /usr/bin/python3 rather than the venv, or None: there is no venv in the state
+    folder yet. With a venv it runs the venv whatever the tier, unlike client.server_python's choice for a direct
+    server on a profile that runs no embedder: launchd starts the job again as it was rendered after a change of
+    tier, while a direct server is started afresh and picks again; a venv server on such a profile answers in exact
+    mode and loads nothing."""
+    venv = os.path.join(state, "venv", "bin", "python")
+    if not os.path.exists(venv):
+        return "there is no venv yet (`hayfind setup --venv` makes it)"
+    return None
+
+
+def server_program(args):
+    """The program a server job's ProgramArguments run (its hayfind-run): the first argument after the
+    interpreter that isn't one of its flags, or None."""
+    for a in list(args)[1:]:
+        if not str(a).startswith("-"):
+            return str(a)
+    return None
+
+
+def render(kind, state, env=None, prefix=None):
+    """(label, the job's plist as bytes): launchd/<kind>.plist.in with each whole @NAME@ string filled, and
+    non_default_env's variables in EnvironmentVariables. The server job runs on /usr/bin/python3 -I -B marked
+    STDLIB_SERVER when server_on_system_python says why."""
+    if kind not in labels.KINDS:
+        raise ValueError("unknown job kind %r" % kind)
+    with open(str(TEMPLATES / ("%s.plist.in" % kind)), "rb") as f:
+        tpl = plistlib.load(f)
+    values = job_values(kind, state, env, prefix)
+    d = _fill(tpl, values)
+    d.setdefault("EnvironmentVariables", {}).update(non_default_env(env))
+    if kind == "server" and server_on_system_python(state, env):
+        args = d["ProgramArguments"]
+        d["ProgramArguments"] = [SYSTEM_PYTHON, "-I", "-B"] + list(args[1:])
+        d["EnvironmentVariables"][STDLIB_SERVER] = "1"
+    return d["Label"], plistlib.dumps(d, fmt=plistlib.FMT_XML, sort_keys=False)
+
+
+def render_all(state, env=None, prefix=None):
+    """{kind: (label, bytes)} for the three jobs, in labels.KINDS order."""
+    return {k: render(k, state, env, prefix) for k in labels.KINDS}
+
+
+def apply_job_hooks(rendered, hooks, state, env=None):
+    """`rendered` ({kind: (label, bytes)}, as render_all gives it) after each setup hook's job() in turn
+    (hayfind.hooks.SetupHook), the jobs no hook changed byte for byte as they were. A hook is handed a copy of the
+    job, so one that changes what it was given in place and answers None changes nothing; one that answers a dict
+    replaces the job. SetupError when a hook fails, answers something other than a dict or None, or the job it
+    leaves has another Label."""
+    out = {}
+    for kind, (label, data) in rendered.items():
+        d, changed = None, False
+        for h in hooks:
+            if h.job is None:
+                continue
+            if d is None:
+                d = plistlib.loads(data)
+            try:
+                got = h.job(kind, copy.deepcopy(d), state, _env(env))
+            except Exception as e:                   # noqa: BLE001 — a plug-in's own failure
+                raise SetupError("the setup hook %s failed on the %s job: %s: %s"
+                                 % (h.name, kind, type(e).__name__, e))
+            if got is None:
+                continue
+            if not isinstance(got, dict):
+                raise SetupError("the setup hook %s answered a %s job that isn't one (%s)"
+                                 % (h.name, kind, type(got).__name__))
+            if got.get("Label") != label:
+                raise SetupError("the setup hook %s changed the %s job's Label (%r, not %r)"
+                                 % (h.name, kind, got.get("Label"), label))
+            d, changed = got, True
+        if not changed:
+            out[kind] = (label, data)
+            continue
+        try:
+            out[kind] = (label, plistlib.dumps(d, fmt=plistlib.FMT_XML, sort_keys=False))
+        except (TypeError, ValueError, OverflowError) as e:
+            raise SetupError("a setup hook left a %s job that isn't a plist: %s" % (kind, e))
+    return out
+
+
+def setup_hooks(prof, env=None):
+    """(the setup hooks the profile's plug-in folders declare, problems): hooks.collect("setup", …)."""
+    from hayfind import hooks
+    return hooks.collect("setup", prof.path_list("plugin_paths", _env(env)))
+
+
+def check_before_load(found, problems, kinds, state, env=None):
+    """SetupError (refused) unless every setup hook lets `kinds` be loaded: a hook that says why not, fails, or
+    couldn't be read (problems) refuses the load."""
+    if problems:
+        raise SetupError("refused: the plug-in folders' setup hooks can't all be read, so nothing is loaded (%s)"
+                         % "; ".join(problems), EXIT_REFUSED)
+    for h in found:
+        if h.before_load is None:
+            continue
+        try:
+            why = h.before_load(list(kinds), state, _env(env))
+        except Exception as e:                       # noqa: BLE001 — fail closed: the hook may be the guard
+            raise SetupError("refused: the setup hook %s failed (%s: %s), so nothing is loaded"
+                             % (h.name, type(e).__name__, e), EXIT_REFUSED)
+        if why is not None:
+            raise SetupError("refused by the setup hook %s: %s" % (h.name, why), EXIT_REFUSED)
+
+
+def _write_file(path, data, mode):
+    tmp = "%s.tmp.%d" % (path, os.getpid())
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def write_rendered(state, rendered):
+    """The rendered jobs in <state>/launchd/<label>.plist (0600), and no other plist there. Never
+    ~/Library/LaunchAgents: a plist there loads at the next login, and setup loads nothing it isn't asked to."""
+    out = os.path.join(state, "launchd")
+    os.makedirs(out, mode=0o700, exist_ok=True)
+    os.chmod(out, 0o700)
+    paths = {}
+    for kind, (label, data) in rendered.items():
+        paths[kind] = os.path.join(out, label + ".plist")
+        _write_file(paths[kind], data, 0o600)
+    for n in os.listdir(out):                         # an earlier render under another prefix
+        p = os.path.join(out, n)
+        if n.endswith(".plist") and p not in paths.values() and os.path.isfile(p) and not os.path.islink(p):
+            os.unlink(p)
+    return paths
+
+
+def agents_dir(env=None):
+    return os.path.join(home_dir(env), "Library", "LaunchAgents")
+
+
+def installed_differs(rendered, env=None):
+    """The kinds whose job is installed in ~/Library/LaunchAgents but differs from this render (an older
+    interpreter or path), in labels.KINDS order."""
+    out = []
+    for kind, (label, data) in rendered.items():
+        p = os.path.join(agents_dir(env), label + ".plist")
+        try:
+            with open(p, "rb") as f:
+                if f.read() != data:
+                    out.append(kind)
+        except OSError:
+            pass
+    return out
+
+
+def load_agents(kinds, rendered, state, launchctl, env=None, say=print):
+    """Install each job of `kinds` into ~/Library/LaunchAgents and bootstrap it (one loaded already is booted
+    out first). The server's socket folder exists before it is bootstrapped. Returns the problems."""
+    problems = []
+    la = agents_dir(env)
+    os.makedirs(la, exist_ok=True)
+    run = os.path.join(state, "run")
+    os.makedirs(run, mode=0o700, exist_ok=True)
+    os.chmod(run, 0o700)
+    domain = "gui/%d" % os.getuid()
+    for kind in kinds:
+        label, data = rendered[kind]
+        dest = os.path.join(la, label + ".plist")
+        _write_file(dest, data, 0o644)
+        if _run([launchctl, "print", "%s/%s" % (domain, label)], timeout=30)[0] == 0:
+            _run([launchctl, "bootout", "%s/%s" % (domain, label)], timeout=60)
+        rc, out, err = _run([launchctl, "bootstrap", domain, dest], timeout=60)
+        if rc == 0:
+            say("  loaded %s" % label)
+        else:
+            problems.append("%s: launchctl bootstrap exited %d %s" % (label, rc, (err or out).strip()[-200:]))
+    return problems
+
+
+def unload_agents(state, launchctl, env=None, prefix=None, say=print):
+    """Boot out the three jobs and remove their plists from ~/Library/LaunchAgents; the state folder stays."""
+    problems = []
+    domain = "gui/%d" % os.getuid()
+    for label in labels.all_labels(prefix):
+        if _run([launchctl, "print", "%s/%s" % (domain, label)], timeout=30)[0] == 0:
+            rc, out, err = _run([launchctl, "bootout", "%s/%s" % (domain, label)], timeout=60)
+            if rc != 0:
+                problems.append("%s: launchctl bootout exited %d" % (label, rc))
+                continue
+            say("  booted out %s" % label)
+        p = os.path.join(agents_dir(env), label + ".plist")
+        if os.path.lexists(p):
+            os.unlink(p)
+            say("  removed %s" % p)
+    return problems
+
+# ------------------------------------------------------------------ Full Disk Access
+
+
+def fda_text(state, index_label):
+    """What Full Disk Access means for hayfind, how to grant it, and how to prove it from launchd."""
+    return "\n".join((
+        "Full Disk Access: none is needed by default.",
+        "  Conversations in ~/.claude and folders outside the places macOS protects are read without it. A",
+        "  protected source (~/Documents, ~/Desktop, ~/Downloads, iCloud Drive, Notes, Reminders) reads as",
+        "  denied in `hayfind status` and `hayfind doctor` until it is granted, and nothing of it is deleted.",
+        "  To index those places, grant it to /bin/bash, the program launchd starts the index job with:",
+        "    1. Open System Settings > Privacy & Security > Full Disk Access.",
+        "    2. Click +, press Command-Shift-G, type /bin/bash, click Open, and make sure its switch is on.",
+        "  Know what that grants: every bash script launchd starts, or an app runs through bash, can then read",
+        "  every file on this Mac. A narrower helper app is planned.",
+        "  Prove it from launchd, never from a terminal (a terminal run uses the terminal's own permission):",
+        "    echo verify > %s" % os.path.join(state, "run", "manual-run"),
+        "    launchctl kickstart -k gui/%d/%s" % (os.getuid(), index_label),
+        "  When that run has ended, `hayfind status` shows access ok for every protected source you chose, and",
+        "  ~/Library/Logs/hayfind/launchd.err.log holds no 'Operation not permitted' and no EX_CONFIG. A",
+        "  source still denied: switch /bin/bash off and on again in that list, then prove it again.",
+    ))
+
+# ------------------------------------------------------------------ the steps
+
+
+def make_state(state, tmutil, say=print):
+    """The state folder, 0700, excluded from Time Machine before anything lands in it (refused when the
+    exclusion doesn't take), then its folders, each 0700."""
+    if not os.path.isdir(state):
+        os.makedirs(os.path.dirname(state) or "/", exist_ok=True)
+        os.mkdir(state, 0o700)
+    os.chmod(state, 0o700)
+    rc, _, err = _run([tmutil, "addexclusion", state], timeout=60)
+    if rc != 0:
+        raise SetupError("tmutil addexclusion failed (exit %d): refusing to put private text in %s" % (rc, state),
+                         EXIT_REFUSED)
+    rc, out, _ = _run([tmutil, "isexcluded", state], timeout=60)
+    if "[Excluded]" not in out:
+        raise SetupError("tmutil says %s is not excluded from Time Machine: refusing to continue" % state,
+                         EXIT_REFUSED)
+    say("  excluded from Time Machine")
+    for d in STATE_DIRS:
+        p = os.path.join(state, d)
+        os.makedirs(p, mode=0o700, exist_ok=True)
+        os.chmod(p, 0o700)
+
+
+def check_state_place(state, env=None):
+    """SetupError (refused) for a state folder that can't be used where it is (state_place_problem), or with a
+    socket path that is too long."""
+    bad = state_place_problem(state, env)
+    if bad and bad[0] == "state_synced":
+        raise SetupError("refused: %s; put it outside any synced folder (HAYFIND_HOME)" % bad[1], EXIT_REFUSED)
+    if bad:
+        raise SetupError("refused: %s; give it a folder of its own, such as ~/.hayfind (HAYFIND_HOME)" % bad[1],
+                         EXIT_REFUSED)
+    n = socket_too_long(state)
+    if n:
+        raise SetupError("refused: the state folder's socket path would be %d bytes, over %d; choose a shorter "
+                         "HAYFIND_HOME" % (n, SOCKET_MAX), EXIT_REFUSED)
+
+# ------------------------------------------------------------------ the GPU lock folder
+
+
+def lock_dir(prof, env=None):
+    """The GPU lock folder the profile `prof` names, spelled as common.GPU_DIR spells it (gpu.lock_dir expanded, as
+    a Path writes it: a `..` stays, so setup makes the folders the lock's own path goes through), or None when it
+    names none: the lock is then in the state folder's run/, which make_state makes."""
+    v = config.effective(prof, _env(env)).get("gpu.lock_dir")
+    return str(Path(v)) if v else None
+
+
+def other_homes(env=None):
+    """The other accounts' home folders, resolved: each account's from uid 500 up, and each folder in /Users but
+    Shared, less this one's ($HOME and the account's own) and any holding them."""
+    own = [real(h) for h in (home_dir(env), account_home()) if h]
+    found = set()
+    try:
+        for pw in pwd.getpwall():
+            if 500 <= pw.pw_uid < 0x7FFFFFFF and pw.pw_dir and pw.pw_dir != "/":
+                found.add(real(pw.pw_dir))
+    except (KeyError, OSError):
+        pass
+    try:
+        for n in os.listdir(USERS):
+            if not n.startswith(".") and n not in SHARED_USERS and os.path.isdir(os.path.join(USERS, n)):
+                found.add(real(os.path.join(USERS, n)))
+    except OSError:
+        pass
+    return sorted(h for h in found if not any(_within(o, h) for o in own))
+
+
+def lock_dir_problem(path, env=None):
+    """Why the GPU lock folder `path` may not be made or used where it is, or None: it is a home folder or holds
+    one (setup would make it 0700), it lies in another account's home folder or in a system folder
+    (SYSTEM_FOLDERS), or, under the test hooks, in the account's own home outside HOME. Compared resolved (links,
+    then each `..`, as the kernel walks the path once its missing folders are made), as the volume compares
+    names."""
+    p = real(path)
+    h = holds_home(p, env)
+    if h:
+        return "it is the home folder %s or holds it" % h
+    for o in other_homes(env):
+        if _within(p, o):
+            return "it is in %s, another account's home folder" % o
+    for top, allowed in SYSTEM_FOLDERS:
+        if _within(p, top) and not any(_within(p, a) for a in allowed):
+            return "it is in %s, a system folder" % top
+    if is_fake(env) and _within(p, real(account_home())) and not _within(p, real(home_dir(env))):
+        return "the test hooks (HAYFIND_FAKE_MODELS=1) never make a folder in the account's own home outside HOME"
+    return None
+
+
+def check_lock_dir(path, env=None):
+    """SetupError (refused) when lock_dir_problem refuses the GPU lock folder `path`."""
+    why = lock_dir_problem(path, env)
+    if why:
+        raise SetupError("refused: the profile's gpu.lock_dir %s can't hold the GPU lock: %s; name a folder of your "
+                         "own, or leave gpu.lock_dir out (the lock is then in the state folder's run/)" % (path, why),
+                         EXIT_REFUSED)
+
+
+def shared_lock_dir(path):
+    """Why the existing GPU lock folder `path` is shared with other accounts, or None: another account owns it, or
+    its group or everyone may write in it (a sticky folder such as /tmp too), so another account could take the
+    lock or plant the files gpu.py writes there (gpu.lock, gpu.owner.json, yield.request). Read only (stat)."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    if st.st_uid != os.getuid():
+        return "is owned by another account (uid %d)" % st.st_uid
+    if st.st_mode & 0o022:
+        return "is writable by other accounts (mode %04o)" % (st.st_mode & 0o7777)
+    return None
+
+
+def _check_lock_dir_there(path, what):
+    """The problem with the GPU lock folder `path` that is there, or None: checked, never changed."""
+    if not os.access(path, os.W_OK | os.X_OK):
+        return "%s isn't writable by this account, so every search by meaning fails" % what
+    lock = os.path.join(path, "gpu.lock")
+    if os.path.lexists(lock) and not os.access(lock, os.R_OK | os.W_OK):
+        return "%s holds a gpu.lock this account can't open, so every search by meaning fails" % what
+    shared = shared_lock_dir(path)
+    if shared:
+        return ("%s %s: another account could take the GPU lock or plant its files; `chmod 700` it, or name a "
+                "folder of your own in gpu.lock_dir" % (what, shared))
+    return None
+
+
+def make_lock_dir(path, say=print):
+    """The GPU lock folder `path` made 0700, with each missing folder its path goes through (each 0700); one that
+    is there is checked, never changed. Returns None, or the problem: something there that isn't a folder, a
+    folder or lock file this account can't write, a folder other accounts own or may write in (shared_lock_dir),
+    or a folder that can't be made. Every search by meaning and the index job's embed step take the lock there
+    (gpu.py), through this same path."""
+    what = "the GPU lock folder %s (the profile's gpu.lock_dir)" % path
+    made = []
+    if not os.path.isdir(path):
+        missing, p = [], path
+        while not os.path.lexists(p) and os.path.dirname(p) != p:
+            missing.append(p)
+            p = os.path.dirname(p)
+        if not os.path.isdir(p):
+            return "%s can't be made: %s is there and isn't a folder" % (what, p)
+        try:
+            for d in reversed(missing):         # a `..` in the path is a folder that is there by then: left alone
+                try:
+                    os.mkdir(d, 0o700)
+                except FileExistsError:
+                    if not os.path.isdir(d):
+                        raise
+                    continue
+                os.chmod(d, 0o700)
+                made.append(d)
+        except OSError as e:
+            return "%s can't be made (%s), so every search by meaning fails" % (what, e.strerror or e)
+        if not os.path.isdir(path):
+            return "%s can't be made: it still isn't a folder after making %s" % (what, ", ".join(made) or "nothing")
+    if path not in made:
+        why = _check_lock_dir_there(path, what)
+        if why:
+            return why
+        say("  GPU lock folder %s: there%s" % (path, ", after making %d missing folder(s) its path goes through"
+                                                 % len(made) if made else ""))
+        return None
+    above = len(made) - 1
+    say("  GPU lock folder %s: made (0700%s)" % (path, ", with %d missing folder(s) above it" % above
+                                                  if above else ""))
+    return None
+
+
+def deploy(env=None):
+    """deploy.sh from this package: (exit code, its output). It records the package's git commit when the
+    package sits in a git work tree (_HAYFIND_DEPLOY_GIT: setup runs from a terminal, never from a job)."""
+    env = dict(_env(env))
+    env["_HAYFIND_DEPLOY_GIT"] = "1"
+    try:
+        r = subprocess.run(["/bin/bash", str(LIBEXEC / "deploy.sh")], capture_output=True, text=True, env=env,
+                           timeout=600, stdin=subprocess.DEVNULL)
+        return r.returncode, (r.stdout + r.stderr).strip()
+    except (OSError, subprocess.SubprocessError) as e:
+        return 127, str(e)
+
+
+def _pin_name(pin):
+    """A pin's package name as a constraints file holds it: lower case, extras dropped, runs of . _ - as one -."""
+    return re.sub(r"[-_.]+", "-", re.sub(r"\[[^\]]*\]", "", pin.split("==", 1)[0])).strip().lower()
+
+
+def venv_constraints(path=None):
+    """(the constraints file `setup --venv` installs under, its pins): VENV_CONSTRAINTS unless `path` names
+    another, checked. SetupError (exit 1) when it can't be read, holds a line that is neither a comment nor an
+    exact name==version, holds no pin, or doesn't hold each of VENV_PINS at its version: the venv is never made
+    without an exact version for every package."""
+    path = str(path or VENV_CONSTRAINTS)
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except OSError as e:
+        raise SetupError("the venv's constraints file %s can't be read (%s): this copy of hayfind is incomplete, and "
+                         "no venv is made without an exact version for every package; reinstall hayfind"
+                         % (path, e.strerror or e), EXIT_FAILED)
+    except ValueError as e:
+        raise SetupError("the venv's constraints file %s isn't UTF-8 text (%s): reinstall hayfind" % (path, e),
+                         EXIT_FAILED)
+    pins, bad = [], []
+    for n, line in enumerate(lines, 1):
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        if EXACT_PIN.match(s):
+            pins.append(s)
+        else:
+            bad.append("line %d" % n)
+    if bad or not pins:
+        raise SetupError("the venv's constraints file %s %s: no venv is made without an exact version for every "
+                         "package; reinstall hayfind" % (path, "has lines that aren't an exact name==version (%s)"
+                                                         % ", ".join(bad[:5]) if bad else "holds no pin"),
+                         EXIT_FAILED)
+    held = dict(p.split("==", 1) for p in pins)
+    off = [p for p in VENV_PINS if held.get(_pin_name(p)) != p.split("==", 1)[1]]
+    if off:
+        raise SetupError("the venv's constraints file %s doesn't hold %s at the pinned version: reinstall hayfind"
+                         % (path, ", ".join(off)), EXIT_FAILED)
+    return path, pins
+
+
+def venv_python(py):
+    """What the venv interpreter `py` is, as "<implementation> <x.y.z>" (VENV_PYTHON's form), asked of the
+    interpreter itself, or None when there is none or it can't be run."""
+    if not os.path.exists(py):
+        return None
+    rc, out, _ = _run([py, "-I", "-B", "-c", VENV_PYTHON_PROBE], timeout=120)
+    out = (out or "").strip()
+    return out if rc == 0 and out else None
+
+
+def make_venv(state, uv, say=print, constraints=None, env=None):
+    """The venv at <state>/venv (the one step that downloads packages): CPython VENV_PYTHON_VERSION exactly, and
+    the pinned model libraries installed with uv under the constraints file (venv_constraints), so every package
+    in it, transitive ones included, is at an exact version, and compiled to bytecode, so the venv's first import
+    doesn't write thousands of .pyc files then: uv compiles what it installs (--compile-bytecode), and a kept venv,
+    where uv installs nothing new and so compiles nothing (uv 0.13.9, checked), is compiled by its own interpreter
+    (compile_venv), offline both. A venv that is there is kept only when its own interpreter says it is that
+    Python; any other (another version, or one that can't be run) is made again in place (uv venv --clear, which
+    refuses a folder that isn't a venv). Returns None, or the problem: a uv that isn't a program (uv_problem)
+    before uv is asked anything."""
+    why = uv_problem(uv, env)
+    if why:
+        return why
+    try:
+        path, _ = venv_constraints(constraints)
+    except SetupError as e:
+        return str(e)
+    venv = os.path.join(state, "venv")
+    py = os.path.join(venv, "bin", "python")
+    found = venv_python(py) if os.path.lexists(venv) else None
+    if found == VENV_PYTHON:
+        how = "kept: its Python is %s" % VENV_PYTHON_VERSION
+    else:
+        clear = os.path.lexists(venv)
+        rc, out, err = _run([uv, "venv"] + (["--clear"] if clear else []) +
+                            ["--managed-python", "--python", VENV_PYTHON_VERSION, venv], timeout=1800)
+        if rc != 0:
+            return "uv venv exited %d %s" % (rc, (err or out).strip()[-200:])
+        how = ("made again on Python %s: it was %s" % (VENV_PYTHON_VERSION, found or "one whose Python can't be run")
+               if clear else "made on Python %s" % VENV_PYTHON_VERSION)
+    rc, out, err = _run([uv, "pip", "install", "--python", py, "--constraints", path, "--compile-bytecode"]
+                        + list(VENV_PINS), timeout=3600)
+    if rc != 0:
+        return "uv pip install exited %d %s" % (rc, (err or out).strip()[-200:])
+    compiled = "compiled to bytecode"
+    if found == VENV_PYTHON:
+        compiled = compile_venv(venv)
+    say("  venv %s (%s; every package exact: %s; %s)" % (venv, how, path, compiled))
+    return None
+
+
+def compile_venv(venv):
+    """Compiles a kept venv's packages to bytecode with its own interpreter (python -I -B -m compileall, which
+    writes .pyc whatever -B says and skips a file whose .pyc is current), offline. What to say about it: a file
+    compileall can't compile (one written for another Python, say) is read from its source, as before, so a
+    failure here is said, never a problem."""
+    rc, out, err = _run([os.path.join(venv, "bin", "python"), "-I", "-B", "-m", "compileall", "-q", "-j", "0",
+                         os.path.join(venv, "lib")], timeout=1800)
+    if rc == 0:
+        return "compiled to bytecode"
+    return ("compiled to bytecode, but compileall exited %d: what it couldn't compile is read from its source"
+            % rc)
+
+
+def models_wanted():
+    """[{role, key, repo, revision, present, why}]: the models the profile in force runs (tiers.current(), as
+    models.MAIN, NEXT, CHALLENGER and RERANK hold it), each once, by the repository and revision its weights come
+    from (a recorded space's own, else the row's), with whether its files are there (models.weights_present).
+    [] on a profile that runs no embedder. Imports models: run it in a child (models_plan)."""
+    from hayfind import models as M
+    from hayfind import tiers
+    if tiers.current()["exact_only"]:
+        return []
+    out, seen = [], set()
+    for role, key in (("main", M.MAIN), ("next", M.NEXT), ("challenger", M.CHALLENGER), ("reranker", M.RERANK)):
+        if key is None:
+            continue
+        if isinstance(key, M.Space):
+            repo, rev = key.lock["model"], key.lock["revision"]
+            repo = repo[len("fake/"):] if repo.startswith("fake/") else repo
+        else:
+            row = M.MODELS.get(key) or M.RERANKERS.get(key)
+            repo, rev = row["id"], row["rev"]
+        if (repo, rev) in seen:
+            continue
+        seen.add((repo, rev))
+        present, why = M.weights_present(key)
+        out.append({"role": role, "key": str(key), "repo": repo, "revision": rev, "present": bool(present),
+                    "why": why})
+    return out
+
+
+def models_plan(env=None):
+    """(models_wanted() in a child on this interpreter, None) or (None, why it failed). The child reads the
+    profile as it is on disk now (this process loaded it before setup wrote it), and the cache hub_cache names.
+    """
+    env = dict(_env(env))
+    env["HF_HUB_CACHE"] = hub_cache(env)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    rc, out, err = _run([sys.executable, "-I", "-B", "-c", PLAN_CODE, str(PKG.parent)], timeout=300, env=env,
+                        cwd=home_dir(env))
+    if rc != 0:
+        return None, "the models the profile runs couldn't be read (exit %d): %s" % (rc, (err or out).strip()[-300:])
+    try:
+        plan = json.loads(out.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return None, "the models the profile runs couldn't be read: no answer"
+    return plan, None
+
+
+def hub_command(state, env=None):
+    """(argv prefix, None) for the program that downloads a model and proves it resolves offline, or (None, why):
+    under the test hooks only the _HAYFIND_HUB stand-in; otherwise the venv's Python running HUB_CODE, which
+    needs the venv."""
+    env = _env(env)
+    if is_fake(env):
+        return [resolve_tool("hub", env)], None
+    py = os.path.join(state, "venv", "bin", "python")
+    if not os.path.exists(py):
+        return None, "no venv at %s: `hayfind setup --venv` makes it and downloads the models" % py
+    return [py, "-I", "-B", "-c", HUB_CODE], None
+
+
+def hub_env(env, online):
+    """The environment of a hub run: the hub offline (HF_HUB_OFFLINE, TRANSFORMERS_OFFLINE) unless `online`, and
+    telemetry off either way; HF_HUB_CACHE set to hub_cache, so the hub downloads to and resolves from the folder
+    models.weights_present reads (and never follows XDG_CACHE_HOME, which models.hub_cache doesn't read)."""
+    e = dict(_env(env))
+    e["HF_HUB_CACHE"] = hub_cache(env)
+    for k in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"):
+        e.pop(k, None)
+    if not online:
+        e.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
+    e.update(HF_HUB_DISABLE_TELEMETRY="1", DO_NOT_TRACK="1", TOKENIZERS_PARALLELISM="false",
+             PYTHONDONTWRITEBYTECODE="1")
+    return e
+
+
+def _label(m):
+    return "%s (%s@%s)" % (m["key"], m["repo"], m["revision"][:8])
+
+
+def download_fact(key, repo=None, revision=None):
+    """{repo, revision, files, bytes} tiers.json records for `key`'s pinned revision (the files the models step
+    downloads: what the loader reads), or None: none recorded, the tier table can't be read, or the fact is for
+    another repository or revision than `repo` and `revision` (a recorded space may predate today's row)."""
+    try:
+        from hayfind import tiers
+        fact = (tiers.model_info(key) or {}).get("download")
+    except (ImportError, ValueError):
+        return None
+    if not isinstance(fact, dict) or not isinstance(fact.get("bytes"), int) or isinstance(fact.get("bytes"), bool) \
+            or fact["bytes"] <= 0 or not fact.get("repo") or not fact.get("revision"):
+        return None
+    if (repo is not None and fact["repo"] != repo) or (revision is not None and fact["revision"] != revision):
+        return None
+    return fact
+
+
+def _gb(n):
+    return "%.1f GB" % (n / 1e9)
+
+
+def plan_models(state, choice, env=None):
+    """The models a setup's models step would get, as [{key, fact}] (fact: download_fact, or None), in the order
+    it gets them: a new profile's tier's embedder and reranker (`choice`); else the existing profile's selection
+    (tiers.select over the state folder's record, without loading the models module: the space searches use, one
+    being built beside it, the challenger and the reranker). [] when it runs none; None when the profile can't be
+    read."""
+    if choice is not None:
+        keys = [choice.get("embedder"), choice.get("reranker")]
+    else:
+        try:
+            from hayfind import tiers
+            sel = tiers.select(config.load(env=_env(env)), os.path.join(state, "vec"))
+        except (ImportError, ValueError, config.ProfileError):
+            return None
+        keys = [] if sel["exact_only"] else [sel["main"], sel["next"], sel["challenger"], sel["reranker"]]
+    out = []
+    for k in keys:
+        if k is not None and k not in [m["key"] for m in out]:
+            out.append({"key": k, "fact": download_fact(k)})
+    return out
+
+
+def plan_models_text(models):
+    """plan_models' answer in words: each model with its repository, pinned revision and download size."""
+    if models is None:
+        return "the profile's (it can't be read now; step 3 of a run says why)"
+    if not models:
+        return "none: the profile runs no model (tier 0, exact search)"
+    parts, total = [], 0
+    for m in models:
+        f = m["fact"]
+        if f:
+            parts.append("%s (%s@%s, %s)" % (m["key"], f["repo"], f["revision"][:8], _gb(f["bytes"])))
+            total += f["bytes"]
+        else:
+            parts.append("%s (no download size recorded)" % m["key"])
+    text = parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
+    if len(parts) > 1 and all(m["fact"] for m in models):
+        text += ", %s in all" % _gb(total)
+    return text
+
+
+def models_step(state, env=None, say=print):
+    """--models: downloads, of the pinned revision of each model the profile runs whose files aren't there, the
+    files its loader reads (HUB_CODE's loader_files), saying the size tiers.json records for it, then proves each
+    resolves offline (its files, and its config.json with the hub offline). Returns the problems."""
+    env = _env(env)
+    plan, why = models_plan(env)
+    if why:
+        return [why]
+    if not plan:
+        say("  the profile runs no model (tier 0): nothing to download")
+        return []
+    given = [k for k in HF_CACHE_VARS if env.get(k)]
+    say("  model weights in %s%s" % (hub_cache(env), " (%s; written into the jobs)" % " and ".join(given)
+                                      if given else ""))
+    hub, why = hub_command(state, env)
+    if why:
+        return [why]
+    problems = []
+    for m in plan:
+        if m["present"]:
+            say("  %s: there already" % _label(m))
+            continue
+        fact = download_fact(m["key"], m["repo"], m["revision"])
+        say("  %s: downloading%s" % (_label(m), " %s" % _gb(fact["bytes"]) if fact else ""))
+        try:
+            r = subprocess.run([str(x) for x in hub + ["download", m["repo"], m["revision"]]], env=hub_env(env, True),
+                               cwd=home_dir(env), stdin=subprocess.DEVNULL, timeout=DOWNLOAD_TIMEOUT_S,
+                               stdout=sys.stderr)
+            rc = r.returncode
+        except (OSError, subprocess.SubprocessError) as e:
+            rc = "%s: %s" % (type(e).__name__, e)
+        if rc != 0:
+            problems.append("%s: the download failed (%s)" % (_label(m), rc))
+    after, why = models_plan(env)
+    if why:
+        return problems + [why]
+    for m in after:
+        if not m["present"]:
+            problems.append("%s: %s" % (_label(m), m["why"]))
+            continue
+        rc, out, err = _run(hub + ["resolve", m["repo"], m["revision"]], timeout=300, env=hub_env(env, False),
+                            cwd=home_dir(env))
+        if rc != 0:
+            problems.append("%s: doesn't resolve offline (exit %d) %s" % (_label(m), rc, (err or out).strip()[-200:]))
+        else:
+            say("  %s: %s; resolves offline" % (_label(m), m["why"]))
+    return problems
+
+
+def run(a, env=None, say=print):
+    """The setup the parsed arguments `a` ask for (see the module doc). Returns the exit code."""
+    env = _env(env)
+    check_test_home(env)
+    state = config.state_home(env)
+    tmutil = resolve_tool("tmutil", env)
+    launchctl = resolve_tool("launchctl", env) if (a.load or a.unload) else None
+    uv = resolve_tool("uv", env) if a.venv else None
+    constraints = venv_constraints()[0] if a.venv else None  # missing or loose: stopped before anything is made
+    uv_why = uv_problem(uv, env) if a.venv else None
+    if uv_why and not a.plan:
+        raise SetupError(uv_why, EXIT_FAILED)                 # no uv: stopped before anything is made (--plan says it)
+    models = bool(getattr(a, "models", False) or a.venv)
+    if models and is_fake(env):
+        resolve_tool("hub", env)                     # a stand-in it refuses is refused before anything is made
+    prof_path, named = profile_path(env)
+    check_state_place(state, env)
+    roots = check_roots(getattr(a, "root", None), state, env)
+    have_profile = os.path.lexists(prof_path)
+    if named and not have_profile:
+        raise SetupError("the profile %s names (%s) doesn't exist: create it, or unset %s for the default %s"
+                         % (config.ENV_PROFILE, prof_path, config.ENV_PROFILE, config.DEFAULT_PATH), EXIT_USAGE)
+    lock = None
+    if have_profile:                                 # a GPU lock folder it refuses: refused before anything is made
+        try:
+            lock = lock_dir(config.load(env=env), env)
+        except config.ProfileError:
+            lock = None                              # step 3 says why the profile can't be used
+        if lock:
+            check_lock_dir(lock, env)
+    choice = None if have_profile else choose_tier(memsize())
+    if a.plan:
+        say("hayfind setup --plan (nothing is written)")
+        say("  state folder %s (0700, excluded from Time Machine)" % state)
+        say("  logs %s" % config.log_dir(env))
+        if have_profile:
+            say("  profile %s is there: kept%s" % (prof_path, "; roots added if it lacks them" if roots else ""))
+        else:
+            say("  profile %s: tier %d (%s)%s" % (prof_path, choice["tier"], choice["name"],
+                                                   "; " + choice["note"] if choice["note"] else ""))
+        if lock:
+            say("  GPU lock folder %s (the profile's gpu.lock_dir): %s" % (
+                lock, "there, checked" if os.path.isdir(lock) else "made 0700, with any missing folder above it"))
+        for line in roots_text(roots, env):
+            say(line)
+        say("  deploy: %s" % ("no" if a.no_deploy else "the package and its plug-in folders into %s"
+                              % os.path.join(state, "code")))
+        if not a.venv:
+            say("  venv: no (--venv)")
+        elif uv_why:
+            say("  venv: can't be made: %s" % uv_why)
+        else:
+            say("  venv: yes, through uv (%s): Python %s, every package at the exact version %s holds, compiled to "
+                "bytecode" % (uv, VENV_PYTHON_VERSION, constraints))
+        planned = plan_models(state, choice, env)
+        wanted = plan_models_text(planned)
+        if not planned:                              # none to get, or a profile that can't be read now
+            say("  models: %s" % wanted)
+        elif models:
+            say("  models: %s: the files a model's loader reads, downloaded where missing, then proved to resolve "
+                "offline" % wanted)
+        else:
+            say("  models: no (--models, or --venv, gets %s)" % wanted)
+        say("  jobs rendered into %s; %s" % (os.path.join(state, "launchd"),
+                                            "loaded: %s" % a.load if a.load else "unloaded" if a.unload
+                                            else "nothing loaded (--load)"))
+        return EXIT_OK
+    problems = []
+    say("1. state folder %s" % state)
+    make_state(state, tmutil, say)
+    say("2. logs %s" % config.log_dir(env))
+    os.makedirs(config.log_dir(env), exist_ok=True)
+    say("3. profile %s" % prof_path)
+    if have_profile:
+        added = add_roots(prof_path, roots, env) if roots else []
+        say("  there already: %s" % ("roots added: %s" % ", ".join(added) if added else "kept as it is"))
+    else:
+        write_profile(prof_path, initial_profile(choice, a.prefix, roots))
+        say("  written: tier %d (%s)" % (choice["tier"], choice["name"]))
+        if choice["note"]:
+            say("  note: %s" % choice["note"])
+    for line in roots_text(roots, env):
+        say(line)
+    try:
+        prof = config.load(env=env)
+    except config.ProfileError as e:
+        raise SetupError("the profile can't be used: %s" % e, EXIT_REFUSED)
+    lock = lock_dir(prof, env)
+    if lock:
+        check_lock_dir(lock, env)
+        why = make_lock_dir(lock, say)
+        if why:
+            problems.append(why)
+    prefix = prof.get("launchd.label_prefix")
+    if a.prefix and a.prefix != prefix:
+        raise SetupError("the profile names the label prefix %s; change it there, not with --prefix" % prefix,
+                         EXIT_USAGE)
+    hooks, hook_problems = setup_hooks(prof, env)
+    problems += ["setup hook: %s" % p for p in hook_problems]
+    if not a.no_deploy:
+        say("4. deploy")
+        rc, out = deploy(env)
+        for line in out.splitlines()[-5:]:
+            say("  " + line)
+        if rc != 0:
+            problems.append("deploy.sh exited %d" % rc)
+    venv_failed = False
+    if a.venv:
+        say("5. venv")
+        why = make_venv(state, uv, say, constraints, env)
+        if why:
+            problems.append(why)
+            venv_failed = True
+    if models and not venv_failed:
+        say("6. models")
+        problems += models_step(state, env, say)
+    say("7. launchd jobs")
+    rendered = render_all(state, env, prefix)
+    rendered = apply_job_hooks(rendered, hooks, state, env)
+    for kind, p in write_rendered(state, rendered).items():
+        say("  %s: %s" % (kind, p))
+    why = server_on_system_python(state, env)
+    if why:
+        say("  the server job runs on %s (exact searches, show, mark, forget and status): %s" % (SYSTEM_PYTHON, why))
+    prog = server_program(plistlib.loads(rendered["server"][1])["ProgramArguments"])
+    if not (prog and os.path.isfile(prog)):
+        say("  the server job's program %s isn't there yet: a setup without --no-deploy deploys it" % prog)
+    if not a.load and not a.unload:
+        for kind in installed_differs(rendered, env):
+            say("  the installed %s job differs from this render: `hayfind setup --load %s` installs this one"
+                % (kind, "server" if kind == "server" else "all"))
+    if a.load:
+        kinds = ["server"] if a.load == "server" else list(labels.KINDS)
+        check_before_load(hooks, hook_problems, kinds, state, env)
+        problems += load_agents(kinds, rendered, state, launchctl, env, say)
+    elif a.unload:
+        problems += unload_agents(state, launchctl, env, prefix, say)
+    else:
+        say("  nothing loaded: `hayfind setup --load all` installs and loads them")
+    say("8. " + fda_text(state, labels.label("index", prefix)))
+    if problems:
+        say("setup: %d problem(s)" % len(problems))
+        for p in problems:
+            say("  - " + p)
+        return EXIT_FAILED
+    say("setup: done")
+    return EXIT_OK
+
+
+def add_arguments(p):
+    p.add_argument("--plan", action="store_true", help="say what setup would do; write nothing")
+    p.add_argument("--prefix", help="the launchd label prefix a new profile gets (reverse DNS)")
+    p.add_argument("--root", action="append", metavar="PATH",
+                   help="a folder to index (repeatable): added to the profile's roots; says which need Full Disk "
+                        "Access")
+    p.add_argument("--venv", action="store_true",
+                   help="make the venv the model tiers need (downloads packages), then the models step")
+    p.add_argument("--models", action="store_true",
+                   help="download the pinned models the profile runs and prove they resolve offline")
+    p.add_argument("--no-deploy", action="store_true", help="don't deploy the package")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--load", choices=("server", "all"), help="install and load the server job, or all three")
+    g.add_argument("--unload", action="store_true", help="boot out and remove the three jobs")
+
+
+def main(argv=None, env=None):
+    ap = argparse.ArgumentParser(prog="hayfind setup", description="Set hayfind up on this Mac.")
+    add_arguments(ap)
+    try:
+        a = ap.parse_args(argv)
+    except SystemExit as e:
+        return EXIT_OK if e.code in (0, None) else EXIT_USAGE
+    return run_main(a, env)
+
+
+def run_main(a, env=None):
+    """run() with its errors turned into a message and an exit code."""
+    if a.prefix:
+        try:
+            labels.check_prefix(a.prefix)
+        except ValueError as e:
+            sys.stderr.write("hayfind setup: %s\n" % e)
+            return EXIT_USAGE
+    try:
+        return run(a, env)
+    except SetupError as e:
+        sys.stderr.write("hayfind setup: %s\n" % e)
+        return e.code
+    except OSError as e:
+        sys.stderr.write("hayfind setup: %s\n" % e)
+        return EXIT_FAILED
+
+
+if __name__ == "__main__":
+    sys.exit(main())

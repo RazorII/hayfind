@@ -1,0 +1,1232 @@
+{
+ "about": "hayfind's command-line parser: subcommands in order, each parser's actions (generic fields in clear, the rest as a short hash) and a short hash of its --help text per Python version (COLUMNS=80, no colour). Made by dumping hayfind.cli.parser() with tests/_cli_golden.py; test_s_cli_golden compares the parser with it. The help holds no profile's values: --initiator shows the word owner.",
+ "columns": 80,
+ "commands": [
+  "search",
+  "mark",
+  "show",
+  "status",
+  "selftest",
+  "collect",
+  "pages",
+  "embed",
+  "report",
+  "replay",
+  "server",
+  "gpu",
+  "wait-ac",
+  "deploy",
+  "gc",
+  "calibrate-reword",
+  "record-run",
+  "jobmeta",
+  "migrate",
+  "profile",
+  "models",
+  "forget",
+  "setup",
+  "doctor",
+  "history"
+ ],
+ "structure": {
+  "": {
+   "actions": [
+    {
+     "opts": [
+      "-h",
+      "--help"
+     ],
+     "dest": "help",
+     "nargs": "0",
+     "required": false,
+     "action": "_HelpAction",
+     "type": null,
+     "detail": "55b6beedab3f"
+    },
+    {
+     "opts": [
+      "--version"
+     ],
+     "dest": "version",
+     "nargs": "0",
+     "required": false,
+     "action": "PrintVersion",
+     "type": null,
+     "detail": "1d3b71c57373"
+    },
+    {
+     "opts": [],
+     "dest": "cmd",
+     "nargs": "'A...'",
+     "required": null,
+     "action": "_SubParsersAction",
+     "type": null,
+     "detail": "4fcecf72dd72"
+    }
+   ],
+   "exclusive": [],
+   "parser": "de3c7d27a270"
+  },
+  "search": {
+   "actions": [
+    {
+     "opts": [
+      "-h",
+      "--help"
+     ],
+     "dest": "help",
+     "nargs": "0",
+     "required": false,
+     "action": "_HelpAction",
+     "type": null,
+     "detail": "55b6beedab3f"
+    },
+    {
+     "opts": [],
+     "dest": "query",
+     "nargs": "'+'",
+     "required": null,
+     "action": "_StoreAction",
+     "type": null,
+     "detail": "5ab4be16d045"
+    },
+    {
+     "opts": [
+      "--fast"
+     ],
+     "dest": "fast",
+     "nargs": "0",
+     "required": false,
+     "action": "_StoreTrueAction",
+     "type": null,
+     "detail": "b6efedf75e5f"
+    },
+    {
+     "opts": [
+      "--exact"
+     ],
+     "dest": "exact",
+     "nargs": "0",
+     "required": false,
+     "action": "_StoreTrueAction",
+     "type": null,
+     "detail": "b6efedf75e5f"
+    },
+    {
+     "opts": [
+      "--source"
+     ],
+     "dest": "source",
+     "nargs": "None",
+     "required": false,
+     "action": "_AppendAction",
+     "type": null,
+     "detail": "5ab4be16d045"
+    },
+    {
+     "opts": [
+      "--ws"
+     ],
+     "dest": "ws",
+     "nargs": "None",
+     "required": false,
+     "action": "_AppendAction",
+     "type": null,
+     "detail": "5ab4be16d045"
+    },
+    {
+     "opts": [
+      "--since"
+     ],
+     "dest": "since",
+     "nargs": "None",
+     "required": false,
+     "action": "_StoreAction",
+     "type": null,
+     "detail": "5ab4be16d045"
+    },
+    {
+     "opts": [
+      "--until"
+     ],
+     "dest": "until",
+     "nargs": "None",
+     "required": false,
+     "action": "_StoreAction",
+     "type": null,
+     "detail": "5ab4be16d045"
+    },
+    {
+     "opts": [
+      "--exclude-session"
+     ],
+     "dest": "exclude_session",
+     "nargs": "None",
+     "required": false,
+     "action": "_AppendAction",
+     "type": null,
+     "detail": "5ab4be16d045"
+    },
+    {
+     "opts": [
+      "--include-self"
+     ],
+     "dest": "include_self",
+     "nargs": "0",
+     "required": false,
+     "action": "_StoreTrueAction",
+     "type": null,
+     "detail": "b6efedf75e5f"
+    },
+    {
+     "opts": [
+      "-k"
+     ],
+     "dest": "k",
+     "nargs": "None",
+     "required": false,
+     "action": "_StoreAction",
+     "type": "int",
+     "detail": "b7ee7b938a3f"
+    },
+    {
+     "opts": [
+      "--json"
+     ],
+     "dest": "json",
+     "nargs": "0",
+     "required": false,
+     "action": "_StoreTrueAction",
+     "type": null,
+     "detail": "b6efedf75e5f"
+    },
+    {
+     "opts": [
+      "--fallback-exact"
+     ],
+     "dest": "fallback_exact",
+     "nargs": "0",
+     "required": false,
+     "action": "_StoreTrueAction",
+     "type": null,
+     "detail": "b6efedf75e5f"
+    },
+    {
+     "opts": [
+      "--asker"
+     ],
+     "dest": "asker",
+     "nargs": "None",
+     "required": false,
+     "action": "_StoreAction",
+     "type": null,
+     "detail": "5ab4be16d045"
+    },
+    {
+     "opts": [
+      "--initiator"
+     ],
+     "dest": "initiator",
+     "nargs": "None",
+     "required": false,
+     "action": "_StoreAction",
+     "type": null,
+     "detail": "dcee44f7e1cf"
+    },
+    {
+     "opts": [
+      "--no-log"
+     ],
+     "dest": "no_log",
+     "nargs": "0",
+     "required": false,
+     "action": "_StoreTrueAction",
+     "type": null,
+     "detail": "b6efedf75e5f"
+    }
+   ],
+   "exclusive": [
+    [
+     "fast",
+     "exact",
+     "optional"
+    ]
+   ],
+   "parser": "7ac8246f984c"
+  },
+  "mark": {
+   "actions": [
+    {
+     "opts": [
+      "-h",
+      "--help"
+     ],
+     "dest": "help",
+     "nargs": "0",
+     "required": false,
+     "action": "_HelpAction",
+     "type": null,
+     "detail": "55b6beedab3f"
+    },
+    {
+     "opts": [],
+     "dest": "ref",
+     "nargs": "None",
+     "required": null,
+     "action": "_StoreAction",
+     "type": null,
+     "detail": "5ab4be16d045"
+    },
+    {
+     "opts": [],
+     "dest": "outcome",
+     "nargs": "None",
+     "required": null,
+     "action": "_StoreAction",
+     "type": null,
+     "detail": "4456727f082b"
+    },
+    {
+     "opts": [],
+     "dest": "items",
+     "nargs": "'*'",
+     "required": null,
+     "action": "_StoreAction",
+     "type": null,
+     "detail": "5ab4be16d045"
+    },
+    {
+     "opts": [
+      "--found"
+     ],
+     "dest": "found",
+     "nargs": "None",
+     "required": false,
+     "action": "_StoreAction",
+     "type": null,
+     "detail": "5ab4be16d045"
+    },
+    {
+     "opts": [
+      "--note"
+     ],
+     "dest": "note",
+     "nargs": "None",
+     "required": false,
+     "action": "_StoreAction",
+     "type": null,
+     "detail": "5ab4be16d045"
+    },
+    {
+     "opts": [
+      "--asker"
+     ],
+     "dest": "asker",
+     "nargs": "None",
+     "required": false,
+     "action": "_StoreAction",
+     "type": null,
+     "detail": "5ab4be16d045"
+    },
+    {
+     "opts": [
+      "--json"
+     ],
+     "dest": "json",
+     "nargs": "0",
+     "required": false,
+     "action": "_StoreTrueAction",
+     "type": null,
+     "detail": "b6efedf75e5f"
+    }
+   ],
+   "exclusive": [],
+   "parser": "27900c26ce47"
+  },
+  "show": {
+   "actions": [
+    {
+     "opts": [
+      "-h",
+      "--help"
+     ],
+     "dest": "help",
+     "nargs": "0",
+     "required": false,
+     "action": "_HelpAction",
+     "type": null,
+     "detail": "55b6beedab3f"
+    },
+    {
+     "opts": [],
+     "dest": "doc",
+     "nargs": "None",
+     "required": null,
+     "action": "_StoreAction",
+     "type": null,
+     "detail": "5ab4be16d045"
+    },
+    {
+     "opts": [
+      "--chunk"
+     ],
+     "dest": "chunk",
+     "nargs": "None",
+     "required": false,
+     "action": "_StoreAction",
+     "type": "int",
+     "detail": "5ab4be16d045"
+    },
+    {
+     "opts": [
+      "--json"
+     ],
+     "dest": "json",
+     "nargs": "0",
+     "required": false,
+     "action": "_StoreTrueAction",
+     "type": null,
+     "detail": "b6efedf75e5f"
+    }
+   ],
+   "exclusive": [],
+   "parser": "6b6496542014"
+  },
+  "status": {
+   "actions": [
+    {
+     "opts": [
+      "-h",
+      "--help"
+     ],
+     "dest": "help",
+     "nargs": "0",
+     "required": false,
+     "action": "_HelpAction",
+     "type": null,
+     "detail": "55b6beedab3f"
+    },
+    {
+     "opts": [
+      "--json"
+     ],
+     "dest": "json",
+     "nargs": "0",
+     "required": false,
+     "action": "_StoreTrueAction",
+     "type": null,
+     "detail": "b6efedf75e5f"
+    },
+    {
+     "opts": [
+      "--no-scan"
+     ],
+     "dest": "no_scan",
+     "nargs": "0",
+     "required": false,
+     "action": "_StoreTrueAction",
+     "type": null,
+     "detail": "8160c829fd4a"
+    }
+   ],
+   "exclusive": [],
+   "parser": "0573fba0a4a2"
+  },
+  "selftest": {
+   "actions": [
+    {
+     "opts": [
+      "-h",
+      "--help"
+     ],
+     "dest": "help",
+     "nargs": "0",
+     "required": false,
+     "action": "_HelpAction",
+     "type": null,
+     "detail": "55b6beedab3f"
+    },
+    {
+     "opts": [
+      "--quick"
+     ],
+     "dest": "quick",
+     "nargs": "0",
+     "required": false,
+     "action": "_StoreTrueAction",
+     "type": null,
+     "detail": "f7dd52ed2cb9"
+    },
+    {
+     "opts": [
+      "--engine"
+     ],
+     "dest": "engine",
+     "nargs": "None",
+     "required": false,
+     "action": "_StoreAction",
+     "type": null,
+     "detail": "d8ee44fec97a"
+    },
+    {
+     "opts": [
+      "--timeout"
+     ],
+     "dest": "timeout",
+     "nargs": "None",
+     "required": false,
+     "action": "_StoreAction",
+     "type": "int",
+     "detail": "3785e01516ea"
+    }
+   ],
+   "exclusive": [],
+   "parser": "13dabc887bc0"
+  },
+  "collect": {
+   "actions": [
+    {
+     "opts": [],
+     "dest": "rest",
+     "nargs": "'...'",
+     "required": null,
+     "action": "_StoreAction",
+     "type": null,
+     "detail": "5ab4be16d045"
+    }
+   ],
+   "exclusive": [],
+   "parser": "5b15ed3891f8"
+  },
+  "pages": {
+   "actions": [
+    {
+     "opts": [],
+     "dest": "rest",
+     "nargs": "'...'",
+     "required": null,
+     "action": "_StoreAction",
+     "type": null,
+     "detail": "5ab4be16d045"
+    }
+   ],
+   "exclusive": [],
+   "parser": "ee1dab42ebe5"
+  },
+  "embed": {
+   "actions": [
+    {
+     "opts": [],
+     "dest": "rest",
+     "nargs": "'...'",
+     "required": null,
+     "action": "_StoreAction",
+     "type": null,
+     "detail": "5ab4be16d045"
+    }
+   ],
+   "exclusive": [],
+   "parser": "83775edbbd1a"
+  },
+  "report": {
+   "actions": [
+    {
+     "opts": [],
+     "dest": "rest",
+     "nargs": "'...'",
+     "required": null,
+     "action": "_StoreAction",
+     "type": null,
+     "detail": "5ab4be16d045"
+    }
+   ],
+   "exclusive": [],
+   "parser": "20adf6e436b3"
+  },
+  "replay": {
+   "actions": [
+    {
+     "opts": [],
+     "dest": "rest",
+     "nargs": "'...'",
+     "required": null,
+     "action": "_StoreAction",
+     "type": null,
+     "detail": "5ab4be16d045"
+    }
+   ],
+   "exclusive": [],
+   "parser": "cbfa11327659"
+  },
+  "server": {
+   "actions": [
+    {
+     "opts": [
+      "-h",
+      "--help"
+     ],
+     "dest": "help",
+     "nargs": "0",
+     "required": false,
+     "action": "_HelpAction",
+     "type": null,
+     "detail": "55b6beedab3f"
+    },
+    {
+     "opts": [],
+     "dest": "action",
+     "nargs": "None",
+     "required": null,
+     "action": "_StoreAction",
+     "type": null,
+     "detail": "1e46f53c1580"
+    }
+   ],
+   "exclusive": [],
+   "parser": "a23ad1819f19"
+  },
+  "gpu": {
+   "actions": [
+    {
+     "opts": [
+      "-h",
+      "--help"
+     ],
+     "dest": "help",
+     "nargs": "0",
+     "required": false,
+     "action": "_HelpAction",
+     "type": null,
+     "detail": "55b6beedab3f"
+    },
+    {
+     "opts": [],
+     "dest": "action",
+     "nargs": "None",
+     "required": null,
+     "action": "_StoreAction",
+     "type": null,
+     "detail": "b9eed4ee5ea8"
+    },
+    {
+     "opts": [
+      "--timeout"
+     ],
+     "dest": "timeout",
+     "nargs": "None",
+     "required": false,
+     "action": "_StoreAction",
+     "type": "float",
+     "detail": "5ab4be16d045"
+    }
+   ],
+   "exclusive": [],
+   "parser": "746d22835d5e"
+  },
+  "wait-ac": {
+   "actions": [
+    {
+     "opts": [
+      "-h",
+      "--help"
+     ],
+     "dest": "help",
+     "nargs": "0",
+     "required": false,
+     "action": "_HelpAction",
+     "type": null,
+     "detail": "55b6beedab3f"
+    },
+    {
+     "opts": [
+      "--deadline"
+     ],
+     "dest": "deadline",
+     "nargs": "None",
+     "required": false,
+     "action": "_StoreAction",
+     "type": null,
+     "detail": "5ab4be16d045"
+    }
+   ],
+   "exclusive": [],
+   "parser": "67cbaf250d4b"
+  },
+  "deploy": {
+   "actions": [
+    {
+     "opts": [
+      "-h",
+      "--help"
+     ],
+     "dest": "help",
+     "nargs": "0",
+     "required": false,
+     "action": "_HelpAction",
+     "type": null,
+     "detail": "55b6beedab3f"
+    }
+   ],
+   "exclusive": [],
+   "parser": "fae68b46fdc3"
+  },
+  "gc": {
+   "actions": [
+    {
+     "opts": [
+      "-h",
+      "--help"
+     ],
+     "dest": "help",
+     "nargs": "0",
+     "required": false,
+     "action": "_HelpAction",
+     "type": null,
+     "detail": "55b6beedab3f"
+    }
+   ],
+   "exclusive": [],
+   "parser": "fbea5b005067"
+  },
+  "calibrate-reword": {
+   "actions": [
+    {
+     "opts": [
+      "-h",
+      "--help"
+     ],
+     "dest": "help",
+     "nargs": "0",
+     "required": false,
+     "action": "_HelpAction",
+     "type": null,
+     "detail": "55b6beedab3f"
+    },
+    {
+     "opts": [
+      "--write"
+     ],
+     "dest": "write",
+     "nargs": "0",
+     "required": false,
+     "action": "_StoreTrueAction",
+     "type": null,
+     "detail": "b6efedf75e5f"
+    },
+    {
+     "opts": [
+      "--queries"
+     ],
+     "dest": "queries",
+     "nargs": "None",
+     "required": false,
+     "action": "_StoreAction",
+     "type": null,
+     "detail": "5ab4be16d045"
+    },
+    {
+     "opts": [
+      "--reword"
+     ],
+     "dest": "reword",
+     "nargs": "None",
+     "required": false,
+     "action": "_StoreAction",
+     "type": null,
+     "detail": "5ab4be16d045"
+    }
+   ],
+   "exclusive": [],
+   "parser": "5a5748293975"
+  },
+  "record-run": {
+   "actions": [
+    {
+     "opts": [
+      "-h",
+      "--help"
+     ],
+     "dest": "help",
+     "nargs": "0",
+     "required": false,
+     "action": "_HelpAction",
+     "type": null,
+     "detail": "55b6beedab3f"
+    },
+    {
+     "opts": [
+      "--run-id"
+     ],
+     "dest": "run_id",
+     "nargs": "None",
+     "required": true,
+     "action": "_StoreAction",
+     "type": null,
+     "detail": "5ab4be16d045"
+    },
+    {
+     "opts": [
+      "--kind"
+     ],
+     "dest": "kind",
+     "nargs": "None",
+     "required": true,
+     "action": "_StoreAction",
+     "type": null,
+     "detail": "04dde11e6f38"
+    },
+    {
+     "opts": [
+      "--started"
+     ],
+     "dest": "started",
+     "nargs": "None",
+     "required": true,
+     "action": "_StoreAction",
+     "type": null,
+     "detail": "5ab4be16d045"
+    },
+    {
+     "opts": [
+      "--ended"
+     ],
+     "dest": "ended",
+     "nargs": "None",
+     "required": false,
+     "action": "_StoreAction",
+     "type": null,
+     "detail": "5ab4be16d045"
+    },
+    {
+     "opts": [
+      "--ok"
+     ],
+     "dest": "ok",
+     "nargs": "None",
+     "required": true,
+     "action": "_StoreAction",
+     "type": "int",
+     "detail": "d770a80dd1b3"
+    },
+    {
+     "opts": [
+      "--stats"
+     ],
+     "dest": "stats",
+     "nargs": "None",
+     "required": false,
+     "action": "_StoreAction",
+     "type": null,
+     "detail": "5ab4be16d045"
+    }
+   ],
+   "exclusive": [],
+   "parser": "20f42d748358"
+  },
+  "jobmeta": {
+   "actions": [
+    {
+     "opts": [
+      "-h",
+      "--help"
+     ],
+     "dest": "help",
+     "nargs": "0",
+     "required": false,
+     "action": "_HelpAction",
+     "type": null,
+     "detail": "55b6beedab3f"
+    },
+    {
+     "opts": [],
+     "dest": "action",
+     "nargs": "None",
+     "required": null,
+     "action": "_StoreAction",
+     "type": null,
+     "detail": "ba09d0df93fa"
+    },
+    {
+     "opts": [],
+     "dest": "key",
+     "nargs": "None",
+     "required": null,
+     "action": "_StoreAction",
+     "type": null,
+     "detail": "5ab4be16d045"
+    },
+    {
+     "opts": [],
+     "dest": "value",
+     "nargs": "'?'",
+     "required": null,
+     "action": "_StoreAction",
+     "type": null,
+     "detail": "5ab4be16d045"
+    }
+   ],
+   "exclusive": [],
+   "parser": "e46ed8d25ab0"
+  },
+  "migrate": {
+   "actions": [
+    {
+     "opts": [
+      "-h",
+      "--help"
+     ],
+     "dest": "help",
+     "nargs": "0",
+     "required": false,
+     "action": "_HelpAction",
+     "type": null,
+     "detail": "55b6beedab3f"
+    },
+    {
+     "opts": [
+      "--check"
+     ],
+     "dest": "check",
+     "nargs": "0",
+     "required": false,
+     "action": "_StoreTrueAction",
+     "type": null,
+     "detail": "5007d255f6b1"
+    }
+   ],
+   "exclusive": [],
+   "parser": "fb75f625a258"
+  },
+  "profile": {
+   "actions": [
+    {
+     "opts": [
+      "-h",
+      "--help"
+     ],
+     "dest": "help",
+     "nargs": "0",
+     "required": false,
+     "action": "_HelpAction",
+     "type": null,
+     "detail": "55b6beedab3f"
+    },
+    {
+     "opts": [],
+     "dest": "profile_cmd",
+     "nargs": "'A...'",
+     "required": null,
+     "action": "_SubParsersAction",
+     "type": null,
+     "detail": "be3fab2e9aa0"
+    }
+   ],
+   "exclusive": [],
+   "parser": "53a1a0c8f471"
+  },
+  "models": {
+   "actions": [
+    {
+     "opts": [
+      "-h",
+      "--help"
+     ],
+     "dest": "help",
+     "nargs": "0",
+     "required": false,
+     "action": "_HelpAction",
+     "type": null,
+     "detail": "55b6beedab3f"
+    },
+    {
+     "opts": [],
+     "dest": "models_cmd",
+     "nargs": "'A...'",
+     "required": null,
+     "action": "_SubParsersAction",
+     "type": null,
+     "detail": "e8ca52daa02a"
+    }
+   ],
+   "exclusive": [],
+   "parser": "2352402ac7d2"
+  },
+  "forget": {
+   "actions": [
+    {
+     "opts": [
+      "-h",
+      "--help"
+     ],
+     "dest": "help",
+     "nargs": "0",
+     "required": false,
+     "action": "_HelpAction",
+     "type": null,
+     "detail": "55b6beedab3f"
+    },
+    {
+     "opts": [],
+     "dest": "doc",
+     "nargs": "None",
+     "required": null,
+     "action": "_StoreAction",
+     "type": null,
+     "detail": "0d54c3bc495a"
+    },
+    {
+     "opts": [
+      "--json"
+     ],
+     "dest": "json",
+     "nargs": "0",
+     "required": false,
+     "action": "_StoreTrueAction",
+     "type": null,
+     "detail": "b6efedf75e5f"
+    }
+   ],
+   "exclusive": [],
+   "parser": "07e41845327e"
+  },
+  "setup": {
+   "actions": [
+    {
+     "opts": [
+      "-h",
+      "--help"
+     ],
+     "dest": "help",
+     "nargs": "0",
+     "required": false,
+     "action": "_HelpAction",
+     "type": null,
+     "detail": "55b6beedab3f"
+    },
+    {
+     "opts": [
+      "--plan"
+     ],
+     "dest": "plan",
+     "nargs": "0",
+     "required": false,
+     "action": "_StoreTrueAction",
+     "type": null,
+     "detail": "7e209e982f5a"
+    },
+    {
+     "opts": [
+      "--prefix"
+     ],
+     "dest": "prefix",
+     "nargs": "None",
+     "required": false,
+     "action": "_StoreAction",
+     "type": null,
+     "detail": "b3a12bb1bb8c"
+    },
+    {
+     "opts": [
+      "--root"
+     ],
+     "dest": "root",
+     "nargs": "None",
+     "required": false,
+     "action": "_AppendAction",
+     "type": null,
+     "detail": "ec8b78e86206"
+    },
+    {
+     "opts": [
+      "--venv"
+     ],
+     "dest": "venv",
+     "nargs": "0",
+     "required": false,
+     "action": "_StoreTrueAction",
+     "type": null,
+     "detail": "382aec4a51e4"
+    },
+    {
+     "opts": [
+      "--models"
+     ],
+     "dest": "models",
+     "nargs": "0",
+     "required": false,
+     "action": "_StoreTrueAction",
+     "type": null,
+     "detail": "aa31e112c418"
+    },
+    {
+     "opts": [
+      "--no-deploy"
+     ],
+     "dest": "no_deploy",
+     "nargs": "0",
+     "required": false,
+     "action": "_StoreTrueAction",
+     "type": null,
+     "detail": "5aa3ce628756"
+    },
+    {
+     "opts": [
+      "--load"
+     ],
+     "dest": "load",
+     "nargs": "None",
+     "required": false,
+     "action": "_StoreAction",
+     "type": null,
+     "detail": "c78b74126990"
+    },
+    {
+     "opts": [
+      "--unload"
+     ],
+     "dest": "unload",
+     "nargs": "0",
+     "required": false,
+     "action": "_StoreTrueAction",
+     "type": null,
+     "detail": "548d381e1f8f"
+    }
+   ],
+   "exclusive": [
+    [
+     "load",
+     "unload",
+     "optional"
+    ]
+   ],
+   "parser": "d0a08666677f"
+  },
+  "doctor": {
+   "actions": [
+    {
+     "opts": [
+      "-h",
+      "--help"
+     ],
+     "dest": "help",
+     "nargs": "0",
+     "required": false,
+     "action": "_HelpAction",
+     "type": null,
+     "detail": "55b6beedab3f"
+    },
+    {
+     "opts": [
+      "--json"
+     ],
+     "dest": "json",
+     "nargs": "0",
+     "required": false,
+     "action": "_StoreTrueAction",
+     "type": null,
+     "detail": "b6efedf75e5f"
+    }
+   ],
+   "exclusive": [],
+   "parser": "51f5e798fc34"
+  },
+  "history": {
+   "actions": [
+    {
+     "opts": [
+      "-h",
+      "--help"
+     ],
+     "dest": "help",
+     "nargs": "0",
+     "required": false,
+     "action": "_HelpAction",
+     "type": null,
+     "detail": "55b6beedab3f"
+    },
+    {
+     "opts": [
+      "--limit"
+     ],
+     "dest": "limit",
+     "nargs": "None",
+     "required": false,
+     "action": "_StoreAction",
+     "type": "int",
+     "detail": "88ba26c6f304"
+    },
+    {
+     "opts": [
+      "--json"
+     ],
+     "dest": "json",
+     "nargs": "0",
+     "required": false,
+     "action": "_StoreTrueAction",
+     "type": null,
+     "detail": "b6efedf75e5f"
+    }
+   ],
+   "exclusive": [],
+   "parser": "916365f662fb"
+  }
+ },
+ "help": {
+  "3.9": {
+   "": "034e2e2f54df",
+   "search": "f210a00f34c7",
+   "mark": "2060456ab4f8",
+   "show": "933fa1413a06",
+   "status": "cfe9739e6928",
+   "selftest": "a895fbeca533",
+   "collect": "2ba4afdb22e1",
+   "pages": "d76b93a69533",
+   "embed": "a8fb2c479f8f",
+   "report": "73953aa23c87",
+   "replay": "fabdfa8367a7",
+   "server": "794a1c9d62e0",
+   "gpu": "95cabdbc17cf",
+   "wait-ac": "260a8c372608",
+   "deploy": "9ee2c1a0516b",
+   "gc": "4ba3e9e84fe7",
+   "calibrate-reword": "a8f8c46d793d",
+   "record-run": "b498b1828c00",
+   "jobmeta": "d07f937016da",
+   "migrate": "50b6ba845a55",
+   "profile": "6a5239cd4db6",
+   "models": "683cc816f9d4",
+   "forget": "68c45d13dc66",
+   "setup": "3a5fcdaba285",
+   "doctor": "784bf037ee45",
+   "history": "f3a337741cae"
+  },
+  "3.14": {
+   "": "bb31055cc057",
+   "search": "0a7dc9a7338e",
+   "mark": "1cff3c544522",
+   "show": "6a53929dfe47",
+   "status": "76aeac18bffa",
+   "selftest": "597281174c07",
+   "collect": "2ba4afdb22e1",
+   "pages": "d76b93a69533",
+   "embed": "a8fb2c479f8f",
+   "report": "73953aa23c87",
+   "replay": "fabdfa8367a7",
+   "server": "9106623e7045",
+   "gpu": "9e8991a1acec",
+   "wait-ac": "84509f710a5f",
+   "deploy": "9f3332e4d9fa",
+   "gc": "285ebd80ba45",
+   "calibrate-reword": "d5ae1d89d121",
+   "record-run": "5dd854881d56",
+   "jobmeta": "ee3bda805b3b",
+   "migrate": "4a1d60176e2d",
+   "profile": "8ac701779b80",
+   "models": "9781f75358d8",
+   "forget": "c90564534efd",
+   "setup": "320ffd664cfa",
+   "doctor": "8c39f7a0d643",
+   "history": "820c903d64f3"
+  }
+ }
+}

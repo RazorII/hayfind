@@ -1,0 +1,101 @@
+{
+ "contract": "tiers",
+ "version": 1,
+ "measured": "2026-11-18",
+ "about": "The hardware tiers. Setup picks one from the Mac's memory (hw.memsize, in GiB) and writes its models into the profile; `hayfind profile set-tier` changes it later. The profile's models.* keys are what runs; a tier's own values are the defaults setup and set-tier write. Memory figures are GiB (a process's phys_footprint in MiB, divided by 1024): index_peak_gib is the largest footprint seen while indexing in the core's own encode loop (calls of 32 texts at batch 8, padding to 64, a 1,024-token cap), query_gib the footprint of a loaded model answering searches. A model's download is what setup's models step fetches of its pinned revision (models.py's row: the same repository and revision), the files its loader reads, in bytes; `setup --plan` and the step itself show it.",
+ "tiers": [
+  {
+   "tier": 0,
+   "name": "exact",
+   "min_memsize_gib": null,
+   "embedder": null,
+   "embedder_options": [],
+   "reranker": null,
+   "dtype": null,
+   "reranker_min_free_gib": null,
+   "note": "Full-text search only (exact words and phrases): no embedder, no model process and no venv. Runs on any Mac; never picked from memory, only chosen."
+  },
+  {
+   "tier": 1,
+   "name": "small",
+   "min_memsize_gib": 0,
+   "embedder": "f2llm-v2-0.6b",
+   "embedder_options": ["voyage-4-nano"],
+   "reranker": null,
+   "dtype": "float16",
+   "reranker_min_free_gib": null,
+   "note": "Under 24 GiB. F2LLM-v2-0.6B is the default: measurably better on file and PDF questions, the least memory, and no code from its repository runs at load. voyage-4-nano is the option for collections mostly not in English (better in every language pair measured), and it runs its repository's own Python code when it loads. float16 because bfloat16 is slow on an M1 (float16 ran 1.7 times faster there, with vectors at cosine 0.998 or more to bfloat16's); setup's timing probe may still choose bfloat16 where it runs as fast."
+  },
+  {
+   "tier": 2,
+   "name": "medium",
+   "min_memsize_gib": 24,
+   "embedder": "f2llm-v2-4b",
+   "embedder_options": [],
+   "reranker": null,
+   "dtype": "bfloat16",
+   "reranker_min_free_gib": null,
+   "note": "24 to 47 GiB. Not for 16 GiB: there its indexing peak brought 5.1 GiB of swap and critical memory pressure. No reranker unless an evaluation earns one."
+  },
+  {
+   "tier": 3,
+   "name": "large",
+   "min_memsize_gib": 48,
+   "embedder": "nemotron3-8b",
+   "embedder_options": [],
+   "reranker": "nemotron35-rerank-8b",
+   "dtype": "bfloat16",
+   "reranker_min_free_gib": 24,
+   "note": "48 GiB and up. A search loads the reranker only while 24 GiB is available (its own peak answering searches is 21.9 GiB). One model process at a time on every tier."
+  }
+ ],
+ "models": {
+  "f2llm-v2-0.6b": {
+   "kind": "embedder",
+   "index_peak_gib": 3.2,
+   "query_gib": 2.4,
+   "remote_code": false,
+   "measured": "3.2 on a 64 GiB M5 Pro over 29,485 texts (bfloat16); on a 16 GiB M1, 2.9 over 3,000 texts (bfloat16) and 3.2 over 300 (float16), with no swap",
+   "download": {"repo": "codefuse-ai/F2LLM-v2-0.6B", "revision": "8786315a8711c242ee03ec67c74dd9ad0a61e2cf", "files": 12, "bytes": 1205004005,
+                "measured": "2026-11-21: the files setup's models step downloads (what the loader reads), sized by the hub's listing of the revision"}
+  },
+  "voyage-4-nano": {
+   "kind": "embedder",
+   "index_peak_gib": 3.8,
+   "query_gib": 2.9,
+   "remote_code": true,
+   "measured": "3.8 on a 64 GiB M5 Pro over 29,485 texts; 2.6 on a 16 GiB M1 over 3,000 texts, with no swap (bfloat16)",
+   "note": "Loads with trust_remote_code: its repository's own Python code runs at load.",
+   "download": {"repo": "MongoDB/voyage-4-nano", "revision": "433ece5e27a1611e9360dd7134ecaaf79fb3681d", "files": 12, "bytes": 704422177,
+                "measured": "2026-11-21: the files setup's models step downloads (what the loader reads), sized by a downloaded snapshot of the revision (cached under the id it moved from); the hub's own listing wasn't at hand"}
+  },
+  "f2llm-v2-4b": {
+   "kind": "embedder",
+   "index_peak_gib": 12.7,
+   "query_gib": 10.0,
+   "remote_code": false,
+   "measured": "12.7, the highest of its full builds on a 64 GiB M5 Pro (10.7 to 12.7; 11.4 over a 1,000-text sample); on a 16 GiB M1 the sample's 11.4 brought 5.1 GiB of swap and critical memory pressure (bfloat16)",
+   "download": {"repo": "codefuse-ai/F2LLM-v2-4B", "revision": "3e5652543fb453386a9bba24d82702da4f3a0427", "files": 14, "bytes": 8057880198,
+                "measured": "2026-11-21: the files setup's models step downloads (what the loader reads), sized by the hub's listing of the revision"}
+  },
+  "nemotron3-8b": {
+   "kind": "embedder",
+   "index_peak_gib": 24.3,
+   "query_gib": 18.4,
+   "remote_code": false,
+   "measured": "24.3 and 22.0 in two full builds on a 64 GiB M5 Pro (bfloat16)",
+   "download": {"repo": "nvidia/Nemotron-3-Embed-8B-BF16", "revision": "d1f2f25730bbd775b99b29185134bc86653bf2d1", "files": 13, "bytes": 15922560578,
+                "measured": "2026-11-21: the files setup's models step downloads (what the loader reads), sized by the hub's listing of the revision"}
+  },
+  "nemotron35-rerank-8b": {
+   "kind": "reranker",
+   "index_peak_gib": null,
+   "query_gib": 21.9,
+   "min_free_gib": 24,
+   "remote_code": false,
+   "measured": "21.9 answering searches on a 64 GiB M5 Pro (bfloat16)",
+   "download": {"repo": "nvidia/Nemotron-3.5-Rerank-8B-BF16", "revision": "f88f8d9104726747791283ab156d2fcdb29e90a7", "files": 18, "bytes": 16779602903,
+                "measured": "2026-11-21: the files setup's models step downloads (what the loader reads), sized by the hub's listing of the revision"}
+  }
+ }
+}

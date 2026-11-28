@@ -1,0 +1,187 @@
+# Testing and reporting
+
+hayfind has run on only a few Macs so far, and no two Macs hold the same files or run the same setup, so a report from a Mac or a setup we haven't seen is the most useful help you can give. This page says what we'd like tried, what a report needs so we can find the cause, and what never goes in one.
+
+Everything in an issue is public, and an edit doesn't take it back: the old text stays in the issue's edit history. Read [What never goes in an issue](#what-never-goes-in-an-issue) before you paste anything.
+
+## Where to go
+
+| You want to | Go to |
+|---|---|
+| Report something broken: the install, setup, the index job, a search that fails or hangs | a [bug report](https://github.com/RazorII/hayfind/issues/new?template=1-bug.yml) |
+| Say a search didn't find what it should have, or ranked it too low | a [search result report](https://github.com/RazorII/hayfind/issues/new?template=2-search-result.yml) |
+| Tell us how hayfind ran on your Mac, good or bad | a [test report](https://github.com/RazorII/hayfind/issues/new?template=3-test-report.yml) |
+| Ask a question or suggest something | [Discussions](https://github.com/RazorII/hayfind/discussions) |
+| Report a security or privacy problem, such as your own text turning up in a log, an alert or an error message | privately, as [SECURITY.md](SECURITY.md) says, never in an issue |
+| Change the code | [CONTRIBUTING.md](CONTRIBUTING.md) |
+
+Look through the open issues first. If yours is there, a comment with your Mac, your macOS version and your hayfind version helps as much as a new issue.
+
+## What never goes in an issue
+
+Nothing hayfind reads leaves your Mac, and a report shouldn't change that. Never paste:
+
+- Text from your files, notes, mail or conversations. That includes `hayfind show` output, search results with their titles and snippets, and screenshots of either.
+- Your real search questions. `hayfind history` lists them, and the first line of a search's own output repeats the question.
+- File names, folder names and paths in your home folder. A document's id is a path too: `file:` followed by where the file is.
+- Whole log files, `hayfind status --json`, your profile (`~/.config/hayfind/profile.json` lists your folders), and anything from `~/.hayfind`: the index, the vectors and the search log.
+- Claude conversation transcripts.
+
+Describe things instead. "A scanned PDF of about 40 pages from 2019", "a Markdown note of about 3,000 words, in German" and "a five-word question about a kitchen appliance" tell us what we need. The issue's title is public too, so keep it as plain.
+
+If you paste something by mistake, edit it out, then delete the old version: click **edited** at the top of the issue or comment, choose the revision that added it, then **Options** and **Delete revision from history**. People watching the repository may already have had it by email. Only a maintainer can delete a whole issue: if you'd rather yours were gone, ask in a comment that doesn't repeat what was in it.
+
+If your own text turns up somewhere hayfind says it never goes (a log, an alert, an error message), or a secret the scan should have caught shows up in a search, that's a security problem. Report it privately, as [SECURITY.md](SECURITY.md) says, and say where it turned up, not what it was.
+
+## What every report needs
+
+These print nothing private, so they can go in as they are:
+
+```
+hayfind --version
+sw_vers -productVersion
+sysctl -n hw.model machdep.cpu.brand_string
+echo "$(( $(sysctl -n hw.memsize) / 1073741824 )) GB"
+hayfind models show
+uv --version; gitleaks version; pdftotext -v 2>&1 | head -1
+```
+
+Say too:
+
+- How you installed hayfind: `uv tool install` as the README says, through the Claude Code plugin, a wheel you built, or a checkout. From a checkout, add `git rev-parse --short HEAD`: a checkout's version number stays the same between releases.
+- The exit code: `echo $?` straight after the command that went wrong. hayfind's are 0 results or done, 1 no results, 2 usage, 3 no index yet, 4 the server failed or was busy, and 5 refused. `hayfind setup` stops with 1 when a step failed and 3 when it refused something, such as the place of the state folder, and it numbers its steps, so say which one it stopped at.
+- Whether you used the Claude Code plugin, and `claude --version` if so.
+- `hayfind doctor`, cleaned as the next part says. It checks the whole setup without changing anything, and it's what we read first.
+
+## Cleaning doctor and status output
+
+`hayfind doctor` prints paths in your home folder, so clean it before you paste it. No option does that for you, so this does most of it:
+
+```
+hayfind doctor 2>&1 | sed -e "s|$HOME|~|g" -e 's|(\.\.\./[^)]*)|(.../folder)|g'
+```
+
+That puts `~` in place of your home folder, and `folder` in place of the name doctor gives a folder it can't reach. Then read every line, and replace what's left by hand:
+
+- any other file or folder name, and any path outside your home folder (another volume's, under `/Volumes/`): `folder` or `<path>`;
+- the name of a plug-in reader you added (a `reader.<name>` row, and the same name in `status`): `plugin-1`, `plugin-2`;
+- your own name, if you set it as the search log's owner (the `log_initiator` row) or put it in a launchd label prefix of your own (the `job.` rows, and the `launchctl kickstart` line under `launchd_proof`; the default, `io.github.razorii.hayfind`, can stay): `owner` and `my.prefix`;
+- your time zone's name in the `zone` row, if you'd rather not say where you live: its UTC offset.
+
+Keep every row's level and id (`warn reader.file:`, `fail tool.gitleaks:`): they're what we look at first. `hayfind doctor --json` needs the same cleaning, and so does what `hayfind setup` prints, which names in full each folder you pass it.
+
+When a form asks for `hayfind status`, clean it the same way and leave out the redactions line:
+
+```
+hayfind status --no-scan 2>&1 | sed -e "s|$HOME|~|g" | grep -v '^redactions per rule'
+```
+
+That line counts the secrets the scan cut out of your files, by kind, so it says what kinds of secrets your files hold. Keep it only when your report is about redaction. Replace your plug-ins' names as above, and leave out any line a plug-in of yours adds. Never paste `hayfind status --json`: it holds your plug-ins' file paths, the search log's owner name and more, and no `sed` line cleans all of it.
+
+## Log lines worth sending
+
+Never a whole log: send the lines for your problem, cleaned, and read them before you paste, as with doctor.
+
+Nothing indexed, a job that failed, or search by meaning that never starts working: the index job's log says what it decided on each tick, and why.
+
+```
+grep -h -E 'scheduler:|deferred|not started|FAILED|done: ok=|secret scan failed' ~/.hayfind/logs/job-*.log | tail -40 | sed "s|$HOME|~|g"
+```
+
+Folders that can't be read, or files left out: the collector's own log lines name your files, so send how many of each kind there were.
+
+```
+grep -oh '"kind": "[^"]*"' ~/.hayfind/logs/events-*.jsonl | sort | uniq -c | sort -rn
+```
+
+Alerts: their subjects, and whether each went out. An alert's body holds paths, so leave the bodies out. A subject can name a plug-in of yours, or start with a prefix you set yourself (`notify.subject_prefix`). An alert that wasn't sent says why, and that can name a path. Replace those as above.
+
+```
+grep -oh '"subject": "[^"]*", "result": "[^"]*"' ~/.hayfind/logs/events-*.jsonl | sed "s|$HOME|~|g" | sort | uniq -c
+```
+
+Full Disk Access, once you've proved the grant from launchd as the [README](README.md#full-disk-access) says (with a launchd label prefix of your own, put it in place of `io.github.razorii.hayfind`):
+
+```
+grep -c 'Operation not permitted' ~/Library/Logs/hayfind/launchd.err.log
+grep -c EX_CONFIG ~/Library/Logs/hayfind/launchd.err.log
+launchctl print gui/$(id -u)/io.github.razorii.hayfind.index | grep -E 'state =|runs =|last exit code'
+```
+
+A Python traceback: send it whole, with your home folder replaced, and read its last line first. An error can name a file, or repeat what you typed, so replace those.
+
+The search server: only the lines around the failure in `~/Library/Logs/hayfind/server.err.log` (or in `~/.hayfind/logs/server.log`, when hayfind started the server itself), cleaned the same way.
+
+## When a search misses
+
+The best report reproduces the miss on text anyone may read. Put a few public texts (Wikipedia articles, Project Gutenberg books) in a new folder outside `~/Documents`, `~/Desktop` and `~/Downloads`, say `~/hayfind-test`, and add it with `hayfind setup --root ~/hayfind-test`. Once `hayfind status` counts them, and on a tier with search by meaning its vectors line says `0 missing`, search. Then the issue can name the texts and the exact question, and we can run it ourselves. Your own files can turn up in the same results, so send the line the first check below prints, not the results. Take the folder out of `roots` in `~/.config/hayfind/profile.json` afterwards, and the next index run drops its texts.
+
+When the miss only happens on your own files, describe it without them: the kind of question, with a made-up one of the same shape, and the document by its kind. Then run these two checks. Each prints one line that holds nothing of yours. Your question and the file's name stay on your screen, and `--no-log` keeps the question out of hayfind's search log. Send only that line, never an error printed above it, which can name the file.
+
+Where the file you expected ranked, in the top 50:
+
+```
+hayfind search --no-log -k 50 --json "your real question" | /usr/bin/python3 -c '
+import json, sys
+t = sys.stdin.read()
+r = json.loads(t) if t.strip() else sys.exit("no answer: the error above says why")
+ranks = [x["rank"] for x in r.get("results") or [] if sys.argv[1] in "%s %s" % (x.get("doc_id"), x.get("path"))]
+print(r.get("mode_used"), r.get("notes"), r.get("timings"), ranks or "not in the top 50")
+' "part of the expected file's name"
+```
+
+Put `--fast` or `--exact` after `search` to try those modes too. For a Claude conversation, give its session id in place of the file's name.
+
+Whether it's indexed, and with how much of its text:
+
+```
+hayfind show "~/path/to/the/file" --json | /usr/bin/python3 -c '
+import json, sys
+t = sys.stdin.read()
+d = json.loads(t) if t.strip() else sys.exit("not in the index, or the error above says why")
+c = d.get("chunks") or []
+print("state", d.get("state"), "· chunks", d.get("n_chunks"), "· flags", d.get("flags"),
+      "· withheld", sum("chunk withheld" in (x.get("text") or "") for x in c),
+      "· redactions", sum(x.get("redactions") or 0 for x in c))
+'
+```
+
+Together they tell us whether the file never made it into the index (a cloud placeholder, a type hayfind doesn't read, a folder it can't reach), went in without text (a scanned PDF), was held back by the secret scan, or was there all along, which makes it a ranking problem.
+
+## What we'd like tested
+
+Any Mac helps, and a test report is welcome when everything worked too. These help most, roughly in this order:
+
+1. **Macs with 8 GB of memory.** Tier 1 runs there, but its first build of search by meaning starts only while the Mac is idle, on power, cool, and has 7.2 GiB of memory available. We don't know how often an 8 GB Mac gets there.
+2. **16 GB laptops, fanless ones above all:** heat and memory pressure during the first build, and how long it takes.
+3. **24 GB and 48 GB Macs,** the smallest that setup gives tier 2 and tier 3, where the model takes the largest share of memory; and larger Macs on tier 3, with the reranker.
+4. **Desktops left on, and laptops that sleep when idle.** Nothing keeps the Mac awake, so how long the first build takes depends on how the Mac is used.
+5. **Intel Macs,** with exact search (tier 0). `hayfind doctor` warns there; we'd like to know what else does or doesn't work.
+
+On any Mac:
+
+- **macOS versions.** CI tests on GitHub's virtual Macs, with fake models and no background jobs, so a real Mac on any version adds something, and one older than macOS 15 most of all.
+- **Text not in English.** Search by meaning on it, and tier 1's two embedders compared on the same text: `hayfind profile set-tier small --embedder voyage-4-nano`, then `hayfind setup --models`. voyage-4-nano runs its model repository's own Python code when it loads; the default doesn't. Exact search has its own handling for Thai only, so we'd like to hear how it does on other scripts written without spaces between words (Chinese, Japanese, Khmer, Lao, Burmese) and on right-to-left scripts.
+- **Big folders:** 10,000 or 100,000 files, many PDFs, long Markdown or text files (over 100 KB), mail archives (`.eml`), years of Claude Code conversations.
+- **Cloud folders and other disks:** iCloud Drive with Optimize Mac Storage on, Dropbox, Google Drive and OneDrive files that are online only, external drives, network shares, exFAT and case-sensitive volumes, and file names that aren't plain ASCII.
+- **A gitleaks other than 8.30.1,** the version hayfind is tested with. Homebrew installs the newest one. Tell us `gitleaks version`, whether the job log says `secret scan failed`, and the `ls-unsliceable` count on the redactions line (the one case where that line, or just that count, belongs in a report).
+- **Full Disk Access:** whether the grant survives a restart and a macOS update.
+- **Upgrades and uninstalling:** a newer release installed over an older one (`uv tool install --force` with the new wheel, then `hayfind doctor`), and anything an uninstall as the README says leaves behind.
+- **The first `hayfind setup --venv` from an empty Hugging Face cache:** how long the download took, and whether it finished.
+- **The Claude Code plugin,** including with Claude Code's sandbox on.
+- **What macOS shows:** a notice about background items when setup loads the jobs, and whether hayfind's alerts show up as notifications, under which name.
+
+Numbers worth noting, all safe to share: how long install and setup took; how long until `hayfind status` showed a finished collect, and until its vectors line said `0 missing`; the time of a first search after a pause and of one right after it (use a made-up question and `--no-log`, and send only the first line, the one with the time: the results under it are your own files); swap before and after the first build (`sysctl vm.swapusage`); and whether the Mac got hot.
+
+Two tests need no files of yours at all. The SciFact benchmark ([docs/benchmarks.md](docs/benchmarks.md), *How to rerun*): its `combine` step refuses any path, host or account name and any question's text, so the file it writes can be attached to a test report as it is. And the test suites, from a checkout, as [CONTRIBUTING.md](CONTRIBUTING.md) says: tell us which tests failed or skipped, and why, since a skip isn't a pass, with your home folder replaced in any traceback.
+
+## Expected, not a bug
+
+- A search after 10 minutes without one waits while the model loads.
+- By default the index job waits while the Mac is on battery, hot, short of memory or in your quiet hours, and the first build of search by meaning runs only while the Mac is idle and on power. The job log line above says which. Searches work from the start, on whatever is indexed so far.
+- A folder in `~/Documents`, `~/Desktop`, `~/Downloads`, iCloud Drive or another volume reads as denied until you grant Full Disk Access, as the [README](README.md#full-disk-access) says.
+- A file that is only a cloud placeholder (in iCloud Drive, Dropbox and the like) isn't downloaded or read: `hayfind status` counts it under `evicted skipped`.
+- A scanned PDF has no text to read, and an encrypted one can't be read: both are found by their name only. Text in images is planned.
+- hayfind reads `.md`, `.markdown`, `.txt`, `.html`, `.htm`, `.docx`, `.doc`, `.rtf`, `.odt`, `.pdf` and `.eml` files. Other types, such as Pages, Numbers and Keynote files, spreadsheets, presentations and source code, aren't read; spreadsheets and presentations are planned. Hidden files and folders aren't read, nor are folders such as `node_modules`, `.git` and `venv`, nor text files over 2 MB.
+- `collect held N deletes` means more than 20 of a source's documents, and more than 5% of them, looked gone at once, as after moving or renaming a big folder. Check, then run `hayfind collect --source <the source it names> --allow-deletes` once.
+- After a macOS update, hayfind reads Word, RTF and ODT files again (macOS's own converter reads them), so the index job is busier for a while.

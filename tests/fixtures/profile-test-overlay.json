@@ -1,0 +1,47 @@
+{
+ "timezone": "Etc/GMT-11",
+ "readers": {
+  "convo": {
+   "owner_label": "Alex",
+   "fetch_tools": "fetchpage\\.py|video_text\\.py",
+   "skip_projects": [
+    "-Users-example-Library-Application-Support-Example-Agent"
+   ]
+  }
+ },
+ "exclude": {
+  "dir_names": [
+   ".git",
+   ".claude",
+   ".obsidian",
+   ".Trash",
+   "node_modules",
+   "__pycache__",
+   "venv",
+   ".venv",
+   "_Backups",
+   "logs",
+   "_raw",
+   "_archived_snapshots",
+   "_staging",
+   "_processed",
+   "_inbox"
+  ]
+ },
+ "memory": {
+  "reranker_min_free_gib": 24
+ },
+ "tools": {
+  "textutil": "/usr/bin/textutil",
+  "curl": "/usr/bin/curl"
+ },
+ "gpu": {
+  "lock_dir": "~/.hayfind-test-gpu/run"
+ },
+ "log": {
+  "owner_askers": [
+   "cli",
+   "agent-search"
+  ]
+ }
+}

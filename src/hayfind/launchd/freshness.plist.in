@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  hayfind's freshness watchdog, once a day: a dead index job can't report itself, so this one alerts when the
+  last successful job is old, the index agent isn't loaded, pinned weights are gone or the state folder is
+  gone. `hayfind setup` renders this template (whole @NAME@ strings replaced; HAYFIND_HOME and HAYFIND_PROFILE
+  added when they are not the defaults, HF_HOME and HF_HUB_CACHE when setup's caller has them). The hour and
+  minute are launchd's, in the Mac's local time.
+
+  ProgramArguments[0] is /bin/bash, named explicitly, as for the index job; it runs only Apple's programs.
+  stdout and stderr go to ~/Library/Logs/hayfind.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>@LABEL@</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>@SCRIPT@</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>17</integer>
+    <key>Minute</key>
+    <integer>45</integer>
+  </dict>
+  <key>RunAtLoad</key>
+  <false/>
+  <key>WorkingDirectory</key>
+  <string>@HOME@</string>
+  <key>StandardOutPath</key>
+  <string>@LOG_OUT@</string>
+  <key>StandardErrorPath</key>
+  <string>@LOG_ERR@</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>@PATH@</string>
+    <key>LANG</key>
+    <string>en_US.UTF-8</string>
+    <key>HF_HUB_OFFLINE</key>
+    <string>1</string>
+    <key>TRANSFORMERS_OFFLINE</key>
+    <string>1</string>
+    <key>HF_HUB_DISABLE_TELEMETRY</key>
+    <string>1</string>
+    <key>DO_NOT_TRACK</key>
+    <string>1</string>
+    <key>TOKENIZERS_PARALLELISM</key>
+    <string>false</string>
+    <key>ORT_DISABLE_TELEMETRY</key>
+    <string>1</string>
+  </dict>
+</dict>
+</plist>

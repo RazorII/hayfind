@@ -1,0 +1,1323 @@
+"""server.py: the search server. Runs on the venv Python.
+
+    hayfind-run server serve --launchd        the server's launchd job (<label prefix>.server)
+    hayfind-run server serve --bind PATH      fallback (direct spawn by the client) and tests
+        [--idle 600] [--read-timeout 30] [--gpu-wait 90] [--grace 15]
+
+Protocol: one JSON object per line each way, ONE request per connection (the server closes it after the
+answer), one connection at a time: the GPU is serial, so a second client simply waits in accept. Each
+connection has --read-timeout seconds to send its request line, so a stuck client can't hold the server.
+
+    {"v":1,"op":"ping"} · {"v":1,"op":"status"} · {"v":1,"op":"shutdown"}
+    {"v":1,"op":"search","query":"…","mode":"full|fast|exact","scope":{…Scope…},"k":8,
+     "asker":"claude-session","initiator":"owner","session_id":"…","log":true,"fallback_exact":false}
+    {"v":1,"op":"show","doc_id":"…","chunk":null} · {"v":1,"op":"forget","doc_id":"…"}
+    {"v":1,"op":"mark","search_id":12|"last","outcome":"used","docs":["1"],"found":null,"note":null,
+     "asker":"cli","session_id":"…"} · {"v":1,"op":"history","limit":20}
+
+The query API of docs/contracts.md 3. Every request carries "v": 1; a missing or other `v` answers
+{"ok": false, "error": "protocol"} (the client then says "run deploy"). The exact mode runs here too, so a
+front end never reads the index itself. Who asks is the peer's uid, read from the socket (getpeereid): the
+server's own user is the owner. forget, shutdown, replay, report and history are the owner's alone, and anyone else
+gets `forbidden` for them (and only for them); anyone else gets ping and status without detail ({ok, pong,
+v} and {ok, v, up}), searches without timings or the index block, and a mark answered as one for a search
+the log doesn't hold. The owner's status carries what `status --json` shows under "status". replay and
+report still run from the command line, not over the socket. A document someone may not see reads as
+missing, never as forbidden.
+On a profile that runs no embedder (tier 0, or no usable embedder) a search by meaning is answered in exact
+mode, which is all such a profile runs. The client starts the server on /usr/bin/python3 when there is no
+venv or the profile runs no embedder; without a venv it answers every op but a search by meaning on a model
+tier, which it answers no-vectors without taking the GPU lock (no_vectors_why).
+Errors: protocol · bad-request · unknown-op · empty-query · busy (GPU held past --gpu-wait; the server
+exits after answering) · no-vectors · lock-mismatch · sanity · already-running · forbidden · internal ·
+restarting (with "retry": true: the server leaves without answering from settings that moved, and the client
+asks once more, of a server it starts afresh).
+
+Loading is lazy. launchd starts a socket job once when it is bootstrapped, which includes every login,
+with no search waiting (proven with a throwaway agent on 2026-11-02), so the server loads nothing
+at start: the GPU lock and the embedder are taken on the first search, the reranker on the first full
+search after the memory check, the matrix whenever index_gen or vec_gen moved. Under launchd, a server
+that gets no connection within --grace seconds of starting leaves at once.
+
+It exits after --idle seconds without a request, after the current request once code/DEPLOYED.json's
+tree_hash differs from the one it started with, on SIGTERM, and on a shutdown op. Under launchd the socket
+stays open, and the next search starts it again.
+
+It answers only from the settings it started with: the profile file and the record of the space searches use
+(<state>/vec/main.json), each stamped at start (its path, inode, size and mtime_ns; settings_stamps). After every
+accept, before the request is read, the stamps are taken again; when either moved (a `profile set-tier`, a
+promotion, a profile edited by hand), the request is answered `restarting` (a shutdown is answered as usual) and
+the server leaves, so the next one loads the new tier and space. A server whose profile or selection already
+differed from the files when it started (a change between its import and its first request) leaves the same
+way on its first request.
+"""
+from __future__ import annotations
+
+import argparse
+import ctypes
+import errno
+import fcntl
+import json
+import math
+import os
+import re
+import select
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import time
+import traceback
+from datetime import datetime
+from pathlib import Path
+
+from hayfind import common as C  # noqa: E402
+from hayfind import gpu as gpu_lock  # noqa: E402
+from hayfind import models as M  # noqa: E402
+
+PROTO = 1
+GPU_WAIT_S = 90
+READ_TIMEOUT_S = 30
+LAUNCHD_GRACE_S = 15
+RERANKER_MIN_FREE_GIB = C.reranker_floor_gib()   # GiB available (free_gib); profile memory.reranker_min_free_gib
+COVERAGE_NOTE_BELOW = 0.95          # "index building: NN%" while fewer chunks than this have a vector
+MAX_LINE = 1 << 20
+MAX_K = 50
+SOCK_MAX = 103                      # sun_path is 104 bytes with its NUL
+OWNER_ONLY = ("forget", "shutdown", "replay", "report", "history")   # the only ops `forbidden` ever answers
+FALLBACK_ERRORS = ("busy", "no-vectors", "lock-mismatch", "sanity", "internal")   # fallback_exact answers these
+RESTARTING = "restarting"           # the server leaves for settings that moved; the client asks once more
+SHOW_KEYS = ("doc_id", "source", "title", "date", "date_last", "path", "state", "extra", "n_chunks")
+# The built-in readers that make one document per path: forget records these by path. Any other reader's
+# documents (notes and reminders, which have none; a plug-in's, which may share one path, as the rows of one
+# file do) are recorded by doc id, however many documents share the path at the time.
+FORGET_BY_PATH = ("file", "page", "convo")
+SNAPSHOT_NAME = re.compile(r"[A-Za-z0-9._-]+\.md")         # a page snapshot's name under pages/snap/ (fetch's)
+
+EXIT_OK, EXIT_USAGE, EXIT_NO_HOME, EXIT_SOCKET, EXIT_BUSY = 0, 2, 3, 4, 5
+
+# ------------------------------------------------------------------ sockets
+
+
+def launchd_socket(name="Listener"):
+    """The listening socket launchd holds for this job (its Sockets key), via launch_activate_socket(3)."""
+    libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+    fn = libc.launch_activate_socket
+    fn.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.POINTER(ctypes.c_int)), ctypes.POINTER(ctypes.c_size_t)]
+    fn.restype = ctypes.c_int
+    fds = ctypes.POINTER(ctypes.c_int)()
+    cnt = ctypes.c_size_t(0)
+    rc = fn(name.encode(), ctypes.byref(fds), ctypes.byref(cnt))
+    if rc != 0:
+        raise OSError(rc, "launch_activate_socket(%s): %s" % (name, os.strerror(rc)))
+    try:
+        socks = [socket.socket(fileno=fds[i]) for i in range(cnt.value)]
+    finally:
+        libc.free(fds)
+    if not socks:
+        raise OSError(errno.ENOENT, "launchd handed over no socket named %s" % name)
+    for s in socks[1:]:
+        s.close()
+    return socks[0]
+
+
+def bind_socket(path):
+    """A listening unix socket at path, 0600. A leftover socket file is replaced (the caller holds
+    server.lock, so no other server is using it); anything else at the path is refused."""
+    path = str(path)
+    if len(path.encode()) > SOCK_MAX:
+        raise OSError(errno.ENAMETOOLONG, "socket path is %d bytes; the limit is %d" % (len(path.encode()), SOCK_MAX))
+    try:
+        st = os.lstat(path)
+        import stat as _stat
+        if not _stat.S_ISSOCK(st.st_mode):
+            raise OSError(errno.EEXIST, "%s exists and isn't a socket" % path)
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    old = os.umask(0o177)
+    try:
+        s.bind(path)
+    finally:
+        os.umask(old)
+    os.chmod(path, 0o600)
+    s.listen(16)
+    return s
+
+
+def read_line(conn, limit=MAX_LINE):
+    buf = b""
+    while b"\n" not in buf:
+        part = conn.recv(65536)
+        if not part:
+            break
+        buf += part
+        if len(buf) > limit:
+            raise ValueError("request too long")
+    return buf.split(b"\n", 1)[0]
+
+
+_LIBC = []
+
+
+def peer_uid(conn):
+    """The effective uid of the process at the other end of a unix socket connection: getpeereid(3), which
+    macOS answers from the socket's LOCAL_PEERCRED (SO_PEERCRED where there is no getpeereid). None when it
+    can't be read; the caller then treats the peer as not the owner. Under fake models HAYFIND_FAKE_PEER_UID
+    stands in for it (tests); anywhere else that variable is ignored."""
+    if M.fake_models() and os.environ.get("HAYFIND_FAKE_PEER_UID"):
+        try:
+            return int(os.environ["HAYFIND_FAKE_PEER_UID"])
+        except ValueError:
+            return None
+    try:
+        fd = conn.fileno()
+    except (OSError, ValueError):
+        return None
+    try:
+        if not _LIBC:
+            _LIBC.append(ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True))
+        fn = _LIBC[0].getpeereid
+        fn.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32)]
+        fn.restype = ctypes.c_int
+        uid, gid = ctypes.c_uint32(), ctypes.c_uint32()
+        if fn(fd, ctypes.byref(uid), ctypes.byref(gid)) == 0:
+            return int(uid.value)
+        return None
+    except (OSError, AttributeError):
+        pass
+    so = getattr(socket, "SO_PEERCRED", None)
+    if so is not None:
+        try:
+            return struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, so, struct.calcsize("3i")))[1]
+        except (OSError, struct.error):
+            pass
+    return None
+
+
+def is_owner(uid):
+    """The owner is the server's own user: a peer whose uid can't be read never is."""
+    return uid is not None and uid == os.geteuid()
+
+
+def _for_others(op, resp):
+    """What a peer who isn't the owner gets back: ping and status without detail, a search without its
+    timings and index block, an internal error without its detail, no GPU owner record."""
+    if not resp.get("ok"):
+        drop = ("owner", "detail") if resp.get("error") == "internal" else ("owner",)
+        return {k: v for k, v in resp.items() if k not in drop}
+    if op == "ping":
+        return {"ok": True, "pong": True, "v": PROTO}
+    if op == "status":
+        return {"ok": True, "v": PROTO, "up": True}
+    if op == "search":
+        return {k: v for k, v in resp.items() if k not in ("timings", "index")}
+    return resp
+
+
+def restarting(why):
+    """The answer of a server that leaves rather than answer from settings that moved: `retry` tells the client
+    to ask once more, of a server started afresh (client.request)."""
+    return {"ok": False, "error": RESTARTING, "retry": True, "detail": why}
+
+
+def _stamp(path):
+    """(path, inode, size, mtime_ns) of the file at `path` as stat sees it (a link followed); the three are None
+    when there is no file."""
+    try:
+        st = os.stat(str(path))
+    except OSError:
+        return (str(path), None, None, None)
+    return (str(path), st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+def profile_file():
+    """The profile file this process reads, as config.load finds it: HAYFIND_PROFILE, else the default place."""
+    from hayfind import config
+    raw = os.environ.get(config.ENV_PROFILE)
+    return config.expand(raw if raw and raw.strip() else config.DEFAULT_PATH)
+
+
+def settings_stamps():
+    """{"profile": stamp, "space": stamp}: the profile file and the record of the space searches use
+    (<state>/vec/main.json), each as _stamp gives it."""
+    from hayfind import tiers
+    return {"profile": _stamp(profile_file()), "space": _stamp(C.P.vec_dir / tiers.RECORD_NAME)}
+
+
+def loaded_settings_current(models=None):
+    """True when the profile and the selection this process loaded at import are what the files give now: the
+    profile read again equals C.PROFILE, and the selection made again (models._select) equals models.SELECTION.
+    False when either differs or can't be read. `models` is the models module (tests pass a stand-in)."""
+    from hayfind import config
+    m = M if models is None else models
+    try:
+        if config.load().data != C.PROFILE.data:
+            return False
+        return m._select() == m.SELECTION
+    except Exception:                                             # noqa: BLE001
+        return False
+
+
+def exact_only_profile(models=None):
+    """True when the profile runs no embedder: models.exact_only(), which the tiers bring (tier 0, or no usable
+    embedder). False where models has none, or the tier data can't be read. `models` is the models module (tests
+    pass a stand-in)."""
+    fn = getattr(M if models is None else models, "exact_only", None)
+    try:
+        return bool(fn()) if fn is not None else False
+    except Exception:                                             # noqa: BLE001
+        return False
+
+
+def _try_lock(path):
+    """The lock file at `path` held (an fd), or None while another process holds it: run/collect.lock (a
+    collect) or run/pages.lock (a page fetch)."""
+    C.P.run.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(str(path), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as e:
+        os.close(fd)
+        if e.errno in (errno.EWOULDBLOCK, errno.EAGAIN):
+            return None
+        raise
+    return fd
+
+
+def _release(fd):
+    try:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def _index_keeper():
+    """A read-only connection to index.db, opened before this process writes it and closed after the writer.
+    The venv's SQLite deletes -wal and -shm when its last connection to a WAL database closes, and Apple's
+    (/usr/bin/python3, which every other reader of the index runs on) then can't open the index read-only until
+    a writer makes them again; with this connection still open, the writer's close isn't the last, and the
+    read-only one leaves them. None when it can't be opened (they are gone already)."""
+    import sqlite3
+    import urllib.parse
+    try:
+        keep = sqlite3.connect("file:%s?mode=ro" % urllib.parse.quote(str(C.P.index_db)), uri=True, timeout=30)
+    except sqlite3.Error:
+        return None
+    try:
+        keep.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchall()
+    except sqlite3.Error:
+        keep.close()
+        return None
+    return keep
+
+
+def _remove_snapshots(names):
+    """Removes these page snapshots from pages/snap/ (regular files only); how many went."""
+    n = 0
+    for name in names:
+        p = C.P.snap / name
+        try:
+            if not os.path.isfile(str(p)) or os.path.islink(str(p)):
+                continue
+            os.unlink(str(p))
+            n += 1
+        except OSError as e:
+            C.log_event("forget_snapshot_failed", error="%s: %s" % (type(e).__name__, e))
+    return n
+
+# ------------------------------------------------------------------ small helpers
+
+
+def free_gib():
+    """Memory the kernel counts as available, in GiB: kern.memorystatus_level (the percentage behind Activity
+    Monitor's memory pressure, and memory_pressure's "free percentage") × hw.memsize. It includes the file cache
+    the kernel reclaims at once, which free + inactive + speculative + purgeable (vm_stat) leaves out: measured
+    2026-11-02 on a 64 GiB Mac at 82 % available, that vm_stat sum was 39 GiB, and only ~23 GiB once the
+    embedder was loaded, so the 24 GiB bar skipped the reranker on every full search (the smoke test caught it).
+    The vm_stat sum stays as the fallback when the sysctl can't be read. With fake models,
+    HAYFIND_FAKE_FREE_GB stands in (tests). The probes are tiers.free_gib's, which the stdlib side shares."""
+    if M.fake_models() and os.environ.get("HAYFIND_FAKE_FREE_GB"):
+        return float(os.environ["HAYFIND_FAKE_FREE_GB"])
+    from hayfind import tiers
+    return tiers.free_gib()
+
+
+def vm_stat_gib():
+    """free + inactive + speculative + purgeable memory in GiB, from /usr/bin/vm_stat (free_gib's fallback;
+    tiers.vm_stat_gib)."""
+    from hayfind import tiers
+    return tiers.vm_stat_gib()
+
+
+def reranker_floor_gib():
+    """The memory a search needs available before it loads the reranker, in GiB: the profile's
+    memory.reranker_min_free_gib, else the larger of the tier data's floor for the profile's reranker and 3/8
+    of the Mac's memory (tiers.select), else RERANKER_MIN_FREE_GIB (3/8 of the Mac's memory)."""
+    floor = (getattr(M, "SELECTION", None) or {}).get("reranker_min_free_gib")
+    return float(floor) if floor is not None else RERANKER_MIN_FREE_GIB
+
+
+def priority():
+    try:
+        out = subprocess.run(["/bin/ps", "-o", "pri=", "-p", str(os.getpid())], capture_output=True, text=True,
+                             timeout=10).stdout
+        return int(out.strip())
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def _tree_hash_in(folder):
+    try:
+        with open(str(folder / "DEPLOYED.json"), encoding="utf-8") as f:
+            return json.load(f).get("tree_hash")
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def deployed_tree_hash():
+    """The tree hash of the code the `code` link points at now (what a new search would start)."""
+    return _tree_hash_in(C.P.code)
+
+
+def own_code_folder():
+    """The folder this process's package was imported from: code-<stamp>/ in a deploy, src/ in a work tree."""
+    return Path(__file__).resolve().parent.parent
+
+
+def own_tree_hash():
+    """The tree hash of the code this process runs: the DEPLOYED.json of the code-<stamp>/ folder its package
+    was imported from (the shims pin one resolved folder, which the link may have left since). None when it
+    runs from a work tree."""
+    return _tree_hash_in(own_code_folder())
+
+
+def code_folder_in_home(folder=None):
+    """True when this process runs from one of this state home's deploys: the `code` link exists and its
+    target sits in the same folder as ours. A deployed copy run against another home (install's selftest
+    gives every test file a temp home with no link) is not one of them."""
+    folder = own_code_folder() if folder is None else folder
+    link = str(C.P.code)
+    if not os.path.lexists(link):
+        return False
+    try:
+        return Path(os.path.realpath(link)).parent == folder.parent
+    except OSError:
+        return False
+
+
+def start_tree_hash():
+    """The hash a server compares the link with after each request. Pinned to its own folder's hash when that
+    folder is one of this home's deploys (a deploy between spawn and start moved the link, not this code);
+    otherwise the link's hash at start, so it restarts only when the link moves."""
+    own = own_tree_hash() if code_folder_in_home() else None
+    return own if own is not None else deployed_tree_hash()
+
+
+def _say(msg):
+    print("%s server[%d] %s" % (C.now_iso(), os.getpid(), msg), file=sys.stderr, flush=True)
+
+
+def _ms(t0):
+    return int(round((time.perf_counter() - t0) * 1000))
+
+
+def record_search(row):
+    """The search log's record_search; imported late, so a logging problem never stops the server starting."""
+    from hayfind import searchlog
+    return searchlog.record_search(row)
+
+# ------------------------------------------------------------------ the server
+
+
+class Server(object):
+    def __init__(self, mode, listener, sock_path, idle_s, read_timeout, gpu_wait, grace):
+        self.mode, self.listener, self.sock_path = mode, listener, sock_path
+        self.idle_s, self.read_timeout, self.gpu_wait, self.grace = idle_s, read_timeout, gpu_wait, grace
+        self.emb = self.rr = self.mx = self.gpu = None
+        self.started = time.time()
+        self.last = time.monotonic()
+        self.served = 0
+        self.stop = None                 # why the loop ends after the current request
+        self.exit_code = EXIT_OK
+        self.tree_hash = start_tree_hash()
+        self.sock_ino = os.lstat(sock_path).st_ino if (mode == "bind" and sock_path) else None
+        self.stamps = settings_stamps()                  # the profile and the space record, as they are now
+        if not loaded_settings_current():                # either moved between import and now: leave at once
+            self.stamps = dict(self.stamps, profile=None)
+
+    # -------------------------------------------------- loop
+
+    def loop(self):
+        while self.stop is None:
+            limit = self.grace if (self.mode == "launchd" and self.served == 0) else self.idle_s
+            left = limit - (time.monotonic() - self.last)
+            if left <= 0:
+                self.stop = "no search waiting after launch" if (self.mode == "launchd" and self.served == 0) else "idle"
+                break
+            try:
+                ready, _, _ = select.select([self.listener], [], [], min(left, 1.0))
+            except InterruptedError:
+                continue
+            if not ready:
+                continue
+            try:
+                conn, _ = self.listener.accept()
+            except (BlockingIOError, InterruptedError):
+                continue
+            moved = self.settings_moved() if self.stop is None else None
+            if moved:
+                self.stop = moved                        # answer nothing from the old settings, then leave
+            try:
+                self.handle(conn, moved)
+            finally:
+                try:
+                    conn.close()
+                except OSError:
+                    pass
+            self.served += 1
+            self.last = time.monotonic()
+            if self.stop is None and deployed_tree_hash() != self.tree_hash:
+                self.stop = "new code deployed"
+        _say("exiting: %s" % self.stop)
+
+    def settings_moved(self):
+        """Why this server must leave before it answers again (the profile, or the record of the space searches
+        use, moved since it started: settings_stamps), or None."""
+        now = settings_stamps()
+        if now["profile"] != self.stamps.get("profile"):
+            return "the profile changed since this server started"
+        if now["space"] != self.stamps.get("space"):
+            return "the space searches use changed since this server started"
+        return None
+
+    def handle(self, conn, moved=None):
+        """Reads one request and answers it. With `moved` (why the settings moved, settings_moved) a request in
+        this protocol version is answered `restarting`, unless it is a shutdown, which dispatch answers as always;
+        so is anything malformed or in another version."""
+        conn.settimeout(self.read_timeout)
+        try:
+            line = read_line(conn)
+        except socket.timeout:
+            _say("dropped a connection that sent nothing within %g s" % self.read_timeout)
+            return
+        except (OSError, ValueError) as e:
+            _say("dropped a connection: %s" % e)
+            return
+        if not line.strip():
+            return
+        try:
+            req = json.loads(line.decode("utf-8"))
+            if not isinstance(req, dict):
+                raise ValueError("not an object")
+        except (ValueError, UnicodeDecodeError):
+            resp = {"ok": False, "error": "bad-request"}
+        else:
+            if moved and req.get("op") != "shutdown" and type(req.get("v")) is int and req.get("v") == PROTO:
+                resp = restarting("%s; ask again" % moved)
+            else:
+                resp = self.dispatch(req, peer_uid(conn))
+        try:
+            conn.sendall((json.dumps(resp, ensure_ascii=False) + "\n").encode("utf-8"))
+        except OSError as e:
+            _say("couldn't answer: %s" % e)
+
+    def dispatch(self, req, peer=None):
+        """One request -> its answer. `peer` is the asking process's uid (peer_uid); only the server's own user
+        is the owner, so None (unknown) never is. The version comes first: a missing or other `v` is
+        `protocol`, whoever asks. `forbidden` answers only the owner-only ops, and only for someone else."""
+        v = req.get("v")
+        if type(v) is not int or v != PROTO:               # 1.0 and true are not 1 either
+            return {"ok": False, "error": "protocol", "v": PROTO}
+        op = req.get("op")
+        owner = is_owner(peer)
+        if op in OWNER_ONLY and not owner:
+            C.log_event("server_forbidden", op=op, peer=peer)
+            return {"ok": False, "error": "forbidden", "op": op}
+        try:
+            resp = self._answer(op, req, owner)
+        except Exception as e:                                    # noqa: BLE001
+            resp = self._internal(op, e)
+        return resp if owner else _for_others(op, resp)
+
+    def _answer(self, op, req, owner):
+        if op == "ping":
+            return {"ok": True, "pong": True, "pid": os.getpid(), "mode": self.mode, "v": PROTO}
+        if op == "status":
+            resp = self.op_status()
+            if owner:                                     # anyone else gets {ok, v, up} (_for_others)
+                resp.update(self.owner_status())
+            return resp
+        if op == "shutdown":
+            self.stop = "shutdown requested"
+            return {"ok": True, "bye": True}
+        if op == "search":
+            return self._search(req, owner)
+        if op == "show":
+            return self.op_show(req, owner)
+        if op == "mark":
+            return self.op_mark(req, owner)
+        if op == "forget":
+            return self.op_forget(req)
+        if op == "history":                               # the owner's (dispatch refuses anyone else)
+            return self.op_history(req)
+        if op in ("replay", "report"):                    # the owner's (dispatch refuses anyone else)
+            return {"ok": False, "error": "unknown-op", "op": op,
+                    "detail": "%s runs from the command line, not over the socket" % op}
+        return {"ok": False, "error": "unknown-op", "op": op}
+
+    @staticmethod
+    def _internal(op, e):
+        traceback.print_exc()
+        C.log_event("server_error", op=op, error="%s: %s" % (type(e).__name__, e))
+        return {"ok": False, "error": "internal", "detail": "%s: %s" % (type(e).__name__, e)}
+
+    def _search(self, req, owner=True):
+        """A search in any mode. Its scope is checked first, so a source nothing answers to is refused rather
+        than dropped (which would widen the search). exact is answered from the index here, and so is a full or
+        fast search on a profile that runs no embedder (exact_only_profile: tier 0, or no usable embedder), which
+        is logged as exact; a note says why only to the owner, and only when the profile is exact only by
+        mistake (the selection's exact_why), since tier 0 is a choice. Otherwise full and fast go to op_search,
+        unless this server can't search by meaning at all (no_vectors_why: no-vectors, before any GPU lock), and
+        with fallback_exact a search that can't run by meaning (busy, no vectors, a lock mismatch, a failed
+        sanity check, an internal error) is answered in exact mode, with a note saying why; the log keeps the
+        mode asked for. The note names who holds the GPU, or why there are no vectors, only to the owner."""
+        err = self._check_scope(req)
+        if err:
+            return err
+        if req.get("mode") == "exact":
+            return self.op_search_exact(req)
+        unable = None
+        query = C.nfc(str(req.get("query") or "")).strip()
+        by_meaning = req.get("mode") in (None, "", "full", "fast") and bool(query)
+        if by_meaning and exact_only_profile():           # exact is all this profile runs
+            why = (getattr(M, "SELECTION", None) or {}).get("exact_why")
+            return self.op_search_exact(req, notes=[why] if why and owner else ())
+        if by_meaning:
+            leaving = self.venv_handover()
+            if leaving:
+                return restarting(leaving)
+            unable = self.no_vectors_why()                # op_search answers a bad mode or an empty query itself
+        if unable:
+            resp = {"ok": False, "error": "no-vectors", "detail": unable}
+        else:
+            try:
+                resp = self.op_search(req)
+            except Exception as e:                                # noqa: BLE001
+                resp = self._internal("search", e)
+        if resp.get("ok") or not req.get("fallback_exact") or resp.get("error") not in FALLBACK_ERRORS:
+            return resp
+        why = resp.get("error")
+        if why == "busy":
+            if owner:                                     # the command line's own words for it
+                from hayfind.cmd_search import gpu_busy_why
+                why = gpu_busy_why(resp.get("owner"))
+            else:
+                why = "GPU busy"
+        elif unable and owner:
+            why = unable
+        return self.op_search_exact(req, logged_mode=req.get("mode") or "full",
+                                    notes=["%s; answered in exact mode" % why])
+
+    def venv_handover(self):
+        """Why this server leaves instead of answering a search by meaning, or None: the client started it on
+        /usr/bin/python3 (client.STDLIB_SERVER, mode bind) when there was no venv, and one exists now. It sets
+        stop, and the search is answered `restarting`, so the client asks again of a server it starts on the
+        venv. Under launchd the job's own interpreter starts again, so no_vectors_why answers instead."""
+        from hayfind import client
+        if os.environ.get(client.STDLIB_SERVER) != "1" or self.mode != "bind":
+            return None
+        if not client.venv_python().exists():
+            return None
+        self.stop = "a venv exists now"
+        return ("this server runs on %s, not the venv; it leaves now, and the next one starts on the venv"
+                % sys.executable)
+
+    def no_vectors_why(self):
+        """Why this server can't search by meaning at all, or None: it runs on /usr/bin/python3
+        (client.STDLIB_SERVER) because there was no venv when it was started or its job was rendered. (A profile
+        that runs no embedder never gets here: _search answers its searches in exact mode; a direct server that
+        finds a venv now leaves first, venv_handover.) Such a server stays up for exact searches, show, mark,
+        forget and status. Under launchd, once a venv exists, the job itself must move to it."""
+        from hayfind import client
+        if os.environ.get(client.STDLIB_SERVER) != "1":
+            return None
+        venv = client.venv_python()
+        if venv.exists():
+            return ("the server job runs on %s, not the venv: `hayfind setup --load server` moves it to the venv"
+                    % sys.executable)
+        return "no venv at %s: `hayfind setup --venv` makes it" % venv
+
+    def _check_scope(self, req):
+        """None when the scope is one the search can run as asked; else a bad-request saying why. `tags`, the
+        contract's name for what Scope calls `ws`, is taken as `ws`; both, differing, is refused. Every source
+        the scope names must be an installed reader's name or alias, or a source the index holds whose reader
+        is gone (its documents stay searchable); an alias is given as its reader's name."""
+        scope = req.get("scope")
+        if isinstance(scope, dict) and "tags" in scope:
+            tags, ws = scope.get("tags"), scope.get("ws")
+            if tags is not None and (not isinstance(tags, list) or not all(isinstance(t, str) for t in tags)):
+                return {"ok": False, "error": "bad-request", "detail": "scope.tags is a list of tags"}
+            if tags and ws and set(tags) != set(ws if isinstance(ws, list) else [ws]):
+                return {"ok": False, "error": "bad-request", "detail": "scope.tags and scope.ws differ: give one"}
+            scope = {k: v for k, v in scope.items() if k != "tags"}
+            if tags and not ws:
+                scope["ws"] = list(tags)
+            req["scope"] = scope
+        return self._check_sources(req)
+
+    def _check_sources(self, req):
+        """The source half of _check_scope."""
+        scope = req.get("scope")
+        asked = scope.get("sources") if isinstance(scope, dict) else None
+        if not asked:
+            return None
+        if not isinstance(asked, list) or not all(isinstance(s, str) for s in asked):
+            return {"ok": False, "error": "bad-request", "detail": "scope.sources is a list of names"}
+        from hayfind import sources as S
+        out, held = [], None
+        for s in asked:
+            w = s.strip().lower()
+            try:
+                name = S.resolve(w)
+            except KeyError:
+                if held is None:
+                    held = set(self._index_sources())
+                if w not in held:
+                    return {"ok": False, "error": "bad-request",
+                            "detail": "unknown source %r (%s)" % (w, ", ".join(S.names()))}
+                name = w
+            if name not in out:
+                out.append(name)
+        if out != asked:
+            req["scope"] = dict(scope, sources=out)
+        return None
+
+    @staticmethod
+    def _index_sources():
+        from hayfind import sources as S
+        if not C.P.index_db.exists():
+            return []
+        db = C.open_index(readonly=True)
+        try:
+            return S.known(db)
+        finally:
+            db.close()
+
+    @staticmethod
+    def visible(row, owner):
+        """Whether the asker may see this document (a documents row in SHOW_KEYS order), for `show`: a document
+        someone may not see is answered exactly as one that doesn't exist. Every document, for now. It covers
+        show only: when the pools of docs/contracts.md 3.4 come, they narrow a search's scope before ranking, in
+        the vector and the exact path alike (so counts and snippets never reflect a hidden document), and this
+        hook with the same rule; a filter on finished results would come too late for that."""
+        return True
+
+    # -------------------------------------------------- loading
+
+    def ensure_embedder(self):
+        if self.emb is not None:
+            return None
+        if self.gpu is None:
+            gpu = gpu_lock.GpuLock("server", [M.model_tag(M.MAIN)])
+            if not gpu.acquire(self.gpu_wait, ask_yield=True):
+                o = gpu_lock.owner()
+                self.stop, self.exit_code = "GPU busy", EXIT_BUSY
+                return {"ok": False, "error": "busy", "owner": o,
+                        "detail": "GPU held by %s" % ((o or {}).get("role") or "another process")}
+            self.gpu = gpu
+        emb = M.load_embedder(M.MAIN)
+        ok, sc = M.sanity(emb)
+        if not ok:
+            emb.unload()
+            self.stop = "embedder failed sanity"
+            return {"ok": False, "error": "sanity", "detail": "the embedder failed its sanity check %s" % sc}
+        self.emb = emb
+        _say("embedder %s loaded in %.1f s" % (M.model_tag(M.MAIN), emb.load_s))
+        C.log_event("server_load", model=M.model_tag(M.MAIN), load_s=round(emb.load_s, 1))
+        return None
+
+    def ensure_matrix(self):
+        from hayfind import embed
+        folder, why = embed.folder_state(M.MAIN)
+        if why == "missing" or not (folder / "vec.db").exists():
+            return {"ok": False, "error": "no-vectors", "detail": "no vectors for %s yet" % M.MAIN}
+        if why:
+            return {"ok": False, "error": "lock-mismatch", "detail": "%s: %s" % (folder.name, why)}
+        gens = (embed.index_gen_now(), embed.vec_gen_now(M.MAIN))
+        if self.mx is None or (self.mx.index_gen, self.mx.vec_gen) != gens:
+            t0 = time.perf_counter()
+            try:
+                self.mx = embed.load_matrix(M.MAIN)
+            except embed.LockMismatch as e:
+                return {"ok": False, "error": "lock-mismatch", "detail": str(e)}
+            _say("matrix %s: %d chunks, %d vectors in %d ms" % (self.mx.tag, len(self.mx.chunk_ids),
+                                                              len(self.mx.V), _ms(t0)))
+        return None
+
+    def ensure_reranker(self, notes):
+        """True when the reranker is loaded; False when the profile names none (no note: that tier has none,
+        and models show and status say so), or, with a note, when memory is short of reranker_floor_gib()."""
+        if self.rr is not None:
+            return True
+        if not M.RERANK:
+            return False
+        free = free_gib()
+        if free is not None and free < reranker_floor_gib():
+            notes.append("reranker skipped: memory")
+            C.log_event("server_rerank_skipped", free_gib=round(free, 1))
+            return False
+        self.rr = M.load_reranker(M.RERANK)
+        if self.gpu is not None:
+            self.gpu.set_models([M.model_tag(M.MAIN), M.model_tag(M.RERANK)])
+        _say("reranker %s loaded in %.1f s" % (M.model_tag(M.RERANK), self.rr.load_s))
+        C.log_event("server_load", model=M.model_tag(M.RERANK), load_s=round(self.rr.load_s, 1))
+        return True
+
+    # -------------------------------------------------- ops
+
+    def op_status(self):
+        mx = self.mx
+        return {"ok": True, "pid": os.getpid(), "mode": self.mode, "v": PROTO,
+                "started": datetime.fromtimestamp(self.started, C.ZONE).isoformat(timespec="seconds"),
+                "uptime_s": int(time.time() - self.started), "idle_s": int(time.monotonic() - self.last),
+                "idle_exit_s": self.idle_s, "served": self.served, "priority": priority(),
+                "loaded": {"embedder": M.model_tag(M.MAIN) if self.emb else None,
+                           "reranker": M.model_tag(M.RERANK) if self.rr else None},
+                "matrix": None if mx is None else {"chunks": int(len(mx.chunk_ids)), "total": mx.total_chunks,
+                                                   "coverage": round(mx.coverage, 4), "index_gen": mx.index_gen,
+                                                   "vec_gen": mx.vec_gen},
+                "gpu_owner": gpu_lock.owner(), "tree_hash": self.tree_hash, "fake_models": M.fake_models()}
+
+    def owner_status(self):
+        """What the owner's status adds to op_status: {"status": what `status --json` shows}, the counts,
+        coverage, models, generations, readers and runs cmd_status.gather_status reads (without its scan, which
+        a plug-in's status hook may run), but not its server block (gather_status(server=False)), which would
+        ask this server for its own status (the answer this is part of): its "server" stays {}. {"status": None,
+        "status_error": why} when it can't be read, so status itself never fails."""
+        from hayfind import cmd_status as CS
+        try:
+            st = CS.gather_status(scan=False, server=False)
+        except Exception as e:                                    # noqa: BLE001
+            C.log_event("server_status_failed", error="%s: %s" % (type(e).__name__, e))
+            return {"status": None, "status_error": "%s: %s" % (type(e).__name__, e)}
+        st["server"] = {}
+        return {"status": st}
+
+    def op_search(self, req):
+        t_all = time.perf_counter()
+        query = C.nfc(str(req.get("query") or "")).strip()
+        if not query:
+            return {"ok": False, "error": "empty-query"}
+        mode = req.get("mode") or "full"
+        if mode not in ("full", "fast"):
+            return {"ok": False, "error": "bad-request", "detail": "mode is full or fast"}
+        try:
+            scope = C.Scope.from_json(req.get("scope") or {})
+            k = max(1, min(MAX_K, int(req.get("k") or 8)))
+        except (TypeError, ValueError) as e:
+            return {"ok": False, "error": "bad-request", "detail": str(e)}
+        notes, timings = [], {"load_ms": 0}
+        t0 = time.perf_counter()
+        err = self.ensure_embedder() or self.ensure_matrix()
+        if err:
+            return err
+        timings["load_ms"] = _ms(t0)
+        mx = self.mx
+        t0 = time.perf_counter()
+        qv = self.emb.encode_queries([query])[0]
+        timings["embed_ms"] = _ms(t0)
+        t0 = time.perf_counter()
+        ids, scores = mx.top(qv, mx.mask(scope), C.POOL)
+        timings["knn_ms"] = _ms(t0)
+        ix = C.open_index(readonly=True)
+        try:
+            groups = C.fold_and_group(ix, ids, scores, C.TOP_LOGGED)
+            for g in groups:
+                g["score_vec"] = g["score"]
+            vec_top = [[g["rep"], g["best_chunk"], round(g["score"], 6) if g["score"] is not None else None]
+                       for g in groups]
+            mode_used, rr_top, rr_used = mode, None, False
+            if mode == "full" and groups:
+                t0 = time.perf_counter()
+                loaded_now = self.rr is None
+                if self.ensure_reranker(notes):
+                    if loaded_now:
+                        timings["load_ms"] += _ms(t0)
+                    t0 = time.perf_counter()
+                    head = groups[:C.DEPTH]
+                    texts = dict(ix.execute("SELECT chunk_id, text FROM chunks WHERE chunk_id IN (%s)"
+                                            % ",".join("?" * len(head)), [g["best_chunk"] for g in head]))
+                    s = self.rr.score(query, [(texts.get(g["best_chunk"]) or "")[:C.RR_CHARS] for g in head])
+                    for g, x in zip(head, s):
+                        g["score_rr"] = x
+                    order = sorted(range(len(head)), key=lambda i: -s[i])
+                    groups = [head[i] for i in order] + groups[C.DEPTH:]
+                    rr_top = [[g["rep"], round(g["score_rr"], 6)] for g in groups[:len(head)]]
+                    timings["rerank_ms"] = _ms(t0)
+                    rr_used = True
+                else:
+                    mode_used = "fast"
+            shown_groups = groups[:k]
+            results = [C.result_for(ix, g, i + 1) for i, g in enumerate(shown_groups)]
+        finally:
+            ix.close()
+        shown = [g["rep"] for g in shown_groups]
+        if mx.coverage < COVERAGE_NOTE_BELOW:
+            notes.append("index building: %d%% of chunks have vectors" % int(math.floor(mx.coverage * 100)))
+        if self.mode == "bind":
+            notes.append("server not under launchd: running at the caller's priority")
+        timings["total_ms"] = _ms(t_all)
+        search_id = None
+        if req.get("log", True):
+            try:                                                  # late, as record_search imports it
+                from hayfind import searchlog
+                known, unlogged = tuple(searchlog.INITIATORS), None
+            except Exception as e:                                # noqa: BLE001: a search still answers
+                known, unlogged = (), e
+            initiator = req.get("initiator") if req.get("initiator") in known else "unknown"
+            row = {"ts": C.now_iso(), "asker": str(req.get("asker") or "cli"), "initiator": initiator,
+                   "session_id": req.get("session_id") or None, "query": query, "mode": mode,
+                   "mode_used": mode_used, "scope": scope.to_json(), "k": k,
+                   "index_gen": str(mx.index_gen), "vec_gen": str(mx.vec_gen),
+                   "embed_model": M.model_tag(M.MAIN), "rerank_model": M.model_tag(M.RERANK) if rr_used else None,
+                   "qvec": qv.astype("float32").tobytes(),
+                   "vec_top": json.dumps(vec_top, ensure_ascii=False),
+                   "rr_top": json.dumps(rr_top, ensure_ascii=False) if rr_top is not None else None,
+                   "shown": json.dumps(shown, ensure_ascii=False),
+                   "timings": json.dumps(timings), "notes": json.dumps(notes, ensure_ascii=False)}
+            try:
+                if unlogged is not None:
+                    raise unlogged
+                search_id = record_search(row)
+            except Exception as e:                                # noqa: BLE001: a search still answers
+                traceback.print_exc()
+                notes.append("not logged: %s" % type(e).__name__)
+                C.log_event("server_log_failed", error="%s: %s" % (type(e).__name__, e))
+        return {"ok": True, "search_id": search_id, "mode_used": mode_used, "notes": notes, "timings": timings,
+                "index": {"coverage": round(mx.coverage, 4), "index_gen": mx.index_gen, "vec_gen": mx.vec_gen},
+                "results": results}
+
+    def op_search_exact(self, req, logged_mode="exact", notes=()):
+        """The exact mode (exact.py: FTS5 phrases, no model, no GPU lock), answered and logged as the command
+        line answered it before it moved here: the same notes, the index block holds index_gen only, and the log
+        row has no query vector. `logged_mode` is the mode asked for when this answers a fallback."""
+        t0 = time.time()
+        query = C.nfc(str(req.get("query") or "")).strip()
+        if not query:
+            return {"ok": False, "error": "empty-query"}
+        try:
+            scope = C.Scope.from_json(req.get("scope") or {})
+            k = max(1, min(MAX_K, int(req.get("k") or 8)))
+        except (TypeError, ValueError) as e:
+            return {"ok": False, "error": "bad-request", "detail": str(e)}
+        if not C.P.index_db.exists():
+            return {"ok": False, "error": "no-vectors", "detail": "no index yet: run collect"}
+        from hayfind import exact
+        db = C.open_index(readonly=True)
+        try:
+            groups, strings, how = exact.exact_groups(db, query, scope, n=max(k, C.TOP_LOGGED))
+            results = exact.results(db, groups, strings, k)
+            index_gen = C.meta_get(db, "index_gen")
+        finally:
+            db.close()
+        notes = list(notes)
+        if how == "terms":
+            notes.append("exact: no phrase matched; ranked by the query's words (bm25)")
+        total_ms = int((time.time() - t0) * 1000)
+        resp = {"ok": True, "search_id": None, "mode_used": "exact", "notes": notes, "timings": {"total_ms": total_ms},
+                "index": {"index_gen": index_gen}, "results": results}
+        if req.get("log", True):
+            try:                                                  # a log failure never hides the answer
+                from hayfind import searchlog
+                initiator = req.get("initiator") if req.get("initiator") in searchlog.INITIATORS else "unknown"
+                resp["search_id"] = searchlog.record_search({
+                    "asker": str(req.get("asker") or "cli"), "initiator": initiator,
+                    "session_id": req.get("session_id") or None, "query": query, "mode": logged_mode,
+                    "mode_used": "exact", "scope": scope, "k": k, "index_gen": index_gen, "qvec": None,
+                    "vec_top": [[g["rep"], g["best_chunk"], g.get("bm25")] for g in groups[:C.TOP_LOGGED]],
+                    "rr_top": None, "shown": [r["doc_id"] for r in results], "timings": {"total_ms": total_ms},
+                    "notes": notes})
+            except Exception as e:                                # noqa: BLE001
+                C.log_event("server_log_failed", error="%s: %s" % (type(e).__name__, e))
+                notes.append("not logged: %s" % type(e).__name__)
+        return resp
+
+    def op_show(self, req, owner=True):
+        """One document: the documents row (extra parsed), its tags, its chunks (one, with `chunk`), its quality
+        flags and its reader's source object. `doc_id` takes anything resolve_doc does (a doc id, a path, a URL, a
+        session or its prefix). A document that doesn't match, or that the asker may not see, is {"ok": true,
+        "doc": null} alike."""
+        ref = req.get("doc_id")
+        if not isinstance(ref, str) or not ref.strip():
+            return {"ok": False, "error": "bad-request", "detail": "show takes a doc_id"}
+        chunk = req.get("chunk")
+        if chunk is not None and (isinstance(chunk, bool) or not isinstance(chunk, int)):
+            return {"ok": False, "error": "bad-request", "detail": "chunk is a number"}
+        if not C.P.index_db.exists():
+            return {"ok": True, "doc": None}
+        from hayfind import results as RS
+        db = C.open_index(readonly=True)
+        try:
+            doc = C.resolve_doc(db, ref)
+            row = db.execute("SELECT %s FROM documents WHERE doc_id=?" % ", ".join(SHOW_KEYS),
+                             (doc,)).fetchone() if doc else None
+            if row is None or not self.visible(row, owner):
+                return {"ok": True, "doc": None}
+            doc = row[0]
+            q = "SELECT seq, date, text, redactions FROM chunks WHERE doc_id=?" + (" AND seq=?" if chunk is not None else "")
+            chunks = db.execute(q + " ORDER BY seq", (doc, chunk) if chunk is not None else (doc,)).fetchall()
+            tags = db.execute("SELECT kind, value FROM doc_tags WHERE doc_id=? ORDER BY kind, value", (doc,)).fetchall()
+            d = dict(zip(SHOW_KEYS, row))
+            try:
+                d["extra"] = json.loads(d["extra"] or "{}")
+            except ValueError:
+                d["extra"] = {}
+            d["tags"] = [list(t) for t in tags]
+            d["chunks"] = [{"seq": s, "date": dt_, "text": t, "redactions": n} for s, dt_, t, n in chunks]
+            d["flags"] = RS.doc_flags(d["extra"])
+            field, obj = RS.source_object(db, doc, d["source"], d["extra"])
+            if field and field not in d:
+                d[field] = obj
+        finally:
+            db.close()
+        return {"ok": True, "doc": d}
+
+    def op_mark(self, req, owner=True):
+        """An explicit outcome for a logged search (searchlog.mark): `search_id` (a number or "last"),
+        `outcome`, `docs` (result numbers or document references), `found`, `note`; `asker` and `session_id`
+        say whose `last` it is, and the asker is recorded as who marked. A mark that can't be recorded as
+        given is a bad-request saying why. Only the asker who ran a search may mark it, and until keys exist
+        (docs/contracts.md 3.4) only the owner can be told apart: anyone else's mark is answered as one for a
+        search the log doesn't hold (the same checks, against an empty log), and nothing is recorded."""
+        import sqlite3
+        from hayfind import searchlog
+        ref = req.get("search_id")
+        if ref is None or isinstance(ref, bool) or not isinstance(ref, (int, str)):
+            return {"ok": False, "error": "bad-request", "detail": "mark takes a search_id or \"last\""}
+        docs = req.get("docs") or []
+        if not isinstance(docs, list):
+            return {"ok": False, "error": "bad-request", "detail": "docs is a list"}
+        asker = str(req.get("asker") or "cli")
+        empty = None
+        if not owner:
+            empty = sqlite3.connect(":memory:")
+            empty.executescript(searchlog.SCHEMA)
+        try:
+            r = searchlog.mark(ref, req.get("outcome"), [str(x) for x in docs], found=req.get("found") or None,
+                            by=asker, note=req.get("note") or None, session_id=str(req.get("session_id") or ""),
+                            asker=asker, db=empty)
+        except searchlog.MarkError as e:
+            return {"ok": False, "error": "bad-request", "detail": str(e)}
+        finally:
+            if empty is not None:
+                empty.close()
+        return dict({"ok": True}, **r)
+
+    @staticmethod
+    def op_history(req):
+        """The newest searches in the log, newest first (searchlog.recent): `limit`, 1 to searchlog.HISTORY_MAX
+        (default HISTORY_DEFAULT). {"ok": true, "owner_initiator": …, "searches": [...]}: the searches are [] before
+        anyone has searched, and owner_initiator is the name a front end passes as `initiator` when the owner asked."""
+        from hayfind import searchlog
+        limit = req.get("limit", searchlog.HISTORY_DEFAULT)
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= searchlog.HISTORY_MAX:
+            return {"ok": False, "error": "bad-request",
+                    "detail": "limit is a whole number from 1 to %d" % searchlog.HISTORY_MAX}
+        return {"ok": True, "owner_initiator": searchlog.OWNER_INITIATOR, "searches": searchlog.recent(limit)}
+
+    def op_forget(self, req):
+        """The owner removes one document for good (dispatch lets only the owner here). Its chunks (and their
+        full-text rows), tags, producer rows and the document go in one transaction, index_gen moves, and the
+        `forgotten` table records it so collect skips it from then on: by its path for the readers that make one
+        document per path (FORGET_BY_PATH: a file, a page, a conversation), else by its doc id alone, with path
+        NULL (a document that shares its path with others, which must still be collected, a note, a reminder, a
+        plug-in's document), whatever else shares the path today. A conversation's links and file list go with
+        it. A page is never fetched again: its pages row is set skipped (reason "forgotten") with no snapshot,
+        and its snapshots (the row's and every one the fetch manifest lists for its URL, unless another page
+        names it) are removed once the transaction is in. Refused (busy) while a collect holds its lock, or for
+        a page while a page fetch holds its own, since either would store it again. {"ok": true, "doc_id":
+        null} when nothing matches."""
+        ref = req.get("doc_id")
+        if not isinstance(ref, str) or not ref.strip():
+            return {"ok": False, "error": "bad-request", "detail": "forget takes a doc_id"}
+        if not C.P.index_db.exists():
+            return {"ok": True, "doc_id": None}
+        lock = _try_lock(C.P.collect_lock)
+        if lock is None:
+            return {"ok": False, "error": "busy", "detail": "a collect is running: forget once it has ended"}
+        pages_lock, snaps = None, []
+        try:
+            keep = _index_keeper()                        # opened before the writer, closed after it
+            try:
+                db = C.open_index()
+                try:
+                    if db.in_transaction:
+                        db.commit()
+                    db.execute("BEGIN IMMEDIATE")
+                    doc = C.resolve_doc(db, ref)
+                    row = db.execute("SELECT doc_id, source, path FROM documents WHERE doc_id=?",
+                                     (doc,)).fetchone() if doc else None
+                    if row is None:
+                        db.rollback()
+                        return {"ok": True, "doc_id": None}
+                    doc_id, source, path = row
+                    if source == "page":
+                        pages_lock = _try_lock(C.P.run / "pages.lock")
+                        if pages_lock is None:
+                            db.rollback()
+                            return {"ok": False, "error": "busy",
+                                    "detail": "a page fetch is running: forget once it has ended"}
+                    key = path if (path and source in FORGET_BY_PATH) else None
+                    now = C.now_iso()
+                    if key is not None:
+                        db.execute("INSERT INTO forgotten(path, doc_id, at) VALUES (?, ?, ?) ON CONFLICT(path) DO "
+                                   "UPDATE SET doc_id=excluded.doc_id, at=excluded.at", (key, doc_id, now))
+                    else:
+                        db.execute("INSERT INTO forgotten(path, doc_id, at) VALUES (NULL, ?, ?)", (doc_id, now))
+                    n = db.execute("DELETE FROM chunks WHERE doc_id=?", (doc_id,)).rowcount
+                    db.execute("DELETE FROM doc_tags WHERE doc_id=?", (doc_id,))
+                    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='doc_producer'").fetchone():
+                        db.execute("DELETE FROM doc_producer WHERE doc_id=?", (doc_id,))
+                    if source == "convo":
+                        sid = doc_id.split(":", 1)[-1]
+                        db.execute("DELETE FROM links WHERE session_id=?", (sid,))
+                        db.execute("DELETE FROM session_files WHERE session_id=?", (sid,))
+                    if source == "page":
+                        snaps = self._forget_page(db, doc_id.split(":", 1)[-1])
+                    db.execute("DELETE FROM documents WHERE doc_id=?", (doc_id,))
+                    C.bump(db, "index_gen")
+                    db.commit()
+                except BaseException:
+                    if db.in_transaction:
+                        db.rollback()
+                    raise
+                finally:
+                    db.close()
+            finally:
+                if keep is not None:
+                    keep.close()
+        finally:
+            if pages_lock is not None:
+                _release(pages_lock)
+            _release(lock)
+        resp = {"ok": True, "doc_id": doc_id, "source": source, "path": path,
+                "skipped_by": "path" if key is not None else "doc_id", "chunks_deleted": n}
+        if source == "page":
+            resp["snapshots_deleted"] = _remove_snapshots(snaps)
+        C.log_event("forget", doc_id=doc_id, source=source, by=resp["skipped_by"], chunks=n,
+                    snapshots=resp.get("snapshots_deleted"))
+        return resp
+
+    @staticmethod
+    def _forget_page(db, url_norm):
+        """Inside forget's transaction: the page's pages row becomes skipped (reason "forgotten") with no
+        snapshot and no retry, which no fetch selects and the page reader doesn't read; returns the snapshot
+        names to remove afterwards: the row's and the fetch manifest's for this URL, less any another page's row
+        or manifest line names."""
+        row = db.execute("SELECT snapshot FROM pages WHERE url_norm=?", (url_norm,)).fetchone()
+        mine, others = set([row[0]] if row and row[0] else []), set()
+        try:
+            with open(str(C.P.manifest), encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    try:
+                        d = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(d, dict) and isinstance(d.get("snapshot"), str) and d.get("url_norm"):
+                        (mine if C.nfc(str(d["url_norm"])) == url_norm else others).add(d["snapshot"])
+        except OSError:
+            pass
+        others.update(r[0] for r in db.execute("SELECT snapshot FROM pages WHERE url_norm!=? AND snapshot IS NOT "
+                                               "NULL", (url_norm,)))
+        if row is not None:
+            db.execute("UPDATE pages SET status='skipped', reason='forgotten', snapshot=NULL, next_try=NULL "
+                       "WHERE url_norm=?", (url_norm,))
+        return sorted(s for s in mine - others if SNAPSHOT_NAME.fullmatch(s))
+
+    # -------------------------------------------------- shutdown
+
+    def close(self):
+        for m in (self.rr, self.emb):
+            if m is not None:
+                try:
+                    m.unload()
+                except Exception:                                 # noqa: BLE001
+                    pass
+        self.rr = self.emb = self.mx = None
+        import gc
+        gc.collect()
+        M.mps_flush()
+        if self.gpu is not None:
+            self.gpu.release()
+            self.gpu = None
+        try:
+            self.listener.close()
+        except OSError:
+            pass
+        if self.mode == "bind" and self.sock_path:          # never launchd's socket, never another server's
+            try:
+                if os.lstat(self.sock_path).st_ino == self.sock_ino:
+                    os.unlink(self.sock_path)
+            except OSError:
+                pass
+
+# ------------------------------------------------------------------ serve
+
+
+def _server_info_path():
+    return C.P.run / "server.json"
+
+
+def _code_inuse_mark():
+    """run/code-inuse/<code-folder>.<pid>, while this server runs from a deployed code-<stamp>/ folder: the
+    shims pin that folder and the server imports some modules late, so a deploy meanwhile must not prune it
+    (deploy.sh's in_use() keeps a folder whose marker's pid lives). None for code outside the state folder."""
+    folder = Path(__file__).resolve().parent.parent
+    try:
+        home = Path(os.path.realpath(str(C.HOME)))
+    except OSError:
+        return None
+    if folder.parent != home or not folder.name.startswith("code-"):
+        return None
+    marker = C.P.run / "code-inuse" / ("%s.%d" % (folder.name, os.getpid()))
+    try:
+        marker.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.close(os.open(str(marker), os.O_WRONLY | os.O_CREAT, 0o600))
+    except OSError as e:
+        _say("couldn't mark %s in use: %s" % (folder.name, e))
+        return None
+    return marker
+
+
+def _code_inuse_clear(marker):
+    if marker is not None:
+        try:
+            os.unlink(str(marker))
+        except OSError:
+            pass
+
+
+def _take_server_lock():
+    """(fd, None) with run/server.lock held, or (None, the other server's info)."""
+    fd = os.open(str(C.P.server_lock), os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as e:
+        os.close(fd)
+        if e.errno in (errno.EWOULDBLOCK, errno.EAGAIN):
+            try:
+                with open(str(_server_info_path())) as f:
+                    return None, json.load(f)
+            except (OSError, ValueError):
+                return None, {}
+        raise
+    return fd, None
+
+
+def _turn_away(listener, other, grace):
+    """Under launchd with another server already running: answer the waiting search(es), then leave."""
+    t_end = time.monotonic() + grace
+    while time.monotonic() < t_end:
+        ready, _, _ = select.select([listener], [], [], max(0.0, min(1.0, t_end - time.monotonic())))
+        if not ready:
+            break
+        try:
+            conn, _ = listener.accept()
+        except OSError:
+            continue
+        try:
+            conn.settimeout(5)
+            try:
+                read_line(conn)
+            except (OSError, ValueError):
+                pass
+            conn.sendall((json.dumps({"ok": False, "error": "already-running", "other": other}) + "\n").encode())
+        except OSError:
+            pass
+        finally:
+            conn.close()
+
+
+def serve(mode, bind_path=None, idle_s=C.IDLE_EXIT_S, read_timeout=READ_TIMEOUT_S, gpu_wait=GPU_WAIT_S,
+          grace=LAUNCHD_GRACE_S):
+    if not C.HOME.is_dir():
+        _say("%s doesn't exist: `hayfind setup` creates it" % C.HOME)
+        return EXIT_NO_HOME
+    C.P.run.mkdir(mode=0o700, exist_ok=True)
+    listener = None
+    if mode == "launchd":
+        try:
+            listener = launchd_socket("Listener")       # take it at once, so launchd sees it checked in
+        except OSError as e:
+            _say("not started by launchd with a Listener socket: %s" % e)
+            return EXIT_SOCKET
+    lock_fd, other = _take_server_lock()
+    if lock_fd is None:
+        _say("already running (pid %s, %s)" % ((other or {}).get("pid"), (other or {}).get("mode")))
+        if listener is not None:
+            _turn_away(listener, other, grace)
+            listener.close()
+        return EXIT_OK
+    srv = None
+    marker = None
+    try:
+        marker = _code_inuse_mark()
+        if mode == "bind":
+            try:
+                listener = bind_socket(bind_path)
+            except OSError as e:
+                _say("can't listen on %s: %s" % (bind_path, e))
+                return EXIT_SOCKET
+        sock_path = str(bind_path) if mode == "bind" else str(C.P.sock)
+        srv = Server(mode, listener, sock_path, idle_s, read_timeout, gpu_wait, grace)
+        info = {"pid": os.getpid(), "mode": mode, "sock": sock_path, "started": C.now_iso(),
+                "tree_hash": srv.tree_hash}
+        gpu_lock._write_json(_server_info_path(), info)
+
+        def on_term(signum, frame):
+            srv.stop = srv.stop or "signal %d" % signum
+        signal.signal(signal.SIGTERM, on_term)
+        signal.signal(signal.SIGINT, on_term)
+        _say("listening (%s) on %s, priority %s" % (mode, sock_path, priority()))
+        C.log_event("server_start", mode=mode, priority=priority())
+        srv.loop()
+        C.log_event("server_exit", reason=srv.stop, served=srv.served)
+        return srv.exit_code
+    finally:
+        if srv is not None:
+            srv.close()
+        elif listener is not None and mode == "bind":
+            listener.close()
+        info = gpu_lock._read_json(_server_info_path())
+        if isinstance(info, dict) and info.get("pid") == os.getpid():
+            try:
+                os.unlink(str(_server_info_path()))
+            except OSError:
+                pass
+        _code_inuse_clear(marker)
+        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        os.close(lock_fd)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="hayfind-run server", description="hayfind's search server")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("serve")
+    g = p.add_mutually_exclusive_group(required=True)
+    g.add_argument("--launchd", action="store_true", help="take the Listener socket from launchd")
+    g.add_argument("--bind", metavar="PATH", help="listen on a socket of our own (fallback, tests)")
+    p.add_argument("--idle", type=float, default=C.IDLE_EXIT_S, help="seconds without a request before exiting")
+    p.add_argument("--read-timeout", type=float, default=READ_TIMEOUT_S)
+    p.add_argument("--gpu-wait", type=float, default=GPU_WAIT_S, help="seconds to wait for the GPU lock")
+    p.add_argument("--grace", type=float, default=LAUNCHD_GRACE_S,
+                   help="under launchd: seconds to wait for the first connection before leaving")
+    a = ap.parse_args(argv)
+    return serve("launchd" if a.launchd else "bind", a.bind, a.idle, a.read_timeout, a.gpu_wait, a.grace)
+
+
+if __name__ == "__main__":
+    os.chdir(os.path.expanduser("~"))
+    sys.exit(main())

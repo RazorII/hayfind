@@ -1,0 +1,188 @@
+name: test
+
+# hayfind's tests on macOS, the only platform it runs on. Every model is a fake one, so no job downloads a
+# model, needs the Mac's GPU or reads a secret. The tests run from the checkout (src/ on the path), each test
+# file in a process of its own (scripts/run-tests.sh), with exact versions of what they need
+# (scripts/test-constraints.txt).
+#
+# stdlib   the standard-library suite on /usr/bin/python3, the Python the collector and the scheduler run on
+#          (the oldest hayfind supports)
+# venv     the venv suite (the store extra: numpy, sqlite-vec) on the newest Python hayfind supports: uv's
+#          CPython at the exact version `hayfind setup` gives the model venv (VENV_PYTHON_VERSION below)
+# offline  both suites with every test file under sandbox-exec, the network denied (unix sockets allowed)
+# ci-ok    passes only when every other job passed: the one check to read before merging a pull request
+#
+# A venv test skips when the store extension can't load, and scripts/run-tests.sh counts a skip as a pass, so
+# the venv and offline jobs first prove that their venv loads sqlite-vec into SQLite (the store check), and
+# fail there on a Python that can't.
+#
+# Actions are pinned to commit SHAs with their tag in a comment, a value reaches a script only through env:,
+# and the token is read-only (tests/test_workflows.py checks all three). uv is pinned to an exact version too,
+# and makes the venv with `--managed-python`, as setup does, so the venv suite runs on uv's own CPython build.
+#
+# The collector runs three programs a runner doesn't have: gitleaks (it refuses to store text it can't scan for
+# secrets) and poppler's pdftotext and pdfinfo. Every job that runs a suite installs them first: gitleaks as its
+# release archive, checked against the SHA-256 below (the version the tests pin its finding positions to), and
+# poppler from Homebrew (its version printed in the log). tests/conftest.py writes where they are into the test
+# profile.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  VENV_PYTHON_VERSION: "3.14.8" # src/hayfind/setup.py's VENV_PYTHON_VERSION: the model venv's CPython
+  GITLEAKS_VERSION: "8.30.1"
+  GITLEAKS_SHA256: "b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5" # gitleaks_8.30.1_darwin_arm64.tar.gz, from the release's checksums
+  HOMEBREW_NO_AUTO_UPDATE: "1"
+  HOMEBREW_NO_ANALYTICS: "1"
+  HOMEBREW_NO_INSTALL_CLEANUP: "1"
+  HOMEBREW_NO_ENV_HINTS: "1"
+
+jobs:
+  stdlib:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The programs the collector runs
+        env:
+          TOOLS: ${{ runner.temp }}/tools
+        run: |
+          [ "$(uname -m)" = arm64 ] || { echo "this step installs gitleaks' darwin arm64 build" >&2; exit 1; }
+          mkdir -p "$TOOLS/bin" "$TOOLS/unpack"
+          archive="$TOOLS/gitleaks.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v$GITLEAKS_VERSION/gitleaks_${GITLEAKS_VERSION}_darwin_arm64.tar.gz"
+          echo "$GITLEAKS_SHA256  $archive" | shasum -a 256 -c -
+          tar -xzf "$archive" -C "$TOOLS/unpack"
+          install -m 0755 "$TOOLS/unpack/gitleaks" "$TOOLS/bin/gitleaks"
+          [ "$("$TOOLS/bin/gitleaks" version)" = "$GITLEAKS_VERSION" ]
+          brew install poppler
+          pdftotext -v 2>&1 | head -n 1
+          echo "$TOOLS/bin" >> "$GITHUB_PATH"
+      - name: Install
+        env:
+          VENV: ${{ runner.temp }}/stdlib
+        run: |
+          /usr/bin/python3 -m venv "$VENV"
+          "$VENV/bin/python" -m pip install -c scripts/test-constraints.txt pytest
+      - name: Tests
+        env:
+          STDLIB_PYTHON: ${{ runner.temp }}/stdlib/bin/python
+        run: bash scripts/run-tests.sh --suite stdlib
+
+  venv:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The programs the collector runs
+        env:
+          TOOLS: ${{ runner.temp }}/tools
+        run: |
+          [ "$(uname -m)" = arm64 ] || { echo "this step installs gitleaks' darwin arm64 build" >&2; exit 1; }
+          mkdir -p "$TOOLS/bin" "$TOOLS/unpack"
+          archive="$TOOLS/gitleaks.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v$GITLEAKS_VERSION/gitleaks_${GITLEAKS_VERSION}_darwin_arm64.tar.gz"
+          echo "$GITLEAKS_SHA256  $archive" | shasum -a 256 -c -
+          tar -xzf "$archive" -C "$TOOLS/unpack"
+          install -m 0755 "$TOOLS/unpack/gitleaks" "$TOOLS/bin/gitleaks"
+          [ "$("$TOOLS/bin/gitleaks" version)" = "$GITLEAKS_VERSION" ]
+          brew install poppler
+          pdftotext -v 2>&1 | head -n 1
+          echo "$TOOLS/bin" >> "$GITHUB_PATH"
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.13.9"
+      - name: Install
+        env:
+          VENV: ${{ runner.temp }}/venv
+        run: |
+          uv venv --managed-python --python "$VENV_PYTHON_VERSION" "$VENV"
+          uv pip install --python "$VENV/bin/python" -c scripts/test-constraints.txt pytest numpy sqlite-vec
+      - name: The store check
+        env:
+          VENV_PYTHON: ${{ runner.temp }}/venv/bin/python
+        run: |
+          "$VENV_PYTHON" -I -c 'import sys, sqlite3, numpy, sqlite_vec; c = sqlite3.connect(":memory:"); c.enable_load_extension(True); sqlite_vec.load(c); print(sys.version.split()[0], "sqlite", sqlite3.sqlite_version, "sqlite-vec", c.execute("select vec_version()").fetchone()[0], "numpy", numpy.__version__)'
+          [ "$("$VENV_PYTHON" -I -c 'import platform; print(platform.python_version())')" = "$VENV_PYTHON_VERSION" ]
+      - name: Tests
+        env:
+          VENV_PYTHON: ${{ runner.temp }}/venv/bin/python
+        run: bash scripts/run-tests.sh --suite venv
+
+  offline:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The programs the collector runs
+        env:
+          TOOLS: ${{ runner.temp }}/tools
+        run: |
+          [ "$(uname -m)" = arm64 ] || { echo "this step installs gitleaks' darwin arm64 build" >&2; exit 1; }
+          mkdir -p "$TOOLS/bin" "$TOOLS/unpack"
+          archive="$TOOLS/gitleaks.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v$GITLEAKS_VERSION/gitleaks_${GITLEAKS_VERSION}_darwin_arm64.tar.gz"
+          echo "$GITLEAKS_SHA256  $archive" | shasum -a 256 -c -
+          tar -xzf "$archive" -C "$TOOLS/unpack"
+          install -m 0755 "$TOOLS/unpack/gitleaks" "$TOOLS/bin/gitleaks"
+          [ "$("$TOOLS/bin/gitleaks" version)" = "$GITLEAKS_VERSION" ]
+          brew install poppler
+          pdftotext -v 2>&1 | head -n 1
+          echo "$TOOLS/bin" >> "$GITHUB_PATH"
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.13.9"
+      - name: Install
+        env:
+          STDLIB: ${{ runner.temp }}/stdlib
+          VENV: ${{ runner.temp }}/venv
+        run: |
+          /usr/bin/python3 -m venv "$STDLIB"
+          "$STDLIB/bin/python" -m pip install -c scripts/test-constraints.txt pytest
+          uv venv --managed-python --python "$VENV_PYTHON_VERSION" "$VENV"
+          uv pip install --python "$VENV/bin/python" -c scripts/test-constraints.txt pytest numpy sqlite-vec
+      - name: The store check
+        env:
+          VENV_PYTHON: ${{ runner.temp }}/venv/bin/python
+        run: |
+          "$VENV_PYTHON" -I -c 'import sys, sqlite3, numpy, sqlite_vec; c = sqlite3.connect(":memory:"); c.enable_load_extension(True); sqlite_vec.load(c); print(sys.version.split()[0], "sqlite", sqlite3.sqlite_version, "sqlite-vec", c.execute("select vec_version()").fetchone()[0], "numpy", numpy.__version__)'
+          [ "$("$VENV_PYTHON" -I -c 'import platform; print(platform.python_version())')" = "$VENV_PYTHON_VERSION" ]
+      - name: Both suites, the network denied
+        env:
+          STDLIB_PYTHON: ${{ runner.temp }}/stdlib/bin/python
+          VENV_PYTHON: ${{ runner.temp }}/venv/bin/python
+        run: bash scripts/run-tests.sh --suite all --offline
+
+  ci-ok:
+    if: always()
+    needs: [stdlib, venv, offline]
+    runs-on: macos-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every test job passed
+        env:
+          STDLIB: ${{ needs.stdlib.result }}
+          VENV: ${{ needs.venv.result }}
+          OFFLINE: ${{ needs.offline.result }}
+        run: |
+          echo "stdlib: $STDLIB, venv: $VENV, offline: $OFFLINE"
+          [ "$STDLIB" = success ] && [ "$VENV" = success ] && [ "$OFFLINE" = success ]
