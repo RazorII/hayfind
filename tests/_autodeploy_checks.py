@@ -319,4 +319,3 @@ class WithTheRealDeploy(object):
             dep = json.load(f)
         self.assertEqual(dep["source"], str(w.work))
         self.assertIn("hayfind/edit-marker.txt", dep["sources"])
-
