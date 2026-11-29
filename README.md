@@ -12,7 +12,7 @@ It finds things the way you remember them, not the way you saved them: "the butt
 - [Homebrew](https://brew.sh), with [gitleaks](https://github.com/gitleaks/gitleaks) and poppler installed and linked (`brew install gitleaks poppler` does both). gitleaks scans every document for secrets before it is stored, and `pdftotext` from poppler reads PDFs. hayfind looks for them on your PATH, then in Homebrew's folder.
 - Disk space: a few MB for hayfind itself, and about 80 MB more when uv downloads its own Python 3.14. Search by meaning takes about 2 to 34 GB more, by tier (see [Tiers](#tiers)). The index comes on top and grows with what you index.
 
-hayfind is tested with gitleaks 8.30.1. Redaction cuts each secret out at the position gitleaks reports, so every scan also checks where gitleaks reports markers that hayfind planted in the text. If your gitleaks reports them anywhere else, the index job stores nothing from that scan and alerts you.
+hayfind is tested with gitleaks 8.30.1, and `hayfind doctor` warns when yours is another version. Redaction cuts each secret out at the position gitleaks reports, so every scan also checks where gitleaks reports markers that hayfind planted in the text. If your gitleaks reports them anywhere else, the index job stores nothing from that scan and alerts you.
 
 ## Install
 
