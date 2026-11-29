@@ -804,3 +804,80 @@ class DocsChecks(object):
         self.assertEqual(all_problems(d), list(KNOWN_GAPS))       # and the list as it is passes
         (d / "docs" / "other-apps.md").write_text("Then `hayfind mcp serve`.\n", encoding="utf-8")
         self.assertEqual(all_problems(d), [("docs/other-apps.md", "`hayfind mcp`: no subcommand serve")])
+
+    # --- the shapes the second round reads: lists, headings and tables apart from their intro, and more sentences
+
+    def _forget(self, text):
+        return tool_problems(text, self.tools)
+
+    def test_tool_lists_headings_and_tables_apart_from_their_intro(self):
+        want = ["`forget` is named as a tool of hayfind mcp, which lists only search, read"]
+        for text in ("`hayfind mcp` has these tools:\n\n- `search`: finds\n- `forget`: forgets\n",
+                     "`hayfind mcp` has these tools:\n\n- `search`: finds\n\n- `forget`: forgets\n",
+                     "## hayfind mcp\n\n### Tools\n\n- `search`: finds\n- `forget`: forgets\n",
+                     "## MCP tools\n\n- `search`: finds\n- `forget`: forgets\n",
+                     "## MCP tools\n\n- search: finds\n- forget: forgets\n",
+                     "## MCP tools\n\n### `search`\n\nFinds.\n\n### `forget`\n\nForgets.\n",
+                     "MCP tools\n---------\n\n### `search`\n\n### `forget`\n",
+                     "## MCP tools\n\n**`search`**: finds.\n\n**`forget`**: forgets.\n",
+                     "## MCP tools\n\n| Name | What it does |\n|---|---|\n| `search` | finds |\n| `forget` | forgets |\n",
+                     "Over MCP, its tools are:\n\n- `search`\n- `forget`\n",
+                     "Over MCP, its tools are:\n\n1. [`search`](#search)\n2. [`forget`](#forget)\n",
+                     "Over MCP:\n\n**Tools:** `search`, `forget`\n",
+                     "Over MCP:\n**Tools:** `search`, `forget`\n",
+                     "The tools over MCP:\n\n| | |\n|---|---|\n| `search` | finds |\n| `forget` | forgets |\n"):
+            with self.subTest(text=text):
+                self.assertEqual(self._forget(text), want)
+
+    def test_tool_names_in_more_sentences(self):
+        want = ["`forget` is named as a tool of hayfind mcp, which lists only search, read"]
+        for text in ("Over MCP, `search` and `forget` are its tools.",
+                     "The two tools `hayfind mcp` offers are `search` and `forget`.",
+                     "Over MCP there are two tools here, `search` and `forget`.",
+                     "`hayfind mcp` has two tools: `search` to find and `forget` to forget.",
+                     "The MCP server's tools are *search* and *forget*.",
+                     "The MCP server's tools are _search_ and ***forget***.",
+                     "MCP tools: search, read, forget.",
+                     "`hayfind mcp` supports `search` and `forget`.",
+                     "`hayfind mcp` comes with `search`, `read` and `forget`.",
+                     "`hayfind mcp` also includes `forget`.",
+                     "Over MCP, `forget` is a tool too.",
+                     "The tool list over MCP: `search`, `forget`.",
+                     "Over MCP its tools are <code>search</code> and <code>forget</code>.",
+                     "Over MCP its tools are [`search`](#s) and [`forget`](#f).",
+                     "Over MCP its tools are `search()` and `forget()`.",
+                     "Over MCP its tools are \"search\" and \"forget\".",
+                     "**Tools**: `search`, `forget`, over MCP.",
+                     "Over MCP the server has no `forget` tool."):
+            with self.subTest(text=text):
+                self.assertEqual(self._forget(text), want)
+        for text in ("Over MCP, both tools are read-only and idempotent.",
+                     "Over MCP, `connect` prints the settings for the tools.",
+                     "Over MCP, the tools answer with an error that names `setup`.",
+                     "Over MCP, a tool runs `show` for `read`.",
+                     "| What's wrong | Where |\n|---|---|\n| `hayfind mcp` or `connect` fails, a tool answers wrongly | "
+                     "hayfind |\n",
+                     "## MCP tools\n\n1. Open Settings.\n2. Pick **Tools**.\n\nRun `hayfind mcp connect osaurus` first.\n",
+                     "## MCP tools\n\n| What you see | Why |\n|---|---|\n| The tools stop | The app runs `connect` |\n",
+                     "Over MCP the agent has the tools, nothing else: no web search, knowledge or browser.",
+                     "Over MCP, fetch a model that can call tools: `ollama pull some-model:4b`."):
+            with self.subTest(text=text):
+                self.assertEqual(self._forget(text), [])
+
+    def test_commands_in_more_shapes(self):
+        for text in ("`result=$(hayfind serch x --json)`", "`echo \"$(hayfind serch)\"`", "`/usr/bin/env hayfind serch`",
+                     "```console\nuser@mac ~ % hayfind serch\n```\n", "```\n(venv) someone@mac ~/Notes % hayfind serch\n```\n",
+                     "```\nmac:~ someone$ hayfind serch\n```\n", "`\"$HOME\"/.local/bin/hayfind serch`",
+                     "`watch -n 5 hayfind serch`", "`caffeinate -i hayfind serch`", "`xargs hayfind serch`",
+                     "`xargs -I{} hayfind serch {}`", "`nice -n 10 hayfind serch`", "`timeout 30 hayfind serch`",
+                     "```\n%s hayfind serch\n```\n" % chr(0x276F), "```\n%s  ~ hayfind serch\n```\n" % chr(0x279C),
+                     "<pre>hayfind serch</pre>", "<pre><code>$ hayfind status &amp;&amp; hayfind serch</code></pre>",
+                     "Run it:\n\n    hayfind serch x\n", "1. Run it:\n\n       hayfind serch x\n",
+                     "```\nx=`hayfind serch`\n```\n", "`hayfind status & hayfind serch`"):
+            with self.subTest(text=text):
+                self.assertEqual(self.cmd(text), ["`hayfind serch`: no such command"])
+        for text in ("`ls ~/.local/bin/hayfind`", "`echo 'hayfind serch'`", "`echo '$(hayfind serch)'`",
+                     "`brew info hayfind`", "- a\n\n    hayfind serch\n", "`hayfind doctor 2>&1 | head`",
+                     "`hayfind doctor &>/dev/null`", "```\n# hayfind serch is a typo\n```\n"):
+            with self.subTest(text=text):
+                self.assertEqual(self.cmd(text), [])
