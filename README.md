@@ -1,4 +1,4 @@
-# hayfind
+# <img src="https://raw.githubusercontent.com/RazorII/hayfind/main/claude-plugin/.claude-plugin/icon.png" alt="hayfind icon" width="40" height="40" align="top"> hayfind
 
 Search what is on your Mac by meaning: your files, your Claude conversations and, if you want, Apple Notes and Reminders. hayfind builds an index on your own Mac, keeps it up to date in the background while you aren't using the machine, and answers searches from the command line. Nothing it reads, and nothing you search for, leaves the Mac.
 
