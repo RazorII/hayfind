@@ -24,7 +24,11 @@ def register(sub):
     s = sub.add_parser("setup", description="Set hayfind up on this Mac: the state folder, the profile, the deploy "
                                               "and the launchd jobs (loaded only when asked).")
     setup.add_arguments(s)
-    from hayfind import doctor
+    # doctor's options as doctor.add_arguments gives them (a test holds the two the same), written out here so that
+    # building the command line doesn't import doctor: every command builds it, and only `doctor` needs it.
     s = sub.add_parser("doctor", description="Check hayfind's setup without changing anything.")
-    doctor.add_arguments(s)
+    s.add_argument("--json", action="store_true")
+    s.add_argument("--share", action="store_true",
+                   help="print the checks cleaned for a report (paths, names and your user id replaced), then a "
+                        "summary of the alerts, cleaned the same way")
     return {"setup": cmd_setup, "doctor": cmd_doctor}

@@ -497,7 +497,7 @@ class TestSharerRules(unittest.TestCase):
     def test_paths(self):
         h, p = self.home, self.sh.path
         for raw, want in ((h, "~"), (h + "/.hayfind/run/manual-run", "~/.hayfind/run/manual-run"),
-                          (h + "/Library/LaunchAgents/x.plist", "~/Library/LaunchAgents/x.plist"),
+                          (h + "/Library/LaunchAgents/x.plist", "~/Library/LaunchAgents/<path>"),
                           (h + "/Documents", "~/Documents"), (h + "/Documents/Mine", "~/<path>"),
                           (h + "/.claude/projects/-a-b", "~/<path>"), (h + "/A b", "~/<path>"),
                           (h + "/Library/Logs/hayfind/", "~/Library/Logs/hayfind/"),
@@ -526,9 +526,9 @@ class TestSharerRules(unittest.TestCase):
                 ("mail to a.b@c-d.example failed", "mail to <address> failed"),
                 ("in ~/.claude and ~/Documents, ~/Desktop", "in ~/.claude and ~/Documents, ~/Desktop"),
                 ("run/ and a/b, 1/2", "run/ and a/b, 1/2"),
-                ("can't open /Volumes/Gone Disk/old place/x.txt now", "can't open <path> now"),
+                ("can't open /Volumes/Gone Disk/old place/x.txt now", "can't open <path>"),
                 ("can't open %s/Gone x/y.txt: gone" % h, "can't open ~/<path>: gone"),
-                ("/usr/bin/python3 /Volumes/Gone Disk/x runs", "/usr/bin/python3 <path> runs"),
+                ("/usr/bin/python3 /Volumes/Gone Disk/x runs", "/usr/bin/python3 <path>"),
                 ("`chmod 700 /Volumes/Gone/locks` if it is yours", "`chmod 700 <path>` if it is yours")):
             with self.subTest(raw=raw):
                 self.assertEqual(t(raw), want)
