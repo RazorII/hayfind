@@ -340,7 +340,7 @@ class TestStatus(Base):
         st = self.status(p)
         self.assertEqual(st["models"], {"tier": 3, "tier_name": "large", "exact_only": False, "main": "nemotron3-8b",
                                         "main_from": "profile", "next": None, "challenger": "f2llm-v2-4b",
-                                        "reranker": RERANK, "dtype": "bfloat16"})
+                                        "reranker": RERANK, "dtype": "bfloat16", "reranker_state": "on"})
         self.assertEqual(sorted(st["vectors"]), ["challenger", "main"])
         self.assertEqual(st["vectors"]["main"]["key"], "nemotron3-8b")
         self.assertNotIn("warnings", st)
