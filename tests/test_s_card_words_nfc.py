@@ -170,13 +170,15 @@ class TestComposed(unittest.TestCase):
                 self.assertEqual(X.redact_cards(text), (text, 0))
 
 
-# Marks that compose with a letter; composing_mark gives the first that makes one character with `letter`.
+# Marks that compose with a letter. composing_mark gives the first that makes one character with `letter` which
+# casefolding keeps whole (t with a diaeresis composes, but casefolds back into t and the mark).
 MARKS = tuple(chr(c) for c in (0x0301, 0x0300, 0x0302, 0x0303, 0x0308, 0x0307, 0x030C, 0x0327, 0x0323))
 
 
 def composing_mark(letter):
     for m in MARKS:
-        if len(unicodedata.normalize("NFC", letter + m)) == 1:
+        c = unicodedata.normalize("NFC", letter + m)
+        if len(c) == 1 and len(c.casefold()) == 1:
             return m
     return None
 
