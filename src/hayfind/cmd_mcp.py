@@ -1038,10 +1038,17 @@ def claude_desktop_block(command, lead=()):
 def osaurus_document(command, model, lead=()):
     """The document for `osaurus config plan` and `apply`: one stdio MCP server and one custom agent, both named
     hayfind, and nothing else (no top-level settings, which apply would merge into every agent's, no relay key,
-    no provider). The agent runs `model`, has exactly the two tools, and has web search, knowledge, browser use,
-    computer use, AppleScript, its sandbox and subagents off; orchestrator_spawnable false keeps an agent
-    Osaurus creates out of the Orchestrator's allowed subagents."""
+    no provider). Its first line, a YAML comment, says to apply it twice: the first apply creates the agent before
+    Osaurus has started the server, so it skips the two tools as not installed, and the second, once the server
+    shows as connected, sets them. The agent runs `model`, has exactly the two tools, and has web search,
+    knowledge, browser use, computer use, the Apple apps' tools (apple_apps: [], the key Osaurus 1.0.15 knows; it
+    refuses the whole document over applescript_enabled), Osaurus's memory, its sandbox and subagents off;
+    orchestrator_spawnable false keeps an agent Osaurus creates out of the Orchestrator's allowed subagents. It
+    writes no generation_settings: in Osaurus 1.0.15 enable_thinking on an Ollama model, which has no thinking
+    switch there, makes the agent's chats fail."""
     return "\n".join([
+        ("# Apply this file twice: the second time once the hayfind server shows as connected, so the agent gets "
+         "its two tools."),
         "version: 1",
         "mcp_servers:",
         "  - name: hayfind",
@@ -1062,7 +1069,8 @@ def osaurus_document(command, model, lead=()):
         "      knowledge_enabled: false",
         "      browser_use_enabled: false",
         "      computer_use_enabled: false",
-        "      applescript_enabled: false",
+        "      apple_apps: []",
+        "      memory_enabled: false",
         "    tools:",
         "      mode: manual",
         "      enabled: [%s]" % ", ".join(OSAURUS_TOOLS),

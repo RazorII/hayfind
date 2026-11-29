@@ -1324,7 +1324,9 @@ CLAUDE_DESKTOP_GOLDEN = """{
 }
 """
 
-OSAURUS_GOLDEN = """version: 1
+OSAURUS_GOLDEN = """# Apply this file twice: the second time once the hayfind server shows as connected, so the \
+agent gets its two tools.
+version: 1
 mcp_servers:
   - name: hayfind
     transport: stdio
@@ -1348,7 +1350,8 @@ searches."
       knowledge_enabled: false
       browser_use_enabled: false
       computer_use_enabled: false
-      applescript_enabled: false
+      apple_apps: []
+      memory_enabled: false
     tools:
       mode: manual
       enabled: [hayfind_search, hayfind_read]
@@ -1390,17 +1393,17 @@ class ConnectChecks(_Base):
         self.assertEqual((rc, err), (0, ""))
         text = out.decode("utf-8")
         self.assertEqual(text, OSAURUS_GOLDEN.replace('"/Users/example/.local/bin/hayfind"', json.dumps(str(self.cmd))))
-        top = [l for l in text.splitlines() if l and not l.startswith(" ")]
+        top = [l for l in text.splitlines() if l and not l.startswith(" ") and not l.startswith("#")]
         self.assertEqual(top, ["version: 1", "mcp_servers:", "agents:"])         # no settings, no provider
         self.assertEqual(text.count("- name: "), 2)
         self.assertNotIn("relay", text)
         self.assertNotIn("provider", text)
         for line in text.splitlines():                                   # every quoted scalar is a JSON string
-            v = line.split(": ", 1)[1] if ": " in line else ""
+            v = line.split(": ", 1)[1] if ": " in line and not line.startswith("#") else ""
             if v.startswith('"') or v.startswith("["):
                 with self.subTest(line=line[:40]):
                     if v.startswith("[") and '"' not in v:
-                        self.assertEqual(v, "[hayfind_search, hayfind_read]")
+                        self.assertIn(v, ("[hayfind_search, hayfind_read]", "[]"))
                     else:
                         json.loads(v)
         self.assertIn('system_prompt: %s' % json.dumps(MCP.AGENT_PROMPT), text)
