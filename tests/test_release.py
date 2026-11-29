@@ -3,7 +3,8 @@
 * **scripts/release.sh**, run by its path in its own checkout, takes the version, the wheel and the notes file,
   and refuses to tag unless, cheapest check first: HEAD says the version everywhere it writes it (the package, the
   plugin and every install pin), the wheel is exactly HEAD's src/hayfind/ at that version with the dist-info
-  hatchling writes from HEAD's pyproject.toml, the notes are there and hold no placeholder, the tree is clean on
+  hatchling writes from HEAD's pyproject.toml, the skill installs that wheel only after checking it against the
+  SHA-256 it pins (test_release_pin.py), the notes are there and hold no placeholder, the tree is clean on
   main, the tag will carry RazorII's name and noreply address, immutable releases are on, HEAD is GitHub's main
   (whose commits were checked where they were pushed) and ci-ok passed on it, the strict repo-level tests ran with
   nothing skipped, the real-model gate passed last, and the wheel and the notes are still the files checked. It
@@ -270,8 +271,8 @@ description: Search the Mac.
 ---
 This skill needs **hayfind {v} or newer**.
 
-    uv tool install --python 3.14 {wheel}
-    uv tool install --force --python 3.14 {archive}
+    mkdir -p ~/.local/bin && curl -fsSL -o ~/.local/bin/{file} {wheel} && echo "{sha}  $HOME/.local/bin/{file}" | shasum -a 256 -c - && uv tool install --python 3.14 ~/.local/bin/{file} && rm ~/.local/bin/{file} || {{ rm -f ~/.local/bin/{file}; false; }}
+    mkdir -p ~/.local/bin && curl -fsSL -o ~/.local/bin/{file} {wheel} && echo "{sha}  $HOME/.local/bin/{file}" | shasum -a 256 -c - && uv tool install --force --python 3.14 ~/.local/bin/{file} && rm ~/.local/bin/{file} || {{ rm -f ~/.local/bin/{file}; false; }}
 """
 # The stand-in project, spelled unlike its METADATA (a name and extra in another case, spaces around ==,
 # Requires-Python in the other order, markers in double quotes), so a wheel passes only when the check compares
@@ -340,6 +341,15 @@ def write_exec(p, text):
     p.chmod(0o755)
 
 
+def tree_files(top):
+    """{path under top: (bytes, executable)} for the files on disk under top."""
+    files = {}
+    for p in sorted(Path(top).rglob("*")):
+        if p.is_file():
+            files[p.relative_to(top).as_posix()] = (p.read_bytes(), bool(p.stat().st_mode & stat.S_IXUSR))
+    return files
+
+
 def write_wheel(path, version, files, metadata=None, extra=(), dist=None):
     """A wheel holding files ({path under hayfind/: (bytes, executable)}) and the dist-info hatchling writes for
     the stand-in project at version (METADATA, WHEEL, entry_points.txt, licenses/LICENSE, RECORD), its METADATA
@@ -392,6 +402,11 @@ class Repo(object):
         (self.repo / "tests" / "test_release.py").write_text("# played by the pytest stand-in\n")
         (self.repo / "pyproject.toml").write_text(PYPROJECT_TEXT)
         (self.repo / "LICENSE").write_text(LICENSE_TEXT)
+        # The wheel is built from the package before the pins are written: it holds nothing of claude-plugin/, so
+        # the skill can pin its SHA-256 in the same commit, as a release's pin commit does.
+        self.wheel = write_wheel(self.base / "dist" / ("hayfind-%s-py3-none-any.whl" % version), version,
+                                 tree_files(pkg))
+        self.sha = hashlib.sha256(self.wheel.read_bytes()).hexdigest()
         self.write_pins(version)
         write_exec(self.stubs / "git", GIT_STUB)
         write_exec(self.stubs / "gh", GH_STUB)
@@ -404,13 +419,14 @@ class Repo(object):
         self.g("add", "-A")
         self.g("commit", "-q", "-m", "first")
         self.pushed()
-        self.wheel = write_wheel(self.base / "dist" / ("hayfind-%s-py3-none-any.whl" % version), version,
-                                 self.head_files())
+        if tree_files(pkg) != self.head_files():
+            raise AssertionError("the wheel wasn't built from what HEAD holds")
         self.notes = self.base / "notes.md"
         self.notes.write_text("hayfind %s\n\nThe first release: search the Mac from Claude.\n" % version)
 
     def write_pins(self, v, readme=None, plugin_readme=None, skill=None, plugin_version=None):
-        urls = {"v": v, "wheel": wheel_url(v), "archive": archive_url(v)}
+        urls = {"v": v, "wheel": wheel_url(v), "archive": archive_url(v), "file": "hayfind-%s-py3-none-any.whl" % v,
+                "sha": self.sha}
         (self.repo / "README.md").write_text((README_TEXT if readme is None else readme).format(**urls))
         plugin = self.repo / "claude-plugin"
         (plugin / ".claude-plugin").mkdir(parents=True, exist_ok=True)
@@ -1027,7 +1043,7 @@ class TestThePins(Checks):
         stale_wheel = README_TEXT.replace("{wheel}", wheel_url("1.2.2"))
         cases = [
             ("a stale archive pin in the skill", "SKILL.md installs from %s" % archive_url("1.2.2"),
-             {"skill": SKILL_TEXT.replace("{archive}", archive_url("1.2.2"))}),
+             {"skill": SKILL_TEXT + "    uv tool install --force --python 3.14 %s\n" % archive_url("1.2.2")}),
             ("a stale wheel pin in the skill", "SKILL.md installs from %s" % wheel_url("1.2.2"),
              {"skill": SKILL_TEXT.replace("{wheel}", wheel_url("1.2.2"))}),
             ("an older named version in the skill", 'says "hayfind 1.2.2 or newer", not 1.2.3',
