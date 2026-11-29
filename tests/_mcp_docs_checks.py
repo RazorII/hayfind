@@ -4,22 +4,38 @@ tools `hayfind mcp` lists; test_s_mcp_docs (/usr/bin/python3) and test_v_mcp_doc
 The documents are every Markdown file at the tree's top, under docs/ and under claude-plugin/ (README.md,
 PRIVACY.md, SUPPORT.md, SECURITY.md, CONTRIBUTING.md, docs/other-apps.md, docs/contracts.md, docs/benchmarks.md, the
 plugin's README.md and SKILL.md, and any added later), and the issue forms (.github/ISSUE_TEMPLATE/*.yml); never
-tests/. What it holds them to:
-  * every `hayfind …` in their code (each line of a fenced block, each inline `span`, and each command of a line
-    that chains several with && || or ;) names a command the command line has, then each subcommand it gives
-    (`mcp connect osaurus`, `profile set-tier`), and only options of the parser it has reached (a pass-through
-    command's are read from its own module's add_argument calls). The command may come after a `$` or `%`
-    prompt, NAME=value settings or `uvx`, and be written as a path, quoted or not (`~/.local/bin/hayfind`,
-    `"$HOME/.local/bin/hayfind"`). A command written without the subcommand it needs is a mention, not a problem
-    (`hayfind mcp connect`), and so is the bare name. Quoted text, <placeholders>, [optional] brackets, comments and
-    whatever follows a pipe or a redirect are left out first, so `hayfind doctor 2>&1 | sed -e …` checks doctor
-    alone;
-  * every `hayfind_<name>` anywhere in them (the names Osaurus gives the tools of the server called hayfind), and,
-    in a sentence about MCP or `hayfind mcp`, every name in backticks (bold or not) that the word "tool" or
-    "tools" introduces ("two tools, `search` and `read`", "tools: `search`", "the tools called `search`", "its
-    tools are `search`", a list after "tools:") or follows ("a `read` tool", "the `search` and `read` tools"), is a
-    tool `hayfind mcp` lists; hayfind's own name before "tools" (`hayfind mcp` tools) is the server's, not a tool's;
-  * a JSON block holding an mcpServers entry for hayfind starts it as `hayfind mcp connect claude-desktop` prints it.
+tests/. Their code is every line of a fenced block (``` or ~~~, at any indent, as a block in a list item is; a line
+that ends in a backslash joined to the next, as a shell reads it), every inline `span` and every <code> outside
+one. What it holds them to:
+  * every `hayfind …` in their code (each command of a line that chains several with && || ; or a pipe) names a
+    command the command line has, then each subcommand it gives (`mcp connect osaurus`, `profile set-tier`), and
+    only options of the parser it has reached (a pass-through command's are read from its own module's
+    add_argument calls). The command may come after a `$` or `%` prompt, NAME=value settings, a subshell's or a
+    group's bracket, `!`, a shell keyword (if, then, do, else, elif, while, until), time, nohup, exec, command,
+    sudo or env with their options, and uvx, `uv run` or `uv tool run` with theirs, and be written as a path,
+    quoted or not (`~/.local/bin/hayfind`, `"$HOME/.local/bin/hayfind"`), or as `"$(command -v hayfind)"`. A
+    command written without the subcommand it needs is a mention, not a problem (`hayfind mcp connect`), and so
+    is the bare name. Quoted text, <placeholders>, [optional] brackets, comments and whatever follows a redirect
+    are left out first, so `hayfind doctor 2>&1 | sed -e …` checks doctor alone;
+  * every `hayfind_<name>` anywhere in them, its underscore escaped or not (the names Osaurus gives the tools of
+    the server called hayfind), is a tool `hayfind mcp` lists; and so is every name the prose of a paragraph about
+    MCP gives as a tool. A paragraph (text between blank lines, fenced blocks left out) is about MCP when it, or a
+    heading it comes under, names MCP (in any case), `hayfind mcp`, a hayfind_ name or an app `hayfind mcp
+    connect` knows (Claude Desktop, Osaurus). In such a paragraph a name is given as a tool when it is in
+    backticks or bold and the word "tool" or "tools" introduces it ("two tools, `search` and `read`", "tools:",
+    "tools (", "tools —", "the tools called", "its tools are", "the tools of `hayfind mcp` are"), together with
+    the names joined to it by commas, "and", "or", a slash or a short clause between commas ("`search`, which
+    finds, and `read`"); when the word follows it ("a `read` tool", "the `search` and `read` tools"); when
+    `hayfind mcp` has, offers, gives, lists, exposes or provides it; when it starts an item of a list after
+    "tools …:", or a row of a table whose first column is headed Tool; and, without backticks, when "two tools"
+    (any count up to six) is followed by exactly that many names, the last after "and" or "or", ending the
+    clause ("two tools, search and read."). hayfind's own name before "tools" (`hayfind mcp` tools) is the
+    server's, not a tool's, and so is what couldn't be a tool's name (`ollama pull x`: a name has only letters,
+    digits, _, - and .). A paragraph about MCP that names another program's tools that way fails the check: give
+    them a paragraph of their own;
+  * a JSON block holding an mcpServers entry for hayfind starts it as `hayfind mcp connect claude-desktop` prints
+    it, and a YAML block holding an mcp_servers entry named hayfind as `hayfind mcp connect osaurus` does: the same
+    args, and a full path as the command.
 Each rule is a function that returns problems, tested on planted texts as well as the real documents.
 KNOWN_GAPS lists what the documents say today that the command line doesn't have, exactly: a gap that is fixed
 fails the check until its line goes, as a new one fails it until someone decides.
@@ -48,30 +64,60 @@ PASS_THROUGH = {"collect": "collect.py", "pages": "fetch.py", "report": "report.
 KNOWN_GAPS = (
     ("docs/contracts.md", "`hayfind profile`: no subcommand edit"),
 )
-# A command line that runs hayfind: after a prompt, settings and uvx (with its options), the command by its name
-# or by a path, the path quoted or not; group 1 is the rest of the line.
-INVOCATION = re.compile(r"""^\s*(?:[$%]\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s"']*)\s+)*"""
-                        r"""(?:uvx\s+(?:--?[A-Za-z][\w-]*(?:[ =][^\s-]\S*)?\s+)*)?"""
-                        r"""(?:"[^"\n]*/hayfind"|'[^'\n]*/hayfind'"""
-                        r"""|(?:~|\$HOME|\$\{HOME\}|\.\.?)?(?:/[^\s`"'/]*)*/hayfind|hayfind)(\s.*)?$""")
+# Options and their values, as uvx, `uv run`, sudo and env take them before the command they run.
+_OPTIONS = r"""(?:--?[A-Za-z][\w-]*(?:[ =][^\s-]\S*)?\s+)*"""
+# What may come before hayfind on its line (module doc).
+_PREFIX = (r"""(?:[$%]\s+|[({!]\s*|(?:if|then|do|else|elif|while|until|time|nohup|exec|command)\s+"""
+           r"""|(?:sudo|env|uvx|uv\s+(?:tool\s+)?run)\s+""" + _OPTIONS +
+           r"""|[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s"']*)\s+)*""")
+# hayfind itself: by its name, by a path quoted or not, or as the shell finds it.
+_COMMAND = (r"""(?:"?\$\((?:command\s+-v|which)\s+hayfind\)"?|"[^"\n]*/hayfind"|'[^'\n]*/hayfind'"""
+            r"""|(?:~|\$HOME|\$\{HOME\}|\.\.?)?(?:/[^\s`"'/]*)*/hayfind|hayfind)""")
+# A command line that runs hayfind; group 1 is the rest of the line.
+INVOCATION = re.compile(r"^\s*" + _PREFIX + _COMMAND + r"(\s.*)?$")
 WORD = re.compile(r"[a-z][a-z0-9-]*\Z")
 OPTION = re.compile(r"--?[A-Za-z][A-Za-z0-9-]*\Z")
-TOOL_PREFIXED = re.compile(r"(?<![A-Za-z0-9_])hayfind_([A-Za-z0-9_]+)")
-# A name in backticks, bold or italic or not; a run of them joined by commas, "and", "or" or a slash.
-_NAME = r"[*_]{0,2}`[^`\n]+`[*_]{0,2}"
-_SEP = r"(?:\s*,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+|\s*/\s*)"
+FENCE_OPEN = re.compile(r"^([ \t]*)(`{3,}|~{3,})(.*)$")
+HEADING = re.compile(r"^[ \t]{0,3}(#{1,6})[ \t]+(.*?)[ \t#]*$")
+TOOL_PREFIXED = re.compile(r"(?<![A-Za-z0-9_])hayfind\\?_([A-Za-z0-9_]+)")
+# A paragraph about MCP names one of these (the apps `hayfind mcp connect` knows are added: connect_apps).
+ABOUT_MCP = re.compile(r"\bmcp\b|hayfind\\?_", re.I)
+_DASHES = "".join(chr(c) for c in (0x2013, 0x2014))                    # the en and the em dash
+# A name: in backticks (bold or italic around them, or not), or bold; then what it takes in brackets, if it says.
+_NAME = (r"(?:[*_]{0,2}`[^`\n]+`[*_]{0,2}|\*\*[A-Za-z_][\w-]*\*\*|__[A-Za-z_][\w-]*__)"
+         r"(?:\s*\([^()`\n]{1,80}\))?")
+NAME_IN = re.compile(r"`([^`\n]+)`|\*\*([A-Za-z_][\w-]*)\*\*|__([A-Za-z_][\w-]*)__")
+# What joins names into a run: a comma, "and", "or", a slash, or a short clause between commas.
+_SEP = (r"(?:\s*,\s*(?:(?:and|or)\s+)?|\s+(?:and|or)\s+|\s*/\s*"
+        r"|\s*,[^`\n.;:!?]{1,80}?,\s*(?:(?:and|or)\s+)?)")
 _RUN = r"(%s(?:%s%s)*)" % (_NAME, _SEP, _NAME)
-# "tools" and the run it introduces: "tools `a`", "tools, `a`", "tools: `a`", "tools called `a`", "tools are `a`".
-TOOL_RUN = re.compile(r"\btools?\b(?:\s+(?:called|named|such\s+as|like|including|are|is))?(?:\s*[:,])?\s+" + _RUN,
-                      re.I)
+# What may stand between "tools" and its names: a colon, a comma, a bracket or a dash.
+_LEAD = r"(?:\s*[:,(]|\s*(?:--?|[%s]))?\s*" % _DASHES
+# "tools" and the run it introduces: "tools `a`", "tools, `a`", "tools called `a`", "the tools of `x` are `a`".
+TOOL_RUN = re.compile(r"\btools?\b(?:\s+of\s+(?:`[^`\n]+`|[\w-]+(?:\s+[\w-]+)?))?"
+                      r"(?:\s+(?:called|named|such\s+as|like|including|are|is))?" + _LEAD + _RUN, re.I)
 # The run before "tool" or "tools": "a `read` tool", "the `search` and `read` MCP tools".
 RUN_TOOL = re.compile(_RUN + r"\s+(?:MCP\s+)?tools?\b", re.I)
-# A list introduced by "tools …:" at the end of its line; each item's first name in backticks.
+# The run `hayfind mcp` has, offers, gives, lists, exposes or provides.
+SERVER_RUN = re.compile(r"`?hayfind mcp`?\s+(?:(?:only|just|also)\s+)?(?:has|offers|gives|lists|exposes|provides)\b"
+                        r"(?:\s+(?:a\s+model|the\s+model|an?\s+app|apps|only|just|exactly))*" + _LEAD + _RUN, re.I)
+# A list introduced by "tools …:" at the end of its line; each item's first name, in backticks or bold.
 TOOL_LIST = re.compile(r"\btools?\b[^\n`]*:[ \t]*\n((?:[ \t]*(?:[-*+]|\d+[.)])[ \t]+[^\n]*(?:\n|\Z))+)", re.I)
-LIST_ITEM = re.compile(r"^[ \t]*(?:[-*+]|\d+[.)])[ \t]+[*_]{0,2}`([^`\n]+)`", re.M)
+LIST_ITEM = re.compile(r"^[ \t]*(?:[-*+]|\d+[.)])[ \t]+(?:[*_]{0,2}`([^`\n]+)`|\*\*([A-Za-z_][\w-]*)\*\*"
+                       r"|__([A-Za-z_][\w-]*)__)", re.M)
+# A table whose first column is headed Tool (or Tools, MCP tool, Tool name), and its rows.
+TOOL_TABLE = re.compile(r"^[ \t]*\|[ \t]*[*_]{0,2}(?:MCP[ \t]+)?tools?(?:[ \t]+name)?[*_]{0,2}[ \t]*\|[^\n]*\n"
+                        r"[ \t]*\|[ \t]*:?-{3,}[^\n]*(?:\n|\Z)((?:[ \t]*\|[^\n]*(?:\n|\Z))*)", re.I | re.M)
+ROW_FIRST = re.compile(r"^[ \t]*\|[ \t]*([^|\n]*?)[ \t]*\|", re.M)
+CELL_NAME = re.compile(r"[*_]{0,2}`?([A-Za-z_][\w-]*)`?[*_]{0,2}\Z")
+# "two tools" and the like, for names given without backticks: the count, then what may stand before the names.
+COUNT_HEAD = re.compile(r"\b(one|two|three|four|five|six|[1-6])\s+(?:[\w-]+\s+)?tools?\b" + _LEAD, re.I)
+_COUNTS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6}
+BARE_WORD = re.compile(r"[A-Za-z_][\w-]*")
+BARE_SEP = re.compile(r"\s*,\s*(?:(and|or)\s+)?|\s+(and|or)\s+")
+CLAUSE_END = re.compile(r"\s*(?:[.,;:)]|\Z)")
 SERVER_NAMES = ("hayfind", "hayfind mcp")      # the server itself, before "tools": not a tool's name
-SENTENCE = re.compile(r"(?<=[.!?])\s+|\n\s*\n")
-FENCE = re.compile(r"^```([^\n]*)\n(.*?)^```", re.S | re.M)
+TOOL_NAME = re.compile(r"[A-Za-z0-9_.-]{1,128}\Z")    # what a tool's name can be; a command line can't
 
 
 def doc_files(root=ROOT):
@@ -85,13 +131,52 @@ def doc_files(root=ROOT):
     return out
 
 
+def blocks_and_prose(text):
+    """([(info, lines)], prose): the text's fenced blocks, ``` or ~~~ at any indent (a block in a list item is
+    indented), each line without the fence's indent, and the text with every block left out (a blank line in its
+    place). A block that isn't closed runs to the end, as Markdown has it."""
+    lines = text.split("\n")
+    blocks, prose, i = [], [], 0
+    while i < len(lines):
+        m = FENCE_OPEN.match(lines[i])
+        if not m or (m.group(2)[0] == "`" and "`" in m.group(3)):
+            prose.append(lines[i])
+            i += 1
+            continue
+        indent, fence = len(m.group(1)), m.group(2)
+        close = re.compile(r"^[ \t]*%s%s*[ \t]*$" % (re.escape(fence), re.escape(fence[0])))
+        body, i = [], i + 1
+        while i < len(lines) and not close.match(lines[i]):
+            body.append(re.sub(r"^[ \t]{0,%d}" % indent, "", lines[i]))
+            i += 1
+        blocks.append((m.group(3).strip(), body))
+        prose.append("")
+        i += 1
+    return blocks, "\n".join(prose)
+
+
+def _joined(lines):
+    """The lines, each one that ends in a backslash joined to the next, as a shell reads them."""
+    out, cur = [], ""
+    for ln in lines:
+        if ln.endswith("\\"):
+            cur += ln[:-1] + " "
+            continue
+        out.append(cur + ln)
+        cur = ""
+    if cur:
+        out.append(cur)
+    return out
+
+
 def code_bits(text):
-    """The text's code: every line of a fenced block and every inline `span` outside one."""
+    """The text's code: every line of a fenced block (continued lines joined), and every inline `span` and
+    <code> outside one."""
+    blocks, prose = blocks_and_prose(text)
     out = []
-    for _, block in FENCE.findall(text):
-        out += block.splitlines()
-    prose = FENCE.sub(" ", text)
-    return out + re.findall(r"`([^`\n]+)`", prose)
+    for _, body in blocks:
+        out += _joined(body)
+    return out + re.findall(r"`([^`\n]+)`", prose) + re.findall(r"<code>([^<\n]+)</code>", prose)
 
 
 def _subparsers(parser):
@@ -128,13 +213,15 @@ def _tokens(rest):
     s = re.sub(r'"[^"]*"|\'[^\']*\'', " ARG ", s)
     s = re.sub(r"<[^<>]*>", " ARG ", s)
     s = re.sub(r"\[([^\[\]]*)\]", lambda m: " " + m.group(1).replace("|", " ") + " ", s)
+    s = re.sub(r"[)}]+(?=\s|$)", " ", s)                      # a subshell's or a group's end
     s = re.split(r"\|\||&&|[|;<>]", s)[0]
     return s.split()
 
 
 def commands(line):
-    """The commands of one code line: the line cut at each && || and ; outside quotes."""
-    out, cur, quote, i = [], [], None, 0
+    """The commands of one code line: the line cut at each && || ; and pipe outside quotes, [optional] brackets
+    and <placeholders> (`<0-3|exact>` is one word)."""
+    out, cur, quote, depth, i = [], [], None, 0, 0
     while i < len(line):
         c = line[i]
         if quote:
@@ -142,10 +229,14 @@ def commands(line):
                 quote = None
         elif c in "\"'":
             quote = c
-        elif line.startswith("&&", i) or line.startswith("||", i) or c == ";":
+        elif c == "[" or (c == "<" and line[i + 1:i + 2].isalnum()):
+            depth += 1
+        elif c in "]>" and depth:
+            depth -= 1
+        elif depth == 0 and (c in ";|" or line.startswith("&&", i)):
             out.append("".join(cur))
             cur = []
-            i += 1 if c == ";" else 2
+            i += 2 if line.startswith(("&&", "||", "|&"), i) else 1
             continue
         cur.append(c)
         i += 1
@@ -214,33 +305,100 @@ def command_problems(text, parser, pass_through=None):
     return out
 
 
-def tool_names(sentence):
-    """[(position, name)] of the names the sentence gives as tools (module doc), in the order they come."""
+def connect_apps(parser=None):
+    """Patterns for the apps `hayfind mcp connect` knows, as prose names them (claude-desktop: Claude Desktop)."""
+    connect = _subparsers(_subparsers(parser or cli.parser({})).choices["mcp"]).choices["connect"]
+    return [re.compile(r"\b%s\b" % r"[\s-]+".join(re.escape(w) for w in app.split("-")), re.I)
+            for app in _subparsers(connect).choices]
+
+
+_APPS = []
+
+
+def _about_mcp(text):
+    if not _APPS:
+        _APPS.extend(connect_apps())
+    return bool(ABOUT_MCP.search(text)) or any(a.search(text) for a in _APPS)
+
+
+def mcp_paragraphs(text):
+    """The text's paragraphs about MCP (module doc): blank lines part them, fenced blocks are left out, and a
+    paragraph is about MCP when it, or a heading it comes under, names MCP, `hayfind mcp`, a hayfind_ name or an
+    app `hayfind mcp connect` knows."""
+    _, prose = blocks_and_prose(text)
+    out, headings = [], []
+    for par in re.split(r"\n[ \t]*\n", prose):
+        for ln in par.split("\n"):
+            h = HEADING.match(ln)
+            if h:
+                while headings and headings[-1][0] >= len(h.group(1)):
+                    headings.pop()
+                headings.append((len(h.group(1)), h.group(2)))
+        if _about_mcp(par) or any(_about_mcp(t) for _, t in headings):
+            out.append(par)
+    return out
+
+
+def _names(run, start):
+    """[(position, name)] of the names in backticks or bold in a run that starts at `start`."""
+    return [(start + n.start(), next(g for g in n.groups() if g)) for n in NAME_IN.finditer(run)]
+
+
+def counted_names(par):
+    """[(position, name)] of names given without backticks after "<count> tools": exactly that many, joined by
+    commas, "and" or "or", the last after "and" or "or" (unless there is one), ending the clause."""
     found = []
-    for rx in (TOOL_RUN, RUN_TOOL):
-        for m in rx.finditer(sentence):
-            for n in re.finditer(r"`([^`\n]+)`", m.group(1)):
-                found.append((m.start(1) + n.start(), n.group(1)))
-    for m in TOOL_LIST.finditer(sentence):
+    for m in COUNT_HEAD.finditer(par):
+        want = _COUNTS.get(m.group(1).lower()) or int(m.group(1))
+        pos, items, last_and = m.end(), [], False
+        while True:
+            w = BARE_WORD.match(par, pos)
+            if not w:
+                break
+            items.append((w.start(), w.group(0)))
+            pos = w.end()
+            if len(items) == want:
+                break
+            s = BARE_SEP.match(par, pos)
+            if not s:
+                break
+            last_and = bool(s.group(1) or s.group(2))
+            pos = s.end()
+        if len(items) == want and (want == 1 or last_and) and CLAUSE_END.match(par, pos):
+            found += items
+    return found
+
+
+def tool_names(par):
+    """[(position, name)] of the names a paragraph gives as tools (module doc), in the order they come."""
+    found = []
+    for rx in (TOOL_RUN, RUN_TOOL, SERVER_RUN):
+        for m in rx.finditer(par):
+            found += _names(m.group(1), m.start(1))
+    for m in TOOL_LIST.finditer(par):
         for n in LIST_ITEM.finditer(m.group(1)):
-            found.append((m.start(1) + n.start(1), n.group(1)))
+            found.append((m.start(1) + n.start(), next(g for g in n.groups() if g)))
+    for m in TOOL_TABLE.finditer(par):
+        for r in ROW_FIRST.finditer(m.group(1)):
+            c = CELL_NAME.match(r.group(1))
+            if c:
+                found.append((m.start(1) + r.start(1), c.group(1)))
+    found += counted_names(par)
     return sorted(set(found))
 
 
 def tool_problems(text, tools):
-    """A tool named in the text that `hayfind mcp` doesn't list: as `hayfind_<name>` anywhere, or as a name the
-    word "tool" or "tools" introduces or follows in a sentence about MCP (tool_names)."""
+    """A tool named in the text that `hayfind mcp` doesn't list: as `hayfind_<name>` anywhere, or as a name a
+    paragraph about MCP gives as a tool (tool_names) that could be a tool's name (TOOL_NAME)."""
     out = []
     for m in TOOL_PREFIXED.finditer(text):
         if m.group(1) not in tools:
             p = "`hayfind_%s`: hayfind mcp has no tool %s" % (m.group(1), m.group(1))
             if p not in out:
                 out.append(p)
-    for sentence in SENTENCE.split(text):
-        if "MCP" not in sentence and "hayfind mcp" not in sentence:
-            continue
-        for _, name in tool_names(sentence):
-            if name in SERVER_NAMES:
+    for par in mcp_paragraphs(text):
+        for _, name in tool_names(par):
+            if name in SERVER_NAMES or not TOOL_NAME.match(name):
                 continue
             bare = name[len("hayfind_"):] if name.startswith("hayfind_") else name
             if bare not in tools:
@@ -254,7 +412,8 @@ def connect_block_problems(text):
     """A JSON block that holds an mcpServers entry for hayfind must start it as connect prints it."""
     want = json.loads(MCP.claude_desktop_block("/x/hayfind"))["mcpServers"]["hayfind"]["args"]
     out = []
-    for lang, block in FENCE.findall(text):
+    for _, body in blocks_and_prose(text)[0]:
+        block = "\n".join(body)
         if "mcpServers" not in block:
             continue
         try:
@@ -272,6 +431,63 @@ def connect_block_problems(text):
     return out
 
 
+def _unquote(v):
+    v = v.strip()
+    return v[1:-1] if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'" else v
+
+
+def mcp_server_entries(lines):
+    """[{key: value}] of the items under the mcp_servers key of a YAML text's lines: a value in flow style
+    ([a, "b"]) or given as "- x" lines under its key is a list, any other a string without its quotes."""
+    entries, base, item, key = [], None, None, None
+    for ln in lines:
+        s = ln.strip()
+        if not s or s.startswith("#"):
+            continue
+        ind = len(ln) - len(ln.lstrip())
+        if base is None:
+            if s == "mcp_servers:":
+                base, item = ind, None
+            continue
+        if item is None and s.startswith("- ") and ind >= base:
+            item = ind
+        if item is None or ind < item or (ind == item and not s.startswith("- ")):
+            base = None
+            continue
+        if ind == item:
+            entries.append({})
+            s, key = s[2:].strip(), None
+        elif s.startswith("- "):
+            if key is not None and isinstance(entries[-1].get(key), list):
+                entries[-1][key].append(_unquote(s[2:]))
+            continue
+        m = re.match(r"([A-Za-z_][\w-]*):\s*(.*)$", s)
+        if m:
+            key, v = m.group(1), m.group(2).strip()
+            if v.startswith("[") and v.endswith("]"):
+                entries[-1][key] = [_unquote(x) for x in v[1:-1].split(",") if x.strip()]
+            else:
+                entries[-1][key] = _unquote(v) if v else []
+    return entries
+
+
+def osaurus_block_problems(text):
+    """A YAML block that holds an mcp_servers entry named hayfind must start it as `hayfind mcp connect osaurus`
+    prints it: the same args, and a full path as its command."""
+    printed = MCP.osaurus_document("/x/hayfind", "x").split("\n")
+    want = [e for e in mcp_server_entries(printed) if e.get("name") == "hayfind"][0]["args"]
+    out = []
+    for _, body in blocks_and_prose(text)[0]:
+        for e in mcp_server_entries(body):
+            if e.get("name") != "hayfind":
+                continue
+            if e.get("args") != want:
+                out.append("the mcp_servers entry's args aren't %s" % json.dumps(want))
+            if not (isinstance(e.get("command"), str) and e["command"].startswith("/")):
+                out.append("the mcp_servers entry's command isn't a full path")
+    return out
+
+
 def pass_through_options():
     return {cmd: module_options(PKG / f) for cmd, f in PASS_THROUGH.items()}
 
@@ -284,7 +500,8 @@ def all_problems(root=ROOT):
     out = []
     for name, path in doc_files(root):
         text = path.read_text(encoding="utf-8")
-        for p in command_problems(text, parser, pt) + tool_problems(text, tools) + connect_block_problems(text):
+        for p in (command_problems(text, parser, pt) + tool_problems(text, tools) + connect_block_problems(text)
+                  + osaurus_block_problems(text)):
             out.append((name, p))
     return out
 
@@ -431,7 +648,8 @@ class DocsChecks(object):
                      "`echo x | hayfind serch`", "`! hayfind serch`", "<code>hayfind serch</code>"):
             with self.subTest(text=text):
                 self.assertEqual(self.cmd(text), ["`hayfind serch`: no such command"])
-        self.assertEqual(self.cmd("```\nhayfind search x \\\n  --frob y\n```\n"), ["`hayfind search`: no option --frob"])
+        self.assertEqual(self.cmd("```\nhayfind search x \\\n  --frob y\n```\n"),
+                         ["`hayfind search`: no option --frob"])
         self.assertEqual(self.cmd("```\nhayfind search x \\\n  -k 3 \\\n  --json\n```\n"), [])
         for text in ("`command -v hayfind`", "`$hayfind serch`", "```\nsome-tool --a \\\n  --b\n```\n",
                      "`hayfind profile set-tier <0-3|exact> [--embedder NAME]`", "~~~\n```\n~~~\n"):
@@ -516,8 +734,10 @@ class DocsChecks(object):
                      "The intake tools work on a copy in `staging`.\n\nOver MCP it has two tools, `search` and `read`.",
                      "The shell's tools `jq` and `sed`.\n\n`hayfind mcp` has two tools, `search` and `read`.",
                      "| Tool | What |\n|---|---|\n| `jq` | another program |\n",
-                     "## Tools\n\n| Tool | What |\n|---|---|\n| `jq` | another program |\n\nOver MCP, `search` and `read`.",
-                     "```\nMCP tools: `forget`\n```\n"):
+                     "## Tools\n\n| Tool | What |\n|---|---|\n| `jq` | another program |\n\nOver MCP, `search` and "
+                     "`read`.",
+                     "```\nMCP tools: `forget`\n```\n",
+                     "In Osaurus, fetch a model that can call tools: `ollama pull some-model:4b` (3 GB)."):
             with self.subTest(text=text):
                 self.assertEqual(tool_problems(text, self.tools), [])
 
