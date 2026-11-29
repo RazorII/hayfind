@@ -1,6 +1,6 @@
-"""test_v_mcp_docs.py: the public documents (README.md, PRIVACY.md, SUPPORT.md, docs/other-apps.md, docs/contracts.md
-and the issue forms, whichever the tree holds) name only `hayfind` commands and options the command line has and
-only tools `hayfind mcp` lists, on the venv's Python.
+"""test_v_mcp_docs.py: the public documents (every Markdown file at the top, under docs/ and under
+claude-plugin/, and the issue forms) name only `hayfind` commands and options the command line has and only tools
+`hayfind mcp` lists, on the venv's Python.
 
     scripts/run-tests.sh test_v_mcp_docs
 

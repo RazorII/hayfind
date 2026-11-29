@@ -16,16 +16,24 @@ What they hold the code to:
     default), the sources the server checks, fallback to exact always on for fast and full; the asker the
     process was started with, and the owner's initiator only when that asker is one of the profile's
     log.owner_askers, else unknown; --no-log logs nothing; wrong arguments are tool errors, sent to no server;
-  * read: show with the id cleaned of the quotes, backticks, white space and literal trailing backslash-n
-    models leave around it (the ids replayed here are the shapes a model sent), parts of about 12,000 characters,
-    and a last line naming from_chunk when more is left;
+  * read: show with the id cleaned of the quotes (ASCII and typographic), backticks, markdown emphasis, angle
+    brackets, white space and literal trailing backslash-n models leave around it (the ids replayed here are the
+    shapes a model sent), asked once more as sent when the clean id finds nothing; parts of about 12,000
+    characters, a last line naming from_chunk when more is left, and offset too when a part longer than that was
+    cut, so reading on gives back every character;
   * hayfind's errors (no result or no such document, bad-request, no-vectors, busy, restarting, a server that
     isn't there) become tool results marked isError, in words a model can act on; restarting is asked once more;
   * it never starts a server: every request has spawn=False, and with no server the tools answer an error
     naming `hayfind setup --load server` and nothing is spawned;
-  * progress notifications about every PROGRESS_EVERY_S seconds while a call runs, only when the client sent a
-    progress token; a call past its budget answers "busy, ask again with mode fast"; a ping is answered while a
-    call runs, and a cancelled call gets no answer;
+  * progress notifications about every PROGRESS_EVERY_S seconds while a call runs or waits its turn, only when
+    the client sent a progress token; a call past its budget answers "busy, ask again with mode fast"; a ping is
+    answered while a call runs, and a cancelled call gets no answer;
+  * one call at a time, in the order they came: a cancel drops a waiting call before it asks the server and a
+    running one at once, the next call waits until the request of the one before it has come back (cancelled or
+    given up after its budget too), so the fake server never sees two at once; MAX_CALLS calls at most, and an
+    id still in use refused;
+  * a lone surrogate in what a model sends is a space in a query and a wrong id or source, never an internal
+    error; a refusal that lists the sources already doesn't list them again;
   * the call log on stderr: one line per call with the tool, the mode, ok, the item count, the milliseconds and
     the kind of failure, never the question, an id, a mode a model made up or any text;
   * `hayfind mcp connect claude-desktop` and `hayfind mcp connect osaurus --model ID` print exactly their golden
@@ -42,6 +50,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -357,13 +366,13 @@ class ProtocolChecks(_Base):
                 wf.write(lines({"jsonrpc": "2.0", "method": "notifications/cancelled",
                                 "params": {"requestId": "c-1", "reason": "the user gave up"}}))
                 wf.flush()
-                _until(lambda: srv.cancelled)
+                _until(lambda: "why=cancelled" in srv.err.getvalue())    # at once, while the request still runs
                 gate.set()
                 wf.write(lines(req("ping", 9)))
             t.join(10)
         ids = [json.loads(l).get("id") for l in out.getvalue().decode("utf-8").splitlines()]
         self.assertEqual(ids, [9])
-        self.assertEqual(srv.cancelled, set())
+        self.assertEqual(srv.calls, {})
         self.assertEqual(len(srv.err.getvalue().splitlines()), 1)      # the call is logged all the same
 
     def test_stdout_carries_only_protocol_messages(self):
@@ -425,6 +434,215 @@ def _until(cond, timeout=5):
             raise AssertionError("timed out waiting")
         time.sleep(0.01)
 
+
+class Pipe(object):
+    """serve() on a pipe, in a thread of its own: send(*msgs) writes lines to it, msgs() is what it wrote so far,
+    close() ends its input and waits for it to return."""
+
+    def __init__(self, srv):
+        r, w = os.pipe()
+        self.srv = srv
+        self.inp, self.w, self.out = os.fdopen(r, "rb"), os.fdopen(w, "wb"), io.BytesIO()
+        self.t = threading.Thread(target=srv.serve, args=(self.inp, self.out))
+        self.t.daemon = True
+        self.t.start()
+
+    def send(self, *msgs):
+        self.w.write(lines(*msgs))
+        self.w.flush()
+
+    def msgs(self):
+        return [json.loads(l) for l in self.out.getvalue().decode("utf-8").splitlines()]
+
+    def answered(self, mid):
+        return any(m.get("id") == mid for m in self.msgs() if isinstance(m, dict))
+
+    def progress(self, token):
+        return [m["params"] for m in self.msgs()
+                if isinstance(m, dict) and m.get("method") == "notifications/progress"
+                and m["params"]["progressToken"] == token]
+
+    def close(self, timeout=10):
+        if not self.w.closed:
+            self.w.close()
+        self.t.join(timeout)
+        return not self.t.is_alive()
+
+
+def cancel(mid):
+    return {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": mid, "reason": "invented"}}
+
+
+class Counted(object):
+    """A fake server's fn that counts the requests inside it at once (peak) and holds the ones whose query is in
+    `hold` until release()."""
+
+    def __init__(self, hold=("first",), answer=None):
+        self.hold = hold
+        self.gate = threading.Event()
+        self.lock = threading.Lock()
+        self.inside = 0
+        self.peak = 0
+        self.answer = answer
+
+    def __call__(self, op, fields):
+        with self.lock:
+            self.inside += 1
+            self.peak = max(self.peak, self.inside)
+        try:
+            if fields.get("query") in self.hold or fields.get("doc_id") in self.hold:
+                self.gate.wait(10)                  # a request that ignores its own timeout
+            return self.answer(op, fields) if self.answer else (found(hit(1, SHED)) if op == "search" else doc())
+        finally:
+            with self.lock:
+                self.inside -= 1
+
+    def release(self):
+        self.gate.set()
+
+
+class SlotChecks(_Base):
+    """One call at a time, in order, with a budget from when the call came: a call that waits its turn gets
+    progress, a cancel drops a waiting call before it runs and a running one at once, and the next call waits until
+    the one before it has its answer from the server, even when that one was given up."""
+
+    def test_a_cancel_for_a_waiting_call_drops_it(self):
+        fn = Counted()
+        srv = new_server()
+        with fake_server(fn=fn) as f:
+            p = Pipe(srv)
+            try:
+                p.send(tool_req("search", {"query": "first"}, "a"))
+                _until(lambda: len(f.calls) == 1)
+                p.send(tool_req("search", {"query": "second"}, "b"), cancel("b"), req("ping", "p"))
+                _until(lambda: p.answered("p"))
+                _until(lambda: "why=cancelled" in srv.err.getvalue())
+                fn.release()
+                _until(lambda: p.answered("a"))
+            finally:
+                fn.release()
+                self.assertTrue(p.close())
+        self.assertEqual([c["query"] for c in f.calls], ["first"])         # the cancelled call never ran
+        self.assertEqual(sorted(m["id"] for m in p.msgs() if "id" in m), ["a", "p"])
+        log = srv.err.getvalue().splitlines()
+        self.assertEqual(len(log), 2, log)
+        self.assertRegex(log[0], r"^hayfind mcp: tool=search mode=fast ok=0 items=0 ms=\d+ why=cancelled$")
+        self.assertRegex(log[1], r"^hayfind mcp: tool=search mode=fast ok=1 items=1 ms=\d+$")
+
+    def test_a_cancelled_running_call_is_dropped_and_the_next_waits_for_it(self):
+        fn = Counted()
+        srv = new_server()
+        with fake_server(fn=fn) as f:
+            p = Pipe(srv)
+            try:
+                p.send(tool_req("search", {"query": "first"}, "a"))
+                _until(lambda: len(f.calls) == 1)
+                p.send(cancel("a"))
+                _until(lambda: "why=cancelled" in srv.err.getvalue())    # at once, while its request still runs
+                p.send(tool_req("search", {"query": "second"}, "b"), req("ping", "p"))
+                _until(lambda: p.answered("p"))
+                time.sleep(0.3)
+                self.assertEqual(len(f.calls), 1)                           # b waits for a's request to end
+                fn.release()
+                _until(lambda: p.answered("b"))
+            finally:
+                fn.release()
+                self.assertTrue(p.close())
+        self.assertEqual([m["id"] for m in p.msgs() if "id" in m], ["p", "b"])
+        self.assertEqual([c["query"] for c in f.calls], ["first", "second"])
+        self.assertEqual(fn.peak, 1)
+
+    def test_a_call_waiting_its_turn_gets_progress(self):
+        fn = Counted()
+        srv = new_server()
+        with mock.patch.object(MCP, "PROGRESS_EVERY_S", 0.05), fake_server(fn=fn) as f:
+            p = Pipe(srv)
+            try:
+                p.send(req("initialize", 0, {"protocolVersion": "2025-06-18"}),
+                       tool_req("search", {"query": "first"}, "a"))
+                _until(lambda: f.calls)
+                p.send(tool_req("search", {"query": "second"}, "b", {"progressToken": "tb"}))
+                _until(lambda: len(p.progress("tb")) >= 2)
+                self.assertEqual(len(f.calls), 1)                           # still waiting its turn
+                fn.release()
+                _until(lambda: p.answered("b"))
+            finally:
+                fn.release()
+                self.assertTrue(p.close())
+        tb = p.progress("tb")
+        self.assertEqual([n["progress"] for n in tb], list(range(1, len(tb) + 1)))
+        self.assertTrue(tb[0]["message"].startswith("waiting"), tb[0])
+
+    def test_after_the_budget_gives_up_the_next_call_waits_for_the_last_to_end(self):
+        fn = Counted(hold=("stuck",))
+        srv = new_server()
+        try:
+            with mock.patch.object(MCP, "BUDGET_S", 0.3), mock.patch.object(MCP, "GRACE_S", 0.2), \
+                    fake_server(fn=fn) as f:
+                r1 = call(srv, "search", {"query": "stuck"}, mid=1)
+                r2 = call(srv, "search", {"query": "next"}, mid=2)
+                self.assertEqual(len(f.calls), 1)          # the second never reached the server beside the first
+                fn.release()
+                _until(lambda: fn.inside == 0)
+                r3 = call(srv, "search", {"query": "next"}, mid=3)
+        finally:
+            fn.release()
+        for r in (r1, r2):
+            self.assertTrue(r["result"]["isError"], r)
+            self.assertIn("Ask again with mode fast", text_of(r))
+        self.assertFalse(r3["result"]["isError"], r3)
+        self.assertEqual(fn.peak, 1)
+        self.assertEqual(srv.err.getvalue().count("why=budget"), 2)
+
+    def test_too_many_calls_at_once_are_answered_busy(self):
+        fn = Counted()
+        srv = new_server()
+        with fake_server(fn=fn) as f:
+            p = Pipe(srv)
+            try:
+                p.send(tool_req("search", {"query": "first"}, 0))
+                _until(lambda: f.calls)
+                p.send(*[tool_req("search", {"query": "more"}, i) for i in range(1, MCP.MAX_CALLS + 1)])
+                _until(lambda: p.answered(MCP.MAX_CALLS))
+                last = [m for m in p.msgs() if m.get("id") == MCP.MAX_CALLS][0]
+                self.assertTrue(last["result"]["isError"])
+                self.assertIn("busy", last["result"]["content"][0]["text"])
+                self.assertFalse(any(p.answered(i) for i in range(MCP.MAX_CALLS)))
+                fn.release()
+                _until(lambda: all(p.answered(i) for i in range(MCP.MAX_CALLS)))
+            finally:
+                fn.release()
+                self.assertTrue(p.close())
+        self.assertEqual(len(f.calls), MCP.MAX_CALLS)
+        self.assertEqual(fn.peak, 1)
+
+    def test_an_id_still_in_use_is_refused(self):
+        fn = Counted()
+        srv = new_server()
+        with fake_server(fn=fn) as f:
+            p = Pipe(srv)
+            try:
+                p.send(tool_req("search", {"query": "first"}, 7))
+                _until(lambda: f.calls)
+                p.send(tool_req("search", {"query": "again"}, 7))
+                _until(lambda: p.answered(7))
+                self.assertEqual(p.msgs()[0]["error"]["code"], -32600)
+                fn.release()
+                _until(lambda: len([m for m in p.msgs() if m.get("id") == 7]) == 2)
+            finally:
+                fn.release()
+                self.assertTrue(p.close())
+        self.assertEqual([c["query"] for c in f.calls], ["first"])
+        self.assertFalse(p.msgs()[1]["result"]["isError"])
+
+    def test_input_that_ends_while_calls_wait_still_answers_them(self):
+        with fake_server() as f:
+            rc, msgs, log = serve_bytes(lines(*[tool_req("search", {"query": "x%d" % i}, i) for i in range(4)]))
+        self.assertEqual(rc, 0)
+        self.assertEqual([m["id"] for m in msgs], [0, 1, 2, 3])            # in the order they came
+        self.assertEqual([c["query"] for c in f.calls], ["x0", "x1", "x2", "x3"])
+        self.assertEqual(len(log.splitlines()), 4)
+
 # ------------------------------------------------------------------ the tools and what they reach
 
 
@@ -449,7 +667,7 @@ class ToolListChecks(_Base):
         self.assertEqual(p["sources"]["items"], {"type": "string"})          # the server checks, never an enum
         self.assertEqual(set(p), {"query", "mode", "limit", "sources"})
         self.assertEqual(read["inputSchema"]["required"], ["id"])
-        self.assertEqual(set(read["inputSchema"]["properties"]), {"id", "from_chunk"})
+        self.assertEqual(set(read["inputSchema"]["properties"]), {"id", "from_chunk", "offset"})
 
     def test_the_search_tool_lists_this_installs_sources(self):
         names = S.names()
@@ -535,6 +753,46 @@ class SearchChecks(_Base):
         t = text_of(r)
         self.assertIn("unknown source 'scrolls'", t)
         self.assertIn("This Mac's sources: %s." % ", ".join(S.names()), t)
+
+    def test_sources_the_server_named_are_not_named_again(self):
+        srv = new_server()
+        refused = {"ok": False, "error": "bad-request", "detail": "unknown source 'scrolls' (file, note, page)"}
+        with fake_server(refused):
+            t = text_of(call(srv, "search", {"query": "x", "sources": ["scrolls"]}))
+        self.assertIn("unknown source 'scrolls' (file, note, page)", t)
+        self.assertNotIn("This Mac's sources", t)
+        self.assertEqual(t.count("note"), 1, t)
+
+    def test_a_list_of_sources_too_long_to_show_whole_is_followed_by_the_list(self):
+        srv = new_server()
+        many = ", ".join("plugin%02d" % i for i in range(60))
+        refused = {"ok": False, "error": "bad-request", "detail": "unknown source 'scrolls' (%s)" % many}
+        with fake_server(refused):
+            t = text_of(call(srv, "search", {"query": "x", "sources": ["scrolls"]}))
+        self.assertIn("unknown source 'scrolls' (plugin00, plugin01", t)
+        self.assertNotIn("plugin59", t)
+        self.assertIn("This Mac's sources: %s." % ", ".join(S.names()), t)
+        fits = ", ".join("plugin%02d" % i for i in range(20))
+        refused = {"ok": False, "error": "bad-request", "detail": "unknown source 'scrolls' (%s)" % fits}
+        with fake_server(refused):
+            t = text_of(call(srv, "search", {"query": "x", "sources": ["scrolls"]}))
+        self.assertIn("(%s)" % fits, t)
+        self.assertNotIn("This Mac's sources", t)
+
+    def test_text_a_model_sent_that_isnt_valid_unicode(self):
+        srv = new_server()
+        lone = chr(0xD800)
+        with fake_server() as f:
+            r = call(srv, "search", {"query": "heron" + lone + "lantern"})
+            self.assertFalse(r["result"]["isError"], r)
+            self.assertEqual(ascii(f.calls[-1]["query"]), ascii("heron lantern"))     # no raw surrogate in a message
+            for bad in ({"query": lone}, {"query": "x", "sources": ["fi" + lone + "le"]}):
+                with self.subTest(args=sorted(bad)):
+                    r = call(srv, "search", bad)
+                    self.assertTrue(r["result"]["isError"])
+                    self.assertIn("must", text_of(r))
+        self.assertEqual(len(f.calls), 1)
+        self.assertNotIn("why=internal", srv.err.getvalue())
 
     def test_the_query_is_composed(self):
         srv = new_server()
@@ -685,6 +943,47 @@ class ReadChecks(_Base):
         self.assertEqual(MCP.clean_id(7), 7)
         self.assertIsNone(MCP.clean_id(None))
 
+    def test_typographic_quotes_and_markup_around_an_id(self):
+        dq, sq, gu = (chr(0x201C), chr(0x201D)), (chr(0x2018), chr(0x2019)), (chr(0xAB), chr(0xBB))
+        for clean in (SHED, "page:https://example.org/a-page/"):
+            for sent in (dq[0] + clean + dq[1], sq[0] + clean + sq[1], gu[0] + clean + gu[1], chr(0x201E) + clean +
+                         dq[0], "**%s**" % clean, "*%s*" % clean, "<%s>" % clean, "`**%s**`" % clean,
+                         "**`%s`**" % clean, dq[0] + clean + dq[1] + "\\n", " <`%s`> " % clean):
+                with self.subTest(sent=sent):
+                    self.assertEqual(MCP.clean_id(sent), clean)
+        inner = "file:yard/it" + sq[1] + "s a <draft> *v2*.md"
+        self.assertEqual(MCP.clean_id(inner), inner)
+
+    def test_underscore_emphasis_wide_quotes_and_invisible_characters_around_an_id(self):
+        zw, wj, bom, fq = chr(0x200B), chr(0x2060), chr(0xFEFF), chr(0xFF02)
+        for clean in (SHED, "page:https://example.org/a-page/"):
+            for sent in ("__%s__" % clean, "_%s_" % clean, "`__%s__`" % clean, "__`%s`__" % clean, zw + clean + zw,
+                         bom + clean, clean + wj, zw + "`%s`" % clean, " " + zw + clean + "\\n", fq + clean + fq,
+                         chr(0xFF07) + clean + chr(0xFF07), chr(0x300C) + clean + chr(0x300D),
+                         chr(0x300E) + clean + chr(0x300F)):
+                with self.subTest(sent=ascii(sent)):
+                    self.assertEqual(MCP.clean_id(sent), clean)
+        for inner in ("file:yard/__init__ notes_v2_.md", "file:yard/a" + zw + "b.md", "file:yard/" + chr(0x300C) +
+                      "x" + chr(0x300D) + ".md"):
+            with self.subTest(inner=ascii(inner)):
+                self.assertEqual(MCP.clean_id(inner), inner)
+
+    def test_an_id_that_ends_in_a_quote_is_tried_as_sent_too(self):
+        real = "file:yard/the gardeners'"
+        srv = new_server()
+
+        def fn(op, fields):
+            return doc(real) if fields["doc_id"] == real else {"ok": True, "doc": None}
+
+        with fake_server(fn=fn) as f:
+            r = call(srv, "read", {"id": real})
+        self.assertFalse(r["result"]["isError"], r)
+        self.assertEqual([c["doc_id"] for c in f.calls], ["file:yard/the gardeners", real])
+        with fake_server({"ok": True, "doc": None}) as f:
+            r = call(srv, "read", {"id": SHED})
+        self.assertTrue(r["result"]["isError"])
+        self.assertEqual(len(f.calls), 1)                      # an id with nothing taken off is asked once
+
     def test_read_asks_show_with_the_clean_id(self):
         srv = new_server()
         with fake_server(doc()) as f:
@@ -743,9 +1042,64 @@ class ReadChecks(_Base):
     def test_a_part_longer_than_the_budget_is_cut_short(self):
         with fake_server(doc(ORCHARD, ["z" * 30000, "after"])):
             t = text_of(call(new_server(), "read", {"id": ORCHARD}))
-        self.assertIn("z" * MCP.READ_BUDGET + " …[part cut short]", t)
+        self.assertIn("z" * MCP.READ_BUDGET + MCP.CUT_MARK, t)
         self.assertNotIn("z" * (MCP.READ_BUDGET + 1), t)
-        self.assertTrue(t.endswith("[1 more part: call read again with from_chunk=1]"))
+        self.assertTrue(t.endswith("[part 0 goes on, and 1 more part follows: call read again with from_chunk=0 and "
+                                   "offset=%d]" % MCP.READ_BUDGET), t[-200:])
+
+    def test_a_long_part_reads_on_from_where_it_was_cut(self):
+        part = "a" * MCP.READ_BUDGET + "TAIL-MARK" + "b" * 100
+        srv = new_server()
+        with fake_server(doc(ORCHARD, [part])):
+            first = text_of(call(srv, "read", {"id": ORCHARD}))
+            second = text_of(call(srv, "read", {"id": ORCHARD, "from_chunk": 0, "offset": MCP.READ_BUDGET}))
+            past = call(srv, "read", {"id": ORCHARD, "offset": len(part)})
+        self.assertNotIn("TAIL-MARK", first)
+        self.assertTrue(first.endswith("[part 0 goes on: call read again with from_chunk=0 and offset=%d]"
+                                       % MCP.READ_BUDGET), first[-200:])
+        self.assertIn("TAIL-MARK" + "b" * 100, second)
+        self.assertNotIn("offset=", second.split("\n\n", 1)[1])
+        self.assertTrue(past["result"]["isError"])
+        self.assertIn("past its end", text_of(past))
+
+    def test_reading_on_gives_back_every_character(self):
+        words = " ".join("word%d" % i for i in range(4000))           # about 31,000 characters, with spaces
+        parts = [words, "a short part", "z" * 25000, "y" * 5000, "the end"]
+        srv = new_server()
+        got, cut, at, n = "", False, {"id": ORCHARD}, 0
+        with fake_server(doc(ORCHARD, parts)):
+            while at is not None:
+                n += 1
+                self.assertLess(n, 20)
+                t = text_of(call(srv, "read", at))
+                body = t.split("\n\n", 1)[1]
+                m = re.search(r"\n\n\[[^\]]*call read again with from_chunk=(\d+)(?: and offset=(\d+))?\]\Z", body)
+                if m:
+                    body = body[:m.start()]
+                piece_cut = body.endswith(MCP.CUT_MARK)
+                if piece_cut:
+                    body = body[:-len(MCP.CUT_MARK)]
+                self.assertLessEqual(len(body), MCP.READ_BUDGET + 2 * len(parts))
+                got += body if cut or not got else "\n\n" + body
+                cut = piece_cut
+                at = None if not m else {"id": ORCHARD, "from_chunk": int(m.group(1)), "offset": int(m.group(2) or 0)}
+        self.assertEqual(got, "\n\n".join(parts))
+        self.assertGreaterEqual(n, 6)
+
+    def test_offsets_that_arent_offsets(self):
+        srv = new_server()
+        with fake_server(doc(ORCHARD, ["short", "also short"])):
+            for bad in (-1, "x", True, 1.5, 10 ** 8):
+                with self.subTest(offset=bad):
+                    r = call(srv, "read", {"id": ORCHARD, "offset": bad})
+                    self.assertTrue(r["result"]["isError"])
+                    self.assertIn("offset must be", text_of(r))
+            r = call(srv, "read", {"id": ORCHARD, "from_chunk": 1, "offset": 10})
+            self.assertTrue(r["result"]["isError"])
+            self.assertIn("part 1 has 10 characters, so offset 10 is past its end", text_of(r))
+            t = text_of(call(srv, "read", {"id": ORCHARD, "from_chunk": 1, "offset": 5}))
+        self.assertIn("\n\nshort", t)
+        self.assertIn("from its character 5", t)
 
     def test_a_document_without_text(self):
         with fake_server(doc(ORCHARD, [])):
@@ -802,7 +1156,10 @@ class TimingChecks(_Base):
         self.assertEqual(len(notes), len(tok1) + len(tok77))             # the call without a token gets none
         self.assertEqual([p["progress"] for p in tok1], list(range(1, len(tok1) + 1)))
         self.assertTrue(all(p["message"] == "still searching" for p in tok1))
-        self.assertTrue(all(p["message"] == "still reading" for p in tok77))
+        waiting = [p["message"] for p in tok77 if p["message"] != "still reading"]
+        self.assertTrue(all(m == "waiting for the call before it to end" for m in waiting), tok77)
+        self.assertEqual([p["message"] for p in tok77][len(waiting):], ["still reading"] * (len(tok77) - len(waiting)))
+        self.assertGreaterEqual(len(tok77) - len(waiting), 2)            # and while it runs
         order = [(m.get("id"), m.get("method")) for m in msgs]
         self.assertLess(order.index((None, "notifications/progress")), order.index((2, None)))
         self.assertEqual([m["id"] for m in msgs if "id" in m], [1, 2, 3, 4])
@@ -920,6 +1277,28 @@ class ServerChecks(_Base):
             r = call(srv, "read", {"id": "file:yard/nothing-here.md"}, mid=5)
             self.assertTrue(r["result"]["isError"])
         self.assertFalse(C.P.log_db.exists() and searchlog.recent(10), "--no-log logs nothing")
+
+    def test_a_lone_surrogate_through_the_server(self):
+        srv = new_server(log=False)
+        with inproc_server():
+            r = call(srv, "search", {"query": "heron" + chr(0xD800) + "lantern", "mode": "exact"})
+            self.assertFalse(r["result"]["isError"], text_of(r))
+            self.assertIn("id: %s" % SHED, text_of(r))
+            r = call(srv, "read", {"id": SHED + chr(0xDC00)}, mid=2)
+            self.assertTrue(r["result"]["isError"])
+            self.assertIn("exactly as search gave it", text_of(r))
+        self.assertNotIn("why=internal", srv.err.getvalue())
+        self.assertIn("why=bad-input", srv.err.getvalue())
+
+    def test_an_unknown_source_names_the_sources_once(self):
+        srv = new_server(log=False)
+        with inproc_server():
+            r = call(srv, "search", {"query": "heron", "mode": "exact", "sources": ["nonsense"]})
+        t = text_of(r)
+        self.assertTrue(r["result"]["isError"])
+        self.assertIn("unknown source 'nonsense'", t)
+        for n in S.names():
+            self.assertEqual(t.count(n), 1, t)
 
     def test_searches_are_logged_with_the_asker(self):
         owner = cmd_search.owner_initiator()
