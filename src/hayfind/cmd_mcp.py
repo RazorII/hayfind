@@ -12,8 +12,9 @@ tools, both read-only:
   search  `query` (1 to 500 characters), `mode` (fast, the default; full; exact), `limit` (1 to 15, 8 by default)
           and `sources`, a list of source names the server checks (the tool's description lists this install's
           sources); a search by meaning that can't run is answered by exact words (fallback_exact, always on)
-  read    `id` and `from_chunk`: one document's text, about READ_BUDGET characters a call, ending with a line that
-          says how to read on (call read again with from_chunk=K)
+  read    `id`, `from_chunk` and `offset`: one document's text, about READ_BUDGET characters a call, ending with
+          a line that says how to read on (call read again with from_chunk=K, and offset=N when a part longer
+          than READ_BUDGET was cut: N is the character of that part the next call starts from)
 
 Both ask the search server the way the command line does (client.request, docs/contracts.md 3), as the user
 whose app started this process, and never start one (spawn=False): when the server job isn't loaded, a tool
@@ -21,12 +22,22 @@ answers an error that names `hayfind setup --load server`, so a model never load
 op is reachable: not forget, mark, history, shutdown, replay or report, and no tool writes anything. The tools'
 annotations say so (readOnlyHint), but what keeps them read-only is that no other op is offered.
 
-How it treats what a model sends: an id loses the quotes, backticks, white space and literal trailing `\\n` a
-model leaves around an id it copies (clean_id); hayfind's own errors (no result or no such document, a refused
-request, no vectors, a busy or restarting server, a server that isn't there) come back as tool results marked
-isError, in words the model can act on, never as protocol errors. One call runs at a time. While a call runs,
-a client that sent a progress token gets a progress notification about every PROGRESS_EVERY_S seconds, and a
-call that runs past BUDGET_S seconds ends with "busy, ask again with mode fast".
+How it treats what a model sends: an id loses the quotes (ASCII and typographic), backticks, markdown emphasis,
+angle brackets, white space and literal trailing `\\n` a model leaves around an id it copies (clean_id), and an
+id that isn't found that way is asked once more with only its white space taken off; half of a UTF-16 pair (a
+lone surrogate, which can't be sent to the server) becomes a space in a query and makes an id or a source name
+a wrong argument. hayfind's own errors (no result or no such document, a refused request, no vectors, a busy or
+restarting server, a server that isn't there) come back as tool results marked isError, in words the model can
+act on, never as protocol errors.
+
+One call at a time: calls ask the server one after another, in the order they came, and a call waits its turn
+until the one before it has its answer from the server. Each call has BUDGET_S seconds from when it came, its
+wait included, and ends with "busy, ask again with mode fast" when they run out. A client that sent a progress
+token gets a progress notification about every PROGRESS_EVERY_S seconds, while the call waits its turn too. A
+cancelled call gets no answer: one still waiting never asks the server, and one already asking is answered at
+once with nothing, while its request is left to end on its own (the server can't be told to stop one) and the
+next call waits for it. A call given up after its budget holds its turn the same way, so the server never has
+two of this process's requests at once. At most MAX_CALLS calls wait or run at once; one more is answered busy.
 
 The search log: searches are logged with `--asker` (default `mcp`) as their asker, and as the owner's only when
 that asker is one of the profile's log.owner_askers (the server doesn't apply that list, so this front end does,
@@ -70,6 +81,10 @@ MAX_QUERY = 500
 LIMIT_MIN, LIMIT_MAX, LIMIT_DEFAULT = 1, 15, 8
 MAX_ID = 4096
 READ_BUDGET = 12000                      # characters of document text per read call
+MAX_OFFSET = 10 ** 7                     # the furthest character into a part a read may start from
+CUT_SLACK = 200                          # a long part is cut after the last white space in its last 200 characters
+CUT_MARK = " …[the part goes on]"        # what ends the text of a part that was cut
+MAX_CALLS = 16                           # calls that may wait or run at once
 SNIPPET = 300                            # characters of a result's snippet
 NOTE_WIDTH = 300
 BUDGET_S = 110                           # one call's time; a client gives up on a silent call after 45 s or so
@@ -157,7 +172,8 @@ def tool_list():
         "description": (
             "Read the text of one document hayfind has indexed, by the id search gave it, about %d characters "
             "at a time. When more is left, the answer ends with a line saying so: call read again with "
-            "from_chunk set to the number it gives. Secrets are redacted from the text." % READ_BUDGET),
+            "from_chunk, and offset when the line names one, set to the numbers it gives. Secrets are redacted "
+            "from the text." % READ_BUDGET),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -166,6 +182,9 @@ def tool_list():
                 "from_chunk": {"type": "integer", "minimum": 0, "default": 0,
                                "description": "The part to start from: 0 for the start, or the number the last "
                                               "read gave."},
+                "offset": {"type": "integer", "minimum": 0, "maximum": MAX_OFFSET, "default": 0,
+                           "description": "The character of that part to start from: 0, or the number the last "
+                                          "read gave for a part too long for one answer."},
             },
             "required": ["id"],
             "additionalProperties": False,
@@ -178,21 +197,47 @@ def tool_list():
 TOOL_NAMES = ("search", "read")
 
 _STRAY_TAIL = re.compile(r"(?:\s|\\[ntr])+\Z")
-_QUOTES = "`\"'"
+# Quotes a model may leave at either end of an id it copies: backticks, the ASCII quotes, and the typographic ones
+# (single and double curly quotes, low-9 quotes, guillemets), named by code point.
+_QUOTES = "`\"'" + "".join(chr(c) for c in (0x2018, 0x2019, 0x201A, 0x201B, 0x201C, 0x201D, 0x201E, 0x201F,
+                                              0xAB, 0xBB, 0x2039, 0x203A))
+# Markup around a whole id (markdown emphasis, angle brackets): taken off only as a pair, since an id starts with
+# its source's name and never with one of these.
+_WRAPPERS = (("**", "**"), ("*", "*"), ("<", ">"))
+_SURROGATE = re.compile("[%s-%s]" % (chr(0xD800), chr(0xDFFF)))
+
+
+def _unwrap(s):
+    for a, b in _WRAPPERS:
+        if len(s) > len(a) + len(b) and s.startswith(a) and s.endswith(b):
+            return s[len(a):-len(b)]
+    return s
 
 
 def clean_id(value):
-    """An id as a model copied it, without what models add around one: white space, quotes and backticks at
-    either end, and a literal backslash-n (or -t, -r) at the end. Anything that isn't a string is left as it is."""
+    """An id as a model copied it, without what models add around one: white space, quotes (ASCII and
+    typographic) and backticks at either end, markdown emphasis or angle brackets around it, and a literal
+    backslash-n (or -t, -r) at the end. Anything that isn't a string is left as it is."""
     if not isinstance(value, str):
         return value
     s = value
-    for _ in range(8):
-        t = _STRAY_TAIL.sub("", s.strip()).strip(_QUOTES)
+    for _ in range(12):
+        t = _unwrap(_STRAY_TAIL.sub("", s.strip()).strip(_QUOTES).strip())
         if t == s:
             break
         s = t
     return s
+
+
+def _as_sent(value):
+    """The id with only white space and a literal trailing backslash-n taken off: asked when the clean id finds
+    nothing, for an id that really ends in a quote."""
+    return _STRAY_TAIL.sub("", value.strip()) if isinstance(value, str) else value
+
+
+def _good_doc_id(s):
+    return (isinstance(s, str) and 0 < len(s) <= MAX_ID and not _SURROGATE.search(s)
+            and not any(ord(ch) < 32 or ord(ch) == 127 for ch in s))
 
 
 def _one_line(s, width):
@@ -323,9 +368,13 @@ def _given_sources(value):
     if not isinstance(value, list) or not all(isinstance(s, str) for s in value):
         raise ToolError("bad-input", "sources must be a list of source names.")
     words = [w.strip().lower() for s in value for w in s.split(",") if w.strip()]
-    if any(len(w) > 64 for w in words):
+    if any(len(w) > 64 or _SURROGATE.search(w) for w in words):
         raise ToolError("bad-input", "sources must be a list of source names.")
     return words
+
+
+# The end of a refusal that already names the sources the server knows ("unknown source 'x' (file, note)").
+_NAMES_GIVEN = re.compile(r"\([^()]+\)\s*\Z")
 
 
 def tool_search(srv, args, deadline):
@@ -333,7 +382,7 @@ def tool_search(srv, args, deadline):
     q = args.get("query")
     if not isinstance(q, str):
         raise ToolError("bad-input", "query must be text, 1 to %d characters." % MAX_QUERY)
-    q = C.nfc(q).strip()
+    q = C.nfc(_SURROGATE.sub(" ", q)).strip()     # half of a UTF-16 pair can't be sent: a space in its place
     if not 1 <= len(q) <= MAX_QUERY:
         raise ToolError("bad-input", "query must be text, 1 to %d characters." % MAX_QUERY)
     mode = args.get("mode")
@@ -357,7 +406,7 @@ def tool_search(srv, args, deadline):
     resp = ask("search", deadline, **fields)
     if not resp.get("ok"):
         err = _refused(resp, "search")
-        if err.kind == "bad-request" and words:
+        if err.kind == "bad-request" and words and not _NAMES_GIVEN.search(resp.get("detail") or ""):
             names = source_names()
             if names:
                 err.text += " This Mac's sources: %s." % ", ".join(names)
@@ -386,62 +435,146 @@ def _doc_head(d):
     return lines
 
 
-def format_document(d, start):
-    """(text, parts given) for document `d` (a show answer's doc) from part `start` on: whole parts while they fit
-    READ_BUDGET characters (always at least one, cut short at READ_BUDGET), then the line saying how to read on."""
+def _cut(text, most):
+    """Where to cut a text longer than `most` characters: after the last white space in its last CUT_SLACK
+    characters, else at `most`."""
+    lo = max(0, most - CUT_SLACK)
+    last = None
+    for last in re.finditer(r"\s", text[lo:most]):
+        pass
+    return lo + last.end() if last is not None else most
+
+
+def _plural(n, word):
+    return "%d %s%s" % (n, word, "" if n == 1 else "s")
+
+
+def format_document(d, start, offset=0):
+    """(text, parts given) for document `d` (a show answer's doc) from character `offset` of part `start` on:
+    whole parts while they fit READ_BUDGET characters, then the line saying how to read on. A part longer than
+    READ_BUDGET on its own is cut (_cut), and the line names the from_chunk and offset its next character has, so
+    every character of every part can be read."""
     chunks = sorted(d.get("chunks") or [], key=lambda c: (c.get("seq") is None, c.get("seq") or 0))
     total = len(chunks)
     if total and start >= total:
-        raise ToolError("bad-input", "This document has %d part%s, so from_chunk %d is past its end (the last is %d)."
-                                     % (total, "" if total == 1 else "s", start, total - 1))
-    body, used = [], 0
-    for c in chunks[start:]:
-        text = c.get("text") or ""
+        raise ToolError("bad-input", "This document has %s, so from_chunk %d is past its end (the last is %d)."
+                                     % (_plural(total, "part"), start, total - 1))
+    if offset:
+        first = (chunks[start].get("text") or "") if total else ""
+        if offset >= len(first):
+            if not total:
+                raise ToolError("bad-input", "This document has no text, so offset %d is past its end." % offset)
+            raise ToolError("bad-input", "part %d has %s, so offset %d is past its end."
+                                         % (start, _plural(len(first), "character"), offset))
+    body, used, resume = [], 0, None          # resume: (part, offset) where a part that was cut goes on
+    for i in range(start, total):
+        skip = offset if i == start else 0
+        text = (chunks[i].get("text") or "")[skip:]
         if body and used + len(text) > READ_BUDGET:
             break
-        if len(text) > READ_BUDGET:
-            text = text[:READ_BUDGET] + " …[part cut short]"
+        if len(text) > READ_BUDGET:                       # only ever the first part of this answer
+            cut = _cut(text, READ_BUDGET)
+            body.append(text[:cut] + CUT_MARK)
+            resume = (i, skip + cut)
+            break
         body.append(text)
         used += len(text)
     head = _doc_head(d)
-    if total > 1:
+    if total > 1 or offset or resume:
         end = start + len(body)
-        head.append("part%s %s of %d, numbered from 0 as from_chunk is"
-                    % ("" if len(body) == 1 else "s", "%d" % start if len(body) == 1 else "%d to %d" % (start, end - 1),
-                       total))
+        which = "part %d" % start if len(body) == 1 else "parts %d to %d" % (start, end - 1)
+        line = "%s of %d" % (which, total)
+        if offset:
+            line += ", from its character %d" % offset if len(body) == 1 else \
+                ", part %d from its character %d" % (start, offset)
+        if total > 1:
+            line += ", numbered from 0 as from_chunk is"
+        head.append(line)
     out = "\n".join(head) + "\n\n" + ("\n\n".join(body) if body else "(no text)")
-    left = total - start - len(body)
-    if left > 0:
-        out += ("\n\n[%d more part%s: call read again with from_chunk=%d]"
-                % (left, "" if left == 1 else "s", start + len(body)))
+    if resume:
+        i, at = resume
+        after = total - i - 1
+        more = ", and %s follow%s" % (_plural(after, "more part"), "s" if after == 1 else "") if after else ""
+        out += "\n\n[part %d goes on%s: call read again with from_chunk=%d and offset=%d]" % (i, more, i, at)
+    else:
+        left = total - start - len(body)
+        if left > 0:
+            out += "\n\n[%s: call read again with from_chunk=%d]" % (_plural(left, "more part"), start + len(body))
     return out, len(body)
 
 
 def tool_read(srv, args, deadline):
-    """(text, parts, "-")."""
-    doc = clean_id(args.get("id"))
-    if (not isinstance(doc, str) or not doc or len(doc) > MAX_ID
-            or any(ord(ch) < 32 or ord(ch) == 127 for ch in doc)):
+    """(text, parts, "-"). The id as clean_id leaves it is asked first, and when no document has it and the id
+    was sent with more around it than white space, the id as sent (_as_sent) once more."""
+    raw = args.get("id")
+    doc = clean_id(raw)
+    if not _good_doc_id(doc):
         raise ToolError("bad-input", "id must be an id exactly as search gave it.")
     start = _whole(args.get("from_chunk"), "from_chunk", 0, 10 ** 6, 0)
-    resp = ask("show", deadline, doc_id=doc, chunk=None)
-    if not resp.get("ok"):
-        raise _refused(resp, "read")
-    d = resp.get("doc")
+    offset = _whole(args.get("offset"), "offset", 0, MAX_OFFSET, 0)
+    tries = [doc]
+    if _as_sent(raw) != doc and _good_doc_id(_as_sent(raw)):
+        tries.append(_as_sent(raw))
+    d = None
+    for doc_id in tries:
+        resp = ask("show", deadline, doc_id=doc_id, chunk=None)
+        if not resp.get("ok"):
+            raise _refused(resp, "read")
+        d = resp.get("doc")
+        if isinstance(d, dict):
+            break
     if not isinstance(d, dict):
         raise ToolError("none", "No document has that id. Search again and give an id exactly as search gave it.")
-    text, n = format_document(d, start)
+    text, n = format_document(d, start, offset)
     return text, n, "-"
 
 
 HANDLERS = {"search": tool_search, "read": tool_read}
+FULL_TEXT = ("hayfind is busy: %d calls from this app are waiting already. Ask again once they are answered."
+             % MAX_CALLS)
 
 # ------------------------------------------------------------------ the protocol
 
 
+def _progress_token(params):
+    """The progress token a tools/call's _meta carries (a string or a whole number), else None."""
+    meta = params.get("_meta") if isinstance(params, dict) else None
+    token = meta.get("progressToken") if isinstance(meta, dict) else None
+    if not isinstance(token, (str, int)) or isinstance(token, bool):
+        return None
+    return token
+
+
+class _Call(object):
+    """One tools/call from when it came until it is answered or dropped: its id's key, its progress token, its
+    place in the order (`ticket`), when it came and its deadline (BUDGET_S later). `cancel` is set by a
+    cancellation; `wake` whenever the thread waiting on the call should look again; `started` once its turn came
+    and it may ask the server; `worker_done` once its worker came back and `answered` once its answer is out (or
+    dropped): a call that took the slot frees it only when both are."""
+
+    def __init__(self, key, token, ticket):
+        self.key = key
+        self.token = token
+        self.ticket = ticket
+        self.came = time.monotonic()
+        self.deadline = self.came + BUDGET_S
+        self.cancel = threading.Event()
+        self.wake = threading.Event()
+        self.started = False
+        self.worker_done = False
+        self.answered = False
+
+
 class Server(object):
     """The MCP server: handle(msg) answers one JSON-RPC message (None for a notification), serve(inp, out) reads
-    messages from `inp` until it ends and writes the answers to `out`, one per line."""
+    messages from `inp` until it ends and writes the answers to `out`, one per line.
+
+    The call slot: `turn` guards the pending calls (`calls`, by id), the order (`tickets` hands out places,
+    `serving` is the first place whose turn hasn't come, `gave_up` the places left before their turn) and
+    `holder`, the call that has the slot. A call's worker asks the server only once its place's turn has come and
+    the slot is free, and the slot is free again only when the worker's request has come back and the call's
+    answer is out, whether the call was still waiting for it or not: so this process never has two requests at
+    the server, and the answers of the calls that ran come out in the order the calls came."""
 
     def __init__(self, asker=DEFAULT_ASKER, log=True, err=None):
         self.asker = asker
@@ -450,8 +583,13 @@ class Server(object):
         self.out = None
         self.protocol = None               # the version agreed at initialize
         self.write_lock = threading.Lock()
-        self.current = None                # the id of the call running now
-        self.cancelled = set()
+        self.log_lock = threading.Lock()
+        self.turn = threading.Condition()
+        self.calls = {}
+        self.tickets = 0
+        self.serving = 0
+        self.gave_up = set()
+        self.holder = None
         self.closed = False
 
     # --- writing
@@ -471,16 +609,94 @@ class Server(object):
     def log_call(self, tool, mode, ok, items, ms, why=None):
         line = "hayfind mcp: tool=%s mode=%s ok=%d items=%d ms=%d%s\n" % (tool, mode, 1 if ok else 0, items, ms,
                                                                           " why=%s" % why if why else "")
-        try:
-            (self.err or sys.stderr).write(line)
-            (self.err or sys.stderr).flush()
-        except (OSError, ValueError):
-            pass
+        with self.log_lock:
+            try:
+                (self.err or sys.stderr).write(line)
+                (self.err or sys.stderr).flush()
+            except (OSError, ValueError):
+                pass
+
+    # --- the calls and their turns
+
+    def admit(self, mid, params):
+        """(call, None) for a tools/call that may wait its turn, with its place in the order; else (None, why):
+        "in-use" when a pending call has its id, "full" when MAX_CALLS calls are pending already."""
+        key = _key(mid)
+        with self.turn:
+            if key in self.calls:
+                return None, "in-use"
+            if len(self.calls) >= MAX_CALLS:
+                return None, "full"
+            call = _Call(key, _progress_token(params), self.tickets)
+            self.tickets += 1
+            self.calls[key] = call
+            return call, None
+
+    def unlist(self, call):
+        """The call is about to be answered or dropped: it leaves the pending calls (so its id may come again),
+        and its place, if its turn hasn't come, is given up so the calls after it go on. Calling it again changes
+        nothing."""
+        if call is None:
+            return
+        with self.turn:
+            if self.calls.get(call.key) is call:
+                del self.calls[call.key]
+            if not call.started and call.ticket >= self.serving:
+                self.gave_up.add(call.ticket)
+            self.turn.notify_all()
+
+    def let_go(self, call, worker=False, answered=False):
+        """The call's worker came back (worker) or its answer is out (answered); the slot it holds is free once
+        both are."""
+        if call is None:
+            return
+        with self.turn:
+            call.worker_done = call.worker_done or worker
+            call.answered = call.answered or answered
+            if self.holder is call and call.worker_done and call.answered:
+                self.holder = None
+                self.turn.notify_all()
+
+    def cancel_call(self, key):
+        """A cancellation (notifications/cancelled) for a pending call; one for any other id is ignored."""
+        with self.turn:
+            call = self.calls.get(key)
+            if call is None:
+                return
+            call.cancel.set()
+            call.wake.set()
+            self.turn.notify_all()
+
+    def take_turn(self, call):
+        """Waits until the call's turn has come and the slot is free, then holds the slot: True. False when the
+        call is cancelled or its deadline passes first, or its place was given up; its place is then given up, so
+        the calls after it go on."""
+        with self.turn:
+            while True:
+                while self.serving in self.gave_up:
+                    self.gave_up.discard(self.serving)
+                    self.serving += 1
+                if call.ticket < self.serving and not call.started:
+                    return False                              # its place was given up (unlist)
+                left = call.deadline - time.monotonic()
+                if call.cancel.is_set() or left <= 0:
+                    self.gave_up.add(call.ticket)
+                    self.turn.notify_all()
+                    return False
+                if self.serving == call.ticket and self.holder is None:
+                    self.holder = call
+                    self.serving += 1
+                    call.started = True
+                    return True
+                self.turn.wait(min(left, 1.0))
 
     # --- one message
 
-    def handle(self, msg):
-        """One JSON-RPC message -> its answer (a dict), or None for a notification."""
+    def handle(self, msg, admitted=None, answer_later=False):
+        """One JSON-RPC message -> its answer (a dict), or None for a notification. `admitted` is what admit()
+        gave a tools/call when serve() took it in; a call handled here without it is admitted here. With
+        answer_later the caller says when the call's answer is out (let_go), after writing it; otherwise the
+        answer counts as out when this returns."""
         if not isinstance(msg, dict):
             return _error(None, INVALID_REQUEST, "Invalid Request")
         mid = msg.get("id")
@@ -488,9 +704,8 @@ class Server(object):
             return _error(mid if _good_id(mid) else None, INVALID_REQUEST, "Invalid Request")
         method, params = msg["method"], msg.get("params")
         if "id" not in msg:                                # a notification: nothing to answer
-            if (method == "notifications/cancelled" and isinstance(params, dict) and self.current is not None
-                    and _key(params.get("requestId")) == self.current):
-                self.cancelled.add(self.current)            # only the call running now can be cancelled
+            if method == "notifications/cancelled" and isinstance(params, dict):
+                self.cancel_call(_key(params.get("requestId")))
             return None
         if not _good_id(mid):
             return _error(None, INVALID_REQUEST, "Invalid Request")
@@ -504,7 +719,7 @@ class Server(object):
         if method == "tools/list":
             return _result(mid, {"tools": tool_list()})
         if method == "tools/call":
-            return self.tools_call(mid, params)
+            return self.tools_call(mid, params, admitted, answer_later)
         if method in EMPTY_LISTS:
             return _result(mid, {EMPTY_LISTS[method]: []})
         return _error(mid, METHOD_NOT_FOUND, "Method not found")
@@ -522,61 +737,86 @@ class Server(object):
             out["instructions"] = INSTRUCTIONS
         return out
 
-    def tools_call(self, mid, params):
-        name = params.get("name")
-        if not isinstance(name, str) or name not in HANDLERS:
-            return _error(mid, INVALID_PARAMS, "Unknown tool: hayfind mcp has only search and read")
-        args = params.get("arguments")
-        args = args if isinstance(args, dict) else {}
-        meta = params.get("_meta")
-        token = meta.get("progressToken") if isinstance(meta, dict) else None
-        if not isinstance(token, (str, int)) or isinstance(token, bool):
-            token = None
-        self.current = _key(mid)
+    def tools_call(self, mid, params, admitted=None, answer_later=False):
+        call, why = admitted if admitted is not None else self.admit(mid, params)
         try:
-            result, fields = self.run_tool(name, args, token)
+            if why == "in-use":
+                return _error(mid, INVALID_REQUEST, "Invalid Request")
+            name = params.get("name")
+            if not isinstance(name, str) or name not in HANDLERS:
+                return _error(mid, INVALID_PARAMS, "Unknown tool: hayfind mcp has only search and read")
+            args = params.get("arguments")
+            args = args if isinstance(args, dict) else {}
+            if why == "full":
+                self.log_call(tool=name, mode=_logged_mode(name, args), ok=False, items=0, ms=0, why="busy")
+                return _result(mid, {"content": [{"type": "text", "text": FULL_TEXT}], "isError": True})
+            result, fields = self.run_tool(name, args, call)
+            self.log_call(**fields)
+            if call.cancel.is_set():                      # the client gave up on it: no answer (MCP cancellation)
+                return None
+            return _result(mid, result)
         finally:
-            self.current = None
-        self.log_call(**fields)
-        if _key(mid) in self.cancelled:                   # the client gave up on it: no answer (MCP cancellation)
-            self.cancelled.discard(_key(mid))
-            return None
-        return _result(mid, result)
+            self.unlist(call)
+            if not answer_later:
+                self.let_go(call, answered=True)
 
-    def run_tool(self, name, args, token):
-        """(result, call-log fields). The tool runs in a thread of its own, so this one can send progress while
-        it waits, and leave a call that runs past its budget."""
-        t0 = time.monotonic()
-        deadline = t0 + BUDGET_S
+    def run_tool(self, name, args, call):
+        """(result, call-log fields). The tool runs in a worker thread of its own, which waits for the call's
+        turn (take_turn) and then asks the server; this thread sends progress meanwhile, and stops waiting when
+        the call is cancelled or BUDGET_S plus GRACE_S have passed since it came. A worker it stopped waiting for
+        keeps the slot until its request comes back (let_go)."""
         box = {}
+        done = threading.Event()
 
         def work():
             try:
-                box["out"] = HANDLERS[name](self, args, deadline)
+                if not self.take_turn(call):
+                    raise ToolError("cancelled" if call.cancel.is_set() else "budget", BUSY_TEXT)
+                try:
+                    if call.cancel.is_set():
+                        raise ToolError("cancelled", BUSY_TEXT)
+                    box["out"] = HANDLERS[name](self, args, call.deadline)
+                finally:
+                    self.let_go(call, worker=True)
             except ToolError as e:
                 box["err"] = e
             except BaseException as e:                   # noqa: BLE001  (the class only, never its message)
                 box["err"] = ToolError("internal", "hayfind mcp failed on that call (%s). Ask again."
                                                    % type(e).__name__)
+            finally:
+                done.set()
+                call.wake.set()
 
         th = threading.Thread(target=work, name="hayfind-mcp-call")
         th.daemon = True
         th.start()
-        sent, got = 0, box
+        sent = 0
+        tick = call.came + PROGRESS_EVERY_S
         while True:
-            th.join(max(0.0, min(PROGRESS_EVERY_S, deadline + GRACE_S - time.monotonic())))
-            if not th.is_alive():
+            if done.is_set():
+                got = box
                 break
-            if time.monotonic() >= deadline + GRACE_S:      # left to end on its own; its answer goes nowhere
+            if call.cancel.is_set():                        # answered with nothing; the worker ends on its own
+                got = {"err": ToolError("cancelled", BUSY_TEXT)}
+                break
+            now = time.monotonic()
+            if now >= call.deadline + GRACE_S:              # left to end on its own; its answer goes nowhere
                 got = {"err": ToolError("budget", BUSY_TEXT)}
                 break
-            if token is not None and _key(self.current) not in self.cancelled:
+            if call.token is not None and now >= tick:
                 sent += 1
-                note = {"progressToken": token, "progress": sent}
+                note = {"progressToken": call.token, "progress": sent}
                 if self.protocol is not None and self.protocol >= "2025-03-26":
-                    note["message"] = "still searching" if name == "search" else "still reading"
+                    note["message"] = (("still searching" if name == "search" else "still reading") if call.started
+                                       else "waiting for the call before it to end")
                 self.write({"jsonrpc": "2.0", "method": "notifications/progress", "params": note})
-        ms = int((time.monotonic() - t0) * 1000)
+                tick = now + PROGRESS_EVERY_S
+            until = call.deadline + GRACE_S
+            if call.token is not None:
+                until = min(until, tick)
+            call.wake.wait(max(0.0, until - time.monotonic()))
+            call.wake.clear()
+        ms = int((time.monotonic() - call.came) * 1000)
         mode = _logged_mode(name, args)
         if "out" in got:
             text, items, mode = got["out"]
@@ -590,11 +830,19 @@ class Server(object):
 
     def serve(self, inp, out):
         """Read messages from `inp` (binary, one per line) until it ends; answer each on `out`. A reader thread
-        takes the lines in, so a ping or a cancellation is seen while a call runs; the calls themselves run one at
-        a time, in order."""
+        takes the lines in, answers a ping or a cancellation at once, and admits each tools/call in the order it
+        came (admit), so a cancellation finds it however long it waits; each call is then answered from a thread
+        of its own, and the calls take their turns at the server one at a time (take_turn). When the input ends,
+        every call that came is answered before this returns."""
         self.out = out
         todo = queue.Queue()
         end = object()
+
+        def admitted(msg):
+            if (isinstance(msg, dict) and msg.get("jsonrpc") == "2.0" and msg.get("method") == "tools/call"
+                    and "id" in msg and _good_id(msg.get("id"))):
+                return self.admit(msg["id"], msg.get("params"))
+            return None
 
         def reader():
             try:
@@ -612,7 +860,10 @@ class Server(object):
                         if resp is not None:
                             self.write(resp)
                         continue
-                    todo.put(msg)
+                    if isinstance(msg, list):
+                        todo.put((msg, [admitted(m) for m in msg]))
+                    else:
+                        todo.put((msg, admitted(msg)))
             except (OSError, ValueError):
                 pass
             finally:
@@ -621,28 +872,63 @@ class Server(object):
         th = threading.Thread(target=reader, name="hayfind-mcp-reader")
         th.daemon = True
         th.start()
+        calls = []
         while not self.closed:
-            msg = todo.get()
-            if msg is end:
+            item = todo.get()
+            if item is end:
                 break
+            msg, adm = item
             if isinstance(msg, list):                    # a batch (protocol 2025-03-26): one array back
                 if not msg:
                     self.write(_error(None, INVALID_REQUEST, "Invalid Request"))
                     continue
-                answers = [a for a in (self.safe_handle(m) for m in msg) if a is not None]
+                answers = [a for a in (self.answer(m, x) for m, x in zip(msg, adm)) if a is not None]
                 if answers:
                     self.write(answers)
+                continue
+            if adm is not None:
+                t = threading.Thread(target=self._answer_call, args=(msg, adm), name="hayfind-mcp-answer")
+                t.daemon = True
+                t.start()
+                calls = [c for c in calls if c.is_alive()] + [t]
                 continue
             resp = self.safe_handle(msg)
             if resp is not None:
                 self.write(resp)
+        if self.closed:                                  # nobody reads the answers: drop the pending calls
+            with self.turn:
+                pending = list(self.calls)
+            for key in pending:
+                self.cancel_call(key)
+        for t in calls:
+            t.join()
         return EXIT_OK
 
-    def safe_handle(self, msg):
+    def answer(self, msg, adm=None):
+        """safe_handle(msg, adm) for a message of a batch, its admitted call let go however handling ended."""
+        try:
+            return self.safe_handle(msg, adm)
+        finally:
+            if adm is not None:
+                self.unlist(adm[0])
+                self.let_go(adm[0], answered=True)
+
+    def _answer_call(self, msg, adm):
+        """One tools/call that came on its own, from a thread of its own: its answer is written before the call
+        lets go of the slot, so the answers come out in the order the calls came."""
+        try:
+            resp = self.safe_handle(msg, adm, answer_later=True)
+            if resp is not None:
+                self.write(resp)
+        finally:
+            self.unlist(adm[0])
+            self.let_go(adm[0], answered=True)
+
+    def safe_handle(self, msg, admitted=None, answer_later=False):
         """handle(msg), with a failure inside it answered as an internal error (its class only) instead of
         ending the loop."""
         try:
-            return self.handle(msg)
+            return self.handle(msg, admitted, answer_later)
         except Exception as e:                           # noqa: BLE001
             mid = msg.get("id") if isinstance(msg, dict) else None
             if isinstance(msg, dict) and "id" not in msg:

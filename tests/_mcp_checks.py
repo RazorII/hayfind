@@ -358,13 +358,13 @@ class ProtocolChecks(_Base):
                 wf.write(lines({"jsonrpc": "2.0", "method": "notifications/cancelled",
                                 "params": {"requestId": "c-1", "reason": "the user gave up"}}))
                 wf.flush()
-                _until(lambda: srv.cancelled)
+                _until(lambda: "why=cancelled" in srv.err.getvalue())    # at once, while the request still runs
                 gate.set()
                 wf.write(lines(req("ping", 9)))
             t.join(10)
         ids = [json.loads(l).get("id") for l in out.getvalue().decode("utf-8").splitlines()]
         self.assertEqual(ids, [9])
-        self.assertEqual(srv.cancelled, set())
+        self.assertEqual(srv.calls, {})
         self.assertEqual(len(srv.err.getvalue().splitlines()), 1)      # the call is logged all the same
 
     def test_stdout_carries_only_protocol_messages(self):
@@ -659,7 +659,7 @@ class ToolListChecks(_Base):
         self.assertEqual(p["sources"]["items"], {"type": "string"})          # the server checks, never an enum
         self.assertEqual(set(p), {"query", "mode", "limit", "sources"})
         self.assertEqual(read["inputSchema"]["required"], ["id"])
-        self.assertEqual(set(read["inputSchema"]["properties"]), {"id", "from_chunk"})
+        self.assertEqual(set(read["inputSchema"]["properties"]), {"id", "from_chunk", "offset"})
 
     def test_the_search_tool_lists_this_installs_sources(self):
         names = S.names()
@@ -1004,9 +1004,10 @@ class ReadChecks(_Base):
     def test_a_part_longer_than_the_budget_is_cut_short(self):
         with fake_server(doc(ORCHARD, ["z" * 30000, "after"])):
             t = text_of(call(new_server(), "read", {"id": ORCHARD}))
-        self.assertIn("z" * MCP.READ_BUDGET + " …[part cut short]", t)
+        self.assertIn("z" * MCP.READ_BUDGET + MCP.CUT_MARK, t)
         self.assertNotIn("z" * (MCP.READ_BUDGET + 1), t)
-        self.assertTrue(t.endswith("[1 more part: call read again with from_chunk=1]"))
+        self.assertTrue(t.endswith("[part 0 goes on, and 1 more part follows: call read again with from_chunk=0 and "
+                                   "offset=%d]" % MCP.READ_BUDGET), t[-200:])
 
     def test_a_long_part_reads_on_from_where_it_was_cut(self):
         part = "a" * MCP.READ_BUDGET + "TAIL-MARK" + "b" * 100
@@ -1117,7 +1118,10 @@ class TimingChecks(_Base):
         self.assertEqual(len(notes), len(tok1) + len(tok77))             # the call without a token gets none
         self.assertEqual([p["progress"] for p in tok1], list(range(1, len(tok1) + 1)))
         self.assertTrue(all(p["message"] == "still searching" for p in tok1))
-        self.assertTrue(all(p["message"] == "still reading" for p in tok77))
+        waiting = [p["message"] for p in tok77 if p["message"] != "still reading"]
+        self.assertTrue(all(m == "waiting for the call before it to end" for m in waiting), tok77)
+        self.assertEqual([p["message"] for p in tok77][len(waiting):], ["still reading"] * (len(tok77) - len(waiting)))
+        self.assertGreaterEqual(len(tok77) - len(waiting), 2)            # and while it runs
         order = [(m.get("id"), m.get("method")) for m in msgs]
         self.assertLess(order.index((None, "notifications/progress")), order.index((2, None)))
         self.assertEqual([m["id"] for m in msgs if "id" in m], [1, 2, 3, 4])
