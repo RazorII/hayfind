@@ -100,6 +100,11 @@ class TestDoctorVersion(unittest.TestCase):
 class TestVersionFlag(unittest.TestCase):
     def setUp(self):
         self.w = World(self, copy_package=True)          # the package in the temp tree: a work tree's layout
+        # with a checkout's .git and pyproject.toml beside src/: only a git work tree of hayfind deploys first
+        with open(os.path.join(self.w.root, ".git"), "w") as f:
+            f.write("gitdir: %s\n" % os.path.join(self.w.root, "git-data"))
+        with open(os.path.join(self.w.root, "pyproject.toml"), "w") as f:
+            f.write('[project]\nname = "hayfind"\n')
         write_exec(os.path.join(self.w.libexec, "deploy.sh"), DEPLOY_STANDIN)
         self.venv = os.path.join(self.w.bin, "venv-python")
         write_exec(self.venv, VENV_STANDIN)

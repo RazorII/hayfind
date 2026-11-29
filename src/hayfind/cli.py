@@ -85,15 +85,34 @@ def code_file(name):
 
 
 def running_from_deploy():
+    """True unless this package is src/hayfind in a git work tree of hayfind, so the command line has nothing to
+    redeploy from: the deployed copy in the state folder (code-<stamp>/hayfind), an installed wheel (the uv tool's
+    site-packages, a venv's) or any other copy, an unpacked source archive included. A work tree holds the package
+    as src/hayfind, with the checkout's .git (a folder, or the file a linked worktree or a separate git folder
+    leaves) and a pyproject.toml naming the project hayfind beside src/. An installed copy's folder isn't src/, so
+    no file is read for it."""
     try:
-        return str(HERE).startswith(os.path.realpath(str(C.HOME)) + os.sep)
+        if str(HERE).startswith(os.path.realpath(str(C.HOME)) + os.sep):
+            return True                                  # the deployed copy
     except OSError:
-        return False
+        pass
+    tree = HERE.parent.parent
+    try:
+        if HERE.parent.name != "src" or not (tree / ".git").exists():
+            return True                                  # an installed wheel, an unpacked archive, another copy
+        with open(str(tree / "pyproject.toml"), encoding="utf-8") as f:
+            lines = f.read(1 << 20).splitlines()
+    except (OSError, ValueError):                        # ValueError: a pyproject.toml that isn't UTF-8
+        return True
+    return 'name="hayfind"' not in ["".join(ln.split()) for ln in lines]
 
 
 def maybe_autodeploy(cmd):
-    """Run from a work tree rather than a deploy, the CLI first redeploys when the code changed (deploy.sh
-    writes nothing when every hash matches), so an edit reaches the deployed copy."""
+    """Run from a work tree (running_from_deploy() is false), the CLI first redeploys when the code changed
+    (deploy.sh writes nothing when every hash matches), so an edit reaches the deployed copy. Run from the
+    deployed copy or an installed wheel it returns at once, without deploy.sh's hash check (most of a second on
+    a small Mac): there the index job's own deploy, `hayfind setup` and `hayfind deploy` bring the deployed copy
+    up to date."""
     if cmd in ("deploy", "selftest", "calibrate-reword", "migrate", "setup", "doctor") or running_from_deploy():
         return
     if os.environ.get("HAYFIND_NO_AUTODEPLOY") == "1" or not C.P.code.exists():
