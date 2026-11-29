@@ -1,6 +1,6 @@
 # hayfind contracts, version 1
 
-The four contracts every hayfind module meets at: the **text record** an intake tool hands the index, the **source reader** a plug-in implements, the **query API** every front end calls, and the **profile** that says how one Mac runs it. Version 1 carries nine amendments made before the first release; they are folded into the text below and listed at the end.
+The four contracts every hayfind module meets at: the **text record** an intake tool hands the index, the **source reader** a plug-in implements, the **query API** every front end calls, and the **profile** that says how one Mac runs it. Version 1 carries ten amendments, nine made before the first release and one since; they are folded into the text below and listed at the end.
 
 Words used here: **must** is a rule the code enforces or a test checks; **should** is the default a module may depart from with a reason in its docs; *(planned)* marks a part that is specified now so that front ends don't need changing later, but is not built yet.
 
@@ -167,7 +167,7 @@ One server answers every front end. It is the only place that decides what an as
 
 ### 3.1 Transport
 
-A Unix socket in the state folder, mode 0600, one JSON object per line each way, one request per connection. Every request carries `"v": 1`; one without it, or with any other value, is answered `protocol`, whatever it asks. The server tells the owner by the user id of the process at the other end of the socket (`getpeereid`): its own user is the owner, and a peer whose id can't be read is not. An HTTP and MCP facade *(planned)* binds to `127.0.0.1` only, holds no index and forwards to the socket.
+A Unix socket in the state folder, mode 0600, one JSON object per line each way, one request per connection. Every request carries `"v": 1`; one without it, or with any other value, is answered `protocol`, whatever it asks. The server tells the owner by the user id of the process at the other end of the socket (`getpeereid`): its own user is the owner, and a peer whose id can't be read is not. `hayfind mcp` is an MCP front end over stdio. It runs as the user whose app starts it, so it reaches the socket as the command line does and is the owner only when that user is. It opens no port, never starts the server itself (when the server isn't there, it answers with an error naming `hayfind setup --load server`), and offers only `search` and `show`, as its tools `search` and `read`, never an op only the owner may call. Its searches are logged with the asker its `--asker` names (`mcp` by default), as the owner's only when that asker is one of the profile's `log.owner_askers` (4.1). An HTTP facade *(planned)* binds to `127.0.0.1` only, holds no index, forwards to the socket and always needs a key (3.4).
 
 ### 3.2 Ops
 
@@ -344,11 +344,11 @@ An existing index keeps its zone, recorded as `timezone`, and that recorded zone
 ## 5. Still open
 
 1. **Does a pool also take tags,** not only path prefixes? Tags survive renames; prefixes don't.
-2. **The transport for off-Mac askers** to the facade.
+2. **The transport for off-Mac askers** to the facade. An app that brings its own way off the Mac (Osaurus's iPhone app reaches the agents on the Mac directly on the same network, or through Osaurus's own servers) needs none from hayfind, which listens nowhere but the socket.
 
 ## Amendments to version 1
 
-Made before the first release, so the version stays 1.
+Amendments 1 to 9 were made before the first release, so the version stays 1. Amendment 10 came with 0.1.1 and adds a front end but nothing to the socket's protocol, so it changes no version either.
 
 1. **Optional trailing `ReaderSpec` fields** after `named_places`: `result`, `on_gone`, `meta_prefix`, `claims` and `stat_keys` (2.1), and the probe's call shape, `probe(source, fresh=False, stats=None)`.
 2. **Two `ctx` fields for particular readers** (2.2): `db`, a read-only index connection for a reader that builds on what the index holds, and `stores`, a folder for lasting copies a reader keeps between runs. `stats` is listed with the rest.
@@ -359,3 +359,4 @@ Made before the first release, so the version stays 1.
 7. **`restarting` joins the errors** (3.5), with `"retry": true`, so a running server never answers from settings that moved since it started (the profile, the space searches use) and the client needs no new error handling to get the answer from a new one.
 8. **`history` joins the ops** (3.2), the owner's alone like `forget`, `shutdown`, `replay` and `report`. The search log's owner initiator is the profile's `log.owner_initiator` (4.1), which `--initiator owner` always names, and the owner's askers are the profile's `log.owner_askers`; a new log has no CHECK on the initiator, and an existing log keeps its own (3.2).
 9. **Optional trailing `ReaderSpec` fields for how a source is listed, shown and redacted** (2.1): `listed_after`, `plural`, `id_prefix`, `describe`, `withheld_title` and `card_exempt_keys`, so a plug-in reader is listed, shown and redacted as precisely as a built-in one and the core names no source it doesn't ship. A reader that sets none behaves as before.
+10. **`hayfind mcp`, a front end over stdio** (3.1), with 0.1.1: two read-only tools over `search` and `show`, no port, and no op only the owner may call. The HTTP facade stays planned, and the transport for off-Mac askers stays open only for it (5).

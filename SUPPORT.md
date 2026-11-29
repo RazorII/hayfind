@@ -51,32 +51,36 @@ Say too:
 - How you installed hayfind: `uv tool install` as the README says, through the Claude Code plugin, a wheel you built, or a checkout. From a checkout, add `git rev-parse --short HEAD`: a checkout's version number stays the same between releases.
 - The exit code: `echo $?` straight after the command that went wrong. hayfind's are 0 results or done, 1 no results, 2 usage, 3 no index yet, 4 the server failed or was busy, and 5 refused. `hayfind setup` stops with 1 when a step failed and 3 when it refused something, such as the place of the state folder, and it numbers its steps, so say which one it stopped at.
 - Whether you used the Claude Code plugin, and `claude --version` if so.
-- `hayfind doctor`, cleaned as the next part says. It checks the whole setup without changing anything, and it's what we read first.
+- `hayfind doctor --share`, as the next part says. It checks the whole setup without changing anything, and prints what it finds cleaned for a report. It's what we read first.
 
 ## Cleaning doctor and status output
 
-`hayfind doctor` prints paths in your home folder, so clean it before you paste it. No option does that for you, so this does most of it:
+`hayfind doctor` prints paths in your home folder and names of yours, so paste what this prints instead:
 
 ```
-hayfind doctor 2>&1 | sed -e "s|$HOME|~|g" -e 's|(\.\.\./[^)]*)|(.../folder)|g'
+hayfind doctor --share
 ```
 
-That puts `~` in place of your home folder, and `folder` in place of the name doctor gives a folder it can't reach. Then read every line, and replace what's left by hand:
+It's the same checks, cleaned for a report:
 
-- any other file or folder name, and any path outside your home folder (another volume's, under `/Volumes/`): `folder` or `<path>`;
-- the name of a plug-in reader you added (a `reader.<name>` row, and the same name in `status`): `plugin-1`, `plugin-2`;
-- your own name, if you set it as the search log's owner (the `log_initiator` row) or put it in a launchd label prefix of your own (the `job.` rows, and the `launchctl kickstart` line under `launchd_proof`; the default, `io.github.razorii.hayfind`, can stay): `owner` and `my.prefix`;
-- your time zone's name in the `zone` row, if you'd rather not say where you live: its UTC offset.
+- `~` in place of your home folder, and `<path>` in place of any other path;
+- `folder` for each folder doctor names;
+- `plugin-1`, `plugin-2` for your plug-in readers' names;
+- `owner` for a search log owner name of your own, and `my.prefix` for a launchd label prefix of your own;
+- `$(id -u)` for your user id, so the `launchctl` line under `launchd_proof` still runs as it is;
+- your time zone as its UTC offset, in the `zone` row.
 
-Keep every row's level and id (`warn reader.file:`, `fail tool.gitleaks:`): they're what we look at first. `hayfind doctor --json` needs the same cleaning, and so does what `hayfind setup` prints, which names in full each folder you pass it.
+It ends with the alerts hayfind sent or tried to send: each subject, how often, and whether it went out, with paths removed, your plug-ins' names numbered as above and your `notify.subject_prefix` replaced. `hayfind doctor --share --json` is the same, as JSON. Read it through before you paste it, as with anything you post.
 
-When a form asks for `hayfind status`, clean it the same way and leave out the redactions line:
+What `hayfind setup` prints isn't cleaned for you: it names in full each folder you pass it, so replace those by hand.
+
+When a form asks for `hayfind status`, clean it with this, which also leaves out the redactions line:
 
 ```
 hayfind status --no-scan 2>&1 | sed -e "s|$HOME|~|g" | grep -v '^redactions per rule'
 ```
 
-That line counts the secrets the scan cut out of your files, by kind, so it says what kinds of secrets your files hold. Keep it only when your report is about redaction. Replace your plug-ins' names as above, and leave out any line a plug-in of yours adds. Never paste `hayfind status --json`: it holds your plug-ins' file paths, the search log's owner name and more, and no `sed` line cleans all of it.
+That line counts the secrets the scan cut out of your files, by kind, so it says what kinds of secrets your files hold. Keep it only when your report is about redaction. Replace your plug-ins' names by hand (`plugin-1`, `plugin-2`, as `--share` does) and any path outside your home folder (`<path>`), and leave out any line a plug-in of yours adds. Never paste `hayfind status --json`: it holds your plug-ins' file paths, the search log's owner name and more, and no `sed` line cleans all of it.
 
 ## Log lines worth sending
 
@@ -94,11 +98,7 @@ Folders that can't be read, or files left out: the collector's own log lines nam
 grep -oh '"kind": "[^"]*"' ~/.hayfind/logs/events-*.jsonl | sort | uniq -c | sort -rn
 ```
 
-Alerts: their subjects, and whether each went out. An alert's body holds paths, so leave the bodies out. A subject can name a plug-in of yours, or start with a prefix you set yourself (`notify.subject_prefix`). An alert that wasn't sent says why, and that can name a path. Replace those as above.
-
-```
-grep -oh '"subject": "[^"]*", "result": "[^"]*"' ~/.hayfind/logs/events-*.jsonl | sed "s|$HOME|~|g" | sort | uniq -c
-```
+Alerts: `hayfind doctor --share` ends with their subjects and whether each went out, cleaned. Leave the alerts' bodies out: they hold paths.
 
 Full Disk Access, once you've proved the grant from launchd as the [README](README.md#full-disk-access) says (with a launchd label prefix of your own, put it in place of `io.github.razorii.hayfind`):
 
