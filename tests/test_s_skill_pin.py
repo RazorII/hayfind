@@ -86,6 +86,15 @@ def pins(text):
     return {h for line in text.splitlines() if WHEEL_NAMED.search(line) for h in SHA256.findall(line)}
 
 
+def installs_the_file(words, local):
+    """The words after `uv tool install` name the file local last, and before it only options, among them
+    `--python 3.14`."""
+    words = words.split()
+    options = words[:-1]
+    return (words[-1:] == [local] and "--python 3.14" in " ".join(options)
+            and all(w.startswith("-") or w == "3.14" for w in options))
+
+
 def install_problems(text, version, name="SKILL.md"):
     """What keeps the text from installing hayfind only after checking the download: every line that installs
     anything downloads version's wheel into ~/.local/bin, checks it there with shasum -a 256 -c, then installs that
@@ -93,7 +102,6 @@ def install_problems(text, version, name="SKILL.md"):
     line does; and the text pins one SHA-256."""
     local = "~/.local/bin/" + wheel_name(version)
     fetch = "curl -fsSL -o %s %s" % (local, wheel_url(version))
-    target = re.compile(r"(?:--force\s+)?--python\s+3\.14\s+%s" % re.escape(local))
     problems, installs = [], 0
     for n, line in enumerate(text.splitlines(), 1):
         found = list(INSTALLS.finditer(line))
@@ -114,7 +122,7 @@ def install_problems(text, version, name="SKILL.md"):
                 problems.append("%s installs with %s, not with uv tool install" % (where, m.group(0)))
             elif m.start() < check.end():
                 problems.append("%s installs before the SHA-256 check" % where)
-            elif not target.fullmatch(SEPARATOR.split(line[m.end():], 1)[0].strip()):
+            elif not installs_the_file(SEPARATOR.split(line[m.end():], 1)[0], local):
                 problems.append("%s: uv tool install doesn't install the checked file %s" % (where, local))
         tail = line.rsplit(" || ", 1)[1].strip() if " || " in line else ""
         if not (tail.startswith("{ rm -f %s;" % local) and tail.endswith("false; }")):

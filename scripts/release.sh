@@ -269,6 +269,15 @@ def pins(v):
         die("the install pins aren't at %s:\n  %s" % (v, "\n  ".join(problems)))
 
 
+def installs_the_file(words, local):
+    """The words after `uv tool install` name the file local last, and before it only options, among them
+    `--python 3.14`."""
+    words = words.split()
+    options = words[:-1]
+    return (words[-1:] == [local] and "--python 3.14" in " ".join(options)
+            and all(w.startswith("-") or w == "3.14" for w in options))
+
+
 def skill_pin(v, sha):
     """HEAD's skill installs this wheel (its SHA-256 is sha), and only after checking it: every line of the skill
     that installs anything downloads v's wheel into ~/.local/bin under its own name, checks that file with
@@ -278,7 +287,6 @@ def skill_pin(v, sha):
     name = "hayfind-%s-py3-none-any.whl" % v
     local = "~/.local/bin/" + name
     fetch = "curl -fsSL -o %s %s" % (local, wheel_url(v))
-    target = re.compile(r"(?:--force\s+)?--python\s+3\.14\s+%s" % re.escape(local))
     problems = []
     for path in PIN_FILES:
         for n, line in enumerate((at_head(path) or "").splitlines(), 1):
@@ -304,7 +312,7 @@ def skill_pin(v, sha):
                 problems.append("%s installs with %s, not with uv tool install" % (where, m.group(0)))
             elif m.start() < check.end():
                 problems.append("%s installs before the SHA-256 check" % where)
-            elif not target.fullmatch(SEPARATOR.split(line[m.end():], 1)[0].strip()):
+            elif not installs_the_file(SEPARATOR.split(line[m.end():], 1)[0], local):
                 problems.append("%s: uv tool install doesn't install the checked file %s" % (where, local))
     if not installs:
         problems.append("%s has no install of hayfind" % SKILL)
