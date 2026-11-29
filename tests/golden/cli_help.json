@@ -1126,6 +1126,17 @@
      "action": "_StoreTrueAction",
      "type": null,
      "detail": "b6efedf75e5f"
+    },
+    {
+     "opts": [
+      "--share"
+     ],
+     "dest": "share",
+     "nargs": "0",
+     "required": false,
+     "action": "_StoreTrueAction",
+     "type": null,
+     "detail": "f3c847b05e74"
     }
    ],
    "exclusive": [],
@@ -1247,7 +1258,7 @@
    "models": "683cc816f9d4",
    "forget": "68c45d13dc66",
    "setup": "3a5fcdaba285",
-   "doctor": "784bf037ee45",
+   "doctor": "b1ebb7beab65",
    "history": "f3a337741cae",
    "mcp": "d7cc66d45385"
   },
@@ -1276,7 +1287,7 @@
    "models": "9781f75358d8",
    "forget": "c90564534efd",
    "setup": "320ffd664cfa",
-   "doctor": "8c39f7a0d643",
+   "doctor": "b6a2ddbf7acf",
    "history": "820c903d64f3",
    "mcp": "26c7aae5d557"
   }
