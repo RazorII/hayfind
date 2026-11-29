@@ -217,8 +217,8 @@ class TestQuotedValues(ShareCase):
 
 
 class TestFreeText(ShareCase):
-    """A plug-in reader's probe text and the alerts' results, each planting a path or a URL the cleaner used to
-    leave a part of."""
+    """A plug-in reader's probe text (its own words, so <text> whole) and a built-in backend's alert results, each
+    planting a path or a URL the cleaner used to leave a part of."""
 
     def setUp(self):
         ShareCase.setUp(self)
@@ -255,10 +255,7 @@ class TestFreeText(ShareCase):
 
     def test_none_of_it_survives(self):
         c, out, text = self.shared(self.prof)
-        self.assertEqual(c["reader.plugin-1"]["message"],
-                         "can't open ~/<path> now; PermissionError: [Errno 1] Operation not permitted: \"~/<path>\"; "
-                         "see '~/<path>'; can't read ~/<path>; open ~/<path>\tthen; posted to <url> failed; see "
-                         "%s. (needs no permission)" % RELEASE)
+        self.assertEqual(c["reader.plugin-1"]["message"], "<text> (needs no permission)")    # the plug-in's own
         self.assertIn("root 2 of 2 (.../folder) isn't there", c["reader.file"]["message"])
         got = {s["subject"]: sorted(r["result"] for r in s["results"]) for s in out["alerts"]["subjects"]}
         self.assertEqual(got, {
@@ -270,8 +267,8 @@ class TestFreeText(ShareCase):
 
 
 class TestWordFinalApostrophes(ShareCase):
-    """A path whose folder name ends in an apostrophe (a plural's), in a probe's text and an alert's result:
-    unquoted and single-quoted, there on disk and gone."""
+    """A path whose folder name ends in an apostrophe (a plural's), in a probe's text (<text> whole) and a built-in
+    backend's alert result: unquoted and single-quoted, there on disk and gone."""
 
     def setUp(self):
         ShareCase.setUp(self)
@@ -297,18 +294,16 @@ class TestWordFinalApostrophes(ShareCase):
 
     def test_none_of_it_survives(self):
         c, out, text = self.shared(self.prof, PLANTED2)
-        self.assertEqual(c["reader.plugin-1"]["message"],
-                         "can't open ~/<path> now; see '~/<path>'; can't open ~/<path>; see '~/<path>'; or '~/<path>' "
-                         "then; or ~/<path> (needs no permission)")
+        self.assertEqual(c["reader.plugin-1"]["message"], "<text> (needs no permission)")    # the plug-in's own
         got = {s["subject"]: sorted(r["result"] for r in s["results"]) for s in out["alerts"]["subjects"]}
         self.assertEqual(got, {"hayfind: deploy failed": ["not sent: can't write ~/<path>",
                                                           "not sent: see '~/<path>'"]})
 
 
 class TestOtherSpellingsAndHosts(ShareCase):
-    """A probe's text and the alerts' results holding a home path through the data volume, another account's
-    ~name/ path, a gone path whose head is hayfind's own words, a URL climbing out of doctor's own page, a webhook
-    with no scheme and a quoted host=; and the plug-in's own permission name."""
+    """A probe's text (<text> whole) and a built-in backend's alert results holding a home path through the data
+    volume, another account's ~name/ path, a gone path whose head is hayfind's own words, a URL climbing out of
+    doctor's own page, a webhook with no scheme and a quoted host=; and the plug-in's own permission name."""
 
     def setUp(self):
         ShareCase.setUp(self)
@@ -333,14 +328,12 @@ class TestOtherSpellingsAndHosts(ShareCase):
 
     def test_none_of_it_survives(self):
         c, out, text = self.shared(self.prof, PLANTED2 + (DATA,))
-        self.assertEqual(c["reader.plugin-1"]["message"],
-                         "can't open ~/<path>; see <path>; can't read ~/.config/hayfind/plugins/<path>; see <url> "
-                         "(needs permission-1, full_disk_access)")
+        self.assertEqual(c["reader.plugin-1"]["message"], "<text> (needs permission-1, full_disk_access)")
         got = {s["subject"]: sorted(r["result"] for r in s["results"]) for s in out["alerts"]["subjects"]}
         self.assertEqual(got, {"hayfind: deploy failed": [
             "not sent: HTTPSConnectionPool(host='<host>', port=443): Max retries exceeded with url: <path>",
             "not sent: POST <url>: 403"]})
-        self.assertIn("warn reader.plugin-1: can't open ~/<path>; see <path>;", text)
+        self.assertIn("warn reader.plugin-1: <text> (needs permission-1, full_disk_access)", text)
         self.assertFalse(os.path.lexists(self.w.at(".claude")))     # doctor's own texts keep their words
         for line in ("Conversations in ~/.claude and folders outside the places macOS protects are read without it.",
                      "~/Library/Logs/hayfind/launchd.err.log holds no 'Operation not permitted' and no EX_CONFIG."):

@@ -85,8 +85,10 @@ Standard library only; runs on /usr/bin/python3 3.9. Importing it does no I/O.
 from __future__ import annotations
 
 import argparse
+import builtins
 import collections
 import datetime as dt
+import hashlib
 import json
 import os
 import platform
@@ -866,6 +868,7 @@ SHARE_URL = "<url>"                     # a URL, but for the pages doctor's own 
 SHARE_VALUE = "<value>"                 # a quoted value of the owner's a profile or deny_lists row repeats
 SHARE_KEY = "<key>"                     # a part of a profile key that is neither the schema's nor doctor's own words
 SHARE_PERMISSION = "permission-%d"      # a plug-in's own permission name, numbered in first use
+SHARE_TEXT = "<text>"                   # what a plug-in says in its own words, or Python's error about one
 # Under the home folder, places whose every name is hayfind's, macOS's or a tool's own, the same on every Mac: a
 # path in one keeps what follows ~/ (with names of the owner's in it replaced).
 HOME_TREES = (".hayfind", ".config/hayfind", "Library/Logs/hayfind", "Library/LaunchAgents", ".local/bin",
@@ -940,10 +943,14 @@ HAYFIND_SUBJECTS = tuple(re.compile(p) for p in (
 _FOUND = (chr(0), chr(1))
 _HELD = (chr(2), chr(3))
 _MARKS = "".join(_FOUND + _HELD)
-# One character of a path in free text: a space, a quote, a bracket or a ` ends one (a fix's `command` holds a `), but
+# What ends a word in free text: ASCII whitespace and the characters Python counts as line breaks. Any other space (a
+# no-break space, which \s would match) can be part of a file name, so it stays inside a path.
+_BLANKS = " \t\n\r\f\v" + "".join(map(chr, (0x1c, 0x1d, 0x1e, 0x1f, 0x85, 0x2028, 0x2029)))
+# One character of a path in free text: a blank, a quote, a < or > or a ` ends one (a fix's `command` holds a `), but
 # an apostrophe a word goes on after (a name's 's) doesn't, nor one that ends a word before a / (Smiths'/x); one that
-# ends a word before a space (Smiths' Files) is weighed in Sharer.text.
-_PATH_CHAR = "(?:[^\\s'\"`<>(),;\\[\\]{}" + _MARKS + "]|'(?=\\w)|(?<=\\w)'(?=/))"
+# ends a word before a space (Smiths' Files) is weighed in Sharer.text. Brackets, commas and semicolons stay inside
+# (Finder's `Name (1).pdf`): what ends a path's text, a ) the path doesn't open among it, is left outside (_trim).
+_PATH_CHAR = "(?:[^" + _BLANKS + "'\"`<>" + _MARKS + "]|'(?=\\w)|(?<=\\w)'(?=/))"
 _FOUND_RE = re.compile(_FOUND[0] + "([0-9]+)" + _FOUND[1])
 _HELD_RE = re.compile(_HELD[0] + "([0-9]+)" + _HELD[1])
 # A path in free text: one the known pass found, or a run from a / (not inside a word, a URL or a relative path)
@@ -961,22 +968,72 @@ _IN_QUOTES = ("(?!\\1)[^\\n" + _MARKS + "]|\\1(?=\\w)|(?<=\\w)\\1(?=/)|(?<=\\w)\
 # double quotes; a message may quote one in single quotes).
 _QUOTED_RE = re.compile("(['\"])((?:" + _FOUND[0] + "[0-9]+" + _FOUND[1] + "|/|~/|~[^\\W_][\\w.-]*/)(?:" + _IN_QUOTES
                         + ")*)\\1(?!\\w)")
-_CHUNKS_RE = re.compile("(?: " + _PATH_CHAR + "+)+")
+# What follows a path in free text: words, each after one space or more (a name may hold two), and each of them.
+_CHUNKS_RE = re.compile("(?: +" + _PATH_CHAR + "+)+")
+_CHUNK_RE = re.compile("( +)(" + _PATH_CHAR + "+)")
 # A left-out root, (.../<its last part>) followed by what doctor says of it (_left_out): the last part may hold a ),
 # never a /; then any other (.../<name>).
 _LEFT_OUT_RE = re.compile(r"\(\.\.\./[^/\n]*\)(?= (?:isn't there|can't be listed))")
 _LEFT_OUT_ANY_RE = re.compile(r"\(\.\.\./[^)]*\)")
-_URL_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"`<>]*")
+_URL_RE = re.compile("[A-Za-z][A-Za-z0-9+.-]*://[^" + _BLANKS + "'\"`<>]*")
 _URL_TAIL = ".,:;!?)]}"                 # what may end a sentence after a URL, left outside it
 # A web address with no scheme: a host (two or more dotted parts, the last starting with a letter, or four numbers),
 # with a user part and a port or not, then a /; a webhook a plug-in or an error prints that way is <url> as a URL is.
 _HOST_PATH_RE = re.compile("(?<![\\w.@/~-])(?:[\\w.+-]+@)?(?:(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\\.)+[A-Za-z]"
-                           "(?:[A-Za-z0-9-]*[A-Za-z0-9])?|(?:[0-9]{1,3}\\.){3}[0-9]{1,3})(?::[0-9]+)?/[^\\s'\"`<>"
-                           + _MARKS + "]*")
+                           "(?:[A-Za-z0-9-]*[A-Za-z0-9])?|(?:[0-9]{1,3}\\.){3}[0-9]{1,3})(?::[0-9]+)?/[^" + _BLANKS
+                           + "'\"`<>" + _MARKS + "]*")
 # A host= value an error prints (urllib3's and requests' connection pools), quoted or not: <host>.
 _HOST_KEY_RE = re.compile("(?<![\\w.-])(host=)(?:(['\"])[^'\"\\n]*\\2|[^\\s,;)'\"]+)")
+# A host anywhere else (quoted, before a port, or as a word: urllib3's "Failed to resolve 'h'", ssl's "not valid for
+# 'h'", "can't reach h"): two or more dotted parts, the last two characters or more and starting with a letter; and
+# four numbers. Sharer._hosts keeps a name made of doctor's own words (my.prefix.index, gpu.lock) and a file name of
+# two parts (deploy.sh); the port stays.
+_BARE_HOST_RE = re.compile("(?<![\\w.@/~:$-])((?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\\.)+[A-Za-z][A-Za-z0-9-]*"
+                           "[A-Za-z0-9])(:[0-9]{1,5}(?![0-9]))?(?![\\w-]|\\.[A-Za-z0-9])")
+_OCTET = "(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])"
+_IPV4_RE = re.compile("(?<![\\w.:-])(?:%s\\.){3}%s(:[0-9]{1,5}(?![0-9]))?(?![\\w-]|\\.[A-Za-z0-9])" % (_OCTET, _OCTET))
+# The file name extensions a name of two dotted parts may end in and stay a file's name, not a host's.
+FILE_EXTENSIONS = frozenset(w.lower() for w in TREE_WORDS) | frozenset((
+    "pdf", "md", "html", "csv", "xml", "yml", "yaml", "ini", "conf", "dylib", "so", "zip", "gz", "tar", "png", "jpg",
+    "jpeg", "heic", "docx", "xlsx", "pptx", "rtf", "bak", "tmp", "pid", "whl", "dmg", "pkg", "js", "app", "command"))
 _CLAUSE_END = ".:,!?;"                  # a word a path in free text ends at, or a run of words after it does
-_LITERAL_RE = re.compile("(?<![\\w'\"])(['\"])((?:\\\\.|" + _IN_QUOTES + ")*)\\1(?!\\w)")
+# A quoted value, as %r prints one: the same spans as _IN_QUOTES, but a backslash only ever starts an escape (\\.), so
+# a run of backslashes is read one way, in linear time.
+_IN_LITERAL = _IN_QUOTES.replace("(?!\\1)[^\\n" + _MARKS + "]", "(?!\\1)[^\\n\\\\" + _MARKS + "]", 1)
+_LITERAL_RE = re.compile("(?<![\\w'\"])(['\"])((?:\\\\.|" + _IN_LITERAL + ")*)\\1(?!\\w)")
+# One Python string as repr() prints it, or a value printed bare (a number, None): a name or a value in a registry's
+# message.
+_REPR = "'(?:[^'\\\\\\n]|\\\\.)*'|\"(?:[^\"\\\\\\n]|\\\\.)*\"|[^\\s'\"]\\S*"
+_REPR_RE = re.compile("'(?:[^'\\\\\\n]|\\\\.)*'|\"(?:[^\"\\\\\\n]|\\\\.)*\"")
+# An OS error as Python prints one: [Errno N], the OS's own words for N (os.strerror), then the path(s) it names,
+# quoted. Only then does an error a plug-in or a reader raised keep its words (Sharer._said).
+_OS_ERROR_RE = re.compile("\\A\\[Errno ([0-9]+)\\] (.+?)(?:: ((['\"]).*\\4)(?: -> ((['\"]).*\\6))?)?\\Z", re.S)
+# The exceptions Python defines and those of the standard library a plug-in or a backend may raise: their names say
+# nothing of the owner's, so an error keeps its type when it is one of them; any other (a plug-in's own class) is
+# <text> with the rest.
+_BUILTIN_ERRORS = frozenset(n for n, v in vars(builtins).items()
+                            if isinstance(v, type) and issubclass(v, BaseException))
+STDLIB_ERRORS = frozenset((
+    "HTTPError", "URLError", "ContentTooShortError", "HTTPException", "RemoteDisconnected", "IncompleteRead",
+    "InvalidURL", "BadStatusLine", "LineTooLong", "SSLError", "SSLCertVerificationError", "SSLZeroReturnError",
+    "SSLEOFError", "SSLWantReadError", "SSLWantWriteError", "SSLSyscallError", "CertificateError", "JSONDecodeError",
+    "SMTPException", "SMTPAuthenticationError", "SMTPRecipientsRefused", "SMTPSenderRefused", "SMTPDataError",
+    "SMTPConnectError", "SMTPHeloError", "SMTPNotSupportedError", "SMTPResponseException", "SMTPServerDisconnected",
+    "gaierror", "herror", "timeout", "CalledProcessError", "TimeoutExpired", "SubprocessError", "OperationalError",
+    "DatabaseError", "IntegrityError", "ProgrammingError", "InterfaceError", "NotSupportedError", "BadZipFile",
+    "ParseError", "ExpatError", "UnpicklingError", "PicklingError", "ZoneInfoNotFoundError", "InvalidStateError",
+    "CancelledError", "RegistryError", "DenyListError", "ProfileError", "SetupError"))
+# The names of Python's own types that builtins doesn't hold (what type(x).__name__ gives for them).
+PYTHON_TYPES = frozenset(("function", "module", "NoneType", "method", "generator", "builtin_function_or_method",
+                          "ellipsis", "NotImplementedType", "coroutine", "mappingproxy", "SimpleNamespace"))
+# The type errors hayfind's own code raises in the readers row (registry.discover, load_plugin_modules): kept whole.
+_OWN_TYPE_ERROR = re.compile("plugin_paths must be a list of folders, not one [A-Za-z_][\\w]*")
+# A built-in reader's module, and a module of hayfind's own (a built-in origin).
+_BUILTIN_MODULE_RE = re.compile("\\Ahayfind\\.readers(?:\\.[A-Za-z0-9_]+)*\\Z")
+_BUILTIN_ORIGIN_RE = re.compile("\\Ahayfind(?:\\.[A-Za-z0-9_]+)*\\Z")
+# The search log's built-in initiators (searchlog.DEFAULT_OWNER_INITIATOR, RESERVED_INITIATORS), for a profile doctor
+# reads by itself, when importing searchlog (which imports common) would stop on it.
+LOG_INITIATORS = ("owner", "claude", "unknown")
 _ADDRESS_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _SAME_OFFSET_RE = re.compile(r"(UTC[+-][0-9]{2}:[0-9]{2}) \(\1 now\)")
 # Alert subjects that name sources (collect's): the reader names in them are numbered as the rows number them.
@@ -989,6 +1046,116 @@ _UNKNOWN_KEY_RE = re.compile("\\Aunknown key (.+?) \\(ignored(?:; keys nest: wri
 _KEY_RES = (re.compile("(gives the key )(.+?)( twice in one object)"),
             re.compile("(\\bbad_value: )([^\\s/]+)( )"),
             re.compile("(can't be used: )(readers\\.[^\\s/]+)( must be )"))
+# A plug-in module as the registry names it (hayfind_plugin_<8 hex>_<the file's stem>): <path>.
+_PLUGIN_MODULE_WORD_RE = re.compile("hayfind_plugin_[0-9a-f]{8}_[\\w-]*")
+# The rows that print a plug-in's own words or Python's error about one, as check_readers and check_deny_lists make
+# them; Sharer.row cleans each by its form (a form's groups are cleaned by the kind named for each: Sharer._rebuild).
+REFUSED_HEAD = "a reader was refused: "                 # then the registry's error: <code>: <message>
+UNLOADED_HEAD = "the readers couldn't be loaded: "      # then <type>: <what it says>
+DENY_HEAD = "the deny-lists can't be put together, so collect refuses to start: "
+# A reader row's own texts (check_readers), before the permissions it needs; collect's are added (_reader_heads). A
+# probe's answer that is one of the contract's words (ok, evicted, denied, missing) is printed bare by its catch-all.
+READER_HEADS = ("off in the profile", "no probe", "denied from this process", "nothing there to read",
+                "ok from this process", "switched on in the profile, but no installed reader serves it",
+                "not probed: the deny-lists can't be put together, so collect reads nothing (see deny_lists)",
+                "ok", "evicted", "denied", "missing")
+_ROOTS_HEAD_RE = re.compile("\\A(?:root [0-9]+ of [0-9]+ |a root |[0-9]+ of the folders the profile lists under roots )"
+                            ".*, so collect leaves (?:it|them) out, keeping (?:its|their) documents, and alerts \\(at "
+                            "most once a day\\) until it is fixed; it reads the other roots(?:, which answer [a-z]+)?"
+                            "\\Z", re.S)
+
+
+def _forms(*forms):
+    return tuple((re.compile(rx, re.S), kinds) for rx, kinds in forms)
+
+
+# The registry's errors by code (registry.RegistryError's messages).
+REFUSAL_FORMS = {
+    "import_failed": _forms(
+        ("\\A(.+?) failed to (?:import|load): ([A-Za-z_][\\w.]*: .*)\\Z", ("what", "error")),
+        ("\\Aplug-in folder (.+?) can't be listed: (.*)\\Z", ("path", "said"))),
+    "bad_spec": _forms(
+        ("\\A(.+?)(?: declares both READER and READERS|\\.READERS must be a list or tuple)\\Z", ("module",)),
+        ("\\Areader (" + _REPR + ") from (.+?) is in an `after` cycle among: (.*)\\Z", ("name", "origin", "names")),
+        ("\\Areader (" + _REPR + ") from (.+?): (.*)\\Z", ("name", "origin", "problems")),
+        ("\\A(?:built-in readers|readers)' `after` form a cycle among: (.*)\\Z", ("names",)),
+        ("\\A(.+?): not a ReaderSpec \\(([^()]*)\\)\\Z", ("origin", "type"))),
+    "unknown_api": _forms(
+        ("\\Areader (" + _REPR + ") from (.+?) wants api -?[0-9]+; this core knows \\([0-9, ]*\\)\\Z",
+         ("name", "origin"))),
+    "collision": _forms(
+        ("\\Areader (" + _REPR + ") from (.+?) uses (?:result_field )?(" + _REPR + "), which reader (" + _REPR
+         + ") from (.+) already has\\Z", ("name", "origin", "name", "name", "origin")))}
+# The deny-lists' errors (denylist.DenyListError's messages, after DENY_HEAD).
+DENY_FORMS = _forms(
+    ("\\Athe plug-in folder (.+?) can't be listed \\((.*)\\): refusing to run without its deny-list extras\\Z",
+     ("path", "said")),
+    ("\\Athe plug-in (.+?) can't be read for deny-list extras: (.*)\\Z", ("path", "said")),
+    ("\\A(.+?): DENYLIST_EXTRA must be (?:assigned once, as a plain literal|a literal \\(a dict of lists of "
+     "strings\\), not code|a dict)\\Z", ("path",)),
+    ("\\A(.+?): DENYLIST_EXTRA may add only to [A-Z_, ]+, not (" + _REPR + ")\\Z", ("path", "deny_value")),
+    ("\\A(.+?): DENYLIST_EXTRA\\[(" + _REPR + ")\\] must be a list of non-empty strings\\Z", ("path", "deny_value")),
+    ("\\A(.+?): DENYLIST_EXTRA\\[(" + _REPR + ")\\] entry (" + _REPR + ") (?:must start with / or ~/ \\(a relative "
+     "path names no place\\)|is matched against one name, so it can't hold a /)\\Z", ("path", "deny_value",
+                                                                                       "deny_value")))
+# A plug-in notify backend's result after "not sent: " (notify.alert's own forms; anything else is the backend's).
+RESULT_FORMS = _forms(
+    ("\\Athe (.+?) backend answered (.*)\\Z", ("backend", "text")),
+    ("\\A([A-Za-z_][\\w.]*: .*)\\Z", ("error",)))
+# The problems notify.find_backend reports, one at a time.
+NOTIFY_FORMS = _forms(
+    ("\\Ano notify backend called (.+)\\Z", ("backend",)),
+    ("\\A((?:import_failed|bad_spec|unknown_api|collision): .*)\\Z", ("refusal",)),
+    ("\\Aplugin_paths must be a list of folders, not one [A-Za-z_]\\w*\\Z", ()),
+    ("\\A(plugin:.+?): (?:a notify backend needs a lowercase name|NOTIFY_BACKENDS must be a list)\\Z", ("origin",)),
+    ("\\A(plugin:.+?): notify backend (\\S+)(?: has no send\\(\\)|: subject_prefix must be a string)\\Z",
+     ("origin", "backend")),
+    ("\\A(plugin:.+?): notify backend (\\S+) wants api (" + _REPR + "); this core speaks [0-9, ]+\\Z",
+     ("origin", "backend", "name")),
+    ("\\A(plugin:.+?): refused: (?:(\\S+) is a built-in notify backend|a second notify backend called (.+))\\Z",
+     ("origin", "backend", "backend")))
+
+
+def _module_words():
+    """The words of the package's own module names (hayfind.common, hayfind.readers), listed from its folder."""
+    try:
+        import pkgutil
+        import hayfind
+        return _tokens(["hayfind"] + [m.name for m in pkgutil.iter_modules(list(hayfind.__path__))])
+    except Exception:                                   # noqa: BLE001
+        return set()
+
+
+def _trim(p):
+    """The path text `p` without what may end the sentence it stands in: a . : , ! ? or ; at its end, and a closing
+    bracket it doesn't open (the ) of "(see /a/b)")."""
+    while True:
+        q = p.rstrip(".:,!?;")
+        for o, c in ("()", "[]", "{}"):
+            if q.endswith(c) and q.count(c) > q.count(o):
+                q = q[:-1]
+        if q == p:
+            return p
+        p = q
+
+
+def _os_message(n):
+    """The OS's own words for errno `n` (os.strerror), or None."""
+    try:
+        return os.strerror(n)
+    except (ValueError, OverflowError):
+        return None
+
+
+_OS_MESSAGES = []
+
+
+def _os_messages():
+    """Every errno's own words (os.strerror), read once."""
+    if not _OS_MESSAGES:
+        _OS_MESSAGES.append(frozenset(m for m in (_os_message(n) for n in range(1, 256))
+                                      if m and not m.startswith("Unknown error")))
+    return _OS_MESSAGES[0]
 
 
 def _words(names, before=None, after=None):
@@ -1036,17 +1203,26 @@ class Sharer(object):
       (~/<path> in the home folder). A path is found as doctor knows it (the home folder, the state folder and
       hayfind's own files in it, the profile, the roots, the plug-in folders, the tools, the GPU lock folder, the log
       and LaunchAgents folders, the readers' places, every path the jobs' plists hold, and every folder above each of
-      these up to a home folder or the root) or, in free text, as a run from a / or a ~ (an apostrophe a word goes on
-      after stays in it, and one that ends a word does when what follows goes on with it), a quoted one whole (an
-      apostrophe inside a name too, one that ends a word included: _IN_QUOTES); one followed by a space goes on as
-      far as a path that is there on disk does (lstat only), or as far as its last word holding a / that isn't a
-      path of its own, and one that isn't there then, beyond what doctor knows of it, takes the words after it up to
-      the end of their clause when it would be <path>, or when it is made of doctor's own words, the next word isn't
-      and it doesn't end where a name doctor uses whole does (_whole), since a last part with spaces in it can't be
-      told from them (_gone_tail). (.../<name>) is
-      (.../folder), a ) in the name included.
-    - URLs: <url>, but for the pages doctor's own fixes give (OWN_URLS), whole; a host with no scheme followed by a
-      / is <url> too, and a host= value <host>.
+      these up to a home folder or the root, and every entry of the plug-in folders) or, in free text, as a run from
+      a / or a ~ (an apostrophe a word goes on after stays in it, and one that ends a word does when what follows
+      goes on with it; brackets, commas, semicolons and a no-break space stay in it, and what ends its sentence, a
+      closing bracket it doesn't open among it, stays outside: _trim), a quoted one whole (an apostrophe inside a
+      name too, one that ends a word included: _IN_QUOTES); one followed by a space (or two) goes on as far as a path
+      that is there on disk does (lstat only), or as far as its last word holding a / that isn't a path of its own,
+      and one that isn't there then, beyond what doctor knows of it, takes the words after it up to the end of their
+      clause when it would be <path>, or when it is made of doctor's own words, the next word isn't and it doesn't
+      end where a name doctor uses whole does (_whole), since a last part with spaces in it can't be told from them
+      (_gone_tail). (.../<name>) is (.../folder), a ) in the name included.
+    - URLs: <url>, but for the pages doctor's own fixes give (OWN_URLS), whole; a file:// URL's path takes the words
+      after it as a path does; a host with no scheme followed by a / is <url> too, a host= value <host>, and so is a
+      host anywhere else (quoted, before a port, a word of dotted parts, four numbers), but a name made of doctor's,
+      the schema's or the package's own words, or a file's name of two parts (_hosts).
+    - What a plug-in says in its own words, or Python's error about it (a file that can't import, a probe that
+      raises, a notify backend's answer): <text>, in the forms doctor, the registry and notify print it (row,
+      result), so only their own words, the names they number and the paths they clean stay; an error keeps its type
+      when Python or its standard library defines it, and an OS error ([Errno N] and the OS's own words for N) its
+      words. A built-in notify backend's result keeps its words (the OS's, the mail server's), cleaned; but when
+      doctor can read no profile at all (blind), every result is read as a plug-in's.
     - Names: plug-in readers' and notify backends' names (any reader word the package doesn't own) are plugin-1,
       plugin-2, numbered the same in every row and in the alert summary; the profile's log.owner_initiator is
       owner, any other name of the owner's that an old search log's CHECK lists owner-2 on; the profile's own
@@ -1061,9 +1237,9 @@ class Sharer(object):
       it is, and `kept` lists it.
     A name of the owner's is replaced wherever no letter or digit goes on before or after it (_words), so beside a
     `_`, a `-` or a `.` too. Each row keeps its level and its id (only the <name> of reader.<name> is cleaned); its
-    texts are cleaned. Nothing
-    is written: the index, the search log and the jobs' plists are read as the checks read them, and only metadata
-    is read for a path's extent."""
+    texts are cleaned. With a profile common can't use (C None), its JSON is read by itself for the same names
+    (_gather_raw). Nothing is written: the index, the search log, the profile and the jobs' plists are read as the
+    checks read them, and only metadata is read for a path's extent (the plug-in folders are listed)."""
 
     def __init__(self, env=None, C=None, ids=()):
         self.env = os.environ if env is None else env
@@ -1097,9 +1273,15 @@ class Sharer(object):
         self.exact = {}                                # an exact text of the owner's -> what replaces it
         self.zones = {}
         self.bare_subjects = False                      # the profile's notify.subject_prefix is empty
+        self.plugin_files = []                         # every entry of the plug-in folders: paths doctor knows
+        self.modules = []                              # the registry's names of the plug-in modules (_plugin_files)
+        self.raw_paths = []                            # paths of a profile common can't use, read by itself (_raw)
+        self.blind = False                              # common can't use the profile, and it can't be read either
+        self._heads = None                              # the reader rows' own texts (_reader_heads)
         self._gather()
         self.tree_words = self.own_words | _tokens(TREE_WORDS + BUILTIN_WORDS + NOTIFY_BUILTINS) | _tokens(self.builtin)
         self.schema_words = _tokens(k.replace("<name>", " ") for k in config.SCHEMA)
+        self.module_words = _module_words()
         self._known = self._known_re()
         self._zones = _words(self.zones, "\\w/+-", "\\w/+-")
         self._names = None
@@ -1118,7 +1300,7 @@ class Sharer(object):
         texts = list(HOME_TREES + HOME_PLACES + SYSTEM_TREES + STATE_WORDS + CHECK_WORDS + labels.KINDS)
         texts += [SHARE_PATH, SHARE_FOLDER, SHARE_PLUGIN % 1, SHARE_OWNER, SHARE_OTHER_OWNER % 2, SHARE_LABEL,
                   SHARE_UID, SHARE_SUBJECT, SHARE_ZONE, SHARE_ADDRESS, SHARE_HOST, SHARE_SERVICE, SHARE_URL,
-                  SHARE_VALUE, SHARE_KEY, SHARE_PERMISSION % 1]
+                  SHARE_VALUE, SHARE_KEY, SHARE_PERMISSION % 1, SHARE_TEXT]
         texts += [labels.DEFAULT_PREFIX] + [name for name, _, _, _ in TOOLS]
         texts += [i for i in ids if isinstance(i, str) and not i.startswith("reader.")]
         C = self.C
@@ -1161,7 +1343,13 @@ class Sharer(object):
     def _gather(self):
         C = self.C
         if C is None:
+            raw = self._raw()
+            if raw is None:
+                self.blind = True
+            else:
+                self._gather_raw(raw)
             return
+        self._plugin_folders(C.SETTINGS.get("plugin_paths") or ())
         try:
             from hayfind import sources
             reg = sources.registry()
@@ -1173,12 +1361,14 @@ class Sharer(object):
                     self.builtin.update(getattr(spec, "aliases", ()) or ())
             for n in names:
                 if n not in self.builtin:
-                    self.plugin(n)
+                    self._reader(n, getattr(reg.get(n), "aliases", ()) or (), reg.origin(n))
             for e in getattr(reg, "refused", ()):
                 for n, origin in ((getattr(e, "reader", None), getattr(e, "origin", None)),
                                   (getattr(e, "other", None), getattr(e, "other_origin", None))):
-                    if n and not str(origin or "").startswith("builtin:") and n not in self.builtin:
+                    if isinstance(n, str) and n and not str(origin or "").startswith("builtin:") \
+                            and n not in self.builtin:
                         self.plugin(n)
+                    self._entry_point(origin)
         except Exception:                               # noqa: BLE001  (readers that can't load: the row says so)
             pass
         for key in ("sources", "readers"):
@@ -1218,14 +1408,7 @@ class Sharer(object):
                     self.subject_prefixes.append(theirs)
             except Exception:                           # noqa: BLE001
                 pass
-        smtp = C.PROFILE.get("notify.smtp", None) if hasattr(C.PROFILE, "get") else None     # not in SETTINGS
-        if isinstance(smtp, dict):
-            for key, word in (("host", SHARE_HOST), ("from", SHARE_ADDRESS), ("user", SHARE_ADDRESS),
-                              ("keychain_service", SHARE_SERVICE), ("to", SHARE_ADDRESS)):
-                v = smtp.get(key)
-                for x in (v if isinstance(v, list) else [v]):
-                    if isinstance(x, str) and len(x.strip()) >= 3 and _has_letter(x):
-                        self.exact[x] = word
+        self._smtp(C.PROFILE.get("notify.smtp", None) if hasattr(C.PROFILE, "get") else None)  # not in SETTINGS
         zones = [C.PROFILE.get("timezone") if hasattr(C.PROFILE, "get") else None, getattr(C, "ZONE_NAME", None)]
         try:
             zones.append(config.system_zone(self.env))
@@ -1237,6 +1420,123 @@ class Sharer(object):
             if isinstance(z, str) and z:
                 off = _offset(z)
                 self.zones[z] = SHARE_ZONE if off is None else "UTC" + _fmt(off)
+
+    def _reader(self, name, aliases, origin):
+        """A plug-in reader's name numbered, each of its aliases under the same number (one made of doctor's own
+        words, or the reader's when its name is, under its own), and an entry point's names."""
+        num = self.plugin(name)
+        for a in aliases:
+            if isinstance(a, str) and a and a not in self.builtin and not self.own(a):
+                if num == name:
+                    self.plugin(a)
+                elif a not in self.plugins:
+                    self.plugins[a] = num
+                    self._names = None
+        self._entry_point(origin)
+
+    def _entry_point(self, origin):
+        """An entry point's origin (entry_point:<distribution>:<name>): both names are the owner's when they aren't
+        the package's own words, so both are numbered."""
+        origin = str(origin or "")
+        if origin.startswith("entry_point:"):
+            for n in origin[len("entry_point:"):].split(":", 1):
+                if n and n != "?" and n not in self.builtin:
+                    self.plugin(n)
+
+    def _plugin_folders(self, paths):
+        """Every entry of each plug-in folder (as the registry and the deny-lists read them: the real path, NFC), each
+        a path doctor knows, so a file name with spaces, brackets or commas is found whole; and the registry's name for
+        each module (hayfind_plugin_<8 hex>_<stem>), which is <path>. Listing only."""
+        for raw in list(paths)[:100]:
+            try:
+                folder = os.path.realpath(os.path.expanduser(_nfc(str(raw))))
+                entries = sorted(os.listdir(folder))[:1000]
+            except (OSError, TypeError, ValueError):
+                continue
+            sha = hashlib.sha256(folder.encode("utf-8")).hexdigest()[:8]
+            for n in entries:
+                self.plugin_files.append(os.path.join(folder, n))
+                if n.endswith(".py"):
+                    self.modules.append("hayfind_plugin_%s_%s" % (sha, n[:-3]))
+
+    def _raw(self):
+        """The profile as JSON, read by itself (common couldn't use it): its keys as written, or None when it can't
+        be read or isn't a JSON object. Its path is one doctor knows either way."""
+        name = self.env.get(config.ENV_PROFILE)
+        path = config.expand(name if isinstance(name, str) and name.strip() else config.DEFAULT_PATH, self.env)
+        self.raw_paths.append(path)
+        try:
+            with open(path, "rb") as f:
+                data = json.loads(f.read(8 << 20).decode("utf-8-sig"))
+        except Exception:                               # noqa: BLE001  (not there, not JSON, too deep: none known)
+            return None
+        return data if isinstance(data, dict) else None
+
+    @staticmethod
+    def _dig(data, dotted):
+        """`dotted`'s value in the profile's JSON as written: nested objects (notify.backend is notify's backend), or
+        the dotted key itself, which config warns about but which may still hold a name of the owner's."""
+        if dotted in data:
+            return data[dotted]
+        v = data
+        for part in dotted.split("."):
+            if not isinstance(v, dict) or part not in v:
+                return None
+            v = v[part]
+        return v
+
+    def _gather_raw(self, raw):
+        """What a profile common can't use still says, read from its JSON: the plug-in and reader names its sources,
+        readers and notify.backend give, its plug-in folders' files, its roots, tools and lock folder, the owner and
+        label names, the subject prefix, the smtp settings and the zone; so the rows before it and the alert summary
+        are cleaned as with a usable one."""
+        dig = self._dig
+        paths = dig(raw, "plugin_paths")
+        paths = [p for p in paths if isinstance(p, str)] if isinstance(paths, list) else []
+        self._plugin_folders(paths)
+        self.raw_paths += paths
+        for key in ("roots",):
+            v = dig(raw, key)
+            self.raw_paths += [p for p in v if isinstance(p, str)] if isinstance(v, list) else []
+        for key in ("gpu.lock_dir",) + tuple("tools." + name for name, _, _, _ in TOOLS):
+            v = dig(raw, key)
+            if isinstance(v, str):
+                self.raw_paths.append(v)
+        for key in ("sources", "readers"):
+            v = dig(raw, key)
+            for n in sorted(k for k in v if isinstance(k, str)) if isinstance(v, dict) else ():
+                if n and n not in self.builtin:
+                    self.plugin(n)
+        backend = dig(raw, "notify.backend")
+        if isinstance(backend, str) and backend and backend not in NOTIFY_BUILTINS:
+            self.plugin(backend)
+        own = dig(raw, "log.owner_initiator")
+        if isinstance(own, str) and own and own not in LOG_INITIATORS and own not in self.builtin \
+                and not self.own(own):
+            self.owners[own] = SHARE_OWNER
+        prefix = dig(raw, "launchd.label_prefix")
+        if isinstance(prefix, str) and prefix and prefix != labels.DEFAULT_PREFIX:
+            self.label = prefix
+        sub = dig(raw, "notify.subject_prefix")
+        if isinstance(sub, str) and sub.strip():
+            self.subject_prefixes.append(sub)
+        elif isinstance(sub, str):
+            self.bare_subjects = True
+        self._smtp(dig(raw, "notify.smtp"))
+        zone = dig(raw, "timezone")
+        if isinstance(zone, str) and zone:
+            off = _offset(zone)
+            self.zones[zone] = SHARE_ZONE if off is None else "UTC" + _fmt(off)
+
+    def _smtp(self, smtp):
+        """The smtp backend's settings, each <host>, <address> or <service> wherever it appears."""
+        if isinstance(smtp, dict):
+            for key, word in (("host", SHARE_HOST), ("from", SHARE_ADDRESS), ("user", SHARE_ADDRESS),
+                              ("keychain_service", SHARE_SERVICE), ("to", SHARE_ADDRESS)):
+                v = smtp.get(key)
+                for x in (v if isinstance(v, list) else [v]):
+                    if isinstance(x, str) and len(x.strip()) >= 3 and _has_letter(x):
+                        self.exact[x] = word
 
     @staticmethod
     def _log_initiators(log_db, searchlog):
@@ -1269,6 +1569,7 @@ class Sharer(object):
                     extra.append(str(getattr(C, attr)))
             for ns in (getattr(C, "P", None), getattr(C, "GPU", None)):     # hayfind's own files, each found whole
                 extra += [str(v) for v in (vars(ns).values() if ns is not None else ()) if isinstance(v, (str, Path))]
+        extra += self.plugin_files + self.raw_paths
         jobs = self._job_paths()
         extra += jobs
         literal = {p for p in jobs if p.startswith("~/")}          # a ~ launchd never expanded, printed as it is
@@ -1419,6 +1720,9 @@ class Sharer(object):
             if self.own(v):
                 continue
             s = re.sub("(?<![^\\W_])%s(?![^\\W_])" % re.escape(v), self.exact[v].replace("\\", "\\\\"), s)
+        for m in sorted(set(self.modules), key=len, reverse=True):    # a plug-in module as the registry names it,
+            s = s.replace(m, SHARE_PATH)                               # its file's stem spaces and all
+        s = _PLUGIN_MODULE_WORD_RE.sub(SHARE_PATH, s)
         s = re.sub("(?<![\\w/])gui/%d(?![0-9])" % self.uid, "gui/" + SHARE_UID.replace("\\", "\\\\"), s)
         if self._zones is not None:
             s = self._zones.sub(lambda m: self.zones[m.group(0)], s)
@@ -1429,7 +1733,7 @@ class Sharer(object):
         return s
 
     def text(self, s):
-        """A message or a fix cleaned: its paths (path()) and the owner's names (names())."""
+        """A message or a fix cleaned: its paths (path()), URLs, hosts and the owner's names (names())."""
         if not isinstance(s, str) or not s:
             return s
         s = _nfc(s)
@@ -1449,7 +1753,7 @@ class Sharer(object):
             return _FOUND_RE.sub(lambda m: found[int(m.group(1))], t)
 
         s = _HOST_KEY_RE.sub(lambda m: hold(m.group(1) + (m.group(2) or "") + SHARE_HOST + (m.group(2) or "")), s)
-        s = _URL_RE.sub(lambda m: self._url(m.group(0), hold), s)
+        s = self._urls(s, hold)
         if self._known is not None:
             s = self._known.sub(find, s)
         s = _QUOTED_RE.sub(lambda m: m.group(1) + hold(self.path(real(m.group(2)))) + m.group(1), s)
@@ -1468,33 +1772,68 @@ class Sharer(object):
                 if not tail and not self._there(p + "'"):              # it goes on with it, or it is there
                     break
                 p, end = p + "'" + tail, end + 1 + len(tail)
-            core = p.rstrip(".:,!?")
+            core = _trim(p)
             out.append(hold(self.path(core)) + p[len(core):])
             pos = end
         s = _HOST_PATH_RE.sub(lambda m: self._url(m.group(0), hold), "".join(out))
-        s = self.names(s)
+        s = self._hosts(self.names(s))
         return _HELD_RE.sub(lambda m: held[int(m.group(1))], s)
+
+    def _urls(self, s, hold):
+        """`s` with each URL <url> (_url); a file:// URL's path takes the words after it as a path in free text does
+        (_extend), since a space in it may not be percent-encoded."""
+        out, pos = [], 0
+        while True:
+            m = _URL_RE.search(s, pos)
+            if m is None:
+                out.append(s[pos:])
+                return "".join(out)
+            out.append(s[pos:m.start()])
+            u, end = m.group(0), m.end()
+            i = u.find("/", 7)
+            if u[:7].lower() == "file://" and i >= 0:
+                tail = self._extend(None, u[i:], s, end)
+                u, end = u + tail, end + len(tail)
+            out.append(self._url(u, hold))
+            pos = end
+
+    def _hosts(self, s):
+        """`s` with each host outside a URL <host> (_BARE_HOST_RE, _IPV4_RE), its port kept; but a name made only of
+        doctor's own words, the schema's and the package's module names (my.prefix.index, gpu.lock, tools.gitleaks,
+        hayfind.common), or a file's name of two parts (deploy.sh)."""
+        def host(m):
+            name, port = m.group(1), m.group(2) or ""
+            if all(t.isdigit() or t in self.tree_words or t in self.schema_words or t in self.module_words
+                   for t in _tokens([name])):
+                return m.group(0)
+            if name.count(".") == 1 and not port and name.rsplit(".", 1)[1].lower() in FILE_EXTENSIONS:
+                return m.group(0)
+            return SHARE_HOST + port
+        s = _BARE_HOST_RE.sub(host, s)
+        return _IPV4_RE.sub(lambda m: SHARE_HOST + (m.group(1) or ""), s)
 
     def _extend(self, token, p, s, at):
         """What the path `p` (its text `token` as the known pass left it; None: not one the known pass found) takes
-        of the words that follow it in `s` from `at` (a space first, else nothing): as far as a path that is there
-        on disk goes (lstat only), or as far as its last word holding a / that isn't a path of its own (no / or ~
-        first), and then what _gone_tail adds. The words taken, with the space before each ("" for none)."""
+        of the words that follow it in `s` from `at` (one space or more first, else nothing): as far as a path that
+        is there on disk goes (lstat only), or as far as its last word holding a / that isn't a path of its own (no
+        / or ~ first), and then what _gone_tail adds. The words taken, with the spaces before each ("" for none)."""
         more = _CHUNKS_RE.match(s, at)
         if not more:
             return ""
-        words = more.group(0).split(" ")[1:]
+        parts = _CHUNK_RE.findall(more.group(0))
+
+        def joined(k):
+            return "".join(sp + w for sp, w in parts[:k])
         best = 0
-        for k in range(1, min(len(words), MAX_EXTEND) + 1):
-            if self._there((p + " " + " ".join(words[:k])).rstrip(".:,!?")):
+        for k in range(1, min(len(parts), MAX_EXTEND) + 1):
+            if self._there(_trim(p + joined(k))):
                 best = k
-        for k, w in enumerate(words[:MAX_EXTEND], 1):
+        for k, (_, w) in enumerate(parts[:MAX_EXTEND], 1):
             if w.startswith(("/", "~")):
                 break
             if "/" in w:
                 best = max(best, k)
-        best = self._gone_tail(token, p, words, best)
-        return "".join(" " + w for w in words[:best])
+        return joined(self._gone_tail(token, p, parts, best))
 
     def _there(self, p):
         """Whether the path `p` (~ and ~/ this account's) is there on disk, by lstat; never for a relative path or
@@ -1518,21 +1857,23 @@ class Sharer(object):
         parts = _tokens([w])
         return bool(parts) and all(t.isdigit() or t in self.tree_words for t in parts)
 
-    def _gone_tail(self, token, p, words, best):
-        """How many of `words` (the words after the path `p` in free text, `best` of them taken so far) the path
-        takes: when what is taken isn't there on disk, a last part with spaces in it can't be told from the words
-        after it, so it takes them up to the end of their clause (a word ending in one of _CLAUSE_END, the end of the
-        run, or before a word starting another path or holding no letter or digit). That is so when its cleaned
-        form is <path> (or ends in one), and also when it is made of doctor's own words (~/.hayfind/plugins/notes)
-        while the next word isn't. Not when the known pass found the path whole (`token` is its mark
-        alone: doctor knows where it ends), nor when it already ends at a clause end; and one made of doctor's own
-        words takes none when it ends where a name doctor uses whole ends (_whole: doctor's own texts name those
-        followed by words, as in "Conversations in ~/.claude and folders ...")."""
-        taken = p + "".join(" " + w for w in words[:best])
-        known = not best and token is not None and _FOUND_RE.fullmatch(token)
+    def _gone_tail(self, token, p, parts, best):
+        """How many of `parts` (the words after the path `p` in free text, each with the spaces before it, `best` of
+        them taken so far) the path takes: when what is taken isn't there on disk, a last part with spaces in it
+        can't be told from the words after it, so it takes them up to the end of their clause (a word ending in one
+        of _CLAUSE_END, the end of the run, or before a word starting another path or holding no letter or digit).
+        That is so when its cleaned form is <path> (or ends in one), and also when it is made of doctor's own words
+        (~/.hayfind/plugins/notes) while the next word isn't. Not when the known pass found the path whole (`token`
+        is its mark alone, but for what _trim leaves outside: doctor knows where it ends), nor when it already ends
+        at a clause end; and one made of doctor's own words takes none when it ends where a name doctor uses whole
+        ends (_whole: doctor's own texts name those followed by words, as in "Conversations in ~/.claude and
+        folders ...")."""
+        words = [w for _, w in parts]
+        taken = p + "".join(sp + w for sp, w in parts[:best])
+        known = not best and token is not None and _FOUND_RE.fullmatch(_trim(token))
         if known or taken.endswith(tuple(_CLAUSE_END)) or best == len(words):
             return best
-        core = taken.rstrip(".:,!?")
+        core = _trim(taken)
         if self._there(core) or (not self.path(core).endswith(SHARE_PATH)
                                  and (self._own_only(words[best]) or self._whole(core))):
             return best
@@ -1554,19 +1895,259 @@ class Sharer(object):
         return hold(SHARE_URL) + u[len(core):]
 
     def row(self, r):
-        """One row cleaned: its level and id as they are (doctor's own), but the <name> of a reader.<name>."""
+        """One row cleaned: its level and id as they are (doctor's own), but the <name> of a reader.<name>. The rows
+        that print a plug-in's own words or Python's error about one are cleaned by their form, doctor's own words
+        kept and the rest <text> (_reader_text, _readers_text, _deny_text); the others by text()."""
         cid, msg = r["id"], r["message"]
         if cid.startswith("reader."):
             cid = "reader." + self.names(cid[len("reader."):])
-            msg = self._needs(msg)
-        if cid == "profile":
-            msg = self._keys(msg)
-        out = {"level": r["level"], "id": cid, "message": self.text(msg)}
+            msg = self._reader_text(self._needs(msg))
+        elif cid == "readers":
+            msg = self._readers_text(msg)
+        elif cid == "deny_lists" and isinstance(msg, str) and msg.startswith(DENY_HEAD):
+            msg = DENY_HEAD + self._deny_text(msg[len(DENY_HEAD):])
+        else:
+            msg = self.text(self._keys(msg) if cid == "profile" else msg)
+        out = {"level": r["level"], "id": cid, "message": msg}
         if cid in VALUE_ROWS:
             out["message"] = self._values(out["message"])
         if r.get("hint"):
             out["hint"] = self.text(r["hint"])
         return out
+
+    # -- the texts a plug-in, or Python's error about one, puts in a row or an alert's result
+
+    def _is_own(self, n):
+        """Whether the name `n` is one of doctor's own words or made of them (as own(), but listing nothing)."""
+        parts = _tokens([n])
+        return n in self.own_words or bool(parts) and parts <= self.own_words
+
+    def _name_of(self, v):
+        """What a name stands as in a cleaned text: its number (a plug-in's, an owner's), itself (a built-in reader's
+        or one of doctor's own words), or None (a value of the owner's no setting names)."""
+        if v in self.plugins:
+            return self.plugins[v]
+        if v in self.owners:
+            return self.owners[v]
+        if v in self.builtin or self._is_own(v):
+            return v
+        return None
+
+    def _name(self, v):
+        got = self._name_of(v) if v != "?" else v
+        return SHARE_VALUE if got is None else got
+
+    def _repr_name(self, r):
+        """A name or a value as %r printed it in a registry's message: a name doctor knows as it stands (_name_of),
+        in its quotes; any other <value>; a number, None, True or False as it is."""
+        if len(r) >= 2 and r[0] in "'\"" and r[-1] == r[0]:
+            v = r[1:-1]
+            got = None if "\\" in v else self._name_of(v)
+            return r[0] + (SHARE_VALUE if got is None else got) + r[0]
+        if re.fullmatch("-?[0-9]+|None|True|False", r):
+            return r
+        return self._name(r)
+
+    def _names_list(self, s):
+        return ", ".join(self._name(n) for n in s.split(", "))
+
+    def _backend(self, n):
+        """A notify backend's name: a built-in one as it is, any other numbered as a plug-in's."""
+        if not isinstance(n, str) or not n or n in NOTIFY_BUILTINS:
+            return n
+        return self.plugin(n)
+
+    def _path_part(self, p):
+        """A text known to be one path, whole: path(), or <path> when it isn't absolute."""
+        return self.path(p) if p.startswith(("/", "~")) else SHARE_PATH
+
+    def _origin(self, o):
+        """Where a reader or a backend came from, as the registry names it: plugin:<its file> with the file cleaned,
+        builtin:<hayfind's module> as it is, entry_point:<distribution>:<name> with both names numbered."""
+        if o.startswith("plugin:"):
+            return "plugin:" + self._path_part(o[len("plugin:"):])
+        if o.startswith("builtin:"):
+            return o if _BUILTIN_ORIGIN_RE.match(o[len("builtin:"):]) else "builtin:" + SHARE_VALUE
+        if o.startswith("entry_point:"):
+            return "entry_point:" + ":".join(self._name(n) for n in o[len("entry_point:"):].split(":", 1))
+        return SHARE_VALUE
+
+    def _module(self, m):
+        """A module the registry names: a built-in reader's as it is, a plug-in's (hayfind_plugin_<hex>_<its file's
+        stem>, or any other) <path>."""
+        return m if _BUILTIN_MODULE_RE.match(m) else SHARE_PATH
+
+    def _what(self, w):
+        """What failed to import: a plug-in file (cleaned whole), an entry point (_origin), the built-in readers."""
+        if w.startswith("entry point "):
+            return "entry point " + self._origin(w[len("entry point "):])
+        m = re.match("\\A(built-in readers? )(.*)\\Z", w, re.S)
+        if m:
+            return m.group(1) + self._module(m.group(2))
+        return self._path_part(w)
+
+    @staticmethod
+    def _type_name(t):
+        """A type's name as Python's (dict, function) or <text> (a class of the plug-in's own)."""
+        return t if isinstance(getattr(builtins, t, None), type) or t in PYTHON_TYPES else SHARE_TEXT
+
+    def _said(self, x):
+        """What an error says, when a plug-in (or a reader's code over the owner's files) raised it: kept only when it
+        is an OS error as Python prints it (the OS's own words for its errno, the paths it names cleaned) or the OS's
+        words alone; anything else may name what the plug-in works with, so it is <text>."""
+        if not x:
+            return x
+        m = _OS_ERROR_RE.match(x)
+        if m and _os_message(int(m.group(1))) == m.group(2):
+            return self.text(x)
+        if x in _os_messages():
+            return x
+        return SHARE_TEXT
+
+    def _error(self, te):
+        """`Type: what it says` (te) for an exception a plug-in or a reader raised: the type kept when Python or its
+        standard library defines it (else the whole is <text>), what it says by _said."""
+        t, sep, x = te.partition(": ")
+        if not sep or not re.fullmatch("[A-Za-z_][\\w.]*", t):
+            return SHARE_TEXT
+        if t not in _BUILTIN_ERRORS and t not in STDLIB_ERRORS:
+            return SHARE_TEXT
+        return t + ": " + self._said(x)
+
+    def _problems(self, s):
+        """A spec's problems (registry.validate's, joined by "; "): each value it quotes <value> but for a name doctor
+        knows, and the keys result_from_extra lists."""
+        s = _REPR_RE.sub(lambda m: self._repr_name(m.group(0)), s)
+        return re.sub("(extra_keys: )([^;]*)", lambda m: m.group(1) + ", ".join(
+            k if self._is_own(k) else SHARE_VALUE for k in m.group(2).split(", ")), s)
+
+    def _rebuild(self, m, kinds):
+        """The text `m` matched, each of its groups cleaned by the kind named for it (the rest is doctor's, or the
+        registry's or notify's, own words)."""
+        how = {"keep": lambda v: v, "path": self._path_part, "origin": self._origin, "name": self._repr_name,
+               "names": self._names_list, "module": self._module, "what": self._what, "error": self._error,
+               "said": self._said, "type": self._type_name, "problems": self._problems, "backend": self._backend,
+               "deny_value": self._deny_value, "text": lambda v: SHARE_TEXT, "refusal": self._refusal}
+        s, out, pos = m.string, [], 0
+        for i, kind in enumerate(kinds, 1):
+            a, b = m.span(i)
+            if a < 0:
+                continue
+            out += [s[pos:a], how[kind](m.group(i))]
+            pos = b
+        out.append(s[pos:])
+        return "".join(out)
+
+    def _by_form(self, s, forms):
+        """`s` rebuilt by the first of `forms` ((pattern, kinds)) it matches whole, or <text> when it matches none."""
+        for rx, kinds in forms:
+            m = rx.match(s)
+            if m:
+                return self._rebuild(m, kinds)
+        return SHARE_TEXT
+
+    def _reader_text(self, msg):
+        """A reader row's message: doctor's own words (READER_HEADS, collect's and the left-out roots' forms) with
+        their (.../<name>) cleaned, or what the reader's probe answered (<text>) or raised (error: _error), each
+        followed by the permissions it needs, cleaned already (_needs)."""
+        if not isinstance(msg, str):
+            return msg
+        head, need = msg, ""
+        i = msg.rfind(" (needs ")
+        if i >= 0 and msg.endswith(")"):
+            head, need = msg[:i], msg[i:]
+        if head in self._reader_heads() or _ROOTS_HEAD_RE.match(head):
+            return self.text(head) + need
+        if head.startswith("error: "):
+            return "error: " + self._error(head[len("error: "):]) + need
+        return SHARE_TEXT + need
+
+    def _reader_heads(self):
+        """READER_HEADS, and the reader row's texts check_readers makes of collect's (MISSING_REQUIRED's, and the
+        permission alert's for a raw-mode copy); collect is read once, when a reader row first needs it."""
+        if self._heads is None:
+            heads = set(READER_HEADS)
+            try:
+                from hayfind import collect as L
+                heads.update("%s, so every collect fails until it is fixed" % what
+                             for what, _ in L.MISSING_REQUIRED.values())
+                heads.add("the copy the index job makes of it with /bin/cp isn't there (HAYFIND_APPLE_RAW=1): %s, so "
+                          "every collect fails until it is fixed" % L.PERMISSION_DROPPED)
+            except (Exception, SystemExit):             # noqa: BLE001  (no collect: those texts are <text>)
+                pass
+            self._heads = frozenset(heads)
+        return self._heads
+
+    def _refusal(self, e):
+        """A registry error as str() prints it (<code>: <message>), by its code's forms."""
+        code, _, rest = e.partition(": ")
+        return code + ": " + (self._by_form(rest, REFUSAL_FORMS[code]) if code in REFUSAL_FORMS else SHARE_TEXT)
+
+    def _readers_text(self, msg):
+        """The readers row: a refused reader (the registry's error, by its code's forms: REFUSAL_FORMS) or readers
+        that couldn't be loaded at all (an exception, as _error, but for the registry's own type errors)."""
+        if not isinstance(msg, str):
+            return msg
+        if msg.startswith(REFUSED_HEAD):
+            code, sep, rest = msg[len(REFUSED_HEAD):].partition(": ")
+            if sep and code in REFUSAL_FORMS:
+                return REFUSED_HEAD + code + ": " + self._by_form(rest, REFUSAL_FORMS[code])
+            return REFUSED_HEAD + SHARE_TEXT
+        if msg.startswith(UNLOADED_HEAD):
+            rest = msg[len(UNLOADED_HEAD):]
+            if rest.startswith("TypeError: ") and _OWN_TYPE_ERROR.fullmatch(rest[len("TypeError: "):]):
+                return msg
+            return UNLOADED_HEAD + self._error(rest)
+        return SHARE_TEXT
+
+    def _deny_text(self, x):
+        """A deny-lists error (denylist.DenyListError's text after DENY_HEAD) by its forms: the plug-in file or folder
+        cleaned whole, an OS error kept (_said), Python's syntax error about the file <text>, a quoted value of the
+        plug-in's <value> but for the deny-lists' own names; any other text <text>."""
+        return self._by_form(x, DENY_FORMS)
+
+    def _deny_value(self, r):
+        """A value a plug-in's DENYLIST_EXTRA holds, as %r printed it: kept when it is one of the deny-lists' names or
+        made of doctor's own words and numbers, else <value>."""
+        from hayfind import denylist
+        if len(r) >= 2 and r[0] in "'\"" and r[-1] == r[0]:
+            v = r[1:-1]
+            if v in denylist.NAMES or all(t.isdigit() or t in self.tree_words for t in _tokens([v])):
+                return r
+            return r[0] + SHARE_VALUE + r[0]
+        return r if re.fullmatch("-?[0-9]+|None|True|False", r) else SHARE_VALUE
+
+    def result(self, r, backend=None):
+        """An alert's result cleaned, by the backend its event line names. A built-in backend's (log, macos, smtp,
+        none) is hayfind's own words with the OS's and the mail server's: text(). A plug-in backend's (or one no line
+        names, or any when doctor can read no profile at all: blind) keeps only notify's own forms, each part cleaned
+        (the backend's name numbered, a problem loading it by its form, an OS error, a standard exception's type),
+        and what the backend itself said or raised is <text>."""
+        r = _nfc(str(r))
+        if r in ("sent", "dry run", "debounced"):
+            return r
+        if isinstance(backend, str) and backend in NOTIFY_BUILTINS and not self.blind:
+            return self.text(r)
+        if not r.startswith(("not sent", "dry run")):
+            return SHARE_TEXT
+        if r == "not sent":
+            return r
+        head, sep, logged = r.rpartition(" (the alert is in ")
+        if sep and head.startswith("not sent: ") and logged.endswith(")") and logged.startswith("/"):
+            return "not sent: %s (the alert is in %s)" % (self._notify_problems(head[len("not sent: "):]),
+                                                           self._path_part(logged[:-1]))
+        head, sep, err = r.partition("; and the log failed: ")
+        if sep and head.startswith("not sent: "):
+            return "not sent: %s; and the log failed: %s" % (self._notify_problems(head[len("not sent: "):]),
+                                                             self._said(err))
+        if r.startswith("not sent: "):
+            return "not sent: " + self._by_form(r[len("not sent: "):], RESULT_FORMS)
+        return r[:len("dry run")] + ": " + SHARE_TEXT if r.startswith("dry run") else "not sent: " + SHARE_TEXT
+
+    def _notify_problems(self, s):
+        """The problems notify.find_backend joined by "; ": each by its form (NOTIFY_FORMS), a part that matches none
+        (an error's own words that held a "; ") <text>."""
+        return "; ".join(self._by_form(p, NOTIFY_FORMS) for p in s.split("; "))
 
     def _needs(self, s):
         """A reader row's message with the permission names it ends with, (needs <name>, ...), cleaned
@@ -1653,8 +2234,9 @@ def alert_summary(sharer, logs=None):
     notify writes, each with its subject and result): {"subjects": [{"subject", "count", "results": [{"result",
     "count"}]}], "logs": event logs read, "unreadable": event logs that couldn't be, "left_out": alerts whose
     subject starts with a prefix the profile doesn't name, or, with an empty notify.subject_prefix, isn't one of
-    hayfind's own (Sharer.subject)}. Subjects and results are cleaned by `sharer`; an alert's body is never in an
-    event line. Read only."""
+    hayfind's own (Sharer.subject)}. Subjects and results are cleaned by `sharer`, each result by the backend its
+    line names (Sharer.result), and every plug-in backend a line names is numbered before any of them, so its name
+    is replaced even when doctor knows no profile; an alert's body is never in an event line. Read only."""
     logs = logs or os.path.join(config.state_home(sharer.env), "logs")
     try:
         files = sorted(n for n in os.listdir(logs) if n.startswith("events-") and n.endswith(".jsonl"))
@@ -1676,15 +2258,18 @@ def alert_summary(sharer, logs=None):
                 continue
             if not isinstance(d, dict) or d.get("kind") != "alert" or "result" not in d:
                 continue
-            key = (str(d.get("subject") or ""), str(d.get("result")))
+            backend = d.get("backend")
+            backend = backend if isinstance(backend, str) else ""
+            sharer._backend(backend)
+            key = (str(d.get("subject") or ""), str(d.get("result")), backend)
             seen[key] = seen.get(key, 0) + 1
     subjects = collections.OrderedDict()
-    for (subject, result), n in sorted(seen.items()):
+    for (subject, result, backend), n in sorted(seen.items()):
         s = sharer.subject(subject)
         if s is None:
             left += n
             continue
-        r = sharer.text(result)
+        r = sharer.result(result, backend or None)
         row = subjects.setdefault(s, {"subject": s, "count": 0, "results": collections.OrderedDict()})
         row["count"] += n
         row["results"][r] = row["results"].get(r, 0) + n

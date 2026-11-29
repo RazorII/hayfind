@@ -132,13 +132,15 @@ class TestPluginsThatCantImport(RouteCase):
         RouteCase.setUp(self)
         w = self.w
         self.a, self.b = w.at(FOLDER + " plugins"), w.at(".config", "hayfind", "plugins")
+        for d in (self.a, self.b):
+            os.makedirs(d)
+        self.prof = self.ready(w.at("profile.json"), plugin_paths=[self.a, self.b])   # setup refuses them, so after
         self.plug_in(self.a, "krindlea_reader.py", "def krindlea(:\n")
         self.plug_in(self.b, "krindleb_reader.py", "def f():\n    glimtoad = 1\n    global glimtoad\n")
         self.plug_in(self.a, "krindlec_reader.py", "import wobbish_helpers\n")
         self.plug_in(self.a, "krindled_reader.py", "class PattlequinError(Exception):\n    pass\n\n\n"
                                                    "raise PattlequinError('the %s vault is locked')\n" % FOLDER)
         self.plug_in(self.a, "krindlee_reader.py", "open(%r)\n" % w.at(FOLDER + " Box", "ledger (2).db"))
-        self.prof = self.ready(w.at("profile.json"), plugin_paths=[self.a, self.b])
 
     def test_none_of_it_survives(self):
         plain = self.plain(self.prof)
@@ -243,7 +245,7 @@ class TestAnUnusableProfile(RouteCase):
 
     def test_a_refused_value(self):
         self.write_profile(self.prof, tier="plonquet", **self.data)
-        self.assertIn(BACKEND, self.plain(self.prof))
+        self.assertIn("plonquet", self.plain(self.prof))
         rows, out, text = self.shared(self.prof)
         self.assertEqual(rows[-1][0], "profile")
         self.assertEqual(out["alerts"]["left_out"], 1)
@@ -274,9 +276,9 @@ class TestAnUnusableProfile(RouteCase):
             "plugin-1 (the alert is in ~/.hayfind/logs/alerts.jsonl)",
             "not sent: plugin:~/<path>: notify backend plugin-1 has no send(); no notify backend called plugin-1; "
             "and the log failed: [Errno 28] No space left on device: '~/.hayfind/logs/alerts.jsonl'"])
-        self.assertEqual(got["hayfind: deploy failed"], [
+        self.assertEqual(got["hayfind: deploy failed"], [          # no profile to read: smtp's words are <text> too
             "not sent: <text>", "not sent: HTTPError: <text>", "not sent: OSError: [Errno 65] No route to host",
-            "not sent: SMTPAuthenticationError: (535, b'5.7.8 <address> refused by <host>')"])
+            "not sent: SMTPAuthenticationError: <text>"])
 
 
 class TestBothAuditsAtOnce(RouteCase):
@@ -290,8 +292,6 @@ class TestBothAuditsAtOnce(RouteCase):
         config = w.at(".config", "hayfind")
         plugins, mine = os.path.join(config, "plugins"), w.at(FOLDER + " plugins")
         self.plug_in(plugins, READER + "_reader.py", PLUGIN % ("ok", READER))
-        self.plug_in(plugins, "krindleb_reader.py", "def f():\n    glimtoad = 1\n    global glimtoad\n")
-        self.plug_in(mine, "krindlec_reader.py", "import wobbish_helpers\n")
         self.plug_in(mine, BACKEND + ".py", BACKEND_PLUGIN % (BACKEND, "[%s post] " % BACKEND))
         roots = [w.at(FOLDER + " Notes", "ledger"), w.at(FOLDER + " Notes", "Crate) 2019")]
         for r in roots:
@@ -306,6 +306,8 @@ class TestBothAuditsAtOnce(RouteCase):
                                   "smtp": {"host": "mx.%s.example" % HOSTWORD, "from": "a@%s.example" % HOSTWORD,
                                            "to": "a@%s.example" % HOSTWORD}})
         shutil.rmtree(roots[1])                                       # a root the probe now leaves out
+        self.plug_in(plugins, "krindleb_reader.py", "def f():\n    glimtoad = 1\n    global glimtoad\n")
+        self.plug_in(mine, "krindlec_reader.py", "import wobbish_helpers\n")           # setup refuses them: after
         logs = os.path.join(w.state, "logs")
         builtin = [
             "not sent: can't open %s now" % os.path.join(den, "dusk ledger.txt"),
@@ -333,7 +335,7 @@ class TestBothAuditsAtOnce(RouteCase):
         plain = self.plain(prof)
         for s in ("glimtoad", "wobbish_helpers", OWNER + "-profile.json", "Crate) 2019"):
             self.assertIn(s, plain)
-        rows, out, text = self.shared(prof, PLANTED + ("Quabble", "Den", "dusk", "Plonquets", "Sprocket", "Shelf",
+        rows, out, text = self.shared(prof, PLANTED + ("Quabble", "dusk", "Plonquets", "Sprocket", "Shelf",
                                                        "Taxes", "Invoice", "Crate", "2019", "Quill"))
         c = dict(rows)
         self.assertEqual(c["profile"], "profile ~/.config/hayfind/owner-profile.json")
@@ -361,8 +363,10 @@ class SharerCase(unittest.TestCase):
         self.home = os.path.join(self.root, "q m")
         self.state = os.path.join(self.root, "st ate")
         os.makedirs(self.home)
-        self.sh = doctor.Sharer({"HOME": self.home, "HAYFIND_HOME": self.state,
-                                 "HAYFIND_PROFILE": os.path.join(self.root, "none.json")}, None)
+        self.env = {"HOME": self.home, "HAYFIND_HOME": self.state, "HAYFIND_PROFILE": os.path.join(self.root, "p.json")}
+        with open(self.env["HAYFIND_PROFILE"], "w") as f:      # a profile doctor reads by itself, naming nothing
+            f.write("{}")
+        self.sh = doctor.Sharer(self.env, None)
         self.assertEqual(self.sh.plugin(READER), "plugin-1")
 
     def clean(self, fn, raw, want, planted=PLANTED):
@@ -394,7 +398,8 @@ class TestPunctuationAndSpaces(SharerCase):
                 ("can't open %s/Quill {%s}/x.txt" % (h, FOLDER), "can't open ~/<path>"),
                 ("(see %s/Quill/x.txt)" % h, "(see ~/<path>)"),
                 ("paths %s/a, %s/b; and [%s/c]" % (h, h, h), "paths ~/<path>, ~/<path>; and [~/<path>]"),
-                ("(the alert is in %s/.hayfind/logs/alerts.jsonl)" % h, "(the alert is in ~/.hayfind/logs/alerts.jsonl)"),
+                ("(the alert is in %s/.hayfind/logs/alerts.jsonl)" % h,
+                 "(the alert is in ~/.hayfind/logs/alerts.jsonl)"),
                 ("  A protected source (~/Documents, ~/Desktop, ~/Downloads, iCloud Drive, Notes, Reminders) reads as",
                  "  A protected source (~/Documents, ~/Desktop, ~/Downloads, iCloud Drive, Notes, Reminders) reads as"),
                 ("  To index those places, grant it to /bin/bash, the program launchd starts the index job with:",
@@ -417,8 +422,9 @@ class TestHosts(SharerCase):
         for raw, want in (
                 ("HTTPSConnectionPool(host='%s', port=443): Max retries exceeded (Caused by NameResolutionError(\"<x>: "
                  "Failed to resolve '%s' ([Errno 8] nodename nor servname provided)\"))" % (H, H),
-                 "HTTPSConnectionPool(host='<host>', port=443): Max retries exceeded (Caused by NameResolutionError(\"<x>: "
-                 "Failed to resolve '<host>' ([Errno 8] nodename nor servname provided)\"))"),
+                 "HTTPSConnectionPool(host='<host>', port=443): Max retries exceeded (Caused by "
+                 "NameResolutionError(\"<x>: Failed to resolve '<host>' ([Errno 8] nodename nor servname "
+                 "provided)\"))"),
                 ("Connection to %s timed out." % H, "Connection to <host> timed out."),
                 ("certificate is not valid for '%s'" % H, "certificate is not valid for '<host>'"),
                 ("can't reach ntfy.%s.example right now" % HOSTWORD, "can't reach <host> right now"),
@@ -431,7 +437,8 @@ class TestHosts(SharerCase):
         for raw in ("my.prefix.index installed and loaded", "io.github.razorii.hayfind.index isn't installed",
                     "deploy.sh is stuck in iCloud", "a gpu.lock this account can't open", "the profile's gpu.lock_dir",
                     "notify.smtp.host must be set", "rows in its write-ahead log (index.db-wal)",
-                    "name it in the profile's tools.gitleaks", "python3.14/site-packages", "gitleaks 8.30.1, the version",
+                    "name it in the profile's tools.gitleaks", "python3.14/site-packages",
+                    "gitleaks 8.30.1, the version",
                     "e.g. this", "readers.convo.skip_projects must be a list", "macOS 27.2 on Apple silicon"):
             self.clean(self.sh.text, raw, raw)
 
@@ -464,9 +471,9 @@ class TestRows(SharerCase):
                  "a reader was refused: import_failed: plug-in folder <path> can't be listed: [Errno 13] Permission "
                  "denied: '<path>'"),
                 ("a reader was refused: import_failed: entry point entry_point:krindle-dist:glimtoad failed to load: "
-                 "ImportError: cannot import name 'wobbish'", "a reader was refused: import_failed: entry point "
-                                                              "entry_point:<value>:<value> failed to load: ImportError: "
-                                                              "<text>"),
+                 "ImportError: cannot import name 'wobbish'",
+                 "a reader was refused: import_failed: entry point entry_point:<value>:<value> failed to load: "
+                 "ImportError: <text>"),
                 ("a reader was refused: import_failed: built-in reader hayfind.readers.files failed to import: "
                  "ImportError: cannot import name 'x'", "a reader was refused: import_failed: built-in reader "
                                                         "hayfind.readers.files failed to import: ImportError: <text>"),
@@ -478,6 +485,8 @@ class TestRows(SharerCase):
                  "a reader was refused: bad_spec: plugin:<path>: not a ReaderSpec (<text>)"),
                 ("a reader was refused: bad_spec: %s: not a ReaderSpec (dict)" % o,
                  "a reader was refused: bad_spec: plugin:<path>: not a ReaderSpec (dict)"),
+                ("a reader was refused: bad_spec: %s: not a ReaderSpec (function)" % o,
+                 "a reader was refused: bad_spec: plugin:<path>: not a ReaderSpec (function)"),
                 ("a reader was refused: bad_spec: reader '%s' from %s: alias 'Glimtoad-X' doesn't match "
                  "^[a-z][a-z0-9_]{1,23}$; result_from_extra names keys outside extra_keys: quabble, krindle"
                  % (READER, o), "a reader was refused: bad_spec: reader 'plugin-1' from plugin:<path>: alias "
@@ -491,7 +500,8 @@ class TestRows(SharerCase):
                  "'glimtoad' from %s already has" % (READER, o, o),
                  "a reader was refused: collision: reader 'plugin-1' from plugin:<path> uses result_field '<value>', "
                  "which reader '<value>' from plugin:<path> already has"),
-                ("a reader was refused: unknown_api: reader '%s' from %s wants api 9; this core knows (1,)" % (READER, o),
+                ("a reader was refused: unknown_api: reader '%s' from %s wants api 9; this core knows (1,)"
+                 % (READER, o),
                  "a reader was refused: unknown_api: reader 'plugin-1' from plugin:<path> wants api 9; this core knows "
                  "(1,)"),
                 ("a reader was refused: bad_spec: reader '%s' from %s is in an `after` cycle among: %s, glimtoad"
@@ -541,6 +551,7 @@ class TestRows(SharerCase):
                 ("denied from this process (needs full_disk_access)", "denied from this process (needs "
                                                                       "full_disk_access)"),
                 ("no probe (needs no permission)", "no probe (needs no permission)"),
+                ("evicted (needs no permission)", "evicted (needs no permission)"),
                 ("off in the profile (needs no permission)", "off in the profile (needs no permission)"),
                 ("switched on in the profile, but no installed reader serves it",
                  "switched on in the profile, but no installed reader serves it"),
@@ -574,12 +585,19 @@ class TestRows(SharerCase):
                 ("not sent: no notify backend called %s; the %s way (the alert is in %s/x.jsonl)"
                  % (READER, FOLDER, self.state), READER, "not sent: no notify backend called plugin-1; <text> (the "
                                                          "alert is in <path>/<path>)"),
-                ("not sent: the %s went (the alert is in /x)" % FOLDER, None, "not sent: <text>"),
+                ("not sent: the %s went (the alert is in /x)" % FOLDER, None,
+                 "not sent: <text> (the alert is in <path>)"),
                 ("not sent: SMTPAuthenticationError: (535, b'%s@x.example refused')" % OWNER, "smtp",
                  "not sent: SMTPAuthenticationError: (535, b'<address> refused')"),
                 ("not sent: the notification failed (exit 1); the alert is in %s/.hayfind/alerts/a.txt" % self.home,
                  "macos", "not sent: the notification failed (exit 1); the alert is in ~/.hayfind/alerts/<path>")):
             self.clean(lambda r: sh.result(r, backend), raw, want)
+        blind = self.doctor.Sharer(dict(self.env, HAYFIND_PROFILE=os.path.join(self.root, "gone.json")), None)
+        self.assertTrue(blind.blind)                             # no profile at all: smtp's words are <text> too
+        self.clean(lambda r: blind.result(r, "smtp"), "not sent: SMTPAuthenticationError: (535, b'%s refused')"
+                   % OWNER, "not sent: SMTPAuthenticationError: <text>")
+        self.clean(lambda r: blind.result(r, "smtp"), "not sent: OSError: [Errno 65] No route to host",
+                   "not sent: OSError: [Errno 65] No route to host")
 
 
 class TestLiteralTime(SharerCase):
