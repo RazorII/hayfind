@@ -361,10 +361,14 @@ class DocsChecks(object):
               "MCP lists them as `hayfind_search` and `hayfind_read`; a card for `hayfind_search` shows.",
               "```\nenabled: [hayfind_search, hayfind_read]\n```\n",
               "The intake tools work on a copy in `staging`.",
-              "An MCP server gives a model tools. The tools `jq` and `sed` are other programs.")
+              "An MCP server gives a model tools.\n\nThe tools `jq` and `sed` are other programs.")
         for text in ok:
             with self.subTest(text=text):
                 self.assertEqual(tool_problems(text, self.tools), [])
+        self.assertEqual(tool_problems("An MCP server gives a model tools. The tools `jq` and `sed` are other "
+                                       "programs.", self.tools),
+                         ["`jq` is named as a tool of hayfind mcp, which lists only search, read",
+                          "`sed` is named as a tool of hayfind mcp, which lists only search, read"])
         self.assertEqual(tool_problems("`hayfind mcp` has two tools, `search` and `forget`.", self.tools),
                          ["`forget` is named as a tool of hayfind mcp, which lists only search, read"])
         self.assertEqual(tool_problems("Over MCP its tools `search`, `read` or `history` answer.", self.tools),
@@ -415,6 +419,123 @@ class DocsChecks(object):
                      "`echo 'a; hayfind serch'`", "`hayfind doctor 2>&1 | sed -e 's;a;b;'`"):
             with self.subTest(text=text):
                 self.assertEqual(self.cmd(text), [])
+
+    def test_commands_in_other_blocks_and_after_other_words(self):
+        for text in ("1. Run it:\n\n   ```\n   hayfind serch x\n   ```\n", "- a\n\n      ```sh\n      hayfind serch\n"
+                     "      ```\n", "~~~\nhayfind serch x\n~~~\n", "~~~~sh\nhayfind serch x\n~~~~\n",
+                     "`sudo hayfind serch`", "`sudo -u someone hayfind serch`", "`env A=1 hayfind serch`",
+                     "`env -i hayfind serch`", "`exec hayfind serch`", "`time hayfind serch`", "`nohup hayfind serch`",
+                     '`"$(command -v hayfind)" serch`', "`$(which hayfind) serch`", "`uv run hayfind serch`",
+                     "`uv run --python 3.14 hayfind serch`", "`uv tool run hayfind serch`", "`(hayfind serch)`",
+                     "`if hayfind serch; then :; fi`", "`for x in a; do hayfind serch; done`",
+                     "`echo x | hayfind serch`", "`! hayfind serch`", "<code>hayfind serch</code>"):
+            with self.subTest(text=text):
+                self.assertEqual(self.cmd(text), ["`hayfind serch`: no such command"])
+        self.assertEqual(self.cmd("```\nhayfind search x \\\n  --frob y\n```\n"), ["`hayfind search`: no option --frob"])
+        self.assertEqual(self.cmd("```\nhayfind search x \\\n  -k 3 \\\n  --json\n```\n"), [])
+        for text in ("`command -v hayfind`", "`$hayfind serch`", "```\nsome-tool --a \\\n  --b\n```\n",
+                     "`hayfind profile set-tier <0-3|exact> [--embedder NAME]`", "~~~\n```\n~~~\n"):
+            with self.subTest(text=text):
+                self.assertEqual(self.cmd(text), [])
+
+    def _docs_with(self, rel, old, new):
+        """A temp copy of the tree's documents with `old` in `rel` changed to `new`, once; `old` must be there, so
+        the test holds the wording the documents ship."""
+        import shutil
+        import tempfile
+        d = Path(tempfile.mkdtemp(prefix="hf-md-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, str(d), True)
+        for name, path in doc_files():
+            (d / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(str(path), str(d / name))
+        t = (d / rel).read_text(encoding="utf-8")
+        self.assertEqual(t.count(old), 1, old)
+        (d / rel).write_text(t.replace(old, new), encoding="utf-8")
+        return d
+
+    def test_the_documents_own_tool_sentences_are_held(self):
+        forget = "`forget` is named as a tool of hayfind mcp, which lists only search, read"
+        for rel, old, new in (
+                ("README.md", "It has two tools, `search` and `read`,", "It has two tools, `search` and `forget`,"),
+                ("README.md", "It has two tools, `search` and `read`,", "It has two tools, search and forget,"),
+                ("README.md", "It has two tools, `search` and `read`,", "It has two tools (`search` and `forget`),"),
+                ("docs/other-apps.md", "`hayfind mcp` has two tools, `search` and `read`,",
+                 "`hayfind mcp` has two tools, `search` and `forget`,"),
+                ("docs/other-apps.md", "`hayfind mcp` has two tools, `search` and `read`,",
+                 "`hayfind mcp` has two tools: `search`, which finds, and `forget`, which forgets,")):
+            with self.subTest(rel=rel, new=new):
+                got = [p for p in all_problems(self._docs_with(rel, old, new)) if p not in KNOWN_GAPS]
+                self.assertEqual(got, [(rel, forget)])
+
+    def test_the_documents_blocks_in_a_list_are_read(self):
+        d = self._docs_with("docs/other-apps.md", '"args": ["mcp", "--asker", "claude-desktop"]', '"args": ["mcp"]')
+        self.assertEqual([p for p in all_problems(d) if p not in KNOWN_GAPS],
+                         [("docs/other-apps.md", 'the mcpServers block\'s args aren\'t ["mcp", "--asker", '
+                                                 '"claude-desktop"]')])
+        d = self._docs_with("docs/other-apps.md", "   hayfind mcp connect osaurus --model ",
+                            "   hayfind mcp connect osaurus --modle ")
+        self.assertEqual([p for p in all_problems(d) if p not in KNOWN_GAPS],
+                         [("docs/other-apps.md", "`hayfind mcp connect osaurus`: no option --modle")])
+
+    def test_tool_names_in_a_paragraph_about_mcp(self):
+        em, en = chr(0x2014), chr(0x2013)
+        bad = {
+            "`hayfind mcp` is the MCP server. It has two tools, `search` and `forget`, and no other.": ["forget"],
+            "`hayfind mcp` has two tools (`search` and `forget`).": ["forget"],
+            "`hayfind mcp` has two tools %s `search` and `forget`." % em: ["forget"],
+            "`hayfind mcp` has two tools %s `search` and `forget`." % en: ["forget"],
+            "`hayfind mcp` has two tools -- `search` and `forget`.": ["forget"],
+            "The tools of `hayfind mcp` are `search` and `forget`.": ["forget"],
+            "The tools of hayfind mcp are `history` and `read`.": ["history"],
+            "`hayfind mcp` gives a model two tools: `search`, which finds, and `forget`, which forgets.": ["forget"],
+            "Its two tools, `search` (a query) and `forget` (an id), over MCP.": ["forget"],
+            "Over mcp, its tools: `forget`.": ["forget"],
+            "`hayfind mcp` offers `search`, `read` and `forget`.": ["forget"],
+            "`hayfind mcp` has two tools, search and forget.": ["forget"],
+            "Over MCP it has three tools: search, read and forget, all read-only.": ["forget"],
+            "`hayfind mcp` tools:\n- **forget**: forgets\n- __mark__: marks\n": ["forget", "mark"],
+            "## The tools of hayfind mcp\n\n| Tool | What it does |\n|---|---|\n| `search` | finds |\n"
+            "| **forget** | forgets |\n": ["forget"],
+            "In Claude Desktop, hayfind has two tools: `search` and `forget`.": ["forget"],
+            "Osaurus lists the tools `search` and `history`.": ["history"],
+        }
+        for text, names in bad.items():
+            with self.subTest(text=text):
+                self.assertEqual(tool_problems(text, self.tools),
+                                 ["`%s` is named as a tool of hayfind mcp, which lists only search, read" % n
+                                  for n in names])
+        self.assertEqual(tool_problems("Over MCP, use hayfind\\_forget.", self.tools),
+                         ["`hayfind_forget`: hayfind mcp has no tool forget"])
+        for text in ("`hayfind mcp` has two tools, `search` and `read`, and nothing that changes or forgets anything.",
+                     "With `hayfind mcp` connected, the hayfind row shows two tools, each marked read-only.",
+                     "`hayfind mcp`, with 0.1.1: two read-only tools over `search` and `show`, no port.",
+                     "`hayfind mcp` asks the search server for `search` and `show` only.",
+                     "`hayfind mcp` has two tools, one to find and one to read.",
+                     "Over MCP it has one tool, which reads.",
+                     "Over MCP, `hayfind\\_search` and `hayfind\\_read`.",
+                     "The intake tools work on a copy in `staging`.\n\nOver MCP it has two tools, `search` and `read`.",
+                     "The shell's tools `jq` and `sed`.\n\n`hayfind mcp` has two tools, `search` and `read`.",
+                     "| Tool | What |\n|---|---|\n| `jq` | another program |\n",
+                     "## Tools\n\n| Tool | What |\n|---|---|\n| `jq` | another program |\n\nOver MCP, `search` and `read`.",
+                     "```\nMCP tools: `forget`\n```\n"):
+            with self.subTest(text=text):
+                self.assertEqual(tool_problems(text, self.tools), [])
+
+    def test_the_osaurus_block(self):
+        good = "```yaml\n" + MCP.osaurus_document("/Users/example/.local/bin/hayfind", "Local/m:1b") + "```\n"
+        want = 'the mcp_servers entry\'s args aren\'t ["mcp", "--asker", "osaurus"]'
+        self.assertEqual(osaurus_block_problems(good), [])
+        self.assertEqual(osaurus_block_problems(good.replace('"--asker", "osaurus"', '"--frob"')), [want])
+        block = "   ```yaml\n   mcp_servers:\n     - name: hayfind\n       command: %s\n%s   ```\n"
+        self.assertEqual(osaurus_block_problems(block % ("/x/hayfind", "       args: [mcp, --frob]\n")), [want])
+        self.assertEqual(osaurus_block_problems(block % ("/x/hayfind", "       args:\n         - mcp\n         - "
+                                                                       "--asker\n         - osaurus\n")), [])
+        self.assertEqual(osaurus_block_problems(block % ("hayfind", "       args: [mcp, --asker, osaurus]\n")),
+                         ["the mcp_servers entry's command isn't a full path"])
+        self.assertEqual(osaurus_block_problems("```yaml\nmcp_servers:\n  - name: other\n    args: [x]\n```\n"), [])
+        d = Path(self._docs_with("README.md", "## Tiers", "```yaml\nmcp_servers:\n  - name: hayfind\n    command: "
+                                 "/x/hayfind\n    args: [mcp]\n```\n\n## Tiers"))
+        self.assertEqual([p for p in all_problems(d) if p not in KNOWN_GAPS], [("README.md", want)])
 
     def test_every_public_document_is_read(self):
         names = [n for n, _ in doc_files()]

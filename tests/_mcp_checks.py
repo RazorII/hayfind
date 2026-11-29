@@ -763,6 +763,22 @@ class SearchChecks(_Base):
         self.assertNotIn("This Mac's sources", t)
         self.assertEqual(t.count("note"), 1, t)
 
+    def test_a_list_of_sources_too_long_to_show_whole_is_followed_by_the_list(self):
+        srv = new_server()
+        many = ", ".join("plugin%02d" % i for i in range(60))
+        refused = {"ok": False, "error": "bad-request", "detail": "unknown source 'scrolls' (%s)" % many}
+        with fake_server(refused):
+            t = text_of(call(srv, "search", {"query": "x", "sources": ["scrolls"]}))
+        self.assertIn("unknown source 'scrolls' (plugin00, plugin01", t)
+        self.assertNotIn("plugin59", t)
+        self.assertIn("This Mac's sources: %s." % ", ".join(S.names()), t)
+        fits = ", ".join("plugin%02d" % i for i in range(20))
+        refused = {"ok": False, "error": "bad-request", "detail": "unknown source 'scrolls' (%s)" % fits}
+        with fake_server(refused):
+            t = text_of(call(srv, "search", {"query": "x", "sources": ["scrolls"]}))
+        self.assertIn("(%s)" % fits, t)
+        self.assertNotIn("This Mac's sources", t)
+
     def test_text_a_model_sent_that_isnt_valid_unicode(self):
         srv = new_server()
         lone = chr(0xD800)
@@ -937,6 +953,20 @@ class ReadChecks(_Base):
                     self.assertEqual(MCP.clean_id(sent), clean)
         inner = "file:yard/it" + sq[1] + "s a <draft> *v2*.md"
         self.assertEqual(MCP.clean_id(inner), inner)
+
+    def test_underscore_emphasis_wide_quotes_and_invisible_characters_around_an_id(self):
+        zw, wj, bom, fq = chr(0x200B), chr(0x2060), chr(0xFEFF), chr(0xFF02)
+        for clean in (SHED, "page:https://example.org/a-page/"):
+            for sent in ("__%s__" % clean, "_%s_" % clean, "`__%s__`" % clean, "__`%s`__" % clean, zw + clean + zw,
+                         bom + clean, clean + wj, zw + "`%s`" % clean, " " + zw + clean + "\\n", fq + clean + fq,
+                         chr(0xFF07) + clean + chr(0xFF07), chr(0x300C) + clean + chr(0x300D),
+                         chr(0x300E) + clean + chr(0x300F)):
+                with self.subTest(sent=ascii(sent)):
+                    self.assertEqual(MCP.clean_id(sent), clean)
+        for inner in ("file:yard/__init__ notes_v2_.md", "file:yard/a" + zw + "b.md", "file:yard/" + chr(0x300C) +
+                      "x" + chr(0x300D) + ".md"):
+            with self.subTest(inner=ascii(inner)):
+                self.assertEqual(MCP.clean_id(inner), inner)
 
     def test_an_id_that_ends_in_a_quote_is_tried_as_sent_too(self):
         real = "file:yard/the gardeners'"
