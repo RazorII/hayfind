@@ -968,10 +968,11 @@ _LEFT_OUT_RE = re.compile(r"\(\.\.\./[^/\n]*\)(?= (?:isn't there|can't be listed
 _LEFT_OUT_ANY_RE = re.compile(r"\(\.\.\./[^)]*\)")
 _URL_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"`<>]*")
 _URL_TAIL = ".,:;!?)]}"                 # what may end a sentence after a URL, left outside it
-# A web address with no scheme: a host (two or more dotted parts, the last starting with a letter), with a user part
-# and a port or not, then a /; a webhook a plug-in or an error prints that way is <url> as a URL is.
-_HOST_PATH_RE = re.compile("(?<![\\w.@/~-])(?:[\\w.+-]+@)?(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\\.)+[A-Za-z]"
-                           "(?:[A-Za-z0-9-]*[A-Za-z0-9])?(?::[0-9]+)?/[^\\s'\"`<>" + _MARKS + "]*")
+# A web address with no scheme: a host (two or more dotted parts, the last starting with a letter, or four numbers),
+# with a user part and a port or not, then a /; a webhook a plug-in or an error prints that way is <url> as a URL is.
+_HOST_PATH_RE = re.compile("(?<![\\w.@/~-])(?:[\\w.+-]+@)?(?:(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\\.)+[A-Za-z]"
+                           "(?:[A-Za-z0-9-]*[A-Za-z0-9])?|(?:[0-9]{1,3}\\.){3}[0-9]{1,3})(?::[0-9]+)?/[^\\s'\"`<>"
+                           + _MARKS + "]*")
 # A host= value an error prints (urllib3's and requests' connection pools), quoted or not: <host>.
 _HOST_KEY_RE = re.compile("(?<![\\w.-])(host=)(?:(['\"])[^'\"\\n]*\\2|[^\\s,;)'\"]+)")
 _CLAUSE_END = ".:,!?;"                  # a word a path in free text ends at, or a run of words after it does

@@ -507,7 +507,9 @@ class TestSharerCleaning(unittest.TestCase):
                 ("see %s" % RELEASE, "see %s" % RELEASE),
                 ("or the installer on https://docs.astral.sh/uv/), then",
                  "or the installer on https://docs.astral.sh/uv/), then"),
-                ("python3.14/site-packages and 10.0.0.1/x stay", "python3.14/site-packages and 10.0.0.1/x stay")):
+                ("POST 203.0.113.5:8080/hook/%s failed" % SECRET, "POST <url> failed"),
+                ("python3.14/site-packages, gitleaks/8.30.1/bin and 1.2.3/x stay",
+                 "python3.14/site-packages, gitleaks/8.30.1/bin and 1.2.3/x stay")):
             self.clean(self.sh.text, raw, want)
 
     def test_mail_settings(self):
