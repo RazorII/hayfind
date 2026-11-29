@@ -1056,7 +1056,11 @@ def redact_cards(text, exempt=()):
     with a card prefix at the right length, and has a card word within 40 characters, becomes
     [redacted: card-number]. A line that starts with one of the keys in `exempt` and a colon (a reader's
     card_exempt_keys: its id columns, since Luhn alone passes many order numbers) is left alone; the pattern
-    is built for each call."""
+    is built for each call. The 40 characters are counted in the text as written, and the words are looked for
+    in that stretch casefolded, then, if none is there, in the same stretch put in NFC and casefolded: a word
+    whose accent comes as a letter and a combining mark (as a PDF's text layer often gives it) counts as its
+    composed form, and a word found as written counts as before. The text itself comes back as written, but
+    for the numbers redacted."""
     if not text:
         return text, 0
     exempt_line = _exempt_line(exempt)
@@ -1066,9 +1070,12 @@ def redact_cards(text, exempt=()):
         digits = re.sub(r"[ -]", "", m.group(1))
         if not (_card_prefix_ok(digits) and _luhn(digits)):
             continue
-        near = text[max(0, s - 40):e + 40].casefold()
-        if not any(w in near for w in CARD_WORDS):
-            continue
+        near = text[max(0, s - 40):e + 40]
+        folded = near.casefold()
+        if not any(w in folded for w in CARD_WORDS):
+            folded = C.nfc(near).casefold()          # the same stretch with every accent composed
+            if not any(w in folded for w in CARD_WORDS):
+                continue
         if exempt_line is not None:
             ls = text.rfind("\n", 0, s) + 1
             if exempt_line.match(text, ls):
