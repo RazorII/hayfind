@@ -1000,11 +1000,11 @@ class Sharer(object):
         try:
             from hayfind import searchlog
             own = searchlog.OWNER_INITIATOR
-            if own != searchlog.DEFAULT_OWNER_INITIATOR:
+            if own != searchlog.DEFAULT_OWNER_INITIATOR and own not in self.builtin:
                 self.owners[own] = SHARE_OWNER
             reserved = (searchlog.DEFAULT_OWNER_INITIATOR,) + tuple(searchlog.RESERVED_INITIATORS)
             for n in self._log_initiators(str(C.P.log_db), searchlog):
-                if n not in reserved and n not in self.owners:
+                if n not in reserved and n not in self.owners and n not in self.builtin:
                     self.owners[n] = SHARE_OTHER_OWNER % (len([v for v in self.owners.values()
                                                                 if v != SHARE_OWNER]) + 2)
         except Exception:                               # noqa: BLE001
@@ -1032,7 +1032,7 @@ class Sharer(object):
                               ("keychain_service", SHARE_SERVICE), ("to", SHARE_ADDRESS)):
                 v = smtp.get(key)
                 for x in (v if isinstance(v, list) else [v]):
-                    if isinstance(x, str) and len(x.strip()) >= 3:
+                    if isinstance(x, str) and len(x.strip()) >= 3 and _has_letter(x):
                         self.exact[x] = word
         zones = [C.PROFILE.get("timezone") if hasattr(C.PROFILE, "get") else None, getattr(C, "ZONE_NAME", None)]
         try:
@@ -1156,7 +1156,7 @@ class Sharer(object):
         if not s:
             return s
         for p in sorted(self.subject_prefixes, key=len, reverse=True):
-            if len(p.strip()) >= 3:
+            if len(p.strip()) >= 3 and _has_letter(p):
                 s = s.replace(p.strip(), SHARE_SUBJECT)
         for v in sorted(self.exact, key=len, reverse=True):
             s = re.sub("(?<![\\w.@-])%s(?![\\w@-])" % re.escape(v), self.exact[v].replace("\\", "\\\\"), s)
@@ -1329,6 +1329,12 @@ def shared(rep, env=None):
 
 def _nfc(s):
     return unicodedata.normalize("NFC", s)
+
+
+def _has_letter(s):
+    """Whether `s` holds a letter: a text of the owner's is replaced anywhere only then, so it can't be digits that
+    match inside the cleaner's own markers."""
+    return any(ch.isalpha() for ch in s)
 
 
 def render(rep):
