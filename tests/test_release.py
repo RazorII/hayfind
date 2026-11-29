@@ -13,11 +13,12 @@
   pre-release, and checks it again; a rerun takes the release as it finds it. These are run here, in a scratch
   repository with stand-ins for the remote, GitHub's command line, pytest and the real-model gate: nothing here
   reaches the network or a real remote.
-* **The documents a stranger reads** are there (README, PRIVACY, SECURITY, CONTRIBUTING, SUPPORT, CLAUDE.md, LICENSE
-  and the benchmark page) and say what they must: how to install (this release's wheel with uv, the PATH step, then
-  setup; never a checkout), the Full Disk Access choice, that nothing leaves the Mac, where to report a
-  vulnerability. Under HAYFIND_RELEASE_STRICT=1 (release.sh sets it) a left-over TBD, TODO or [pending] marker in
-  them fails.
+* **The documents a stranger reads** are there (README, PRIVACY, SECURITY, CONTRIBUTING, SUPPORT, CLAUDE.md, LICENSE,
+  the benchmark page and the other-apps page) and say what they must: how to install (this release's wheel with uv,
+  the PATH step, then setup; never a checkout), the Full Disk Access choice, that nothing leaves the Mac, where to
+  report a vulnerability. Under HAYFIND_RELEASE_STRICT=1 (release.sh sets it) a left-over TBD, TODO or [pending]
+  marker or a review mark in them fails, and so does the other-apps page's "Tested on" line while it still holds a
+  placeholder for a version, a build or a date (X.Y.Z, build N, macOS X.Y, YYYY-MM-DD); without it each is a skip.
 
 Runs in the venv suite only: a release is made with the full development environment.
 """
@@ -46,10 +47,16 @@ STRICT = os.environ.get("HAYFIND_RELEASE_STRICT") == "1"
 PUBLISHER = "RazorII"
 NOREPLY = "1577315+RazorII@users.noreply.github.com"
 DOCS = ("README.md", "PRIVACY.md", "SECURITY.md", "CONTRIBUTING.md", "SUPPORT.md", "CLAUDE.md", "LICENSE",
-        "docs/benchmarks.md")
-# A marker that says a document isn't finished: a word, or the benchmark page's placeholder for a measured value.
+        "docs/benchmarks.md", "docs/other-apps.md")
+# A marker that says a document isn't finished: a word, the benchmark page's placeholder for a measured value, or a
+# review mark ("[to confirm in the acceptance run]", "[needs your OK]"), which is never part of an approved text.
 UNFINISHED = ((re.compile(r"\bTBD\b"), "TBD"), (re.compile(r"\bTODO\b"), "TODO"), (re.compile(r"\bFIXME\b"), "FIXME"),
-              (re.compile(r"\bXXX\b"), "XXX"), (re.compile(r"\[pending\]"), "[pending]"))
+              (re.compile(r"\bXXX\b"), "XXX"), (re.compile(r"\[pending\]"), "[pending]"),
+              (re.compile(r"\[(?:to confirm|needs [^\]\n]*?\bok)\b", re.I), "a review mark"))
+# The other-apps page's stamp names the versions and the date its steps were tested on; the acceptance run fills it.
+OTHER_APPS = "docs/other-apps.md"
+STAMP_PLACEHOLDERS = ((re.compile(r"\bX\.Y\.Z\b"), "X.Y.Z"), (re.compile(r"\bbuild N\b"), "build N"),
+                      (re.compile(r"\bmacOS X\.Y\b"), "macOS X.Y"), (re.compile(r"\bYYYY-MM-DD\b"), "YYYY-MM-DD"))
 VERSION_LINE = re.compile(r'^__version__ = "(\d+\.\d+\.\d+)"$', re.M)
 SLUG = "RazorII/hayfind"
 REPO_URL = "https://github.com/" + SLUG
@@ -639,6 +646,27 @@ class TestTheDocuments(unittest.TestCase):
                         self.fail("%s still says %s" % (name, marker))
                     self.skipTest("%s still says %s (a release fails on it)" % (name, marker))
 
+    def test_the_other_apps_page_names_what_it_was_tested_on(self):
+        stamp = [ln for ln in self.read(OTHER_APPS).split("\n") if ln.startswith("Tested on ")]
+        self.assertEqual(len(stamp), 1, "%s has no single 'Tested on' line" % OTHER_APPS)
+        left = [what for pattern, what in STAMP_PLACEHOLDERS if pattern.search(stamp[0])]
+        if left:
+            if STRICT:
+                self.fail("%s's 'Tested on' line still says %s" % (OTHER_APPS, ", ".join(left)))
+            self.skipTest("%s's 'Tested on' line still says %s (a release fails on it)" % (OTHER_APPS, ", ".join(left)))
+
+    def test_the_unfinished_rules_catch_what_they_are_for(self):
+        marked = ("It works [to confirm in the acceptance run].", "It's set [to confirm in the build: how].",
+                  "A choice [needs your OK].", "A choice [needs your OK: the zone].", "Left: TBD.", "[pending]")
+        for line in marked:
+            self.assertTrue(any(p.search(line) for p, _ in UNFINISHED), line)
+        self.assertFalse(any(p.search("A [link](a.md) that needs a token.") for p, _ in UNFINISHED))
+        stamp = "Tested on hayfind 1.2.3, An App X.Y.Z and its phone app's build N, on macOS X.Y, on YYYY-MM-DD."
+        self.assertEqual([w for p, w in STAMP_PLACEHOLDERS if p.search(stamp)],
+                         ["X.Y.Z", "build N", "macOS X.Y", "YYYY-MM-DD"])
+        done = "Tested on hayfind 1.2.3, An App 4.5.6 and its phone app's build 78, on macOS 26.1, on 2026-01-02."
+        self.assertEqual([w for p, w in STAMP_PLACEHOLDERS if p.search(done)], [])
+
     def test_the_licence_is_mit_by_the_publisher(self):
         text = self.read("LICENSE")
         self.assertIn("MIT License", text)
@@ -989,6 +1017,9 @@ class TestTheNotes(Checks):
             ("TBD", self.notes("tbd.md", "hayfind 1.2.3\n\nTBD\n"), "still holds TBD"),
             ("TODO", self.notes("todo.md", "hayfind 1.2.3\n\nTODO: the list\n"), "still holds TODO"),
             ("pending", self.notes("pending.md", "Recall: [pending]\n"), "still holds [pending]"),
+            ("a build mark", self.notes("build.md", "It applies from now on [to confirm in the build: how].\n"),
+             "still holds a review mark"),
+            ("an OK mark", self.notes("ok.md", "A choice [needs your OK].\n"), "still holds a review mark"),
         ]
         for what, notes, said in cases:
             with self.subTest(what):

@@ -170,9 +170,11 @@ INSTALLS = re.compile(r"\b(?:uv\s+tool\s+install|uv\s+pip\s+install|pipx\s+insta
                       r"uvx|uv\s+tool\s+run|uv\s+run|pipx\s+run)\b")
 CHECKED = re.compile(r'echo "([0-9a-f]{64})  \$HOME/\.local/bin/([^"\s/]+)" \| shasum -a 256 -c -')
 SEPARATOR = re.compile(r"&&|\|\||[;|&]")
+# A review mark ("[to confirm in the build: ...]", "[needs your OK]") is the review's, never the approved text's.
 PLACEHOLDERS = ((re.compile(r"release notes follow", re.I), "Release notes follow"),
                 (re.compile(r"\bTBD\b"), "TBD"), (re.compile(r"\bTODO\b"), "TODO"),
-                (re.compile(r"\[pending\]", re.I), "[pending]"))
+                (re.compile(r"\[pending\]", re.I), "[pending]"),
+                (re.compile(r"\[(?:to confirm|needs [^\]\n]*?\bok)\b", re.I), "a review mark"))
 SHOWN = 10
 
 

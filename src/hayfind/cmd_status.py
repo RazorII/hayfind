@@ -21,6 +21,27 @@ def _selection():
         return None
 
 
+def _reranker_state(sel):
+    """What the selection does with the reranker: on, off (the tier has one and the profile turned it off) or
+    none (cmd_tier.reranker_state); None when there is no selection to tell."""
+    if not sel:
+        return None
+    try:
+        from hayfind import cmd_tier
+        return cmd_tier.reranker_state(sel)["state"]
+    except Exception:                                # noqa: BLE001 — status still answers without it
+        return None
+
+
+def _reranker_words(md):
+    """The models line's reranker part (cmd_tier.reranker_words), or None."""
+    try:
+        from hayfind import cmd_tier
+        return cmd_tier.reranker_words(cmd_tier.reranker_state(md))
+    except Exception:                                # noqa: BLE001
+        return None
+
+
 SELECTION = _selection()
 MAIN_KEY, CHALLENGER_KEY = ((SELECTION or {}).get("main"), (SELECTION or {}).get("challenger"))   # models.MAIN, CHALLENGER
 NEXT_KEY = (SELECTION or {}).get("next")             # models.NEXT: built beside MAIN, its successor at full coverage
@@ -150,6 +171,7 @@ def gather_status(scan=True, server=True):
     sel = SELECTION or {}
     st["models"] = {k: sel.get(k) for k in ("tier", "tier_name", "exact_only", "main", "main_from", "next",
                                             "challenger", "reranker", "dtype")}
+    st["models"]["reranker_state"] = _reranker_state(sel)
     roles = [("main", MAIN_KEY), ("challenger", CHALLENGER_KEY)] + ([("next", NEXT_KEY)] if NEXT_KEY else [])
     for role, key in roles:
         # A space searches use whose lock isn't its row's today (recorded in another dtype, or before the row
@@ -359,8 +381,9 @@ def render_status(st):
         out.append("pages: " + ", ".join("%s %d" % kv for kv in sorted(st["pages"].items())))
     md = st.get("models") or {}
     if md.get("tier_name"):
-        out.append("models: tier %s (%s)%s" % (md["tier"], md["tier_name"], " · exact search only" if md.get("exact_only")
-                                                else " · %s" % md.get("dtype")))
+        words = None if md.get("exact_only") else _reranker_words(md)
+        out.append("models: tier %s (%s)%s%s" % (md["tier"], md["tier_name"], " · exact search only" if md.get("exact_only")
+                                                  else " · %s" % md.get("dtype"), " · %s" % words if words else ""))
     for role, v in st["vectors"].items():
         cov = v.get("coverage")
         if not v["key"]:
