@@ -287,11 +287,15 @@ def skill_pin(v, sha):
     name = "hayfind-%s-py3-none-any.whl" % v
     local = "~/.local/bin/" + name
     fetch = "curl -fsSL -o %s %s" % (local, wheel_url(v))
-    problems = []
+    problems, stale = [], {}
     for path in PIN_FILES:
         for n, line in enumerate((at_head(path) or "").splitlines(), 1):
             if WHEEL_NAME.search(line):
-                problems.extend("%s:%d pins %s" % (path, n, h) for h in SHA256_HEX.findall(line) if h != sha)
+                for h in SHA256_HEX.findall(line):
+                    if h != sha:
+                        problems.append("%s:%d pins %s" % (path, n, h))
+                        stale.setdefault(path, set()).add(h)
+    pinned = len(problems)
     installs = 0
     for n, line in enumerate((at_head(SKILL) or "").splitlines(), 1):
         found = list(INSTALLS.finditer(line))
@@ -317,11 +321,17 @@ def skill_pin(v, sha):
     if not installs:
         problems.append("%s has no install of hayfind" % SKILL)
     if problems:
+        # When the lines are right and only their SHA-256 is another wheel's, say the one command that writes it.
+        fill = ""
+        if len(problems) == pinned:
+            old = sorted({h for hs in stale.values() for h in hs})
+            fill = "\nIn the checkout, this writes it: /usr/bin/sed -i '' %s %s" % (
+                " ".join("-e 's/%s/%s/g'" % (h, sha) for h in old), " ".join(sorted(stale)))
         die("the skill doesn't install %s (sha256 %s) only after checking it against that SHA-256:\n  %s\n"
             "Write this SHA-256 on the skill's install lines (the download, shasum -a 256 -c against it, then uv on "
             "the checked file) and beside the wheel wherever the READMEs give one, commit and push that, then run "
-            "this again: the wheel holds nothing of claude-plugin/, so the commit builds the same wheel"
-            % (name, sha, "\n  ".join(problems)))
+            "this again: the wheel holds nothing of claude-plugin/, so the commit builds the same wheel%s"
+            % (name, sha, "\n  ".join(problems), fill))
 
 
 def head_tree(prefix):

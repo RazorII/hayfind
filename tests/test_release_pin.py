@@ -19,6 +19,7 @@ Runs in the venv suite, as test_release does: the release script's helper needs 
 from __future__ import annotations
 
 import hashlib
+import subprocess
 import unittest
 
 import test_release as R  # noqa: E402  (its _harness import refuses a real HOME)
@@ -28,6 +29,7 @@ SUITE = "venv"
 SKILL = "claude-plugin/skills/hayfind/SKILL.md"
 CHEAP = ("git status", "git ls-remote", "gh ", "pytest", "models-local", "helper notes")
 OTHER = hashlib.sha256(b"another wheel").hexdigest()
+FILL = "In the checkout, this writes it: "
 
 
 def checked(force=False):
@@ -91,7 +93,8 @@ class TestThePin(R.Checks):
         ]
         for what, skill, said in cases:
             with self.subTest(what):
-                self.refused(said, skill=skill)
+                res = self.refused(said, skill=skill)
+                self.assertNotIn(FILL, res.stderr)            # a wrong line is rewritten by hand, never by sed
 
     def test_a_stale_sha256_beside_the_wheel_in_a_readme_is_refused(self):
         plugin_readme = R.PLUGIN_README_TEXT + "\n" + checked() + "\n"
@@ -109,10 +112,22 @@ class TestThePin(R.Checks):
     def test_the_pin_is_read_from_head_and_its_commit_keeps_the_wheel(self):
         # HEAD pins another wheel: a right pin in the work tree alone doesn't count, and the dirty tree is never
         # reached.
-        self.r.write_pins("1.2.3", skill=R.SKILL_TEXT.replace("{sha}", OTHER))
+        stale = R.SKILL_TEXT.replace("{sha}", OTHER)
+        self.r.write_pins("1.2.3", skill=stale)
         self.r.commit("an old pin")
         self.r.write_pins("1.2.3")
         self.assertRefused(self.r, self.r.release(), "%s:7 pins %s" % (SKILL, OTHER), not_reached=CHEAP)
+        self.r.write_pins("1.2.3", skill=stale)
+        self.r.forget_calls()
+        res = self.r.release()
+        self.assertRefused(self.r, res, "%s:7 pins %s" % (SKILL, OTHER), not_reached=CHEAP)
+        # The refusal names the command that writes this wheel's SHA-256 in place of the old one, and only there.
+        fill = [ln[ln.index(FILL) + len(FILL):] for ln in res.stderr.splitlines() if FILL in ln]
+        self.assertEqual(fill, ["/usr/bin/sed -i '' -e 's/%s/%s/g' %s" % (OTHER, self.r.sha, SKILL)])
+        ran = subprocess.run(["/bin/bash", "-c", fill[0]], cwd=str(self.r.repo), capture_output=True, text=True,
+                             timeout=60)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual(self.r.g("status", "--porcelain"), "M %s" % SKILL)
         # The pin commit: the same wheel file, built before it, is now released.
         self.r.commit("pin the wheel")
         self.r.forget_calls()
