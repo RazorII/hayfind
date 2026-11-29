@@ -89,6 +89,7 @@ import ast
 import builtins
 import collections
 import datetime as dt
+import fcntl
 import hashlib
 import json
 import os
@@ -97,6 +98,7 @@ import plistlib
 import re
 import sqlite3
 import sys
+import threading
 import unicodedata
 from pathlib import Path
 
@@ -817,10 +819,11 @@ def check_telemetry(rep, env, state=None):
                 "the client starts run with ORT_DISABLE_TELEMETRY=1")
 
 
-def checks(env=None):
-    """The report (see the module doc)."""
+def checks(env=None, rep=None):
+    """The report (see the module doc), in `rep` when one is given (--share's, which keeps the rows a check that
+    stops on an error left)."""
     env = os.environ if env is None else env
-    rep = Report()
+    rep = Report() if rep is None else rep
     check_platform(rep, env)
     check_python(rep)
     state = config.state_home(env)
@@ -2437,20 +2440,225 @@ def main(argv=None, env=None):
     return run_main(a, env)
 
 
+# ------------------------------------------------------------------ --share: nothing a plug-in prints gets out
+
+DRAIN_WAIT = 1.0                        # seconds the line count waits for a program a check left running
+SHARE_LEFT_OUT = ("left out: %d line(s) printed while the checks ran (what a plug-in, a program it ran or Python "
+                  "about one prints is never shared)")
+SHARE_STOPPED = "the checks stopped on %s before they were done, so the rows above are all doctor found"
+SHARE_STOPPED_FIX = "run `hayfind doctor` without --share to see where; read what it prints before you share any of it"
+SHARE_UNCLEANED = "the report couldn't be cleaned (%s), so none of it is shared"
+
+
+def _flush(*streams):
+    """Flush each of `streams` and Python's own (sys.stdout, sys.stderr and the ones it started with), so what they
+    hold goes to the file descriptor they write to now; a stream that can't be flushed is passed over."""
+    for f in streams + (sys.stdout, sys.stderr, sys.__stdout__, sys.__stderr__):
+        try:
+            if f is not None:
+                f.flush()
+        except Exception:                               # noqa: BLE001  (a stream a plug-in put in place, or closed)
+            pass
+
+
+def _high(fd):
+    """`fd` moved to a close-on-exec descriptor numbered 3 or more (never stdin, stdout or stderr, so a program a
+    check starts doesn't get it, and a descriptor left free there can't be taken by it)."""
+    new = fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 3)
+    os.close(fd)
+    return new
+
+
+class _Drain(object):
+    """Where --share's checks write. From __enter__ on, file descriptors 1 and 2 are a pipe a thread reads, counting
+    its lines and keeping none of its bytes: so whatever a plug-in, or Python about one, writes while the checks run
+    goes there, whichever way it is written (print, sys.stderr, a warning, os.write, a C library's own writes, a
+    thread, every program a check starts, which inherits both). stop() flushes Python's streams into the pipe, puts
+    back the sys.stdout and sys.stderr doctor started with (a plug-in may have replaced them), points 1 and 2 at
+    /dev/null and returns the lines counted (waiting at most DRAIN_WAIT for a program still holding the pipe).
+    write() puts doctor's own output on the copy of stdout taken at __enter__, which nothing a check starts or opens
+    gets. __exit__, a finally, stops the drain if it still runs and closes the copies; it puts the real stdout and
+    stderr back on 1 and 2, but with seal (the command line's --share) it leaves both on /dev/null for the rest of
+    the process, so nothing a plug-in left running (a thread, an atexit handler, an object's __del__ at exit) can
+    follow doctor's output."""
+
+    def __init__(self, seal=False):
+        self.seal = seal
+        self.lines = 0
+        self._saved = {}                                # 1, 2 -> a copy of the descriptor (None: it was closed)
+        self._streams = None
+        self._null = self._r = self._thread = None
+        self._stopped = False
+
+    def __enter__(self):
+        _flush()
+        self._streams = (sys.stdout, sys.stderr)
+        for fd in (1, 2):
+            try:
+                self._saved[fd] = fcntl.fcntl(fd, fcntl.F_DUPFD_CLOEXEC, 3)
+            except OSError:
+                self._saved[fd] = None
+        try:
+            self._null = _high(os.open(os.devnull, os.O_WRONLY))
+            r, w = os.pipe()
+            self._r, w = _high(r), _high(w)
+            for fd in (1, 2):
+                os.dup2(w, fd)
+            os.close(w)
+            self._thread = threading.Thread(target=self._read, name="hayfind-doctor-drain", daemon=True)
+            self._thread.start()
+        except BaseException:
+            self._close(restore=True)
+            raise
+        return self
+
+    def _read(self):
+        """The drain thread: count the pipe's lines (a last one with no line break too) until it closes."""
+        n, last = 0, b"\n"
+        while True:
+            try:
+                got = os.read(self._r, 65536)
+            except OSError:
+                break
+            if not got:
+                break
+            n += got.count(b"\n")
+            last = got[-1:]
+            self.lines = n + (last != b"\n")
+
+    def stop(self):
+        """Points 1 and 2 at /dev/null, once: the number of lines the checks printed."""
+        if self._stopped:
+            return self.lines
+        self._stopped = True
+        _flush(*self._streams)
+        sys.stdout, sys.stderr = self._streams
+        _flush()
+        for fd in (1, 2):
+            os.dup2(self._null, fd)
+        if self._thread is not None:
+            self._thread.join(DRAIN_WAIT)
+        return self.lines
+
+    def write(self, text):
+        """Doctor's own `text` on the real stdout, encoded as the sys.stdout doctor started with encodes."""
+        fd = self._saved.get(1)
+        if fd is None:
+            return
+        out = self._streams[0] if self._streams else None
+        data = text.encode(getattr(out, "encoding", None) or "utf-8", getattr(out, "errors", None) or "strict")
+        while data:
+            data = data[os.write(fd, data):]
+
+    def _close(self, restore):
+        _flush()                                        # what Python's streams hold goes where 1 and 2 point now
+        for fd in (1, 2):
+            saved = self._saved.get(fd)
+            if restore and saved is not None:
+                os.dup2(saved, fd)
+            elif restore:
+                try:
+                    os.close(fd)                        # it was closed when doctor started
+                except OSError:
+                    pass
+            elif self._null is not None:
+                os.dup2(self._null, fd)
+        for fd in list(self._saved.values()) + [self._null]:
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+        self._saved, self._null = {}, None
+        if self._streams is not None:
+            sys.stdout, sys.stderr = self._streams
+
+    def __exit__(self, *exc):
+        try:
+            if self._r is not None:
+                self.stop()
+        finally:
+            self._close(restore=not self.seal)
+        return False
+
+
+def _plain(v):
+    """`v` rebuilt of Python's own types only (dict, list, str, int, bool, None): what --share prints is made of
+    doctor's values, never of an object a plug-in made (a str subclass's own __str__, say); anything else is <text>."""
+    if v is None or type(v) is bool:
+        return v
+    if isinstance(v, str):
+        return str.__str__(v)
+    if isinstance(v, int):
+        return int.__index__(v)
+    if isinstance(v, dict):
+        return {_plain(k) if isinstance(k, str) else SHARE_TEXT: _plain(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_plain(x) for x in v]
+    return SHARE_TEXT
+
+
+def _stopped_on(e):
+    """The name of what stopped the checks: Python's or its standard library's (SystemExit, KeyError), else <text>."""
+    t = type(e).__name__
+    return t if t in _BUILTIN_ERRORS or t in STDLIB_ERRORS else SHARE_TEXT
+
+
+def share_report(env=None, version=None, as_json=False):
+    """(the --share output, its exit code): the checks and the alert summary, cleaned (shared), as text or as JSON.
+    Every row comes from the checks through the Sharer, and the JSON is dumped from a value of doctor's own
+    (_plain), never from text a check printed. A check that stops on an error (a plug-in's SystemExit, say) keeps
+    the rows before it and adds one that fails, naming only the error's type when Python or its standard library
+    defines it; a report that can't be cleaned (a bug of doctor's) prints only a row that says so. Run it inside a
+    _Drain: it runs every plug-in doctor touches."""
+    rep = Report()
+    try:
+        checks(env, rep)
+    except (Exception, SystemExit) as e:                # noqa: BLE001  (a plug-in that exits, or raises past a check)
+        rep.add("fail", "doctor", SHARE_STOPPED % _stopped_on(e), SHARE_STOPPED_FIX)
+    try:
+        rows, alerts, sh = shared(rep, env)
+        rows = _plain(rows)
+        alerts = _plain(alerts)
+        kept, bare = _plain(list(sh.kept)), sh.bare_subjects is True
+    except (Exception, SystemExit) as e:                # noqa: BLE001
+        rows = [{"level": "fail", "id": "doctor", "message": SHARE_UNCLEANED % _stopped_on(e),
+                 "hint": SHARE_STOPPED_FIX}]
+        alerts, kept, bare = {"subjects": [], "logs": 0, "unreadable": 0, "left_out": 0}, [], False
+    clean = Report()
+    clean.rows = rows
+    blocked = rep.blocked() or clean.blocked()
+    rc = EXIT_BLOCKED if blocked else EXIT_OK
+    if as_json:
+        return {"ok": not blocked, "version": version, "share": True, "checks": rows, "alerts": alerts,
+                "kept_names": kept}, rc
+    kept_line = render_kept(kept)
+    return render(clean) + "\n" + render_alerts(alerts, bare) + ("\n" + kept_line if kept_line else ""), rc
+
+
+def run_share(a, env=None, version=None, seal=True):
+    """doctor --share: share_report inside a _Drain, so nothing a plug-in (or a program it runs, or Python about
+    one) writes reaches stdout or stderr; only the number of lines it printed is told (SHARE_LEFT_OUT, and
+    left_out_lines in the JSON). seal (the command line): stdout and stderr stay on /dev/null after the report, to
+    the end of the process."""
+    with _Drain(seal=seal) as drain:
+        got, rc = share_report(env, version, as_json=bool(getattr(a, "json", False)))
+        n = drain.stop()
+        if isinstance(got, dict):
+            got["left_out_lines"] = n
+            out = json.dumps(got, ensure_ascii=False, indent=1)
+        else:
+            out = got + ("\n" + SHARE_LEFT_OUT % n if n else "")
+        drain.write(out + "\n")
+    return rc
+
+
 def run_main(a, env=None):
     from hayfind import __version__        # read when doctor runs (a test may patch it)
-    rep = checks(env)
     if getattr(a, "share", False):
-        rows, alerts, sh = shared(rep, env)
-        if a.json:
-            print(json.dumps({"ok": not rep.blocked(), "version": __version__, "share": True, "checks": rows,
-                              "alerts": alerts, "kept_names": list(sh.kept)}, ensure_ascii=False, indent=1))
-        else:
-            clean = Report()
-            clean.rows = rows
-            kept = render_kept(sh.kept)
-            print(render(clean) + "\n" + render_alerts(alerts, sh.bare_subjects) + ("\n" + kept if kept else ""))
-    elif a.json:
+        return run_share(a, env, __version__)
+    rep = checks(env)
+    if a.json:
         print(json.dumps({"ok": not rep.blocked(), "version": __version__, "checks": rep.rows}, ensure_ascii=False,
                          indent=1))
     else:
