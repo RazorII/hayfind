@@ -52,8 +52,8 @@ KNOWN_GAPS = (
 # or by a path, the path quoted or not; group 1 is the rest of the line.
 INVOCATION = re.compile(r"""^\s*(?:[$%]\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s"']*)\s+)*"""
                         r"""(?:uvx\s+(?:--?[A-Za-z][\w-]*(?:[ =][^\s-]\S*)?\s+)*)?"""
-                        r"""(?:"[^"\n]*/hayfind"|'[^'\n]*/hayfind'|(?:~|\$HOME|\$\{HOME\}|\.\.?)?(?:/[^\s`"'/]*)*/hayfind"""
-                        r"""|hayfind)(\s.*)?$""")
+                        r"""(?:"[^"\n]*/hayfind"|'[^'\n]*/hayfind'"""
+                        r"""|(?:~|\$HOME|\$\{HOME\}|\.\.?)?(?:/[^\s`"'/]*)*/hayfind|hayfind)(\s.*)?$""")
 WORD = re.compile(r"[a-z][a-z0-9-]*\Z")
 OPTION = re.compile(r"--?[A-Za-z][A-Za-z0-9-]*\Z")
 TOOL_PREFIXED = re.compile(r"(?<![A-Za-z0-9_])hayfind_([A-Za-z0-9_]+)")

@@ -16,16 +16,24 @@ What they hold the code to:
     default), the sources the server checks, fallback to exact always on for fast and full; the asker the
     process was started with, and the owner's initiator only when that asker is one of the profile's
     log.owner_askers, else unknown; --no-log logs nothing; wrong arguments are tool errors, sent to no server;
-  * read: show with the id cleaned of the quotes, backticks, white space and literal trailing backslash-n
-    models leave around it (the ids replayed here are the shapes a model sent), parts of about 12,000 characters,
-    and a last line naming from_chunk when more is left;
+  * read: show with the id cleaned of the quotes (ASCII and typographic), backticks, markdown emphasis, angle
+    brackets, white space and literal trailing backslash-n models leave around it (the ids replayed here are the
+    shapes a model sent), asked once more as sent when the clean id finds nothing; parts of about 12,000
+    characters, a last line naming from_chunk when more is left, and offset too when a part longer than that was
+    cut, so reading on gives back every character;
   * hayfind's errors (no result or no such document, bad-request, no-vectors, busy, restarting, a server that
     isn't there) become tool results marked isError, in words a model can act on; restarting is asked once more;
   * it never starts a server: every request has spawn=False, and with no server the tools answer an error
     naming `hayfind setup --load server` and nothing is spawned;
-  * progress notifications about every PROGRESS_EVERY_S seconds while a call runs, only when the client sent a
-    progress token; a call past its budget answers "busy, ask again with mode fast"; a ping is answered while a
-    call runs, and a cancelled call gets no answer;
+  * progress notifications about every PROGRESS_EVERY_S seconds while a call runs or waits its turn, only when
+    the client sent a progress token; a call past its budget answers "busy, ask again with mode fast"; a ping is
+    answered while a call runs, and a cancelled call gets no answer;
+  * one call at a time, in the order they came: a cancel drops a waiting call before it asks the server and a
+    running one at once, the next call waits until the request of the one before it has come back (cancelled or
+    given up after its budget too), so the fake server never sees two at once; MAX_CALLS calls at most, and an
+    id still in use refused;
+  * a lone surrogate in what a model sends is a space in a query and a wrong id or source, never an internal
+    error; a refusal that lists the sources already doesn't list them again;
   * the call log on stderr: one line per call with the tool, the mode, ok, the item count, the milliseconds and
     the kind of failure, never the question, an id, a mode a model made up or any text;
   * `hayfind mcp connect claude-desktop` and `hayfind mcp connect osaurus --model ID` print exactly their golden
