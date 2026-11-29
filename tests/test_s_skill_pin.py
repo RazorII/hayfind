@@ -9,8 +9,14 @@ the same line. So every install the skill gives is one command line: it download
 GitHub release into ~/.local/bin under the wheel's own file name (uv reads the version from it), checks that file
 with `shasum -a 256 -c` against the SHA-256 written on the line, installs the checked file with `uv tool install
 --python 3.14` and deletes it; when the download fails, doesn't match or doesn't install, the file is deleted and
-the command fails, so nothing unchecked is installed. The skill pins one SHA-256, and a README that gives one beside
-the wheel gives the same.
+the command fails, so nothing unchecked is installed. Every step up to the install is joined by ` && `, so none can
+step around the check, and uv gets no option but `--python 3.14` (and, over an older copy, the force option), so it
+brings in nothing unchecked. A good install never reaches the failure message: the delete after it can't fail the
+line. The skill pins one SHA-256, and a README that gives one beside the wheel gives the same.
+
+uv records the checked file as the install's source, and the line deletes it, so a plain `uv tool upgrade` (or
+`--all`) fails on such an install (uv 0.13.10: "Distribution not found at: file://..."); the skill says so, and its
+own line over an older copy is the upgrade.
 
 The pin is filled at release time: the version moves first, the wheel is built from that commit, and its SHA-256 is
 written into the skill in a commit of its own (the wheel holds nothing of claude-plugin/, so that commit builds the
@@ -48,7 +54,8 @@ RELEASED = {
 }
 SHA256 = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{64}(?![0-9A-Fa-f])")
 WHEEL_NAMED = re.compile(r"hayfind-\d+\.\d+\.\d+-py3-none-any\.whl")
-INSTALLS = re.compile(r"\b(?:uv\s+tool\s+install|uv\s+pip\s+install|pipx\s+install|pip3?\s+install)\b")
+INSTALLS = re.compile(r"\b(?:uv\s+tool\s+install|uv\s+pip\s+install|pipx\s+install|pip3?\s+install|"
+                      r"uvx|uv\s+tool\s+run|uv\s+run|pipx\s+run)\b")
 CHECKED = re.compile(r'echo "([0-9a-f]{64})  \$HOME/\.local/bin/([^"\s/]+)" \| shasum -a 256 -c -')
 SEPARATOR = re.compile(r"&&|\|\||[;|&]")
 # The plugin catalog's check, as it reads a skill: a line that installs the publisher's code (it names the repo or
@@ -70,7 +77,8 @@ def command(version, sha, force=False):
     older one."""
     local = "~/.local/bin/" + wheel_name(version)
     return ('mkdir -p ~/.local/bin && curl -fsSL -o %s %s && echo "%s  $HOME/.local/bin/%s" | shasum -a 256 -c - '
-            '&& uv tool install %s--python 3.14 %s && rm %s || { rm -f %s; echo "Nothing was installed."; false; }'
+            '&& uv tool install %s--python 3.14 %s && { rm -f %s; true; } || { rm -f %s; echo "Nothing was installed."; '
+            'false; }'
             % (local, wheel_url(version), sha, wheel_name(version), "--force " if force else "", local, local, local))
 
 
@@ -86,24 +94,34 @@ def pins(text):
     return {h for line in text.splitlines() if WHEEL_NAMED.search(line) for h in SHA256.findall(line)}
 
 
-def installs_the_file(words, local):
-    """The words after `uv tool install` name the file local last, and before it only options, among them
-    `--python 3.14`."""
+# The one option the skill's line over an older copy adds before `--python 3.14`.
+FORCE_WORD = "-" * 2 + "force"
+
+
+def install_word_problem(words, local):
+    """What is wrong with the words after `uv tool install`, or "": they must be `--python 3.14` and the file local,
+    or the force option before them. Any other option (`--with`, say) could bring in something unchecked."""
     words = words.split()
-    options = words[:-1]
-    return (words[-1:] == [local] and "--python 3.14" in " ".join(options)
-            and all(w.startswith("-") or w == "3.14" for w in options))
+    if words[-1:] != [local]:
+        return "doesn't install the checked file %s" % local
+    if words[:-1] not in (["--python", "3.14"], [FORCE_WORD, "--python", "3.14"]):
+        return ("takes an option other than --python 3.14 and, over an older copy, the force option: %s"
+                % (" ".join(words[:-1]) or "none"))
+    return ""
 
 
 def install_problems(text, version, name="SKILL.md"):
     """What keeps the text from installing hayfind only after checking the download: every line that installs
-    anything downloads version's wheel into ~/.local/bin, checks it there with shasum -a 256 -c, then installs that
-    file with uv tool install --python 3.14 and deletes it, deleting it and failing when any step fails; at least one
-    line does; and the text pins one SHA-256."""
+    anything begins `mkdir -p ~/.local/bin && ` and the download of version's wheel into ~/.local/bin, then checks
+    it there with shasum -a 256 -c, then (after ` && `) installs that file with uv tool install --python 3.14 and
+    deletes it, deleting it and failing when any step fails, with a delete after a good install that can't fail the
+    line; at least one line does; and the text pins one SHA-256. Its problems are release.sh's, word for word."""
     local = "~/.local/bin/" + wheel_name(version)
     fetch = "curl -fsSL -o %s %s" % (local, wheel_url(version))
+    start = "mkdir -p ~/.local/bin && %s && " % fetch
     problems, installs = [], 0
     for n, line in enumerate(text.splitlines(), 1):
+        line = line.strip()
         found = list(INSTALLS.finditer(line))
         if not found:
             continue
@@ -117,16 +135,29 @@ def install_problems(text, version, name="SKILL.md"):
         if check is None or check.group(2) != wheel_name(version) or check.start() < got:
             problems.append("%s doesn't check %s with shasum -a 256 -c after downloading it" % (where, local))
             continue
+        if any(m.start() < check.end() for m in found):
+            problems.append("%s installs before the SHA-256 check" % where)
+            continue
+        if line[:check.start()] != start:
+            problems.append("%s doesn't begin `%s` before its SHA-256 check, so a step could skip the check"
+                            % (where, start))
+            continue
         for m in found:
             if not m.group(0).startswith("uv tool install"):
                 problems.append("%s installs with %s, not with uv tool install" % (where, m.group(0)))
-            elif m.start() < check.end():
-                problems.append("%s installs before the SHA-256 check" % where)
-            elif not installs_the_file(SEPARATOR.split(line[m.end():], 1)[0], local):
-                problems.append("%s: uv tool install doesn't install the checked file %s" % (where, local))
-        tail = line.rsplit(" || ", 1)[1].strip() if " || " in line else ""
+            elif line[check.end():m.start()] != " && ":
+                problems.append("%s: uv tool install doesn't follow the SHA-256 check with ` && `, so it could run "
+                                "without it" % where)
+            else:
+                said = install_word_problem(SEPARATOR.split(line[m.end():], 1)[0], local)
+                if said:
+                    problems.append("%s: uv tool install %s" % (where, said))
+        head, _, tail = line.rpartition(" || ")
         if not (tail.startswith("{ rm -f %s;" % local) and tail.endswith("false; }")):
             problems.append("%s doesn't delete the download and fail when a step fails" % where)
+        elif not head.endswith(" && { rm -f %s; true; }" % local):
+            problems.append("%s: a good install can reach the failure message: end it ` && { rm -f %s; true; }`"
+                            % (where, local))
     if not installs:
         problems.append("%s has no install of hayfind" % name)
     found = pins(text)
@@ -192,6 +223,14 @@ class TestTheSkill(unittest.TestCase):
     def test_it_says_a_download_that_doesnt_match_is_never_installed(self):
         self.assertIn("A download that doesn't match the SHA-256 is deleted before anything is installed.", self.text)
 
+    def test_it_says_a_plain_uv_tool_upgrade_wont_move_it_and_gives_no_such_step(self):
+        # The install deletes the file uv records as its source, so `uv tool upgrade hayfind` and `--all` fail on
+        # it; the line over an older copy is the upgrade, and the skill never runs a plain upgrade.
+        self.assertIn("On the user's yes, install this release over it, checked the same way (a plain `uv tool "
+                      "upgrade` won't move it to a new release, and on an install this skill made it fails, because "
+                      "uv looks for the wheel file the install deleted):", self.text)
+        self.assertEqual([ln for ln in fenced_lines(self.text) if "uv tool upgrade" in ln], [])
+
 
 class TestTheRule(unittest.TestCase):
     """install_problems and catalog_problems catch what they are for, on made-up texts."""
@@ -224,15 +263,32 @@ class TestTheRule(unittest.TestCase):
                 "$HOME/.local/bin/%s\"" % wheel_name(v), "$HOME/.local/bin/other.whl\"")),
              ["SKILL.md:4 doesn't check %s with shasum -a 256 -c after downloading it" % local]),
             ("uv before the check", good.replace(first, first.replace(check, "").replace(
-                " && rm ", " && " + check.rstrip("& ").rstrip() + " && rm ")),
+                " && { rm ", " && " + check.rstrip("& ").rstrip() + " && { rm ")),
              ["SKILL.md:4 installs before the SHA-256 check"]),
             ("uv installs the URL", good.replace(first, first.replace("--python 3.14 " + local,
                                                                       "--python 3.14 " + wheel_url(v), 1)),
              ["SKILL.md:4: uv tool install doesn't install the checked file %s" % local]),
             ("uv without --python 3.14", good.replace(first, first.replace("--python 3.14 ", "")),
-             ["SKILL.md:4: uv tool install doesn't install the checked file %s" % local]),
+             ["SKILL.md:4: uv tool install takes an option other than --python 3.14 and, over an older copy, the "
+              "force option: none"]),
+            ("an option that brings in something unchecked", good.replace(first, first.replace(
+                "install --python 3.14", "install --with=https://example.invalid/x-1.0-py3-none-any.whl --python 3.14")),
+             ["SKILL.md:4: uv tool install takes an option other than --python 3.14 and, over an older copy, the "
+              "force option: --with=https://example.invalid/x-1.0-py3-none-any.whl --python 3.14"]),
+            ("a ; between the check and uv", good.replace(first, first.replace("-c - && uv", "-c - ; uv")),
+             ["SKILL.md:4: uv tool install doesn't follow the SHA-256 check with ` && `, so it could run without it"]),
+            ("a || between the check and uv", good.replace(first, first.replace("-c - && uv", "-c - || uv")),
+             ["SKILL.md:4: uv tool install doesn't follow the SHA-256 check with ` && `, so it could run without it"]),
+            ("a step that can skip the check", good.replace(first, first.replace(" && echo ", " || echo ")),
+             ["SKILL.md:4 doesn't begin `mkdir -p ~/.local/bin && curl -fsSL -o %s %s && ` before its SHA-256 "
+              "check, so a step could skip the check" % (local, wheel_url(v))]),
+            ("a delete that can fail into the failure message", good.replace(first, first.replace(
+                " && { rm -f %s; true; } || " % local, " && rm %s || " % local)),
+             ["SKILL.md:4: a good install can reach the failure message: end it ` && { rm -f %s; true; }`" % local]),
             ("pip installs it", good.replace(first, first.replace("uv tool install --python 3.14", "pip install")),
              ["SKILL.md:4 installs with pip install, not with uv tool install"]),
+            ("a uvx run of the wheel's URL", good + "\n```\nuvx --from %s hayfind doctor\n```\n" % wheel_url(v),
+             ["SKILL.md:14 installs without first downloading %s to %s" % (wheel_url(v), local)]),
             ("a failure that leaves the file", good.replace(first, first.rsplit(" || ", 1)[0] + " || true"),
              ["SKILL.md:4 doesn't delete the download and fail when a step fails"]),
             ("two SHA-256s", good.replace(first, command(v, "ab" * 32)),
@@ -274,6 +330,14 @@ fi
 cat "$STUB_WHEEL" > "$out"
 """
 
+STUB_RM = r"""#!/bin/bash
+# rm: with STUB_RM_RC set, it can't delete the downloaded wheel, as a file it may not remove; otherwise the real one.
+case "$*" in
+  *.whl*) if [ -n "${STUB_RM_RC:-}" ]; then echo "rm stand-in: can't delete it" >&2; exit "$STUB_RM_RC"; fi ;;
+esac
+exec /bin/rm "$@"
+"""
+
 STUB_UV = r"""#!/bin/bash
 # uv: logs its arguments and the SHA-256 of the file it was given to install (its last argument).
 echo "uv $*" >> "$STUB_LOG"
@@ -284,7 +348,7 @@ exit "${STUB_UV_RC:-0}"
 
 
 class TestTheCommand(unittest.TestCase):
-    """The skill's own command lines, run by bash with stand-ins for curl and uv in a made-up home."""
+    """The skill's own command lines, run by bash with stand-ins for curl, uv and rm in a made-up home."""
 
     def setUp(self):
         if not WORK_TREE:
@@ -298,7 +362,7 @@ class TestTheCommand(unittest.TestCase):
         self.home.mkdir()
         stubs = self.base / "stubs"
         stubs.mkdir()
-        for name, text in (("curl", STUB_CURL), ("uv", STUB_UV)):
+        for name, text in (("curl", STUB_CURL), ("uv", STUB_UV), ("rm", STUB_RM)):
             (stubs / name).write_text(text, encoding="utf-8")
             (stubs / name).chmod(0o755)
         self.stubs = stubs
@@ -346,6 +410,15 @@ class TestTheCommand(unittest.TestCase):
                     self.assertEqual(self.left(), [])
                     installed = [c for c in self.calls() if c.startswith("uv ")]
                     self.assertEqual(len(installed), 1 if what == "a failed install" else 0, self.calls())
+
+    def test_a_good_install_never_says_nothing_was_installed(self):
+        # Only the delete after a good install fails: the line still succeeds, and never claims the install failed.
+        for line in self.lines:
+            with self.subTest(force="--force" in line):
+                r = self.run_line(line, STUB_RM_RC="1")
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertNotIn("Nothing was installed.", r.stdout)
+                self.assertEqual(len([c for c in self.calls() if c.startswith("uv ")]), 1, self.calls())
 
 
 if __name__ == "__main__":
