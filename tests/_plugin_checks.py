@@ -144,6 +144,7 @@ STAYS_ON_ASK = {
     "setup": "run only on the user's yes, a step at a time: it picks the folders to index, downloads the models "
              "and loads the background jobs",
     "report": "named for what the marks feed, never run; it can send mail and write a PDF",
+    "profile": "named for how tier 3's reranker is switched off, never run; it writes the profile",
 }
 RULE = re.compile(r"Bash\(([^()\n]*)\)")
 BARE_BASH = re.compile(r"[\"'`]Bash[\"'`]")
@@ -724,7 +725,11 @@ class PluginChecks(object):
 
     def test_the_readme_installs_the_wheel_and_names_no_host_only_the_archive_needed(self):
         text = README.read_text(encoding="utf-8")
-        self.assertIn("uv tool install --python 3.14 " + wheel_url(hayfind.__version__), fenced_lines(text))
+        first = [ln for ln in fenced_lines(SKILL.read_text(encoding="utf-8"))
+                 if "uv tool install --python 3.14 ~/.local/bin/" in ln]
+        self.assertEqual(len(first), 1)
+        self.assertIn(first[0], fenced_lines(text))       # the skill's checked install, with its SHA-256
+        self.assertIn(wheel_url(hayfind.__version__), first[0])
         self.assertIn("uv tool update-shell", fenced_lines(text))                      # the PATH step
         self.assertIn("~/.local/bin/hayfind setup --root ~/Notes", fenced_lines(text))  # works before it applies
         self.assertNotIn("codeload.github.com", text)          # the archive's download host
