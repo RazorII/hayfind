@@ -152,9 +152,11 @@ URL_END = ".,;:!*_"
 THIS_REPO = re.compile(r"^(?:git\+)?(?:https?|ssh|git)://(?:[^@/\s]+@)?(?:www\.|codeload\.)?github\.com(?::\d+)?[/:]"
                        r"razorii/hayfind(?:[/.#?@]|$)", re.I)
 NAMED_VERSION = re.compile(r"hayfind (\d+\.\d+\.\d+) or newer")
+# A review mark ("[to confirm in the build: ...]", "[needs your OK]") is the review's, never the approved text's.
 PLACEHOLDERS = ((re.compile(r"release notes follow", re.I), "Release notes follow"),
                 (re.compile(r"\bTBD\b"), "TBD"), (re.compile(r"\bTODO\b"), "TODO"),
-                (re.compile(r"\[pending\]", re.I), "[pending]"))
+                (re.compile(r"\[pending\]", re.I), "[pending]"),
+                (re.compile(r"\[(?:to confirm|needs [^\]\n]*?\bok)\b", re.I), "a review mark"))
 SHOWN = 10
 
 
