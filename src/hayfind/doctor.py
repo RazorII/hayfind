@@ -885,7 +885,7 @@ SYSTEM_TREES = ("/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/libexec", "/usr/
                 "/Library/Developer/CommandLineTools", "/Applications/Xcode.app", "/opt/homebrew", "/usr/local/bin",
                 "/usr/local/Cellar", "/usr/local/opt", "/nonexistent", "/dev/null")
 PACKAGE_TREES = ("/opt/homebrew", "/usr/local/bin", "/usr/local/Cellar", "/usr/local/opt")
-# The data volume, under which every path on it has a second spelling (/System/Volumes/Data/Users/... is /Users/...):
+# The data volume, under which every path on it has a second spelling (/System/Volumes/Data/Users/me is /Users/me):
 # what follows it is cleaned as a path of its own.
 DATA_VOLUME = "/System/Volumes/Data"
 # The reader words that are the package's own: its built-in readers' names and aliases, the contract's switch keys.
