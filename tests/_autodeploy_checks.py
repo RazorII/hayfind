@@ -2,11 +2,12 @@
 (/usr/bin/python3) and test_v_autodeploy_work_tree (the venv's Python, the one a uv tool runs on) both run these.
 
 - running_from_deploy() is false only for src/hayfind in a git work tree of hayfind (a .git folder, or the file a
-  linked worktree leaves, and a pyproject.toml naming the project hayfind beside src/); an installed wheel (the uv
-  tool's site-packages, a venv's, a venv's inside a checkout), the deployed copy in the state folder, an unpacked
-  source archive (no .git), another project's src/, a checkout without a pyproject.toml and one whose
-  pyproject.toml isn't UTF-8 each have nothing to redeploy from, and an installed copy is judged without reading
-  a file;
+  linked worktree leaves, and a pyproject.toml whose [project] table names the project hayfind beside src/, the
+  tree's own pyproject.toml among them, either quote and a comment after the name too); an installed wheel (the
+  uv tool's site-packages, a venv's, a venv's inside a checkout), the deployed copy in the state folder, an
+  unpacked source archive (no .git), another project's src/ (one that depends on hayfind, or names hayfind only
+  in another table, included), a checkout without a pyproject.toml and one whose pyproject.toml isn't UTF-8 each
+  have no work tree to redeploy from, and an installed copy is judged without reading a file;
 - so maybe_autodeploy runs deploy.sh from a work tree as before (once per command, the package's own deploy.sh,
   asked to record the commit), and from an installed wheel or the deployed copy never, whatever the command
   (search, show, mark, history, mcp and collect among them); in a work tree the excluded commands,
@@ -46,6 +47,22 @@ EXCLUDED = ("deploy", "selftest", "calibrate-reword", "migrate", "setup", "docto
 EVERYDAY = ("search", "show", "mark", "history", "status", "mcp", "collect", "pages", "report", "gc", "jobmeta")
 PYPROJECT = '[project]\nname = "hayfind"\ndynamic = ["version"]\n'
 OTHER_PYPROJECT = '[project]\nname = "another-tool"\n'
+# pyproject.toml texts that name the project hayfind, as TOML allows writing it
+NAMED_HAYFIND = ('[project]\nname = "hayfind"  # the distribution\n',
+                 "[project]\nname = 'hayfind'\n",
+                 '[project]\nname="hayfind"\n',
+                 '[build-system]\nrequires = [\n  "a-backend==1.0",\n]\n\n[project]  # the metadata\n'
+                 'name = "hayfind"\n',
+                 '# name = "other"\n[project]\ndescription = "x"\nname = "hayfind"\n')
+# and ones that don't: a project that depends on hayfind or shares the start of its name, hayfind named only in
+# another table, or only in a comment
+NOT_HAYFIND = ('[project]\nname = "hayfind-addon"\ndependencies = ["hayfind"]\n',
+               '[project]\nname = "hayfind2"\n',
+               '[project]\nname = "another-tool"\n\n[tool.example]\nname = "hayfind"\n',
+               '[tool.example]\nname = "hayfind"\n',
+               '[project]\n# name = "hayfind"\nname = "another-tool"\n',
+               '[project.urls]\nname = "hayfind"\n',
+               'name = "hayfind"\n')
 SLEEP_S = 2
 # A stand-in for deploy.sh in a copy of the package: it records that it ran, whether it was asked to record the
 # commit and which package it sits in, then takes SLEEP_S seconds, and changes nothing.
@@ -129,6 +146,17 @@ class WhereItRuns(object):
     def test_a_git_work_tree_of_hayfind_is_the_one_place_to_redeploy_from(self):
         self.assertFalse(self.judged(make_tree(self.root / "clone", git="dir")))
         self.assertFalse(self.judged(make_tree(self.root / "linked", git="file")))
+
+    def test_the_trees_own_pyproject_names_a_work_tree(self):
+        own = PKG.parent.parent / "pyproject.toml"
+        self.assertTrue(own.is_file(), own)
+        self.assertFalse(self.judged(make_tree(self.root / "own", git="dir", pyproject=own.read_bytes())))
+
+    def test_the_project_name_is_read_from_the_project_table(self):
+        for i, text in enumerate(NAMED_HAYFIND):
+            self.assertFalse(self.judged(make_tree(self.root / ("named-%d" % i), pyproject=text)), text)
+        for i, text in enumerate(NOT_HAYFIND):
+            self.assertTrue(self.judged(make_tree(self.root / ("other-%d" % i), pyproject=text)), text)
 
     def test_an_installed_wheel_is_not(self):
         for rel in ("tools/hayfind/lib/python3.14/site-packages/hayfind",       # the uv tool's

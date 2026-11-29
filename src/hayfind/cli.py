@@ -85,26 +85,31 @@ def code_file(name):
 
 
 def running_from_deploy():
-    """True unless this package is src/hayfind in a git work tree of hayfind, so the command line has nothing to
-    redeploy from: the deployed copy in the state folder (code-<stamp>/hayfind), an installed wheel (the uv tool's
-    site-packages, a venv's) or any other copy, an unpacked source archive included. A work tree holds the package
-    as src/hayfind, with the checkout's .git (a folder, or the file a linked worktree or a separate git folder
-    leaves) and a pyproject.toml naming the project hayfind beside src/. An installed copy's folder isn't src/, so
-    no file is read for it."""
-    try:
-        if str(HERE).startswith(os.path.realpath(str(C.HOME)) + os.sep):
-            return True                                  # the deployed copy
-    except OSError:
-        pass
+    """True unless this package is src/hayfind in a git work tree of hayfind, so the command line has no work
+    tree to redeploy from: an installed wheel (the uv tool's site-packages, a venv's), the deployed copy in the
+    state folder or any other copy, an unpacked source archive included. A work tree holds the package as
+    src/hayfind, with the checkout's .git (a folder, or the file a linked worktree or a separate git folder
+    leaves) and a pyproject.toml whose [project] table names the project hayfind beside src/ (`name = "hayfind"`,
+    either quote, a comment after it). Any other copy's folder isn't src/ (the deployed copy's is code-<stamp>),
+    so no file is read for it."""
     tree = HERE.parent.parent
     try:
         if HERE.parent.name != "src" or not (tree / ".git").exists():
-            return True                                  # an installed wheel, an unpacked archive, another copy
+            return True                                  # an installed wheel, the deployed copy, an archive
         with open(str(tree / "pyproject.toml"), encoding="utf-8") as f:
             lines = f.read(1 << 20).splitlines()
     except (OSError, ValueError):                        # ValueError: a pyproject.toml that isn't UTF-8
         return True
-    return 'name="hayfind"' not in ["".join(ln.split()) for ln in lines]
+    table = None
+    for ln in lines:
+        s = ln.strip()
+        if s.startswith("["):                            # a table's header: [project], [tool.x], [[array]]
+            table = s.lstrip("[").split("]", 1)[0].strip()
+        elif table == "project":
+            key, eq, value = s.partition("=")
+            if eq and key.strip() == "name":
+                return value.split("#", 1)[0].strip() not in ('"hayfind"', "'hayfind'")
+    return True
 
 
 def maybe_autodeploy(cmd):
