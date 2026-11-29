@@ -33,7 +33,10 @@
 #      The skill installs exactly this wheel, and only after checking it: every line of
 #      claude-plugin/skills/hayfind/SKILL.md that installs anything downloads this release's wheel into
 #      ~/.local/bin under its own name, checks it there with `shasum -a 256 -c` against the SHA-256 written on the
-#      same line, and only then has `uv tool install` install that file; the skill gives at least one such line,
+#      same line, and only then has `uv tool install` install that file: the line begins with that download, every
+#      step up to the install is joined by ` && ` (so none can step around the check), and uv gets no option but
+#      `--python 3.14` and, over an older copy, the force option (so it brings in nothing unchecked); the skill gives
+#      at least one such line,
 #      and every SHA-256 the three documents give beside a hayfind wheel is this wheel's (the Claude plugin
 #      directory refuses a set-up step that fetches the publisher's code without pinning a version and a
 #      checksum). The pin is written after the version bump, in a commit of its own: the wheel holds nothing of
@@ -160,10 +163,11 @@ THIS_REPO = re.compile(r"^(?:git\+)?(?:https?|ssh|git)://(?:[^@/\s]+@)?(?:www\.|
                        r"razorii/hayfind(?:[/.#?@]|$)", re.I)
 NAMED_VERSION = re.compile(r"hayfind (\d+\.\d+\.\d+) or newer")
 # The skill's checked install: a hayfind wheel named on a line, a SHA-256 written there, anything that installs a
-# package, and the check line itself, which the skill writes `echo "<sha256>  $HOME/.local/bin/<wheel>" | shasum ...`.
+# package or runs one, and the check line itself, which the skill writes `echo "<sha256>  $HOME/.local/bin/<wheel>" | shasum ...`.
 WHEEL_NAME = re.compile(r"hayfind-\d+\.\d+\.\d+-py3-none-any\.whl")
 SHA256_HEX = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{64}(?![0-9A-Fa-f])")
-INSTALLS = re.compile(r"\b(?:uv\s+tool\s+install|uv\s+pip\s+install|pipx\s+install|pip3?\s+install)\b")
+INSTALLS = re.compile(r"\b(?:uv\s+tool\s+install|uv\s+pip\s+install|pipx\s+install|pip3?\s+install|"
+                      r"uvx|uv\s+tool\s+run|uv\s+run|pipx\s+run)\b")
 CHECKED = re.compile(r'echo "([0-9a-f]{64})  \$HOME/\.local/bin/([^"\s/]+)" \| shasum -a 256 -c -')
 SEPARATOR = re.compile(r"&&|\|\||[;|&]")
 PLACEHOLDERS = ((re.compile(r"release notes follow", re.I), "Release notes follow"),
@@ -269,24 +273,34 @@ def pins(v):
         die("the install pins aren't at %s:\n  %s" % (v, "\n  ".join(problems)))
 
 
-def installs_the_file(words, local):
-    """The words after `uv tool install` name the file local last, and before it only options, among them
-    `--python 3.14`."""
+# The one option the skill's line over an older copy adds before `--python 3.14`. This script forces nothing itself
+# and never writes that flag out (TestTheScript holds it to that); it only reads it on the skill's line.
+FORCE_WORD = "-" * 2 + "force"
+
+
+def install_word_problem(words, local):
+    """What is wrong with the words after `uv tool install`, or "": they must be `--python 3.14` and the file local,
+    or the force option before them. Any other option (`--with`, say) could bring in something unchecked."""
     words = words.split()
-    options = words[:-1]
-    return (words[-1:] == [local] and "--python 3.14" in " ".join(options)
-            and all(w.startswith("-") or w == "3.14" for w in options))
+    if words[-1:] != [local]:
+        return "doesn't install the checked file %s" % local
+    if words[:-1] not in (["--python", "3.14"], [FORCE_WORD, "--python", "3.14"]):
+        return ("takes an option other than --python 3.14 and, over an older copy, the force option: %s"
+                % (" ".join(words[:-1]) or "none"))
+    return ""
 
 
 def skill_pin(v, sha):
     """HEAD's skill installs this wheel (its SHA-256 is sha), and only after checking it: every line of the skill
-    that installs anything downloads v's wheel into ~/.local/bin under its own name, checks that file with
-    `shasum -a 256 -c` against the SHA-256 written on the line, and only then has `uv tool install` install it;
-    the skill gives at least one such line; and every SHA-256 that README.md, the plugin's README or the skill
-    gives beside a hayfind wheel is this one."""
+    that installs anything begins `mkdir -p ~/.local/bin && ` and the download of v's wheel into ~/.local/bin under
+    its own name, then (after ` && `) checks that file with `shasum -a 256 -c` against the SHA-256 written on the
+    line, and only then (after ` && `) has `uv tool install` install it, with no option but `--python 3.14` and the
+    force option; the skill gives at least one such line; and every SHA-256 that README.md, the plugin's README or
+    the skill gives beside a hayfind wheel is this one."""
     name = "hayfind-%s-py3-none-any.whl" % v
     local = "~/.local/bin/" + name
     fetch = "curl -fsSL -o %s %s" % (local, wheel_url(v))
+    start = "mkdir -p ~/.local/bin && %s && " % fetch
     problems, stale = [], {}
     for path in PIN_FILES:
         for n, line in enumerate((at_head(path) or "").splitlines(), 1):
@@ -298,6 +312,7 @@ def skill_pin(v, sha):
     pinned = len(problems)
     installs = 0
     for n, line in enumerate((at_head(SKILL) or "").splitlines(), 1):
+        line = line.strip()
         found = list(INSTALLS.finditer(line))
         if not found:
             continue
@@ -311,13 +326,25 @@ def skill_pin(v, sha):
         if check is None or check.group(2) != name or check.start() < got:
             problems.append("%s doesn't check %s with shasum -a 256 -c after downloading it" % (where, local))
             continue
+        if any(m.start() < check.end() for m in found):
+            problems.append("%s installs before the SHA-256 check" % where)
+            continue
+        # `a && b || check && install` runs the install without the check when a and b pass: so the line must be
+        # the download and its check, joined by &&, from its start
+        if line[:check.start()] != start:
+            problems.append("%s doesn't begin `%s` before its SHA-256 check, so a step could skip the check"
+                            % (where, start))
+            continue
         for m in found:
             if not m.group(0).startswith("uv tool install"):
                 problems.append("%s installs with %s, not with uv tool install" % (where, m.group(0)))
-            elif m.start() < check.end():
-                problems.append("%s installs before the SHA-256 check" % where)
-            elif not installs_the_file(SEPARATOR.split(line[m.end():], 1)[0], local):
-                problems.append("%s: uv tool install doesn't install the checked file %s" % (where, local))
+            elif line[check.end():m.start()] != " && ":
+                problems.append("%s: uv tool install doesn't follow the SHA-256 check with ` && `, so it could run "
+                                "without it" % where)
+            else:
+                said = install_word_problem(SEPARATOR.split(line[m.end():], 1)[0], local)
+                if said:
+                    problems.append("%s: uv tool install %s" % (where, said))
     if not installs:
         problems.append("%s has no install of hayfind" % SKILL)
     if problems:

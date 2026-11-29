@@ -7,7 +7,9 @@ release whose skill pins another SHA-256 would publish a wheel every install ref
 unchecked would be refused by the Claude plugin directory. Right after the wheel check (the wheel is HEAD's
 package), release.sh reads HEAD's skill and refuses unless every line that installs anything downloads this
 version's wheel into ~/.local/bin, checks it with `shasum -a 256 -c` against this wheel's SHA-256 and only then has
-`uv tool install` install that file, unless the skill gives at least one such line, and unless every SHA-256 that
+`uv tool install` install that file (every step up to it joined by ` && `, so none can step around the check, and uv
+given no option but `--python 3.14` and, over an older copy, the force option), unless the skill gives at least one
+such line, and unless every SHA-256 that
 README.md, the plugin's README or the skill gives beside a hayfind wheel is this wheel's. The pin is written after
 the version moves, in a commit of its own, and that commit leaves the wheel as it was: claude-plugin/ isn't in it.
 
@@ -90,6 +92,24 @@ class TestThePin(R.Checks):
              "%s:7: uv tool install doesn't install the checked file %s" % (SKILL, local)),
             ("pip installs it", R.SKILL_TEXT.replace("uv tool install --python 3.14", "pip install"),
              "%s:7 installs with pip install, not with uv tool install" % SKILL),
+            ("a uvx run of the wheel's URL", R.SKILL_TEXT + "    uvx --from {wheel} hayfind doctor\n",
+             "%s:9 installs without first downloading %s to %s" % (SKILL, R.wheel_url("1.2.3"), local)),
+            # uv runs only when the check passed: `&&` and nothing else joins them, and the steps before the check
+            # are joined the same way, so none of them can step around it
+            ("a ; between the check and uv", R.SKILL_TEXT.replace("-c - && uv tool install --python",
+                                                                 "-c - ; uv tool install --python"),
+             "%s:7: uv tool install doesn't follow the SHA-256 check with ` && `" % SKILL),
+            ("a || between the check and uv", R.SKILL_TEXT.replace("-c - && uv tool install --python",
+                                                                  "-c - || uv tool install --python"),
+             "%s:7: uv tool install doesn't follow the SHA-256 check with ` && `" % SKILL),
+            ("a step that can skip the check", R.SKILL_TEXT.replace(' {wheel} && echo "{sha}', ' {wheel} || echo "{sha}'),
+             "%s:7 doesn't begin `mkdir -p ~/.local/bin && curl -fsSL -o %s %s && ` before its SHA-256 check"
+             % (SKILL, local, R.wheel_url("1.2.3"))),
+            ("an option that brings in something unchecked", R.SKILL_TEXT.replace(
+                "uv tool install --python 3.14 ~/.local/bin/{file}",
+                "uv tool install --with=https://example.invalid/x-1.0-py3-none-any.whl --python 3.14 ~/.local/bin/{file}"),
+             "%s:7: uv tool install takes an option other than --python 3.14 and, over an older copy, the force "
+             "option: --with=https://example.invalid/x-1.0-py3-none-any.whl --python 3.14" % SKILL),
         ]
         for what, skill, said in cases:
             with self.subTest(what):
