@@ -39,6 +39,10 @@ class TestVenvMcpTiming(M.TimingChecks, unittest.TestCase):
     pass
 
 
+class TestVenvMcpSlot(M.SlotChecks, unittest.TestCase):
+    pass
+
+
 class TestVenvMcpCallLog(M.CallLogChecks, unittest.TestCase):
     pass
 
