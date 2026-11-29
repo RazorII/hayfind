@@ -85,6 +85,7 @@ Standard library only; runs on /usr/bin/python3 3.9. Importing it does no I/O.
 from __future__ import annotations
 
 import argparse
+import ast
 import builtins
 import collections
 import datetime as dt
@@ -1005,9 +1006,13 @@ _LITERAL_RE = re.compile("(?<![\\w'\"])(['\"])((?:\\\\.|" + _IN_LITERAL + ")*)\\
 # message.
 _REPR = "'(?:[^'\\\\\\n]|\\\\.)*'|\"(?:[^\"\\\\\\n]|\\\\.)*\"|[^\\s'\"]\\S*"
 _REPR_RE = re.compile("'(?:[^'\\\\\\n]|\\\\.)*'|\"(?:[^\"\\\\\\n]|\\\\.)*\"")
-# An OS error as Python prints one: [Errno N], the OS's own words for N (os.strerror), then the path(s) it names,
-# quoted. Only then does an error a plug-in or a reader raised keep its words (Sharer._said).
-_OS_ERROR_RE = re.compile("\\A\\[Errno ([0-9]+)\\] (.+?)(?:: ((['\"]).*\\4)(?: -> ((['\"]).*\\6))?)?\\Z", re.S)
+# An OS error as Python prints one: [Errno N], the OS's own words for N (os.strerror, compared by Sharer._os_error),
+# then the names it gives as repr() prints each (a str's quoted, a number bare; two joined by " -> "). Only then does
+# an error a plug-in or a reader raised keep its words, each name cleaned whole (Sharer._os_name); in free text, only
+# a quoted name is read as one (_OS_NAMES_IN_RE).
+_ERRNO_RE = re.compile("\\[Errno (-?[0-9]{1,9})\\] ")
+_OS_NAMES_RE = re.compile("(%s|-?[0-9]+)(?: -> (%s|-?[0-9]+))?\\Z" % (_REPR_RE.pattern, _REPR_RE.pattern))
+_OS_NAMES_IN_RE = re.compile(": (%s)(?: -> (%s))?" % (_REPR_RE.pattern, _REPR_RE.pattern))
 # The exceptions Python defines and those of the standard library a plug-in or a backend may raise: their names say
 # nothing of the owner's, so an error keeps its type when it is one of them; any other (a plug-in's own class) is
 # <text> with the rest.
@@ -1137,6 +1142,14 @@ def _trim(p):
         if q == p:
             return p
         p = q
+
+
+def _opens(p, words):
+    """Whether the words `words` a path in free text would take after its text `p` leave a bracket open: one they
+    open that neither they nor `p` close (doctor's own "(the state folder's run/, as ...)" after a folder it names);
+    Finder's `Name (1).pdf` and a folder's `(...)` are closed."""
+    t = p + words
+    return any(t.count(o) > t.count(c) and words.count(o) > words.count(c) for o, c in ("()", "[]", "{}"))
 
 
 def _os_message(n):
@@ -1733,7 +1746,8 @@ class Sharer(object):
         return s
 
     def text(self, s):
-        """A message or a fix cleaned: its paths (path()), URLs, hosts and the owner's names (names())."""
+        """A message or a fix cleaned: the names an OS error in it gives (_os_errors), its paths (path()), URLs, hosts
+        and the owner's names (names())."""
         if not isinstance(s, str) or not s:
             return s
         s = _nfc(s)
@@ -1752,6 +1766,7 @@ class Sharer(object):
         def real(t):
             return _FOUND_RE.sub(lambda m: found[int(m.group(1))], t)
 
+        s = self._os_errors(s, hold)
         s = _HOST_KEY_RE.sub(lambda m: hold(m.group(1) + (m.group(2) or "") + SHARE_HOST + (m.group(2) or "")), s)
         s = self._urls(s, hold)
         if self._known is not None:
@@ -1816,7 +1831,8 @@ class Sharer(object):
         """What the path `p` (its text `token` as the known pass left it; None: not one the known pass found) takes
         of the words that follow it in `s` from `at` (one space or more first, else nothing): as far as a path that
         is there on disk goes (lstat only), or as far as its last word holding a / that isn't a path of its own (no
-        / or ~ first), and then what _gone_tail adds. The words taken, with the spaces before each ("" for none)."""
+        / or ~ first) and leaves no bracket open (_opens: doctor's own words in brackets after a folder it names), and
+        then what _gone_tail adds. The words taken, with the spaces before each ("" for none)."""
         more = _CHUNKS_RE.match(s, at)
         if not more:
             return ""
@@ -1831,7 +1847,7 @@ class Sharer(object):
         for k, (_, w) in enumerate(parts[:MAX_EXTEND], 1):
             if w.startswith(("/", "~")):
                 break
-            if "/" in w:
+            if "/" in w and not _opens(p, joined(k)):
                 best = max(best, k)
         return joined(self._gone_tail(token, p, parts, best))
 
@@ -1993,16 +2009,69 @@ class Sharer(object):
 
     def _said(self, x):
         """What an error says, when a plug-in (or a reader's code over the owner's files) raised it: kept only when it
-        is an OS error as Python prints it (the OS's own words for its errno, the paths it names cleaned) or the OS's
-        words alone; anything else may name what the plug-in works with, so it is <text>."""
+        is an OS error as Python prints it, rebuilt from its parts (the OS's own words for its errno, each name it
+        gives cleaned whole: _os_error), or the OS's words alone; anything else may name what the plug-in works with,
+        so it is <text>."""
         if not x:
             return x
-        m = _OS_ERROR_RE.match(x)
-        if m and _os_message(int(m.group(1))) == m.group(2):
-            return self.text(x)
+        got = self._os_error(x)
+        if got is not None:
+            return got
         if x in _os_messages():
             return x
         return SHARE_TEXT
+
+    def _os_name(self, r):
+        """A name an OS error gives, as repr() printed it: a str's cleaned whole in its quotes (_path_part, so a name
+        that isn't absolute, a bare program's or a relative file's, is <path>), a number as it is, any other (bytes,
+        a path object) <path>."""
+        if re.fullmatch("-?[0-9]+", r):
+            return r
+        if len(r) >= 2 and r[0] in "'\"" and r[-1] == r[0]:
+            try:
+                v = ast.literal_eval(r)
+            except (ValueError, SyntaxError, MemoryError, RecursionError):
+                v = None
+            if isinstance(v, str):
+                return r[0] + self._path_part(v) + r[0]
+        return SHARE_PATH
+
+    def _os_error(self, x):
+        """`x` rebuilt from its parts when the whole of it is an OS error as Python prints one: [Errno N] and the OS's
+        own words for N (os.strerror), then each name it gives (_os_name), or <path> in place of them when what
+        follows the words isn't names alone; None when `x` isn't one."""
+        m = _ERRNO_RE.match(x)
+        words = _os_message(int(m.group(1))) if m else None
+        if not words or not x.startswith(words, m.end()):
+            return None
+        head, rest = x[:m.end() + len(words)], x[m.end() + len(words):]
+        if not rest:
+            return x
+        if not rest.startswith(": "):
+            return None
+        n = _OS_NAMES_RE.match(rest, 2)
+        if n is None:
+            return head + ": " + SHARE_PATH
+        return head + ": " + " -> ".join(self._os_name(g) for g in n.groups() if g is not None)
+
+    def _os_errors(self, s, hold):
+        """`s` (free text) with each OS error in it, [Errno N] and the OS's own words for N, followed by a quoted name
+        or two, its names cleaned whole (_os_name) and held (`hold`), so nothing later reads into them."""
+        out, pos = [], 0
+        for m in _ERRNO_RE.finditer(s):
+            words = _os_message(int(m.group(1)))
+            if m.start() < pos or not words or not s.startswith(words, m.end()):
+                continue
+            at = m.end() + len(words)
+            n = _OS_NAMES_IN_RE.match(s, at)
+            if n is None:
+                continue
+            out += [s[pos:at], ": ", hold(self._os_name(n.group(1)))]
+            if n.group(2) is not None:
+                out += [" -> ", hold(self._os_name(n.group(2)))]
+            pos = n.end()
+        out.append(s[pos:])
+        return "".join(out)
 
     def _error(self, te):
         """`Type: what it says` (te) for an exception a plug-in or a reader raised: the type kept when Python or its
