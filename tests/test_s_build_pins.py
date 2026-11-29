@@ -122,9 +122,9 @@ def problems(text, pinned=PINNED):
         pins.append((norm(m.group(1)), m.group(2), marker))
     keys = {(n, v) for n, v, _ in pins}
     out.extend("%s==%s: no row in PINNED (read its METADATA first)" % k for k in sorted(keys - set(pinned)))
-    out.extend("PINNED row %s==%s: nothing pins it" % k for k in sorted(set(pinned) - keys))
     if out:
-        return out
+        return out                      # the checks below need every pin's row
+    out.extend("PINNED row %s==%s: nothing pins it" % k for k in sorted(set(pinned) - keys))
     if len(keys) != len(pins):
         out.append("a name and version pinned twice")
     root = norm(backend.split(".")[0])
@@ -138,8 +138,8 @@ def problems(text, pinned=PINNED):
         for n, v in here:
             if not admits(pinned[(n, v)][0], minor):
                 out.append("3.%d takes %s==%s, which needs Python %s" % (minor, n, v, pinned[(n, v)][0]))
-        for n in sorted({k[0] for k in pinned}):
-            versions = sorted((v for k, v in pinned if k == n), key=vtuple)
+        for n in sorted({k[0] for k in keys}):
+            versions = sorted((v for k, v in keys if k == n), key=vtuple)
             runs = [v for v in versions if admits(pinned[(n, v)][0], minor)]
             if n in take and runs and take[n] != runs[-1]:
                 out.append("3.%d takes %s==%s, though %s==%s runs there" % (minor, n, take[n], n, runs[-1]))
@@ -269,9 +269,10 @@ class TestTheChecksCatchWhatTheyAreFor(unittest.TestCase):
                            "not an exact pin with at most one python_version")
 
     def test_a_pin_with_no_metadata_row_and_a_stale_row_are_caught(self):
-        bumped = self.changed("packaging==26.3", "packaging==26.4")
-        self.assertProblem(bumped, "packaging==26.4: no row in PINNED")
-        self.assertProblem(bumped, "PINNED row packaging==26.3: nothing pins it")
+        self.assertProblem(self.changed("packaging==26.3", "packaging==26.4"), "packaging==26.4: no row in PINNED")
+        pinned = dict(PINNED)
+        pinned[("packaging", "26.2")] = (">=3.9", ())
+        self.assertProblem(self.items, "PINNED row packaging==26.2: nothing pins it", pinned)
 
     def test_a_bound_a_pin_misses_is_caught(self):
         pinned = dict(PINNED)
