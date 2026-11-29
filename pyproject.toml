@@ -1,13 +1,17 @@
 [build-system]
 # exact, like every other pin: a wheel or tag archive is built with the backend it was tested with, and with
-# every package the backend pulls in on Python 3.11 and up (pathspec decides which files the wheel holds); the
-# install builds on 3.14. Below 3.11 hatchling also pulls tomli, unpinned until a build there is tested.
+# every package the backend pulls in (pathspec decides which files the wheel holds). The install builds on 3.14,
+# with hatchling 1.33.0; it and pluggy 1.7.0 need Python 3.10, so a source build on 3.9 takes hatchling 1.27.0,
+# the last that runs there, with pluggy 1.6.0. Below 3.11 hatchling also pulls tomli.
 requires = [
-  "hatchling==1.33.0",
+  "hatchling==1.33.0; python_version >= '3.10'",
+  "hatchling==1.27.0; python_version < '3.10'",
   "packaging==26.3",
   "pathspec==1.1.1",
-  "pluggy==1.7.0",
-  "tomlkit==0.15.2",
+  "pluggy==1.7.0; python_version >= '3.10'",
+  "pluggy==1.6.0; python_version < '3.10'",
+  "tomli==2.5.0; python_version < '3.11'",
+  "tomlkit==0.15.2; python_version >= '3.10'",
   "trove-classifiers==2026.9.21.13",
 ]
 build-backend = "hatchling.build"
