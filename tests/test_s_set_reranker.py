@@ -147,8 +147,10 @@ class TestOffAndOn(Base):
         self.assertEqual(list(got["models"]), list(LARGE["models"]))
         self.assertEqual(os.stat(str(p)).st_mode & 0o777, 0o640, "the file's mode is kept")
         self.assertEqual(sorted(x.name for x in self.w.base.iterdir()), ["home", "profile.json", "state"])
-        self.assertTrue(any("a full search answers as a fast one does" in n for n in out["notes"]), out["notes"])
-        self.assertTrue(any("keep the reranker?" in n for n in out["notes"]), out["notes"])
+        self.assertEqual(out["notes"], ["a full search answers as a fast one does: no reranker loads (`hayfind "
+                                        "profile set-reranker on` turns it back on)",
+                                        "while it is off, replay doesn't score it and hayfind report leaves out its "
+                                        "\"keep the reranker?\" pair"])
 
     def test_on_writes_the_tiers_own_reranker_back(self):
         p = self.w.write_profile(LARGE)
@@ -419,9 +421,8 @@ class TestHelpers(unittest.TestCase):
         self.assertEqual((new["models"], ch), ({"reranker": RERANK}, {"models.reranker": {"was": None, "now": RERANK}}))
         raw = {"tier": "large", "models": {"reranker": RERANK}}
         new, ch = CT.reranker_changes(raw, large, "off")
-        self.assertEqual((new["models"], ch, raw["models"]["reranker"]), ({"reranker": None},
-                                                                          {"models.reranker": {"was": RERANK, "now": None}},
-                                                                          RERANK), "the raw object stays as it was")
+        self.assertEqual((new["models"], ch), ({"reranker": None}, {"models.reranker": {"was": RERANK, "now": None}}))
+        self.assertEqual(raw["models"]["reranker"], RERANK, "the raw object stays as it was")
         new, ch = CT.reranker_changes({"tier": "small"}, small, "off")
         self.assertEqual((ch, "models" in new), ({}, False))
         for tier in ("exact", "small", "medium"):

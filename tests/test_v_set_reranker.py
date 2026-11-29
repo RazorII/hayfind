@@ -8,8 +8,9 @@ result with its reranker score, rerank_ms timed). After `profile set-reranker of
 (its profile moved) and the next one answers a full search exactly as a fast one: the same results in the same
 order with the same scores and no reranker score, mode_used fast, no rerank_ms and no note that the reranker
 was skipped, as on a tier without a reranker; the logged row says mode full, mode_used fast, with no reranker
-model and no reranked list, and the server's status shows no reranker loaded. After `on` a full search reranks
-again, as it did before.
+model and no reranked list, the server's status shows no reranker loaded, and `hayfind report` leaves out its
+"keep the reranker?" pair. After `on` a full search reranks again, as it did before, and the report has the
+pair again.
 
 The CLI runs on /usr/bin/python3, embed and the server on the venv (numpy, sqlite-vec); the machine is faked
 (64 GB, 40 GB available, so the reranker's 24 GB floor is met).
@@ -108,6 +109,10 @@ class World(object):
         finally:
             con.close()
 
+    def report_pair_3(self):
+        """hayfind report's third pair, "keep the reranker?" (counts and model names only)."""
+        return json.loads(self.ok(self.cli("report", "--json")).stdout)["pairs"][2]
+
     def server_status(self):
         """The running server's own status (`server status` prints it under "server"; no server is spawned)."""
         return json.loads(self.ok(self.cli("server", "status")).stdout)["server"]
@@ -159,11 +164,15 @@ class TestFullWithTheRerankerOff(unittest.TestCase):
         self.assertTrue(st.get("ok"), st)
         self.assertIsNone(st["loaded"]["reranker"], st)
         self.assertIsNotNone(st["loaded"]["embedder"], st)
+        self.assertEqual(w.report_pair_3().get("off"), "no reranker configured", "the report leaves the pair out")
 
         w.ok(w.cli("profile", "set-reranker", "on", "--json"))
         full_again = w.search("--no-log")
         self.assertEqual(full_again["mode_used"], "full")
         self.assertEqual(same_answer(full_again), same_answer(full_on), "on again: reranked as before")
+        pair = w.report_pair_3()
+        self.assertNotIn("off", pair)
+        self.assertEqual(pair["pair"], "keep the reranker?")
 
 
 if __name__ == "__main__":

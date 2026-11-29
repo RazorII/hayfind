@@ -22,10 +22,11 @@ as a fast one does (as on a tier without a reranker: the reranker never loads, a
 on writes the tier's own reranker (tiers.json) back. It changes nothing else, builds nothing and records
 nothing: the vector spaces stay as they are. On a tier without a reranker of its own (0 to 2), on is refused
 with a message naming the tier; off there leaves a null models.reranker as it is. set-tier writes the tier's
-own reranker again. While the reranker is off, replay doesn't score it, so `hayfind report`'s "keep the
-reranker?" pair gets no new searches. --dry-run and --json as for set-tier; exit 0 written (or shown), 2 usage
-(on for a tier without a reranker), 3 the profile can't be written or wouldn't load. reranker_state() says
-what a selection does with the reranker (on, off or none), for set-reranker, models show, status and doctor.
+own reranker again. While the reranker is off, replay doesn't score it and `hayfind report` leaves out its
+"keep the reranker?" pair ("no reranker configured"). --dry-run and --json as for set-tier; exit 0 written
+(or shown), 2 usage (on for a tier without a reranker), 3 the profile can't be written or wouldn't load.
+reranker_state() says what a selection does with the reranker (on, off or none), for set-reranker, models
+show, status and doctor.
 
 models show prints what the profile selects: the tier, the space searches use, one being built beside it, the
 challenger and the reranker, with their measured memory (or that the tier's reranker is off), and the tier
@@ -329,8 +330,8 @@ def set_reranker(word, dry_run=False, env=None):
     if changes and st["state"] == "off":
         out["notes"].append("a full search answers as a fast one does: no reranker loads (`hayfind profile "
                             "set-reranker on` turns it back on)")
-        out["notes"].append("while it is off, replay doesn't score it, so hayfind report's \"keep the reranker?\" "
-                            "pair gets no new searches")
+        out["notes"].append("while it is off, replay doesn't score it and hayfind report leaves out its \"keep the "
+                            "reranker?\" pair")
     elif changes and st["state"] == "on":
         floor = sel.get("reranker_min_free_gib")
         out["notes"].append("a full search reranks its top %d results with %s%s; a fast search never does"
