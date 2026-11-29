@@ -122,8 +122,8 @@ class OsaurusKeysChecks(M._Base):
         for what, text in self.documents():
             with self.subTest(document=what):
                 got = dict(capabilities(text))
-                self.assertEqual(got["apple_apps"], "[]")
-                self.assertEqual(got["memory_enabled"], "false")
+                self.assertEqual(got.get("apple_apps"), "[]")
+                self.assertEqual(got.get("memory_enabled"), "false")
                 self.assertIn("\n      apple_apps: []\n      memory_enabled: false\n", text)
 
     def test_no_generation_settings(self):
