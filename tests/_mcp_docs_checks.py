@@ -62,7 +62,7 @@ PASS_THROUGH = {"collect": "collect.py", "pages": "fetch.py", "report": "report.
                 "replay": "replay.py"}
 # What the documents name today that the command line doesn't have, as (file, problem).
 KNOWN_GAPS = (
-    ("docs/contracts.md", "`hayfind profile`: no subcommand edit"),
+    # none today
 )
 # Options and their values, as uvx, `uv run`, sudo and env take them before the command they run.
 _OPTIONS = r"""(?:--?[A-Za-z][\w-]*(?:[ =][^\s-]\S*)?\s+)*"""
@@ -796,8 +796,11 @@ class DocsChecks(object):
         (d / "docs").mkdir()
         (d / "README.md").write_text("Run `hayfind search x`.\n", encoding="utf-8")
         (d / "docs" / "contracts.md").write_text("`hayfind profile edit` checks it.\n", encoding="utf-8")
-        self.assertEqual(all_problems(d), list(KNOWN_GAPS))
+        gap = [("docs/contracts.md", "`hayfind profile`: no subcommand edit")]
+        self.assertEqual(all_problems(d), gap)                    # found as a list would name it
+        self.assertNotEqual(all_problems(d), list(KNOWN_GAPS))    # a new gap fails the real check
         (d / "docs" / "contracts.md").write_text("The profile is checked.\n", encoding="utf-8")
-        self.assertNotEqual(all_problems(d), list(KNOWN_GAPS))
+        self.assertNotEqual(all_problems(d), gap)                 # fixed: a list still naming it fails
+        self.assertEqual(all_problems(d), list(KNOWN_GAPS))       # and the list as it is passes
         (d / "docs" / "other-apps.md").write_text("Then `hayfind mcp serve`.\n", encoding="utf-8")
         self.assertEqual(all_problems(d), [("docs/other-apps.md", "`hayfind mcp`: no subcommand serve")])
