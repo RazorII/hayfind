@@ -85,9 +85,10 @@ def code_file(name):
 
 
 def running_from_deploy():
-    """True unless this package is src/hayfind in a git work tree of hayfind, so the command line has no work
-    tree to redeploy from: an installed wheel (the uv tool's site-packages, a venv's), the deployed copy in the
-    state folder or any other copy, an unpacked source archive included. A work tree holds the package as
+    """True when this package runs from a deployment of hayfind rather than from a git work tree of it: an
+    installed wheel (the uv tool's site-packages, a venv's), the deployed copy in the state folder or any other
+    copy, an unpacked source archive included. False only for src/hayfind in a git work tree of hayfind, the one
+    place the command line redeploys from before every command (maybe_autodeploy). A work tree holds the package as
     src/hayfind, with the checkout's .git (a folder, or the file a linked worktree or a separate git folder
     leaves) and a pyproject.toml whose [project] table names the project hayfind beside src/ (`name = "hayfind"`,
     either quote, a comment after it). Any other copy's folder isn't src/ (the deployed copy's is code-<stamp>),
@@ -113,37 +114,97 @@ def running_from_deploy():
 
 
 def maybe_autodeploy(cmd):
-    """Run from a work tree (running_from_deploy() is false), the CLI first redeploys when the code changed
-    (deploy.sh writes nothing when every hash matches), so an edit reaches the deployed copy. Run from an
-    installed wheel it runs deploy.sh only when the deployed copy holds another version than this package (a
-    plain upgrade), told by one small file instead of deploy.sh's hash check of every file (most of a second on
-    a small Mac); a deployed copy that tells no version is redeployed too. The index job's own deploy, `hayfind
-    setup` and `hayfind deploy` bring any other change across (a plug-in folder's edit, say). Run from the
-    deployed copy it never does."""
+    """Before a command, bring the code to the deployed copy the jobs run, where that is cheap:
+
+    - Run from a work tree (running_from_deploy() is false), the CLI first redeploys when the code changed
+      (deploy.sh writes nothing when every hash matches), before every command, so an edit reaches the deployed
+      copy.
+    - Run from an installed wheel, it reads one small file instead of deploy.sh's hash check of every file (most
+      of a second on a small Mac): the deployed copy's hayfind/__init__.py. It runs deploy.sh only when that
+      holds an older __version__ than this package (a plain upgrade), in PEP 440's order for N(.N)*, an a, b or
+      rc part, .postN and .devN, or tells none (no file, no version line, or one that isn't such a version), so
+      an upgrade still reaches the deployed copy; never over the same or a newer version, and never when this
+      package's own version can't be ordered. It tries once an hour at most for this version, whatever came of
+      it: the try is written to the state folder's state/autodeploy-tried (this version, its time the file's)
+      before deploy.sh runs, and a try that can't be written isn't made, so a deploy that fails doesn't make
+      every later command wait for deploy.sh again. Never before `mcp`, whose server an app starts and waits
+      for. The index job's own deploy, `hayfind setup` and `hayfind deploy` bring any other change across (a
+      plug-in folder's edit, the same version rebuilt, a failed deploy tried again at once).
+    - Run from the deployed copy, it never does.
+
+    The excluded commands and HAYFIND_NO_AUTODEPLOY=1 deploy nothing from anywhere, without reading a file, and
+    a state folder with no deployed code deploys nothing."""
     if cmd in ("deploy", "selftest", "calibrate-reword", "migrate", "setup", "doctor"):
         return
     if os.environ.get("HAYFIND_NO_AUTODEPLOY") == "1":
         return
-    if running_from_deploy():
+    installed = running_from_deploy()
+    if installed:
+        if cmd == "mcp":
+            return                                       # an app is waiting for its server to start
         try:
             if str(HERE).startswith(os.path.realpath(str(C.HOME)) + os.sep):
                 return                                   # the deployed copy
         except OSError:
             pass
+        import re
+        import time
         from hayfind import __version__
+
+        def order(v):
+            """A sort key in PEP 440's order for the forms above, or None for anything else."""
+            m = re.match(r"(\d+(?:\.\d+)*)(?:(a|b|rc)(\d+))?(?:\.post(\d+))?(?:\.dev(\d+))?\Z", v)
+            if m is None:
+                return None
+            release = [int(x) for x in m.group(1).split(".")]
+            while len(release) > 1 and release[-1] == 0:
+                release.pop()                            # 1.0 is 1.0.0
+            if m.group(2):
+                pre = (("a", "b", "rc").index(m.group(2)), int(m.group(3)))
+            elif m.group(5) is not None and m.group(4) is None:
+                pre = (-1, 0)                            # 1.0.dev1 comes before 1.0a1
+            else:
+                pre = (3, 0)                             # a release comes after its pre-releases
+            post = -1 if m.group(4) is None else int(m.group(4))
+            dev = float("inf") if m.group(5) is None else int(m.group(5))
+            return (tuple(release), pre, post, dev)
+
+        mine = order(__version__)
+        if mine is None:
+            return                                       # this version can't be ordered against another
         try:
             with open(str(C.P.code / "hayfind" / "__init__.py"), encoding="utf-8") as f:
-                deployed = f.read(1 << 16).splitlines()
+                lines = f.read(1 << 16).splitlines()
         except (OSError, ValueError):                    # no deployed copy (below), or one that can't be read
-            deployed = []
-        for ln in deployed:
+            lines = []
+        deployed = None
+        for ln in lines:
             key, eq, value = ln.strip().partition("=")
             if eq and key.strip() == "__version__":
-                if value.split("#", 1)[0].strip() in ('"%s"' % __version__, "'%s'" % __version__):
-                    return                               # the same version: nothing to redeploy
+                s = value.split("#", 1)[0].strip()
+                if len(s) > 1 and s[0] == s[-1] and s[0] in "\"'":
+                    deployed = order(s[1:-1])
                 break
+        if deployed is not None and deployed >= mine:
+            return                                       # this version or a newer one is deployed
     if not C.P.code.exists():
         return
+    if installed:
+        stamp = C.P.state / "autodeploy-tried"
+        try:
+            with open(str(stamp), encoding="utf-8") as f:
+                tried = f.read(256).strip()
+            age = abs(time.time() - os.stat(str(stamp)).st_mtime)
+        except (OSError, ValueError):                    # no try yet, or a record that can't be read
+            tried, age = None, None
+        if tried == __version__ and age < 3600:
+            return                                       # tried within the hour: the next try waits
+        try:
+            C.P.state.mkdir(mode=0o700, exist_ok=True)
+            with open(str(stamp), "w", encoding="utf-8") as f:
+                f.write(__version__ + "\n")
+        except OSError:
+            return                                       # a try that can't be written down isn't made
     r = subprocess.run(["/bin/bash", str(LIBEXEC / "deploy.sh")], capture_output=True, text=True,
                        env=dict(os.environ, _HAYFIND_DEPLOY_GIT="1"))   # a terminal run: record the commit
     if r.returncode != 0:
