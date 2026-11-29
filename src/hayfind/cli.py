@@ -65,6 +65,7 @@ COMMAND_MODULES = (
     "hayfind.cmd_forget",
     "hayfind.cmd_setup",
     "hayfind.cmd_history",
+    "hayfind.cmd_mcp",
 )
 
 
