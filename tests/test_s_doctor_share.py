@@ -127,9 +127,11 @@ def index_with_zone(state, zone):
 
 
 def alert_line(subject, result=None, **extra):
+    """One alert line as notify writes it; its result sent through smtp unless `backend` says otherwise (a built-in
+    backend's result keeps its words, cleaned; a plug-in backend's own words are <text>: test_s_doctor_share_routes)."""
     d = {"ts": "2026-11-20T10:00:00+11:00", "kind": "alert", "pid": 4242, "subject": subject}
     if result is not None:
-        d.update(alert_kind="permission", result=result, backend=BACKEND)
+        d.update(alert_kind="permission", result=result, backend="smtp")
     d.update(extra)
     return json.dumps(d, ensure_ascii=False)
 
@@ -208,8 +210,7 @@ class TestShare(unittest.TestCase):
         self.assertEqual([r["id"] for r in out["checks"]], [i.replace(READER, "plugin-1") for i in ids])
         self.assert_clean(json.dumps(out, ensure_ascii=False))
         c = {r["id"]: r for r in out["checks"]}
-        self.assertEqual(c["reader.plugin-1"]["message"],
-                         "can't read ~/<path> right now; see '~/<path>' (needs no permission)")
+        self.assertEqual(c["reader.plugin-1"]["message"], "<text> (needs no permission)")    # the plug-in's own
         self.assertIn("root 2 of 2 (.../folder) isn't there", c["reader.file"]["message"])
         self.assertEqual(c["state"]["message"], "state folder ~/.hayfind")
         self.assertEqual(c["profile"]["message"], "profile ~/.config/hayfind/profile.json")
@@ -252,7 +253,7 @@ class TestShare(unittest.TestCase):
         want = [ln.split(":", 1)[0].replace(READER, "plugin-1") for ln in plain.stdout.splitlines()
                 if not ln.startswith(" ") and not ln.startswith("doctor: ")]
         self.assertEqual(heads, want)
-        self.assertIn("warn reader.plugin-1: can't read ~/<path> right now; see '~/<path>'", r.stdout)
+        self.assertIn("warn reader.plugin-1: <text> (needs no permission)", r.stdout)
         self.assertIn("launchctl kickstart -k gui/$(id -u)/my.prefix.index", r.stdout)
 
     def test_an_old_logs_other_owner_name(self):
