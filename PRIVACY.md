@@ -1,6 +1,6 @@
 # Privacy
 
-hayfind indexes and searches what is on your Mac, on your Mac. What it reads never leaves the Mac, and neither does what you search for.
+hayfind indexes and searches what is on your Mac, on your Mac. What it reads never leaves the Mac, and neither does what you search for. An app you connect to it decides for itself what happens to the results it gets, as [Apps you connect](#apps-you-connect) says.
 
 ## What it reads
 
@@ -33,6 +33,10 @@ Before anything is stored, every document is scanned for secrets with gitleaks, 
 - **Nothing else, by default.** Indexing and searching run offline: the model libraries are started with the Hugging Face hub offline and telemetry off, there is no telemetry of hayfind's own, and no part of hayfind has a server anywhere. Searches go from the `hayfind` command to a server on your Mac over a unix socket, which only your account can reach.
 - **Page fetching, if you turn it on** (`pages.fetch`, off by default): hayfind then fetches the web pages your conversations link to, so it sends those addresses, and nothing else, to the sites they name. Logged-in pages, local network addresses, API endpoints and downloads are never requested.
 - **Alerts** go where `notify.backend` sends them: a macOS notification by default, or a mail through the SMTP server you name. An alert holds the step, exit codes, counts and log paths, never document text.
+
+## Apps you connect
+
+hayfind answers the apps you connect to it on your Mac: the Claude Code plugin, which runs the `hayfind` command, and apps that start `hayfind mcp`, such as Claude Desktop and Osaurus. Each one gets what it asks for: results with their titles, paths and snippets and, when it reads a document, that document's text. From there they are the app's, and its model reads them. A model that runs in the cloud sends what it reads to its provider, like the rest of the conversation: Claude sends it to Anthropic, and an Osaurus agent on a cloud model sends it to that model's provider. A model that runs on your Mac, in Ollama or in Osaurus itself, keeps it on the Mac, as long as the app's other models that read the chat run on the Mac too (in Osaurus, the core and compaction models under Settings, Models, Model Defaults), and apart from what the app syncs. Osaurus keeps each chat, and its Devices feature copies chats, with what the model wrote from your results, to your own iPhone and Macs: directly on the same network or, with Anywhere (Beta) on, through Osaurus's servers, end-to-end encrypted, as [Osaurus's docs](https://docs.osaurus.ai/devices) say. hayfind's search log records each app's searches under the app's name, and `hayfind history` shows them. [docs/other-apps.md](docs/other-apps.md) has each route and what it hands over.
 
 ## Questions
 

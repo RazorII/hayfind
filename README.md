@@ -1,6 +1,6 @@
 # <img src="https://raw.githubusercontent.com/RazorII/hayfind/main/claude-plugin/.claude-plugin/icon.png" alt="hayfind icon" width="40" height="40" align="top"> hayfind
 
-Search what is on your Mac by meaning: your files, your Claude conversations and, if you want, Apple Notes and Reminders. hayfind builds an index on your own Mac, keeps it up to date in the background while you aren't using the machine, and answers searches from the command line. Nothing it reads, and nothing you search for, leaves the Mac.
+Search what is on your Mac by meaning: your files, your Claude conversations and, if you want, Apple Notes and Reminders. hayfind builds an index on your own Mac, keeps it up to date in the background while you aren't using the machine, and answers searches from the command line. Nothing it reads, and nothing you search for, leaves the Mac. An app you connect decides for itself what happens to the results it gets: see [Ways to use it](#ways-to-use-it).
 
 It finds things the way you remember them, not the way you saved them: "the butter churn that fit the pantry shelf" finds the conversation where you chose it, even if none of those words is in the file name. Exact search (quoted phrases, file names, numbers) works on every Mac; search by meaning uses a small language model that runs on the Mac's own GPU.
 
@@ -62,6 +62,18 @@ hayfind has a plugin for Claude Code: ask Claude to find something you wrote, re
 
 Claude reads the results it uses, so what it reads goes to Anthropic like the rest of the conversation. On the iPhone, Claude Code's [Remote Control](https://code.claude.com/docs/en/remote-control) lets the Claude app carry on a session that runs on the Mac.
 
+## Ways to use it
+
+The index and every search stay on the Mac whichever way you ask. What differs is who reads the results: you, Claude, or a model that runs on the Mac.
+
+- **The terminal.** `hayfind search` and `hayfind show`, as above. Nothing leaves the Mac.
+- **Claude.** The plugin ([Use it with Claude](#use-it-with-claude)) lets Claude Code search for you, also from the iPhone through Remote Control. `hayfind mcp` (below) lets Claude Desktop's chat search too, on the Mac. Remote Control needs a Claude subscription, not an API key, and the Mac has to be awake. Either way, what Claude reads from your results goes to Anthropic.
+- **A local model in Osaurus, also from the iPhone.** [Osaurus](https://osaurus.ai) is a Mac app that runs AI agents with the tools you give them, here with a model from [Ollama](https://ollama.com) on the same Mac. Its iPhone app (a free beta on TestFlight, iOS 26 or later) talks to those agents. The results go to that model and, when you ask from the phone, to your phone: directly on the same network or, with Osaurus's Anywhere (Beta) switched on, through Osaurus's servers, end-to-end encrypted, as [its docs](https://docs.osaurus.ai/devices) describe.
+
+`hayfind mcp` is the MCP server (Model Context Protocol, the standard way an app gives its model tools) behind Claude Desktop's chat and Osaurus. It has two tools, `search` and `read`, and nothing that changes or forgets anything. The app starts it as you. It asks hayfind's search server the way the `hayfind` command does, so it opens no network port, and hayfind's own model runs only in that server, never under the app. `hayfind mcp connect claude-desktop` and `hayfind mcp connect osaurus --model <id>` print the settings for this Mac; hayfind never edits another app's files. [docs/other-apps.md](docs/other-apps.md) has the steps, the checks and the traps, with the versions they were tested on.
+
+Know what that hands over: an app connected to `hayfind mcp` can search and read everything hayfind indexes. Connect only apps you trust with all of it, keep an Osaurus agent that has these tools on a model that runs on the Mac, and don't share that agent with anyone.
+
 ## Tiers
 
 Setup picks a tier from the Mac's memory. The tier decides which model embeds your text; you can change it later with `hayfind profile set-tier`, and hayfind then builds the new index beside the old one and switches only when it is complete.
@@ -114,7 +126,7 @@ When that run has ended, `hayfind status` shows access ok for every protected so
 
 ## Privacy
 
-Nothing leaves the Mac: hayfind reads, indexes and searches on your Mac only. It has no telemetry, no account and no server of its own. The model libraries run offline. Only installing and setting up download anything: the install fetches hayfind's wheel from `github.com`, which sends the file from `release-assets.githubusercontent.com`, and a Python 3.14 from `releases.astral.sh` when your Mac has none uv can use; setup fetches uv's packages (and Python 3.14.8 when uv doesn't have it) and the pinned model weights from Hugging Face. Credential stores, browser profiles and password managers are never indexed, whatever the profile says, and secrets found in text are redacted before they are stored. Fetching the web pages your conversations link to is off by default (it would send those addresses out); you can turn it on in the profile. [PRIVACY.md](PRIVACY.md) has the details.
+Nothing leaves the Mac: hayfind reads, indexes and searches on your Mac only. It has no telemetry, no account and no server of its own. The model libraries run offline. Only installing and setting up download anything: the install fetches hayfind's wheel from `github.com`, which sends the file from `release-assets.githubusercontent.com`, and a Python 3.14 from `releases.astral.sh` when your Mac has none uv can use; setup fetches uv's packages (and Python 3.14.8 when uv doesn't have it) and the pinned model weights from Hugging Face. Credential stores, browser profiles and password managers are never indexed, whatever the profile says, and secrets found in text are redacted before they are stored. An app you connect, such as Claude Desktop or Osaurus, decides for itself what happens to the results it gets: see [Ways to use it](#ways-to-use-it). Fetching the web pages your conversations link to is off by default (it would send those addresses out); you can turn it on in the profile. [PRIVACY.md](PRIVACY.md) has the details.
 
 ## Your profile
 
@@ -135,7 +147,6 @@ The model weights stay in the Hugging Face cache (`~/.cache/huggingface/hub`) un
 Nothing here has a date yet.
 
 - hayfind on PyPI, so it installs by name. The upload is the same wheel the GitHub release ships.
-- An MCP server, `hayfind mcp`, so Claude Desktop and local models in [Osaurus](https://osaurus.ai) can search too, including from Osaurus's iPhone app. It has two read-only tools, search and read, and opens no network port.
 - Spreadsheets and presentations: `.xlsx`, `.pptx`, `.xls` and `.ppt`.
 - Text in images: screenshots and photos of documents or labels are read with OCR when they are indexed, so a search finds the words in them. Photos without text are skipped, and nothing is written beside your images.
 - Recordings: a reader for the transcripts [audiointake](https://github.com/RazorII/audiointake) makes on your Mac, so each hit points to the moment it was said and you can filter by speaker. It finds recordings in a folder you name and starts audiointake on them itself. Transcripts in a folder you index are already found today, as Markdown.
