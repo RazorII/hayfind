@@ -29,7 +29,8 @@ What they hold it to (the Claude plugin directory's rules, as the other RazorII 
     wrapper before it, which the rules may not match past);
   * the skill and the README pin every install to this package's release wheel (`uv tool install --python 3.14
     …/releases/download/vX.Y.Z/hayfind-X.Y.Z-py3-none-any.whl`, the tag and the file naming the same version; never
-    the tag's source archive, the latest release or a git+ install), and the skill names the version it needs
+    the tag's source archive, the latest release or a git+ install; the skill downloads that wheel and installs it
+    only after checking its SHA-256, which test_s_skill_pin.py holds it to), and the skill names the version it needs
     ("hayfind X.Y.Z or newer") and the one doctor reports that is too old ("older than X.Y.Z"), so the package,
     plugin.json and the skill stay on one version;
   * the README's Requirements name every tool whose absence doctor fails on, its list of what the plugin connects
@@ -697,9 +698,14 @@ class PluginChecks(object):
         self.assertEqual(skill_version_problems(SKILL, hayfind.__version__), [])
         skill = SKILL.read_text(encoding="utf-8")
         wheel = wheel_url(hayfind.__version__)
+        local = "~/.local/bin/hayfind-%s-py3-none-any.whl" % hayfind.__version__
         lines = fenced_lines(skill)
-        self.assertIn("uv tool install --python 3.14 " + wheel, lines)              # a first install
-        self.assertIn("uv tool install --force --python 3.14 " + wheel, lines)      # over an older one
+        # each downloads the wheel, checks its SHA-256 and installs the checked file (test_s_skill_pin.py)
+        first = [ln for ln in lines if "uv tool install --python 3.14 " + local in ln]           # a first install
+        over = [ln for ln in lines if "uv tool install --force --python 3.14 " + local in ln]    # over an older one
+        self.assertEqual((len(first), len(over)), (1, 1), lines)
+        for line in first + over:
+            self.assertIn("curl -fsSL -o %s %s" % (local, wheel), line)
         self.assertIn("hayfind %s or newer" % hayfind.__version__, skill)
         self.assertIn("A `version` older than %s in doctor's answer means the same." % hayfind.__version__, skill)
 
