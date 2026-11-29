@@ -1056,10 +1056,19 @@ class ConnectChecks(_Base):
     def test_a_script_that_isnt_executable_runs_on_this_interpreter(self):
         script = self.dir / "libexec-hayfind"
         script.write_text("print()\n", encoding="utf-8")
-        rc, out, _ = self.connect("claude-desktop", argv0=str(script))
+        with mock.patch.object(sys, "executable", "/opt/example/bin/python3.14"):
+            rc, out, _ = self.connect("claude-desktop", argv0=str(script))
         got = json.loads(out.decode("utf-8"))["mcpServers"]["hayfind"]
-        self.assertEqual(got, {"command": os.path.abspath(sys.executable),
+        self.assertEqual(got, {"command": "/opt/example/bin/python3.14",
                                "args": [str(script), "mcp", "--asker", "claude-desktop"]})
+        for dev in ("/Applications/Xcode.app/Contents/Developer/usr/bin/python3",
+                    "/Library/Developer/CommandLineTools/usr/bin/python3"):
+            with self.subTest(executable=dev), mock.patch.object(sys, "executable", dev):
+                self.assertEqual(MCP.interpreter(), "/usr/bin/python3")       # the system Python by its own path
+                rc, out, _ = self.connect("osaurus", "--model", "Local/m", argv0=str(script))
+                lines_ = out.decode("utf-8").splitlines()
+                self.assertIn('    command: "/usr/bin/python3"', lines_)
+                self.assertIn('    args: [%s, "mcp", "--asker", "osaurus"]' % json.dumps(str(script)), lines_)
 
     def test_without_a_command_path_it_looks_on_path_then_refuses(self):
         found_dir = self.dir / "on-path"

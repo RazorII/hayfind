@@ -685,11 +685,24 @@ class ConnectError(Exception):
     """The settings can't be written: said in one line, exit 2."""
 
 
+SYSTEM_PYTHON = "/usr/bin/python3"
+DEVELOPER_PYTHONS = ("/Applications/Xcode", "/Library/Developer/CommandLineTools/")
+
+
+def interpreter():
+    """This interpreter as an app should start it: /usr/bin/python3 when this is the system Python, whose
+    sys.executable is the developer tools' own copy (it moves when they update), else sys.executable."""
+    exe = os.path.abspath(sys.executable)
+    if any(exe.startswith(d) for d in DEVELOPER_PYTHONS) and os.path.isfile(SYSTEM_PYTHON):
+        return SYSTEM_PYTHON
+    return exe
+
+
 def command_line(argv0=None):
     """(command, args before `mcp`) that start this hayfind from an app: the full path of the `hayfind` command
     that ran this (sys.argv[0], made absolute, links left as they are); a script that isn't executable (the
-    deployed copy, run with an explicit interpreter) is given to this interpreter. Without either, the `hayfind`
-    found on PATH."""
+    deployed copy, run with an explicit interpreter) is given to this interpreter (interpreter()). Without either,
+    the `hayfind` found on PATH."""
     argv0 = sys.argv[0] if argv0 is None and sys.argv else argv0
     if argv0:
         p = os.path.abspath(os.path.expanduser(argv0))
@@ -697,7 +710,7 @@ def command_line(argv0=None):
             if os.access(p, os.X_OK):
                 return p, []
             if sys.executable:
-                return os.path.abspath(sys.executable), [p]
+                return interpreter(), [p]
     found = shutil.which("hayfind")
     if found:
         return os.path.abspath(found), []
