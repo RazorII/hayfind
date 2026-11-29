@@ -1,9 +1,13 @@
 """doctor.py: what stands between this Mac and a working hayfind, checked without changing anything.
 
-    hayfind doctor [--json]
+    hayfind doctor [--json] [--share]
     exit 0 every run can start (warnings may remain) · 3 something stops a run (a line says `fail`)
     --json prints {"ok", "version", "checks"}: version is the package's own (hayfind.__version__, what
     `hayfind --version` prints), so a front end can tell an older install by number
+    --share runs the same checks and prints them cleaned for a public issue (Sharer, below), then a summary of
+    the alerts the event logs hold (alert_summary) and, when there are any, the names it kept as they are (a
+    plug-in named like one of doctor's own words); with --json, {"ok", "version", "share", "checks", "alerts",
+    "kept_names"}. The exit codes stay the same
 
 It writes nothing and opens no network connection: the event lines a reader's probe would log are kept in
 memory, and the index is read without writing its files (read_index, which names one race it leaves). Each
@@ -19,7 +23,10 @@ check is one line: its level (ok, info, warn or fail), an id, what it found and,
   socket_path     the server's socket paths are SOCKET_MAX bytes or less; fail when one is longer
   time_machine    the state folder is excluded from Time Machine (tmutil isexcluded); warn when not
   tool.<name>     gitleaks (fail when missing: collect scans for secrets with it), pdftotext and pdfinfo (warn,
-                  named: PDFs aren't read without them), each with how to install it
+                  named: PDFs aren't read without them), each with how to install it. A gitleaks that is there gets
+                  a tool.gitleaks.version row too: warn when `gitleaks version` isn't redact.BOUNDS_GITLEAKS, the
+                  version the secret scan's slicing bounds come from (collect then withholds every item of
+                  redact.FRAGMENT_MIN_BYTES or more, redact._pinned), naming both versions and that one's install
   profile         the profile reads; its warnings
   reranker        whether a full search reranks (cmd_tier.reranker_check): on (ok, naming the reranker and the
                   memory it needs available), off (info: the tier has a reranker and the profile turns it off, so
@@ -84,8 +91,10 @@ import json
 import os
 import platform
 import plistlib
+import re
 import sqlite3
 import sys
+import unicodedata
 from pathlib import Path
 
 from hayfind import config
@@ -191,8 +200,47 @@ def check_tools(rep, C):
         p = C.tool(name)
         if os.path.isfile(p) and os.access(p, os.X_OK):
             rep.add("ok", "tool." + name, p)
+            if name == "gitleaks":
+                check_gitleaks_version(rep, p)
         else:
             rep.add(level, "tool." + name, "%s is missing: %s" % (name, why), hint)
+
+
+GITLEAKS_RELEASE = "https://github.com/gitleaks/gitleaks/releases/tag/v%s"
+
+
+def gitleaks_version(path):
+    """What `gitleaks version` prints for the gitleaks at `path`, read as the secret scan reads it
+    (redact._gitleaks_version: stdout stripped, under the same environment), "" when it fails or won't say."""
+    env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8"}
+    if os.environ.get("HOME"):
+        env["HOME"] = os.environ["HOME"]
+    rc, out, _ = S._run([path, "version"], timeout=30, env=env)
+    return out.strip() if rc == 0 else ""
+
+
+def check_gitleaks_version(rep, path):
+    """The tool.gitleaks.version row: ok when the gitleaks at `path` is redact.BOUNDS_GITLEAKS, else a warning.
+    On any other version collect withholds every item of redact.FRAGMENT_MIN_BYTES or more (redact._pinned), since
+    the slicing bounds hold for that version's rules only; a warning changes no exit code."""
+    try:
+        from hayfind import redact
+    except Exception as e:                              # noqa: BLE001  (the scan's module can't load here)
+        rep.add("warn", "tool.gitleaks.version", "not checked: the secret scan's module can't be imported (%s)"
+                % type(e).__name__)
+        return
+    want, have = redact.BOUNDS_GITLEAKS, gitleaks_version(path)
+    if have == want:
+        rep.add("ok", "tool.gitleaks.version", "gitleaks %s, the version hayfind is tested with" % have)
+        return
+    what = ("gitleaks is %s, not %s" % (have, want) if have else
+            "`gitleaks version` doesn't say which gitleaks this is (it printed nothing or failed), so it isn't %s"
+            % want)
+    rep.add("warn", "tool.gitleaks.version",
+            "%s, the version hayfind is tested with: collect withholds every item of %s bytes or more (a chunk's "
+            "text or a meta item) instead of scanning it in slices" % (what, "{:,}".format(redact.FRAGMENT_MIN_BYTES)),
+            "install gitleaks %s (its release archive from %s, or `brew install gitleaks` while Homebrew's is %s) "
+            "and name it in the profile's tools.gitleaks" % (want, GITLEAKS_RELEASE % want, want))
 
 
 def check_profile(rep, prof):
@@ -800,6 +848,649 @@ def checks(env=None):
     return rep
 
 
+# ------------------------------------------------------------------ --share: the report cleaned for a public issue
+
+SHARE_PATH = "<path>"                   # any path that could be the owner's own
+SHARE_FOLDER = "folder"                 # the name doctor gives a folder by its last part, (.../<name>)
+SHARE_PLUGIN = "plugin-%d"              # a plug-in's name (a reader, a notify backend), numbered in first use
+SHARE_OWNER = "owner"                   # the search log's owner name of the profile's own (log.owner_initiator)
+SHARE_OTHER_OWNER = "owner-%d"          # another name of the owner's an old log's CHECK lists, from 2 on
+SHARE_LABEL = "my.prefix"               # a launchd label prefix of the profile's own (launchd.label_prefix)
+SHARE_UID = "$(id -u)"                  # this account's user id, so the launchctl line still runs as printed
+SHARE_SUBJECT = "<prefix>"              # an alert subject's prefix of the owner's own (notify.subject_prefix)
+SHARE_ZONE = "<zone>"                   # a zone this Mac can't read (one it can is shown as its UTC offset)
+SHARE_ADDRESS = "<address>"             # a mail address, and the smtp backend's user
+SHARE_HOST = "<host>"                   # the smtp backend's server
+SHARE_SERVICE = "<service>"             # the smtp backend's Keychain service name
+# Under the home folder, places whose every name is hayfind's, macOS's or a tool's own, the same on every Mac: a
+# path in one keeps what follows ~/ (with names of the owner's in it replaced).
+HOME_TREES = (".hayfind", ".config/hayfind", "Library/Logs/hayfind", "Library/LaunchAgents", ".local/bin",
+              ".local/share/uv", ".cache/huggingface", TELEMETRY, "Library/Group Containers/group.com.apple.notes",
+              "Library/Group Containers/group.com.apple.reminders")
+# Under the home folder, folders the same on every Mac whose contents are the owner's: the folder keeps its name,
+# a path inside it is ~/<path>.
+HOME_PLACES = ("Applications", "Desktop", "Documents", "Downloads", "Movies", "Music", "Pictures", "Public",
+               "Library", "Library/Application Support", "Library/CloudStorage", "Library/Group Containers",
+               "Library/Logs", "Library/Mobile Documents", "Library/Mobile Documents/com~apple~CloudDocs", ".claude",
+               ".claude/projects", ".config", ".local", ".local/share", ".cache", "Dropbox", "Google Drive", "OneDrive",
+               "Box")
+# Outside the home folder, the system's folders and the package managers': a path in one stays as it is.
+SYSTEM_TREES = ("/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/libexec", "/usr/lib", "/System",
+                "/Library/Developer/CommandLineTools", "/Applications/Xcode.app", "/opt/homebrew", "/usr/local/bin",
+                "/usr/local/Cellar", "/usr/local/opt", "/nonexistent", "/dev/null")
+# The reader words that are the package's own: its built-in readers' names and aliases, the contract's switch keys.
+BUILTIN_WORDS = ("note", "notes", "reminder", "reminders", "convo", "conversation", "conversations", "chat", "chats",
+                 "file", "files", "page", "pages", "claude_transcripts", "apple_notes", "apple_reminders")
+NOTIFY_BUILTINS = ("none", "log", "macos", "smtp")
+# The names in hayfind's own state folder (common.P's, setup's, gpu.py's, a deploy's): a kept path's rest is made of
+# them, so a plug-in named like one keeps its name (Sharer.own_words).
+STATE_WORDS = ("run", "manual-run", "server.sock", "server-direct.sock", "server.lock", "job.lock", "collect.lock",
+               "gpu.lock", "gpu.owner.json", "yield.request", "code", "hayfind", "libexec", "hayfind-run", "venv",
+               "bin", "lib", "python", "site-packages", "onnxruntime", "pyvenv.cfg", "launchd", "logs", "alerts.json",
+               "alerts.jsonl", "alerts-dry.jsonl", "events", "jsonl", "index.db", "log.db", "derived.db", "vec",
+               "pages", "snap", "manifest.jsonl", "staging", "stores", "reports", "state", "plugins", "DEPLOYED.json",
+               "db", "wal", "shm", "plist", "launchd.err.log", "launchd.out.log", "profile.json")
+# doctor's own row ids and the words of its fixed lines (a row id other than reader.<name> is never changed).
+CHECK_WORDS = ("platform", "python3", "state", "state_synced", "state_place", "socket_path", "time_machine", "profile",
+               "gpu_lock", "zone", "log_initiator", "deny_lists", "reader", "readers", "index_read", "jobs", "job",
+               "launchd_proof", "telemetry", "tool", "version", "doctor", "alerts", "Contents", "Developer", "usr")
+# The subjects hayfind's own alerts have after their prefix (collect's, derived's, report's, freshness_check.sh's,
+# run_job.sh's, job_steps.sh's): with an empty notify.subject_prefix only these are kept, since a subject sent under
+# an earlier prefix can't be told apart from the rest of it.
+HAYFIND_SUBJECTS = tuple(re.compile(p) for p in (
+    r"collect held [0-9]+ deletes \([^)]*\)", r"collect can't list [0-9]+ folder\(s\)",
+    r"collect couldn't (?:read|find) [^\[\](){}<>]+", r"collect couldn't reach [0-9]+ of its roots",
+    r"collect refused [0-9]+ reader\(s\)", r"[\w-]+ text from [^\[\](){}<>]+ is worse; not re-derived",
+    r"which setup found your answers best \([0-9]+ searches\)", r"model weights missing", r"state folder gone",
+    r"index agent not loaded", r"no index", r"index job never succeeded", r"index job stale",
+    r"freshness agent not loaded", r"server agent not loaded", r"deploy\.sh is stuck in iCloud", r"deploy failed",
+    r"index job failed"))
+# While a text is cleaned, a path the known pass found is chr(0) N chr(1) and a cleaned one chr(2) N chr(3); no
+# message holds either.
+_FOUND = (chr(0), chr(1))
+_HELD = (chr(2), chr(3))
+_MARKS = "".join(_FOUND + _HELD)
+_PATH_CHAR = "[^\\s'\"`<>(),;\\[\\]{}" + _MARKS + "]"          # a ` ends a path: a fix's `command` holds one
+_FOUND_RE = re.compile(_FOUND[0] + "([0-9]+)" + _FOUND[1])
+_HELD_RE = re.compile(_HELD[0] + "([0-9]+)" + _HELD[1])
+# A path in free text: one the known pass found, or a run from a / (not inside a word, a URL or a relative path)
+# or a ~ that starts one.
+_TOKEN_RE = re.compile("(?:" + _FOUND[0] + "[0-9]+" + _FOUND[1] + "|(?<![\\w.~$)/-])/(?!/)|(?<![\\w.$)/-])~(?![\\w.-]))"
+                       + _PATH_CHAR + "*")
+_QUOTED_RE = re.compile("(['\"])((?:" + _FOUND[0] + "[0-9]+" + _FOUND[1] + "|/|~/)[^'\"\\n" + _MARKS + "]*)\\1")
+_CHUNKS_RE = re.compile("(?: " + _PATH_CHAR + "+)+")
+_LEFT_OUT_RE = re.compile(r"\(\.\.\./[^)]*\)")
+_ADDRESS_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+_SAME_OFFSET_RE = re.compile(r"(UTC[+-][0-9]{2}:[0-9]{2}) \(\1 now\)")
+# Alert subjects that name sources (collect's): the reader names in them are numbered as the rows number them.
+_SOURCE_SUBJECTS = (re.compile(r"\A(collect couldn't (?:read|find) )(.+)\Z"),
+                    re.compile(r"\A(collect held [0-9]+ deletes \()([^)]*)(\))\Z"))
+MAX_EXTEND = 8                          # how many words after a space a path in free text may go on for
+
+
+def _words(names, before="\\w-", after="\\w-"):
+    """A pattern matching any of `names` as a whole word (longest first), or None when there are none."""
+    names = sorted({n for n in names if n}, key=lambda n: (-len(n), n))
+    if not names:
+        return None
+    return re.compile("(?<![%s])(?:%s)(?![%s])" % (before, "|".join(re.escape(n) for n in names), after))
+
+
+def _tokens(texts):
+    """The words ([\\w-] runs, as _words bounds a name) of `texts`."""
+    out = set()
+    for t in texts:
+        if isinstance(t, str):
+            out.update(re.findall("[\\w-]+", t))
+    return out
+
+
+def _strings(v):
+    """Every string a plist value holds (dict values and list items, nested)."""
+    if isinstance(v, str):
+        return [v]
+    if isinstance(v, dict):
+        return [s for x in v.values() for s in _strings(x)]
+    if isinstance(v, (list, tuple)):
+        return [s for x in v for s in _strings(x)]
+    return []
+
+
+class Sharer(object):
+    """doctor's rows cleaned for pasting into a public issue (--share): what the guide's cleaning section had the
+    owner replace by hand, replaced here.
+
+    - Paths: the home folder (HOME and the account's, and their real paths) is ~. A path in one of HOME_TREES keeps
+      the rest; a folder of HOME_PLACES keeps its name; a path in the state folder, wherever that is, keeps what
+      follows it (hayfind's own names); a path in SYSTEM_TREES stays as it is; any other path is <path> (~/<path>
+      in the home folder). A path is found as doctor knows it (the home folder, the state folder, the profile, the
+      roots, the plug-in folders, the tools, the GPU lock folder, the log and LaunchAgents folders, the readers'
+      places, every path the jobs' plists hold, and every folder above each of these up to a home folder or the
+      root) or, in free text, as a run from a / or a ~, a quoted one whole; one followed by a space goes on as far
+      as a path that is there on disk does (lstat only), or as far as its last word holding a / that isn't a path of
+      its own. (.../<name>) is (.../folder).
+    - Names: plug-in readers' and notify backends' names (any reader word the package doesn't own) are plugin-1,
+      plugin-2, numbered the same in every row and in the alert summary; the profile's log.owner_initiator is
+      owner, any other name of the owner's that an old search log's CHECK lists owner-2 on; the profile's own
+      launchd.label_prefix is my.prefix; the user id in launchctl's gui/<uid> is $(id -u); every zone doctor
+      names (the profile's, the index's, the system's) is its UTC offset now, or <zone>; mail addresses, and the
+      smtp backend's server, user and Keychain service, are <address>, <host> and <service>. The profile's own
+      notify.subject_prefix, and a plug-in backend's, is <prefix> in an alert subject. A name of the owner's (a
+      plug-in's, an owner name, a subject prefix, an smtp setting) that is one of doctor's own words (own_words: its
+      row ids, the words of the places it keeps, hayfind's state names) names nothing of the owner's, so it stays as
+      it is, and `kept` lists it.
+    Each row keeps its level and its id (only the <name> of reader.<name> is cleaned); its texts are cleaned. Nothing
+    is written: the index, the search log and the jobs' plists are read as the checks read them, and only metadata
+    is read for a path's extent."""
+
+    def __init__(self, env=None, C=None, ids=()):
+        self.env = os.environ if env is None else env
+        self.C = C
+        self.uid = os.getuid()
+        self.kept = []                                 # plug-in and owner names left as they are (own_words)
+        self.own_words = self._own_words(ids)
+        home = S.home_dir(self.env)
+        homes = []
+        for h in (home, S.account_home()):
+            for v in (h, os.path.realpath(h)):
+                v = self._norm(v)
+                if v and v != "/" and v not in homes:
+                    homes.append(v)
+        self.homes = sorted(homes, key=len, reverse=True)
+        self.home = self._norm(home)
+        states = []
+        for st in [config.state_home(self.env)] + ([str(C.HOME)] if C is not None else []):
+            for v in (st, os.path.realpath(st)):
+                v = self._norm(v)
+                if v and v != "/" and v not in states and not any(h == v or h.startswith(v + "/")
+                                                                   for h in self.homes):
+                    states.append(v)
+        self.states = sorted(states, key=len, reverse=True)
+        self.plugins = {}
+        self.builtin = set(BUILTIN_WORDS)
+        self.owners = {}
+        self.label = None
+        self.subject_prefixes = []
+        self.exact = {}                                # an exact text of the owner's -> what replaces it
+        self.zones = {}
+        self.bare_subjects = False                      # the profile's notify.subject_prefix is empty
+        self._gather()
+        self._known = self._known_re()
+        self._zones = _words(self.zones, "\\w/+-", "\\w/+-")
+        self._names = None
+
+    # -- what this Mac's report may name
+
+    @staticmethod
+    def _norm(p):
+        p = _nfc(str(p))
+        return os.path.normpath(p) if p.startswith("/") else p
+
+    def _own_words(self, ids):
+        """doctor's own words: its row ids (but reader.<name>'s name) and fixed words, the words of the places it
+        keeps (HOME_TREES, HOME_PLACES, SYSTEM_TREES), hayfind's state names, launchd labels and tools."""
+        texts = list(HOME_TREES + HOME_PLACES + SYSTEM_TREES + STATE_WORDS + CHECK_WORDS + labels.KINDS)
+        texts += [labels.DEFAULT_PREFIX] + [name for name, _, _, _ in TOOLS]
+        texts += [i for i in ids if isinstance(i, str) and not i.startswith("reader.")]
+        C = self.C
+        if C is not None:
+            home = str(C.HOME)
+            for p in vars(C.P).values():
+                p = str(p)
+                if p.startswith(home + "/"):
+                    texts.append(p[len(home) + 1:])
+        return _tokens(texts)
+
+    def own(self, name):
+        """Whether `name` is one of doctor's own words: then it is kept (listed in `kept`), never replaced."""
+        if name in self.own_words:
+            if name not in self.kept:
+                self.kept.append(name)
+            return True
+        return False
+
+    def plugin(self, name):
+        """plugin-N for a plug-in's name, numbered in first use; a name that is one of doctor's own words stays."""
+        if self.own(name):
+            return name
+        if name not in self.plugins:
+            self.plugins[name] = SHARE_PLUGIN % (len(self.plugins) + 1)
+            self._names = None
+        return self.plugins[name]
+
+    def _gather(self):
+        C = self.C
+        if C is None:
+            return
+        try:
+            from hayfind import sources
+            reg = sources.registry()
+            names = list(reg.names())
+            for n in names:
+                spec = reg.get(n)
+                if str(reg.origin(n)).startswith("builtin:"):
+                    self.builtin.add(n)
+                    self.builtin.update(getattr(spec, "aliases", ()) or ())
+            for n in names:
+                if n not in self.builtin:
+                    self.plugin(n)
+            for e in getattr(reg, "refused", ()):
+                for n, origin in ((getattr(e, "reader", None), getattr(e, "origin", None)),
+                                  (getattr(e, "other", None), getattr(e, "other_origin", None))):
+                    if n and not str(origin or "").startswith("builtin:") and n not in self.builtin:
+                        self.plugin(n)
+        except Exception:                               # noqa: BLE001  (readers that can't load: the row says so)
+            pass
+        for key in ("sources", "readers"):
+            v = C.PROFILE.get(key) if hasattr(C.PROFILE, "get") else None
+            for n in sorted(v) if isinstance(v, dict) else ():
+                if isinstance(n, str) and n not in self.builtin:
+                    self.plugin(n)
+        backend = C.SETTINGS.get("notify.backend")
+        if isinstance(backend, str) and backend and backend not in NOTIFY_BUILTINS:
+            self.plugin(backend)
+        try:
+            from hayfind import searchlog
+            own = searchlog.OWNER_INITIATOR
+            if own != searchlog.DEFAULT_OWNER_INITIATOR and own not in self.builtin and not self.own(own):
+                self.owners[own] = SHARE_OWNER
+            reserved = (searchlog.DEFAULT_OWNER_INITIATOR,) + tuple(searchlog.RESERVED_INITIATORS)
+            for n in self._log_initiators(str(C.P.log_db), searchlog):
+                if n not in reserved and n not in self.owners and n not in self.builtin and not self.own(n):
+                    self.owners[n] = SHARE_OTHER_OWNER % (len([v for v in self.owners.values()
+                                                                if v != SHARE_OWNER]) + 2)
+        except Exception:                               # noqa: BLE001
+            pass
+        prefix = C.SETTINGS.get("launchd.label_prefix")
+        if isinstance(prefix, str) and prefix and prefix != labels.DEFAULT_PREFIX:
+            self.label = prefix
+        own = C.SETTINGS.get("notify.subject_prefix")
+        if isinstance(own, str) and own.strip():
+            self.subject_prefixes.append(own)
+        elif isinstance(own, str):
+            self.bare_subjects = True
+        if isinstance(backend, str) and backend not in NOTIFY_BUILTINS:
+            try:
+                from hayfind import notify
+                found, _ = notify.find_backend(backend, list(C.SETTINGS.get("plugin_paths") or ()))
+                theirs = getattr(found, "subject_prefix", None)
+                if isinstance(theirs, str) and theirs.strip() and theirs not in self.subject_prefixes:
+                    self.subject_prefixes.append(theirs)
+            except Exception:                           # noqa: BLE001
+                pass
+        smtp = C.PROFILE.get("notify.smtp", None) if hasattr(C.PROFILE, "get") else None     # not in SETTINGS
+        if isinstance(smtp, dict):
+            for key, word in (("host", SHARE_HOST), ("from", SHARE_ADDRESS), ("user", SHARE_ADDRESS),
+                              ("keychain_service", SHARE_SERVICE), ("to", SHARE_ADDRESS)):
+                v = smtp.get(key)
+                for x in (v if isinstance(v, list) else [v]):
+                    if isinstance(x, str) and len(x.strip()) >= 3 and _has_letter(x):
+                        self.exact[x] = word
+        zones = [C.PROFILE.get("timezone") if hasattr(C.PROFILE, "get") else None, getattr(C, "ZONE_NAME", None)]
+        try:
+            zones.append(config.system_zone(self.env))
+        except Exception:                               # noqa: BLE001
+            pass
+        if os.path.isfile(str(C.P.index_db)):
+            zones.append(_with_index(str(C.P.index_db), index_zone)[0])
+        for z in zones:
+            if isinstance(z, str) and z:
+                off = _offset(z)
+                self.zones[z] = SHARE_ZONE if off is None else "UTC" + _fmt(off)
+
+    @staticmethod
+    def _log_initiators(log_db, searchlog):
+        """The initiators an old search log's CHECK lists (none for a log without one), read as check_log reads."""
+        if not os.path.isfile(log_db):
+            return ()
+        db = sqlite3.connect(Path(os.path.abspath(log_db)).as_uri() + "?immutable=1", uri=True)
+        try:
+            return tuple(searchlog.log_initiators(db) or ())
+        finally:
+            db.close()
+
+    def _known_paths(self):
+        out = list(self.homes) + list(self.states)
+        for h in self.homes:
+            out += [h + "/" + rel for rel in HOME_TREES + HOME_PLACES]
+        C = self.C
+        extra = [config.log_dir(self.env), S.agents_dir(self.env)]
+        try:
+            extra.append(S.hub_cache(self.env))
+        except Exception:                               # noqa: BLE001
+            pass
+        if C is not None:
+            extra += [getattr(C.PROFILE, "source", None), str(C.FIRST_ROOT), str(C.GPU_DIR)]
+            extra += [str(p) for p in C.ROOT_PATHS]
+            extra += [str(p) for p in C.SETTINGS.get("plugin_paths") or ()]
+            extra += [C.tool(name) for name, _, _, _ in TOOLS]
+            for attr in ("PROJECTS", "NOTES_DB", "REM_DIR"):
+                if getattr(C, attr, None) is not None:
+                    extra.append(str(getattr(C, attr)))
+        jobs = self._job_paths()
+        extra += jobs
+        literal = {p for p in jobs if p.startswith("~/")}          # a ~ launchd never expanded, printed as it is
+        for p in extra:
+            if isinstance(p, str) and p:
+                p = config.expand(p, self.env) if p.startswith("~") else p
+                out += [p, os.path.realpath(p)]
+        out = {self._norm(p) for p in out if isinstance(p, str) and p.startswith("/") and p != "/"}
+        for p in list(out):
+            out.update(self._ancestors(p))
+        return sorted(out | literal, key=lambda p: (-len(p), p))
+
+    def _job_paths(self):
+        """Every path the three jobs' plists hold, as check_jobs reads them (the strings that start with / or ~/:
+        ProgramArguments, the server's program, StandardOutPath, StandardErrorPath, SockPathName, HAYFIND_HOME,
+        HAYFIND_PROFILE, HF_HOME, HF_HUB_CACHE, any other): the checks print them, a script or interpreter that is
+        gone among them. Read only."""
+        prefix = self.C.SETTINGS.get("launchd.label_prefix") if self.C is not None else None
+        out = []
+        for kind in labels.KINDS:
+            try:
+                path = os.path.join(S.agents_dir(self.env), labels.label(kind, prefix) + ".plist")
+                if not os.path.isfile(path):
+                    continue
+                with open(path, "rb") as f:
+                    d = plistlib.load(f)
+            except Exception:                           # noqa: BLE001  (a plist that can't be read: its row says so)
+                continue
+            out += _strings(d)
+            args = d.get("ProgramArguments") if isinstance(d, dict) else None
+            if isinstance(args, list):
+                out.append(S.server_program(args))
+        return [p for p in out if isinstance(p, str) and (p.startswith("/") or p.startswith("~/"))]
+
+    def _ancestors(self, p):
+        """The folders above the path `p`, up to (not counting) a home folder, a system tree or the root: a check
+        may name one (a missing lock folder's parent, say) where `p` isn't."""
+        out = []
+        q = os.path.dirname(p)
+        while q and q != "/" and q not in self.homes and not any(q == t or q.startswith(t + "/") for t in SYSTEM_TREES):
+            out.append(q)
+            q = os.path.dirname(q)
+        return out
+
+    def _known_re(self):
+        paths = self._known_paths()
+        if not paths:
+            return None
+        return re.compile("(?<![\\w.~/-])(?:%s)(?=/|[^\\w.-]|\\.(?:\\s|$)|$)" % "|".join(re.escape(p) for p in paths))
+
+    def _names_re(self):
+        if self._names is None:
+            words = dict(self.owners)
+            words.update(self.plugins)
+            if self.label:
+                words[self.label] = SHARE_LABEL
+            self._names = (words, _words(words))
+        return self._names
+
+    # -- one path, one text, one row
+
+    def _abs(self, p):
+        if p == "~" or p.startswith("~/"):
+            return self.home + p[1:]
+        return p
+
+    def path(self, p):
+        """`p` cleaned (see the class doc); a / that ends it stays."""
+        slash = len(p) > 1 and p.endswith("/")
+        out = self._path(self._norm(self._abs(p)))
+        return out + "/" if slash and not out.endswith("/") else out
+
+    def _path(self, p):
+        if not p.startswith("/") or p == "/":
+            return self.names(p)
+        for h in self.homes:
+            if p == h:
+                return "~"
+            if p.startswith(h + "/"):
+                return self._in_home(p[len(h) + 1:])
+        for st in self.states:
+            if p == st:
+                return SHARE_PATH
+            if p.startswith(st + "/"):
+                return SHARE_PATH + "/" + self.names(p[len(st) + 1:])
+        for t in SYSTEM_TREES:
+            if p == t or p.startswith(t + "/"):
+                return self.names(p)
+        return SHARE_PATH
+
+    def _in_home(self, rest):
+        for t in HOME_TREES:
+            if rest == t or rest.startswith(t + "/"):
+                return "~/" + self.names(rest)
+        if rest in HOME_PLACES:
+            return "~/" + rest
+        for st in self.states_in_home():
+            if rest == st:
+                return "~/" + SHARE_PATH
+            if rest.startswith(st + "/"):
+                return "~/" + SHARE_PATH + "/" + self.names(rest[len(st) + 1:])
+        return "~/" + SHARE_PATH
+
+    def states_in_home(self):
+        """The state folder's places under the home folder (its path after ~/), longest first."""
+        out = []
+        for st in [config.state_home(self.env)] + ([str(self.C.HOME)] if self.C is not None else []):
+            for v in (self._norm(st), self._norm(os.path.realpath(st))):
+                for h in self.homes:
+                    if v.startswith(h + "/") and v[len(h) + 1:] not in out:
+                        out.append(v[len(h) + 1:])
+        return sorted(out, key=len, reverse=True)
+
+    def names(self, s):
+        """`s` with the owner's names replaced (no paths are looked for)."""
+        if not s:
+            return s
+        for p in sorted(self.subject_prefixes, key=len, reverse=True):
+            if len(p.strip()) >= 3 and _has_letter(p) and not self.own(p.strip()):
+                s = s.replace(p.strip(), SHARE_SUBJECT)
+        for v in sorted(self.exact, key=len, reverse=True):
+            if self.own(v):
+                continue
+            s = re.sub("(?<![\\w.@-])%s(?![\\w@-])" % re.escape(v), self.exact[v].replace("\\", "\\\\"), s)
+        s = _ADDRESS_RE.sub(SHARE_ADDRESS, s)
+        s = re.sub("(?<![\\w/])gui/%d(?![0-9])" % self.uid, "gui/" + SHARE_UID.replace("\\", "\\\\"), s)
+        if self._zones is not None:
+            s = self._zones.sub(lambda m: self.zones[m.group(0)], s)
+            s = _SAME_OFFSET_RE.sub(r"\1", s)
+        words, wre = self._names_re()
+        if wre is not None:
+            s = wre.sub(lambda m: words[m.group(0)], s)
+        return s
+
+    def text(self, s):
+        """A message or a fix cleaned: its paths (path()) and the owner's names (names())."""
+        if not isinstance(s, str) or not s:
+            return s
+        s = _nfc(s)
+        s = _LEFT_OUT_RE.sub("(.../%s)" % SHARE_FOLDER, s)
+        found, held = [], []
+
+        def find(m):
+            found.append(m.group(0))
+            return "%s%d%s" % (_FOUND[0], len(found) - 1, _FOUND[1])
+
+        def hold(clean):
+            held.append(clean)
+            return "%s%d%s" % (_HELD[0], len(held) - 1, _HELD[1])
+
+        def real(t):
+            return _FOUND_RE.sub(lambda m: found[int(m.group(1))], t)
+
+        if self._known is not None:
+            s = self._known.sub(find, s)
+        s = _QUOTED_RE.sub(lambda m: m.group(1) + hold(self.path(real(m.group(2)))) + m.group(1), s)
+        out, pos = [], 0
+        while True:
+            m = _TOKEN_RE.search(s, pos)
+            if m is None:
+                out.append(s[pos:])
+                break
+            out.append(s[pos:m.start()])
+            p, end = real(m.group(0)), m.end()
+            more = _CHUNKS_RE.match(s, end)
+            if more:                                    # a space: go on as far as a path that is there, or as
+                words = more.group(0).split(" ")[1:MAX_EXTEND + 1]      # far as a word holding a / (not a path
+                best = 0                                                # of its own: no / or ~ first)
+                for k in range(1, len(words) + 1):
+                    if os.path.lexists(self._abs((p + " " + " ".join(words[:k])).rstrip(".:,!?"))):
+                        best = k
+                for k, w in enumerate(words, 1):
+                    if w.startswith(("/", "~")):
+                        break
+                    if "/" in w:
+                        best = max(best, k)
+                if best:
+                    tail = " " + " ".join(words[:best])
+                    p, end = p + tail, end + len(tail)
+            core = p.rstrip(".:,!?")
+            out.append(hold(self.path(core)) + p[len(core):])
+            pos = end
+        s = self.names("".join(out))
+        return _HELD_RE.sub(lambda m: held[int(m.group(1))], s)
+
+    def row(self, r):
+        """One row cleaned: its level and id as they are (doctor's own), but the <name> of a reader.<name>."""
+        cid = r["id"]
+        if cid.startswith("reader."):
+            cid = "reader." + self.names(cid[len("reader."):])
+        out = {"level": r["level"], "id": cid, "message": self.text(r["message"])}
+        if r.get("hint"):
+            out["hint"] = self.text(r["hint"])
+        return out
+
+    def subject(self, s):
+        """An alert's subject cleaned, its prefix of the owner's own <prefix>; None when it starts with a prefix the
+        profile doesn't name (an earlier one, say), which can't be told apart from the rest of it. With an empty
+        notify.subject_prefix a subject has no prefix to tell by, so only one of hayfind's own (HAYFIND_SUBJECTS)
+        is kept."""
+        s = _nfc(str(s))
+        from hayfind import notify
+        for p in sorted(self.subject_prefixes, key=len, reverse=True):
+            if s.startswith(p):
+                return SHARE_SUBJECT + " " + self._subject_body(s[len(p):].lstrip())
+        if s.startswith(notify.DEFAULT_PREFIX):
+            return notify.DEFAULT_PREFIX + self._subject_body(s[len(notify.DEFAULT_PREFIX):])
+        if self.bare_subjects and any(pat.fullmatch(s) for pat in HAYFIND_SUBJECTS):
+            return self._subject_body(s)
+        return None
+
+    def _subject_body(self, b):
+        for pat in _SOURCE_SUBJECTS:
+            m = pat.match(b)
+            if m:
+                for n in m.group(2).split(", "):
+                    n = n.strip()
+                    if n and n not in self.builtin and n not in self.plugins and n not in self.owners:
+                        self.plugin(n)
+        return self.text(b)
+
+
+def alert_summary(sharer, logs=None):
+    """The alerts hayfind sent or tried to send, from the event logs (<state>/logs/events-*.jsonl, the alert lines
+    notify writes, each with its subject and result): {"subjects": [{"subject", "count", "results": [{"result",
+    "count"}]}], "logs": event logs read, "unreadable": event logs that couldn't be, "left_out": alerts whose
+    subject starts with a prefix the profile doesn't name, or, with an empty notify.subject_prefix, isn't one of
+    hayfind's own (Sharer.subject)}. Subjects and results are cleaned by `sharer`; an alert's body is never in an
+    event line. Read only."""
+    logs = logs or os.path.join(config.state_home(sharer.env), "logs")
+    try:
+        files = sorted(n for n in os.listdir(logs) if n.startswith("events-") and n.endswith(".jsonl"))
+    except OSError:
+        files = []
+    seen, read, bad, left = collections.OrderedDict(), 0, 0, 0
+    for n in files:
+        try:
+            with open(os.path.join(logs, n), encoding="utf-8", errors="replace") as f:
+                lines = [ln for ln in f if '"alert"' in ln and '"result"' in ln]
+        except OSError:
+            bad += 1
+            continue
+        read += 1
+        for ln in lines:
+            try:
+                d = json.loads(ln)
+            except ValueError:
+                continue
+            if not isinstance(d, dict) or d.get("kind") != "alert" or "result" not in d:
+                continue
+            key = (str(d.get("subject") or ""), str(d.get("result")))
+            seen[key] = seen.get(key, 0) + 1
+    subjects = collections.OrderedDict()
+    for (subject, result), n in sorted(seen.items()):
+        s = sharer.subject(subject)
+        if s is None:
+            left += n
+            continue
+        r = sharer.text(result)
+        row = subjects.setdefault(s, {"subject": s, "count": 0, "results": collections.OrderedDict()})
+        row["count"] += n
+        row["results"][r] = row["results"].get(r, 0) + n
+    out = []
+    for row in sorted(subjects.values(), key=lambda x: (-x["count"], x["subject"])):
+        out.append({"subject": row["subject"], "count": row["count"],
+                    "results": [{"result": r, "count": n} for r, n in sorted(row["results"].items(),
+                                                                             key=lambda x: (-x[1], x[0]))]})
+    return {"subjects": out, "logs": read, "unreadable": bad, "left_out": left}
+
+
+def render_alerts(summary, bare=False):
+    """The alert summary as text: one line per subject, with how often each result came. bare: the profile's
+    notify.subject_prefix is empty (so a subject was left out for not being one of hayfind's own)."""
+    subs = summary["subjects"]
+    lines = []
+    if not summary["logs"] and not summary["unreadable"]:
+        lines.append("alerts: no event log yet")
+    elif not subs:
+        lines.append("alerts: none in %d event log(s)" % summary["logs"])
+    else:
+        lines.append("alerts: %d subject(s) in %d event log(s), with how often each went out or why not (their "
+                     "bodies are never logged)" % (len(subs), summary["logs"]))
+        for s in subs:
+            lines.append("  %s -- %s" % (s["subject"], "; ".join("%d %s" % (r["count"], r["result"])
+                                                                for r in s["results"])))
+    if summary["left_out"] and bare:
+        lines.append("  %d alert(s) left out: the profile's subject prefix is empty, and their subjects aren't ones "
+                     "hayfind sends" % summary["left_out"])
+    elif summary["left_out"]:
+        lines.append("  %d alert(s) left out: their subjects start with a prefix the profile doesn't name"
+                     % summary["left_out"])
+    if summary["unreadable"]:
+        lines.append("  %d event log(s) couldn't be read" % summary["unreadable"])
+    return "\n".join(lines)
+
+
+def render_kept(kept):
+    """The line naming the plug-in and owner names left as they are (none: no line)."""
+    if not kept:
+        return ""
+    return ("names kept as they are, since doctor uses each word itself: %s" % ", ".join(kept))
+
+
+def shared(rep, env=None):
+    """(the rows cleaned, the alert summary, the Sharer) for --share: the same checks, cleaned by one Sharer."""
+    try:
+        from hayfind import common as C
+    except SystemExit:                                  # a profile common can't use: the rows say so
+        C = None
+    sh = Sharer(env, C, ids=[r["id"] for r in rep.rows])
+    rows = [sh.row(r) for r in rep.rows]
+    return rows, alert_summary(sh), sh
+
+
+def _nfc(s):
+    return unicodedata.normalize("NFC", s)
+
+
+def _has_letter(s):
+    """Whether `s` holds a letter: a text of the owner's is replaced anywhere only then, so it can't be digits that
+    match inside the cleaner's own markers."""
+    return any(ch.isalpha() for ch in s)
+
+
 def render(rep):
     lines = []
     for r in rep.rows:
@@ -813,9 +1504,19 @@ def render(rep):
     return "\n".join(lines)
 
 
+SHARE_HELP = ("print the checks cleaned for a report (paths, names and your user id replaced), then a summary of "
+              "the alerts, cleaned the same way")
+
+
+def add_arguments(ap):
+    """doctor's options, on its own parser and on the command line's `doctor` subcommand."""
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--share", action="store_true", help=SHARE_HELP)
+
+
 def main(argv=None, env=None):
     ap = argparse.ArgumentParser(prog="hayfind doctor", description="Check hayfind's setup; change nothing.")
-    ap.add_argument("--json", action="store_true")
+    add_arguments(ap)
     try:
         a = ap.parse_args(argv)
     except SystemExit as e:
@@ -826,7 +1527,17 @@ def main(argv=None, env=None):
 def run_main(a, env=None):
     from hayfind import __version__        # read when doctor runs (a test may patch it)
     rep = checks(env)
-    if a.json:
+    if getattr(a, "share", False):
+        rows, alerts, sh = shared(rep, env)
+        if a.json:
+            print(json.dumps({"ok": not rep.blocked(), "version": __version__, "share": True, "checks": rows,
+                              "alerts": alerts, "kept_names": list(sh.kept)}, ensure_ascii=False, indent=1))
+        else:
+            clean = Report()
+            clean.rows = rows
+            kept = render_kept(sh.kept)
+            print(render(clean) + "\n" + render_alerts(alerts, sh.bare_subjects) + ("\n" + kept if kept else ""))
+    elif a.json:
         print(json.dumps({"ok": not rep.blocked(), "version": __version__, "checks": rep.rows}, ensure_ascii=False,
                          indent=1))
     else:
