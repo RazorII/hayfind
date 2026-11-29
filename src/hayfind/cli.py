@@ -85,18 +85,64 @@ def code_file(name):
 
 
 def running_from_deploy():
+    """True unless this package is src/hayfind in a git work tree of hayfind, so the command line has no work
+    tree to redeploy from: an installed wheel (the uv tool's site-packages, a venv's), the deployed copy in the
+    state folder or any other copy, an unpacked source archive included. A work tree holds the package as
+    src/hayfind, with the checkout's .git (a folder, or the file a linked worktree or a separate git folder
+    leaves) and a pyproject.toml whose [project] table names the project hayfind beside src/ (`name = "hayfind"`,
+    either quote, a comment after it). Any other copy's folder isn't src/ (the deployed copy's is code-<stamp>),
+    so no file is read for it."""
+    tree = HERE.parent.parent
     try:
-        return str(HERE).startswith(os.path.realpath(str(C.HOME)) + os.sep)
-    except OSError:
-        return False
+        if HERE.parent.name != "src" or not (tree / ".git").exists():
+            return True                                  # an installed wheel, the deployed copy, an archive
+        with open(str(tree / "pyproject.toml"), encoding="utf-8") as f:
+            lines = f.read(1 << 20).splitlines()
+    except (OSError, ValueError):                        # ValueError: a pyproject.toml that isn't UTF-8
+        return True
+    table = None
+    for ln in lines:
+        s = ln.strip()
+        if s.startswith("["):                            # a table's header: [project], [tool.x], [[array]]
+            table = s.lstrip("[").split("]", 1)[0].strip()
+        elif table == "project":
+            key, eq, value = s.partition("=")
+            if eq and key.strip() == "name":
+                return value.split("#", 1)[0].strip() not in ('"hayfind"', "'hayfind'")
+    return True
 
 
 def maybe_autodeploy(cmd):
-    """Run from a work tree rather than a deploy, the CLI first redeploys when the code changed (deploy.sh
-    writes nothing when every hash matches), so an edit reaches the deployed copy."""
-    if cmd in ("deploy", "selftest", "calibrate-reword", "migrate", "setup", "doctor") or running_from_deploy():
+    """Run from a work tree (running_from_deploy() is false), the CLI first redeploys when the code changed
+    (deploy.sh writes nothing when every hash matches), so an edit reaches the deployed copy. Run from an
+    installed wheel it runs deploy.sh only when the deployed copy holds another version than this package (a
+    plain upgrade), told by one small file instead of deploy.sh's hash check of every file (most of a second on
+    a small Mac); a deployed copy that tells no version is redeployed too. The index job's own deploy, `hayfind
+    setup` and `hayfind deploy` bring any other change across (a plug-in folder's edit, say). Run from the
+    deployed copy it never does."""
+    if cmd in ("deploy", "selftest", "calibrate-reword", "migrate", "setup", "doctor"):
         return
-    if os.environ.get("HAYFIND_NO_AUTODEPLOY") == "1" or not C.P.code.exists():
+    if os.environ.get("HAYFIND_NO_AUTODEPLOY") == "1":
+        return
+    if running_from_deploy():
+        try:
+            if str(HERE).startswith(os.path.realpath(str(C.HOME)) + os.sep):
+                return                                   # the deployed copy
+        except OSError:
+            pass
+        from hayfind import __version__
+        try:
+            with open(str(C.P.code / "hayfind" / "__init__.py"), encoding="utf-8") as f:
+                deployed = f.read(1 << 16).splitlines()
+        except (OSError, ValueError):                    # no deployed copy (below), or one that can't be read
+            deployed = []
+        for ln in deployed:
+            key, eq, value = ln.strip().partition("=")
+            if eq and key.strip() == "__version__":
+                if value.split("#", 1)[0].strip() in ('"%s"' % __version__, "'%s'" % __version__):
+                    return                               # the same version: nothing to redeploy
+                break
+    if not C.P.code.exists():
         return
     r = subprocess.run(["/bin/bash", str(LIBEXEC / "deploy.sh")], capture_output=True, text=True,
                        env=dict(os.environ, _HAYFIND_DEPLOY_GIT="1"))   # a terminal run: record the commit
