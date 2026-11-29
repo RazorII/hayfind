@@ -9,7 +9,9 @@ owner's through, in the text output or in the JSON; each is planted with invente
   helper module it imports (`No module named '<module>'`), a name in its code, or whatever its own exception
   says, in the readers row and in the deny_lists row. That text is the plug-in's, so it is <text>, and only an
   exception type Python or its standard library defines is kept; an OS error ([Errno N] and the OS's own words)
-  keeps its words, its path cleaned;
+  keeps its words, and each name it gives is cleaned whole: a name that isn't absolute (a bare program a probe
+  runs, a relative file an import or a probe opens, a relative path with a folder and spaces) is <path>, in the
+  readers row, a reader's row, the deny_lists row, a plug-in backend's alert result and free text alike;
 - a plug-in reader's probe: what it answers, and what an exception it raises says, are its own (<text>);
 - a reader the registry refuses: its values (<value>), its module's name (<path>), an entry point's names;
 - a profile common can't use: the alert summary still knows the plug-ins' names (read from the profile file
@@ -17,7 +19,10 @@ owner's through, in the text output or in the JSON; each is planted with invente
   backend answered or raised is <text>; the built-in backends' results (smtp's, the mail server's words) keep
   their words, cleaned;
 - a path in free text holding ( ) [ ] { } , or ; (Finder's `Name (1).pdf`), a no-break space or two spaces, and a
-  file:// URL holding a space: cleaned whole;
+  file:// URL holding a space: cleaned whole; while doctor's own words in brackets after a path it knows stay
+  whole (the gpu_lock row's `(the state folder's run/, as gpu.lock_dir is unset)`, in each of its levels);
+- a path doctor prints from the profile (a root, a plug-in folder, the GPU lock folder, a tool) whose last part
+  holds `, ` or `; `, gone: found whole, as doctor knows it;
 - a host outside a URL: quoted, before a port, or as a word (urllib3's and ssl's error texts): <host>, but for
   names made of doctor's own words (my.prefix.index, gpu.lock) and file names (deploy.sh);
 - and a quoted value followed by a run of backslashes takes linear time.
@@ -41,7 +46,7 @@ from _harness import require_temp_home   # noqa: E402
 require_temp_home("test_s_doctor_share_routes")
 
 from test_s_doctor import tools                                                   # noqa: E402
-from test_s_doctor_share import BACKEND_PLUGIN, PLUGIN, World, alert_line         # noqa: E402
+from test_s_doctor_share import BACKEND_PLUGIN, PLUGIN, World, alert_line, write_exec  # noqa: E402
 
 NBSP = chr(0xa0)
 TAB = chr(9)
@@ -69,6 +74,31 @@ def probe(source, fresh=False, stats=None):
 
 READER = ReaderSpec(name=%r, scan=scan, probe=probe)
 '''
+# A plug-in reader whose probe does something first (runs a program, opens a file) and then answers ok.
+DOES = '''import os
+import subprocess
+from hayfind.registry import ReaderSpec
+
+
+def scan(ctx):
+    return iter(())
+
+
+def probe(source, fresh=False, stats=None):
+    %s
+    return "ok"
+
+
+READER = ReaderSpec(name=%r, scan=scan, probe=probe)
+'''
+NOENT, ACCES, XDEV, NOSPC = (os.strerror(n) for n in (2, 13, 18, 28))
+
+
+def os_error(cls, n, *names):
+    """An OSError of class `cls` (errno `n`, the OS's own words) naming `names`, as an alert's or a row's error
+    prints it: `<type>: [Errno n] <words>: '<name>'` (two names: `'<a>' -> '<b>'`)."""
+    args = (n, os.strerror(n)) + ((names[0], None, names[1]) if len(names) == 2 else names)
+    return "%s: %s" % (cls.__name__, cls(*args))
 
 
 class RouteCase(unittest.TestCase):
@@ -352,6 +382,105 @@ class TestBothAuditsAtOnce(RouteCase):
                                 "~/.hayfind/logs/alerts.jsonl)"]))
 
 
+class TestOsErrorNames(RouteCase):
+    """Python's OS error about a plug-in names what it ran or opened as the plug-in asked for it: a bare program a
+    probe runs, a relative file an import opens, a relative path with a folder and spaces, a rename's two names. In a
+    reader's row, the readers row, a plug-in backend's alert result and smtp's, each name is <path> and the OS's
+    words stay."""
+
+    def test_none_of_it_survives(self):
+        w = self.w
+        plugins = w.at(FOLDER + " plugins")
+        self.plug_in(plugins, "plimbo_reader.py", DOES % ("subprocess.run(['krindlecli', '--status'], "
+                                                          "capture_output=True)", "plimbo"))
+        self.plug_in(plugins, "quennick_reader.py", DOES % ("open(%r)" % (FOLDER + " Box/wobbish.db"), "quennick"))
+        self.plug_in(plugins, "tavrosh_reader.py", DOES % ("os.rename('krindle a', 'krindle b')", "tavrosh"))
+        prof = self.ready(w.at("profile.json"), plugin_paths=[plugins])
+        self.plug_in(plugins, "zibbit_reader.py", "open('glimtoad_notes.txt')\n")    # setup refuses it: after
+        self.events(
+            alert_line("hayfind: deploy failed", "not sent: " + os_error(FileNotFoundError, 2, "krindle-cli"),
+                       backend=BACKEND),
+            alert_line("hayfind: deploy failed", "not sent: " + os_error(FileNotFoundError, 2, "glimtoad.cfg"),
+                       backend="smtp"))
+        plain = self.plain(prof)
+        for s in ("'krindlecli'", "'%s Box/wobbish.db'" % FOLDER, "'krindle a' -> 'krindle b'",
+                  "'glimtoad_notes.txt'"):
+            self.assertIn(s, plain)                                  # each route is there to be cleaned
+        rows, out, text = self.shared(prof, PLANTED + ("plimbo", "quennick", "tavrosh", "zibbit", "Box"))
+        got = sorted(m for cid, m in rows if cid.startswith("reader.plugin-"))
+        self.assertEqual(got, sorted([
+            "error: FileNotFoundError: [Errno 2] %s: '<path>' (needs no permission)" % NOENT,
+            "error: FileNotFoundError: [Errno 2] %s: '<path>' (needs no permission)" % NOENT,
+            "error: FileNotFoundError: [Errno 2] %s: '<path>' -> '<path>' (needs no permission)" % NOENT]))
+        self.assertIn(("readers", "a reader was refused: import_failed: ~/<path> failed to import: FileNotFoundError: "
+                                  "[Errno 2] %s: '<path>'" % NOENT), rows)
+        self.assertEqual(set(self.results(out)["hayfind: deploy failed"]),
+                         {"not sent: FileNotFoundError: [Errno 2] %s: '<path>'" % NOENT})
+        self.assertIn("warn readers: a reader was refused: import_failed: ~/<path> failed to import: "
+                      "FileNotFoundError: [Errno 2] %s: '<path>'" % NOENT, text.splitlines())
+
+
+class TestGpuLockRow(RouteCase):
+    """The gpu_lock row with gpu.lock_dir unset names the state folder's run/ in brackets after the folder doctor
+    knows: --share keeps every word of doctor's, at each of the row's levels, and only the home folder is ~."""
+
+    def test_doctors_own_words_stay(self):
+        w = self.w
+        prof = self.ready(w.at("profile.json"))
+        run = os.path.join(w.state, "run")
+        levels = []
+        for prepare in (lambda: os.makedirs(run, 0o700, exist_ok=True), lambda: shutil.rmtree(run),
+                        lambda: open(run, "w").close()):
+            prepare()
+            rc, out = w.json(HAYFIND_PROFILE=prof)
+            want = [dict(c) for c in out["checks"] if c["id"] == "gpu_lock"]
+            self.assertEqual(len(want), 1, out["checks"])
+            for k in ("message", "hint"):
+                if k in want[0]:
+                    want[0][k] = want[0][k].replace(w.home, "~")
+            rows, shared, text = self.shared(prof)
+            self.assertEqual([c for c in shared["checks"] if c["id"] == "gpu_lock"], want)
+            self.assertIn("the GPU lock folder ~/.hayfind/run (the state folder's run/, as gpu.lock_dir is unset)",
+                          want[0]["message"])
+            self.assertIn("%-4s %s: %s" % (want[0]["level"], "gpu_lock", want[0]["message"]), text.splitlines())
+            levels.append(want[0]["level"])
+        self.assertEqual(levels[0], "ok")
+        self.assertNotIn("ok", levels[1:])
+
+
+class TestPathsDoctorKnows(RouteCase):
+    """Paths doctor prints from the profile whose last part holds `, ` or `; `: the GPU lock folder and its parent,
+    gone; a plug-in folder, gone; a tool, there. doctor knows each, so each is found whole and none of its words
+    survive (a gone path in free text can't be told from the words after it; these are doctor's own)."""
+
+    def test_none_of_it_survives(self):
+        w = self.w
+        lock = w.at("Quill, %s locks" % FOLDER, "run")
+        plugins = w.at("Quill, %s plugins" % FOLDER)
+        tool = w.at("Quill; %s bin" % FOLDER, "gitleaks")
+        os.makedirs(plugins)
+        os.makedirs(os.path.dirname(tool))
+        write_exec(tool, "#!/bin/sh\nexit 0\n")
+        data = dict(tools(gitleaks=tool), gpu={"lock_dir": lock}, plugin_paths=[plugins])
+        prof = self.ready(w.at("profile.json"), **data)
+        for d in (os.path.dirname(lock), plugins):
+            shutil.rmtree(d)
+        plain = self.plain(prof)
+        for s in ("Quill, %s locks" % FOLDER, "Quill, %s plugins" % FOLDER, "Quill; %s bin" % FOLDER):
+            self.assertIn(s, plain)
+        rows, out, text = self.shared(prof, PLANTED + ("Quill", "locks"))
+        c = dict(rows)
+        self.assertEqual(c["gpu_lock"], "the GPU lock folder ~/<path> (the profile's gpu.lock_dir) doesn't exist, nor "
+                                        "does ~/<path>, so every search by meaning fails and the index job can't "
+                                        "embed")
+        self.assertEqual(c["tool.gitleaks"], "~/<path>")
+        self.assertEqual(c["deny_lists"], "the deny-lists can't be put together, so collect refuses to start: the "
+                                          "plug-in folder ~/<path> can't be listed (%s): refusing to run without its "
+                                          "deny-list extras" % NOENT)
+        self.assertIn(("readers", "a reader was refused: import_failed: plug-in folder ~/<path> can't be listed: "
+                                  "[Errno 2] %s: '~/<path>'" % NOENT), rows)
+
+
 class SharerCase(unittest.TestCase):
     """The cleaner in this process, with no profile and the names it is told."""
 
@@ -609,6 +738,96 @@ class TestLiteralTime(SharerCase):
                 self.doctor._LITERAL_RE.search("'" + bs * n + "x")
                 self.sh.row({"level": "fail", "id": "profile", "message": "bad: '" + bs * n + "x"})
                 self.assertLess(time.monotonic() - t, 1.0)
+
+
+class TestOsErrorNamesHere(SharerCase):
+    """An OS error's names in each form Python prints them, in each row and result that keeps an OS error's words,
+    and in free text: a name that isn't absolute is <path>, an absolute one is cleaned as a path, a name that isn't
+    a str (bytes) or an error with words after its name is <path> in place of all its names."""
+
+    def test_rows(self):
+        h = self.home
+        p = os.path.join(self.root, FOLDER + " plugins", "krindle_reader.py")
+        head = "the deny-lists can't be put together, so collect refuses to start: "
+        need = " (needs no permission)"
+        reader = "reader." + READER
+        for cid, raw, want in (
+                (reader, "error: " + os_error(FileNotFoundError, 2, "krindlecli") + need,
+                 "error: FileNotFoundError: [Errno 2] %s: '<path>'%s" % (NOENT, need)),
+                (reader, "error: " + os_error(PermissionError, 13, FOLDER + " Box/x.db") + need,
+                 "error: PermissionError: [Errno 13] %s: '<path>'%s" % (ACCES, need)),
+                (reader, "error: " + os_error(FileNotFoundError, 2, "./glimtoad.json") + need,
+                 "error: FileNotFoundError: [Errno 2] %s: '<path>'%s" % (NOENT, need)),
+                (reader, "error: " + os_error(FileNotFoundError, 2, FOLDER + "'s notes") + need,
+                 "error: FileNotFoundError: [Errno 2] %s: \"<path>\"%s" % (NOENT, need)),
+                (reader, "error: " + os_error(OSError, 18, "krindle a", "%s/%s/b" % (h, FOLDER)) + need,
+                 "error: OSError: [Errno 18] %s: '<path>' -> '~/<path>'%s" % (XDEV, need)),
+                (reader, "error: " + os_error(FileNotFoundError, 2, b"krindle.bin") + need,
+                 "error: FileNotFoundError: [Errno 2] %s: <path>%s" % (NOENT, need)),
+                (reader, "error: " + os_error(FileNotFoundError, 2, "a") + " for " + FOLDER + need,
+                 "error: FileNotFoundError: [Errno 2] %s: <path>%s" % (NOENT, need)),
+                (reader, "error: FileNotFoundError: [Errno 2] %s%s" % (NOENT, need),
+                 "error: FileNotFoundError: [Errno 2] %s%s" % (NOENT, need)),
+                ("readers", "a reader was refused: import_failed: %s failed to import: %s"
+                 % (p, os_error(FileNotFoundError, 2, "glimtoad_notes.txt")),
+                 "a reader was refused: import_failed: <path> failed to import: FileNotFoundError: [Errno 2] %s: "
+                 "'<path>'" % NOENT),
+                ("readers", "the readers couldn't be loaded: " + os_error(FileNotFoundError, 2, "krindle.cfg"),
+                 "the readers couldn't be loaded: FileNotFoundError: [Errno 2] %s: '<path>'" % NOENT),
+                ("deny_lists", head + "the plug-in %s can't be read for deny-list extras: [Errno 13] %s: 'krindle.py'"
+                 % (p, ACCES), head + "the plug-in <path> can't be read for deny-list extras: [Errno 13] %s: '<path>'"
+                 % ACCES)):
+            self.row(cid, raw, want)
+
+    def test_alert_results(self):
+        sh = self.sh
+        missing = "not sent: " + os_error(FileNotFoundError, 2, "krindle-cli")
+        cleaned = "not sent: FileNotFoundError: [Errno 2] %s: '<path>'" % NOENT
+        for raw, backend, want in (
+                (missing, BACKEND, cleaned), (missing, "smtp", cleaned), (missing, None, cleaned),
+                ("not sent: no notify backend called %s; and the log failed: [Errno 28] %s: 'krindle.jsonl'"
+                 % (READER, NOSPC), READER, "not sent: no notify backend called plugin-1; and the log failed: "
+                                            "[Errno 28] %s: '<path>'" % NOSPC)):
+            self.clean(lambda r: sh.result(r, backend), raw, want)
+        blind = self.doctor.Sharer(dict(self.env, HAYFIND_PROFILE=os.path.join(self.root, "gone.json")), None)
+        self.assertTrue(blind.blind)
+        self.clean(lambda r: blind.result(r, "smtp"), missing, cleaned)
+
+    def test_free_text(self):
+        h = self.home
+        for raw, want in (
+                ("can't run it: [Errno 2] %s: 'krindlecli' (exit 1)" % NOENT,
+                 "can't run it: [Errno 2] %s: '<path>' (exit 1)" % NOENT),
+                ("[Errno 18] %s: '%s a' -> '%s/%s/b'" % (XDEV, FOLDER, h, FOLDER),
+                 "[Errno 18] %s: '<path>' -> '~/<path>'" % XDEV),
+                ("[Errno 13] %s: \"%s's notes\", then" % (ACCES, FOLDER), "[Errno 13] %s: \"<path>\", then" % ACCES),
+                ("[Errno 2] %s: '%s/.hayfind/logs/alerts.jsonl'" % (NOENT, h),
+                 "[Errno 2] %s: '~/.hayfind/logs/alerts.jsonl'" % NOENT)):
+            self.clean(self.sh.text, raw, want)
+
+
+class TestDoctorsOwnBrackets(SharerCase):
+    """doctor's own words in brackets after a path it knows stay whole (the gpu_lock row, each of its texts), while a
+    path with an opening bracket in it that nothing closes is still cleaned whole."""
+
+    def test_the_gpu_lock_rows(self):
+        h = self.home
+        where = " (the state folder's run/, as gpu.lock_dir is unset)"
+        stops = ", so every search by meaning fails and the index job can't embed"
+        for folder, shown, parent in (("%s/.hayfind/run" % h, "~/.hayfind/run", "~/.hayfind"),
+                                      ("%s/run" % self.state, "<path>/run", "<path>")):
+            for tail in ("", " doesn't exist yet (the first model process makes it, 0700)",
+                         " is there but isn't a folder" + stops, " doesn't exist, nor does %s" + stops,
+                         " doesn't exist yet (the first model process makes it, 0700); the profile runs no model, so "
+                         "nothing takes the lock"):
+                raw = "the GPU lock folder " + folder + where + tail.replace("%s", os.path.dirname(folder))
+                self.clean(self.sh.text, raw, "the GPU lock folder " + shown + where + tail.replace("%s", parent))
+
+    def test_an_opening_bracket_nothing_closes(self):
+        h = self.home
+        for raw, want in (("can't open %s/Quill (%s/notes.txt now" % (h, FOLDER), "can't open ~/<path>"),
+                          ("can't open /Volumes/Quill [%s/x.txt" % FOLDER, "can't open <path>")):
+            self.clean(self.sh.text, raw, want, PLANTED + ("Quill",))
 
 
 if __name__ == "__main__":

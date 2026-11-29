@@ -31,6 +31,18 @@ class TestBothAuditsAtOnce(_routes.TestBothAuditsAtOnce):
     pass
 
 
+class TestOsErrorNames(_routes.TestOsErrorNames):
+    pass
+
+
+class TestGpuLockRow(_routes.TestGpuLockRow):
+    pass
+
+
+class TestPathsDoctorKnows(_routes.TestPathsDoctorKnows):
+    pass
+
+
 class TestPunctuationAndSpaces(_routes.TestPunctuationAndSpaces):
     pass
 
@@ -44,6 +56,14 @@ class TestRows(_routes.TestRows):
 
 
 class TestLiteralTime(_routes.TestLiteralTime):
+    pass
+
+
+class TestOsErrorNamesHere(_routes.TestOsErrorNamesHere):
+    pass
+
+
+class TestDoctorsOwnBrackets(_routes.TestDoctorsOwnBrackets):
     pass
 
 
