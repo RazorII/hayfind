@@ -799,10 +799,18 @@ def cmd_mcp(a):
     srv = Server(asker=a.asker, log=not a.no_log, err=sys.stderr)
     inp = sys.stdin.buffer
     out = sys.stdout.buffer
+    try:
+        if sys.stdin.isatty():
+            sys.stderr.write("hayfind mcp: an MCP server for an app on this Mac, reading JSON-RPC messages on stdin; "
+                             "the app starts it (`hayfind mcp connect` prints its settings). Control-D ends it.\n")
+    except (OSError, ValueError):
+        pass
     saved = sys.stdout
     sys.stdout = io.TextIOWrapper(open(os.devnull, "wb"), encoding="utf-8")   # stdout carries only the protocol
     try:
         return srv.serve(inp, out)
+    except KeyboardInterrupt:
+        return EXIT_OK
     finally:
         try:
             sys.stdout.close()
