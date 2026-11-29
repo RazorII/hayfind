@@ -22,6 +22,10 @@ class TestShareEdges(_share.TestShareEdges):
     pass
 
 
+class TestSharerRules(_share.TestSharerRules):
+    pass
+
+
 class TestGitleaksVersion(_share.TestGitleaksVersion):
     pass
 

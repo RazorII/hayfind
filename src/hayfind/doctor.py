@@ -1105,8 +1105,12 @@ class Sharer(object):
         return p
 
     def path(self, p):
-        """`p` cleaned (see the class doc)."""
-        p = self._norm(self._abs(p))
+        """`p` cleaned (see the class doc); a / that ends it stays."""
+        slash = len(p) > 1 and p.endswith("/")
+        out = self._path(self._norm(self._abs(p)))
+        return out + "/" if slash and not out.endswith("/") else out
+
+    def _path(self, p):
         if not p.startswith("/") or p == "/":
             return self.names(p)
         for h in self.homes:

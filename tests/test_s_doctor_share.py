@@ -13,7 +13,9 @@
   gets the next number), the paths and a mail address in a result replaced; an alert line with no result
   (collect's own) is not counted, and one whose subject starts with a prefix the profile doesn't name is left out
   and counted;
-- a free-text path with spaces is cleaned whole: quoted, or as far as a path that is there on disk goes;
+- a free-text path with spaces is cleaned whole: quoted, or as far as a path that is there on disk goes; a URL,
+  a relative path and the system's own paths (/bin/bash, /usr/bin/python3, Homebrew's) stay as they are, and a
+  folder every Mac has keeps its name (~/Documents) while a path inside it doesn't (~/<path>);
 - with a profile it can't use it still cleans the row that names it;
 - it writes nothing;
 - the tool.gitleaks.version row, with doctor's own stand-ins for gitleaks: a gitleaks whose `gitleaks version`
@@ -35,6 +37,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import unittest
 
 from _harness import LIBEXEC, require_temp_home   # noqa: E402
@@ -306,6 +309,57 @@ class TestShareEdges(unittest.TestCase):
         rc, out = self.w.json("--share", HAYFIND_PROFILE=bad)
         self.assertEqual(rc, 3)
         self.assertNotIn(self.w.home, json.dumps(out, ensure_ascii=False))
+
+
+class TestSharerRules(unittest.TestCase):
+    """The cleaner's rules in this process, with no profile (the rows of a profile common can't use)."""
+
+    def setUp(self):
+        from hayfind import doctor
+        self.root = os.path.realpath(tempfile.mkdtemp(prefix="hf-sr-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.home = os.path.join(self.root, "q m")
+        self.state = os.path.join(self.root, "st ate")
+        os.makedirs(os.path.join(self.home, "A b", "c d"))
+        os.makedirs(os.path.join(self.root, "A b"))
+        with open(os.path.join(self.root, "A b", "r.py"), "w") as f:
+            f.write("")
+        self.sh = doctor.Sharer({"HOME": self.home, "HAYFIND_HOME": self.state}, None)
+
+    def test_paths(self):
+        h, p = self.home, self.sh.path
+        for raw, want in ((h, "~"), (h + "/.hayfind/run/manual-run", "~/.hayfind/run/manual-run"),
+                          (h + "/Library/LaunchAgents/x.plist", "~/Library/LaunchAgents/x.plist"),
+                          (h + "/Documents", "~/Documents"), (h + "/Documents/Mine", "~/<path>"),
+                          (h + "/.claude/projects/-a-b", "~/<path>"), (h + "/A b", "~/<path>"),
+                          (h + "/Library/Logs/hayfind/", "~/Library/Logs/hayfind/"),
+                          (self.state, "<path>"), (self.state + "/run/server.sock", "<path>/run/server.sock"),
+                          ("/bin/bash", "/bin/bash"), ("/usr/bin/python3", "/usr/bin/python3"),
+                          ("/opt/homebrew/bin/gitleaks", "/opt/homebrew/bin/gitleaks"),
+                          ("/Volumes/Disk Two/x", "<path>"), ("/usr/share/zoneinfo/Etc/GMT-11", "<path>"),
+                          ("/tmp/x", "<path>"), ("~/Desktop", "~/Desktop"), ("~/Desktop/x", "~/<path>")):
+            with self.subTest(raw=raw):
+                self.assertEqual(p(raw), want)
+
+    def test_texts(self):
+        h, t = self.home, self.sh.text
+        uid = os.getuid()
+        for raw, want in (
+                ("see https://github.com/gitleaks/gitleaks/releases/tag/v8.30.1 for it",
+                 "see https://github.com/gitleaks/gitleaks/releases/tag/v8.30.1 for it"),
+                ("launchctl kickstart -k gui/%d/io.github.razorii.hayfind.index" % uid,
+                 "launchctl kickstart -k gui/$(id -u)/io.github.razorii.hayfind.index"),
+                ("root 1 of 2 (.../c d) isn't there", "root 1 of 2 (.../folder) isn't there"),
+                ("can't open %s/A b/c d now." % h, "can't open ~/<path> now."),
+                ("can't open '%s/Gone x/y z'" % h, "can't open '~/<path>'"),
+                ("from plugin:%s/A b/r.py: refused" % self.root, "from plugin:<path>: refused"),
+                ("from plugin:%s/Ab/q.py: refused" % self.root, "from plugin:<path>: refused"),
+                ("the state folder %s doesn't exist" % self.state, "the state folder <path> doesn't exist"),
+                ("mail to a.b@c-d.example failed", "mail to <address> failed"),
+                ("in ~/.claude and ~/Documents, ~/Desktop", "in ~/.claude and ~/Documents, ~/Desktop"),
+                ("run/ and a/b, 1/2", "run/ and a/b, 1/2")):
+            with self.subTest(raw=raw):
+                self.assertEqual(t(raw), want)
 
 
 class TestGitleaksVersion(unittest.TestCase):
