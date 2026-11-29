@@ -1288,6 +1288,7 @@ class DocsChecks(object):
                 ("README.md", "It has two tools, `search` and `read`,", "It has two tools, `search` and `forget`,"),
                 ("README.md", "It has two tools, `search` and `read`,", "It has two tools, search and forget,"),
                 ("README.md", "It has two tools, `search` and `read`,", "It has two tools (`search` and `forget`),"),
+                ("README.md", "It has two tools, `search` and `read`,", "It has `search` and `forget`,"),
                 ("docs/other-apps.md", "`hayfind mcp` has two tools, `search` and `read`,",
                  "`hayfind mcp` has two tools, `search` and `forget`,"),
                 ("docs/other-apps.md", "`hayfind mcp` has two tools, `search` and `read`,",
@@ -1566,5 +1567,126 @@ class DocsChecks(object):
             with self.subTest(text=text):
                 self.assertEqual(self.cmd(text), ["`hayfind serch`: no such command"])
         for text in ("`ssh mac`", "`script out.txt`", "`ssh -i key mac true`"):
+            with self.subTest(text=text):
+                self.assertEqual(self.cmd(text), [])
+
+    # --- the shapes the third round reads: a name beside a tool `hayfind mcp` lists, whatever the wording
+
+    def test_names_in_a_run_beside_a_listed_tool_are_tools(self):
+        want = ["`forget` is named as a tool of hayfind mcp, which lists only search, read"]
+        dot, em = chr(0xB7), chr(0x2014)
+        for text in ("The `hayfind mcp` server has `search` and `forget`.",
+                     "`hayfind mcp` runs an MCP server. The server offers `search` and `forget`.",
+                     "`hayfind mcp` is the MCP server. It offers `search` and `forget`.",
+                     "`hayfind mcp` (the MCP server) has `search` and `forget`.",
+                     "`search` and `forget` are the only two MCP tools.",
+                     "Over MCP the agent can call `search` and `forget`.",
+                     "Over MCP, `search`, `read` and `forget` are available.",
+                     "Over MCP, `search`, `read` and `forget` answer read-only.",
+                     "`search`, `read` and `forget` are what `hayfind mcp` has.",
+                     "MCP tools:  \n`search`  \n`forget`\n",
+                     "MCP tools: `search` %s `forget`" % dot,
+                     "Over MCP its tools are `search`; and `forget`.",
+                     "## MCP tools\n\nThere are two: `search` and `forget`.\n",
+                     "## MCP tools\n\nThe server has `search` and `forget`.\n",
+                     "## MCP tools\n\nBoth `search` and `forget` are read-only.\n",
+                     "Over MCP:\n\n<table><tr><th>Tool</th></tr><tr><td><code>search</code></td></tr>"
+                     "<tr><td><code>forget</code></td></tr></table>\n",
+                     "Over MCP, tools/list answers:\n\n```json\n{\"tools\": [{\"name\": \"search\"}, "
+                     "{\"name\": \"forget\"}]}\n```\n",
+                     "Over MCP, `forget` is available as a tool.",
+                     "Over MCP, `forget` is available as an MCP tool too.",
+                     "Over MCP, the tools are `search` %s and `forget`." % em):
+            with self.subTest(text=text):
+                self.assertEqual(self._forget(text), want)
+
+    def test_list_items_table_columns_and_headings_beside_a_listed_tool_are_tools(self):
+        want = ["`forget` is named as a tool of hayfind mcp, which lists only search, read"]
+        for text in ("`hayfind mcp` offers these:\n\n- `search`\n- `forget`\n",
+                     "`hayfind mcp` provides the following:\n\n- `search`: finds\n- `forget`: forgets\n",
+                     "The MCP server exposes:\n\n- `search`\n- `forget`\n",
+                     "`hayfind mcp` gives a model:\n\n- `search`, to find\n- `forget`, to forget\n",
+                     "With `hayfind mcp`, Claude Desktop can use:\n\n- `search`\n- `forget`\n",
+                     "## What `hayfind mcp` offers\n\n- `search`\n- `forget`\n",
+                     "## MCP tools\n\n### Read-only\n\n- `search`\n- `forget`\n",
+                     "## MCP tools\n\n- Use `search` to find.\n- Use `forget` to forget.\n",
+                     "## MCP tools\n\n- search finds\n- forget forgets\n",
+                     "## Using hayfind over MCP\n\n- `search` finds documents.\n- `forget` forgets one.\n",
+                     "- MCP tools\n  - `search`\n  - `forget`\n",
+                     "- **MCP tools**\n  - `search`\n  - `forget`\n",
+                     "Tools\n\n- `search`\n- `forget`\n\nAll over MCP.\n",
+                     "## MCP\n\n| Name | What it does |\n|---|---|\n| `search` | finds |\n| `forget` | forgets |\n",
+                     "## MCP tools\n\n| What it does | Name |\n|---|---|\n| finds | `search` |\n| forgets | `forget` |\n",
+                     "| Name | Kind |\n|---|---|\n| `search` | tool |\n| `forget` | tool |\n\nOver MCP.\n",
+                     "## MCP\n\n### `search`\n\nFinds.\n\n### `forget`\n\nForgets.\n",
+                     "## MCP\n\n`hayfind mcp` has two tools.\n\n### `search`\n\nFinds.\n\n### `forget`\n\nForgets.\n",
+                     "## MCP\n\n`hayfind mcp` has two tools.\n\n#### `search`\n\nFinds.\n\n#### `forget`\n\nForgets.\n",
+                     "`hayfind mcp` offers these:\n\n- `forget`\n",
+                     "## MCP tools\n\n`search` finds.\n\n`forget` forgets.\n"):
+            with self.subTest(text=text):
+                self.assertEqual(self._forget(text), want)
+
+    def test_tool_lists_placed_in_the_documents_are_held(self):
+        forget = "`forget` is named as a tool of hayfind mcp, which lists only search, read"
+        for rel, old, new in (
+                ("README.md", "It has two tools, `search` and `read`,", "It offers `search` and `forget`,"),
+                ("README.md", "\n\nKnow what that hands over:",
+                 "\n\n- `search`: finds\n- `forget`: forgets\n\nKnow what that hands over:"),
+                ("README.md", "\n\nKnow what that hands over:",
+                 "\n\n| Name | What it does |\n|---|---|\n| `search` | finds |\n| `forget` | forgets |\n\n"
+                 "Know what that hands over:"),
+                ("docs/other-apps.md", "\n## Osaurus, with a model in Ollama",
+                 "\nClaude Desktop then shows:\n\n- `search`\n- `forget`\n\n## Osaurus, with a model in Ollama"),
+                ("docs/other-apps.md", "\n## Osaurus, with a model in Ollama",
+                 "\n### `search`\n\nFinds.\n\n### `forget`\n\nForgets.\n\n## Osaurus, with a model in Ollama")):
+            with self.subTest(rel=rel, new=new):
+                got = [p for p in all_problems(self._docs_with(rel, old, new)) if p not in KNOWN_GAPS]
+                self.assertEqual(got, [(rel, forget)])
+
+    def test_arguments_results_and_labels_are_not_tools(self):
+        for text in ("Over MCP, the search tool takes `query`, `mode` and `limit`.",
+                     "Over MCP, both tools take `query` and `limit`.",
+                     "Over MCP, the `read` tool takes an `id` and a `from_chunk`.",
+                     "Over MCP, each result of the `search` tool carries a `link`.",
+                     "Over MCP, the `search` tool now gives each result a `link`.",
+                     "Over MCP, the tools answer `busy` while a collect runs.",
+                     "Over MCP, each tool returns `isError` on a refusal.",
+                     "Over MCP the tools return `isError` and a `content` list.",
+                     "Over MCP, the tools accept `limit` up to 20.",
+                     "Over MCP, the `search` tool sets `link` on each result.",
+                     "## MCP tools\n\n- **Note:** both are read-only.\n",
+                     "## MCP tools\n\n- Read-only: both.\n",
+                     "## MCP tools\n\n`busy` is what they answer while a collect runs.\n",
+                     "## MCP tools\n\n| What it does | Name |\n|---|---|\n| finds | `search` |\n| reads | `read` |\n",
+                     "## MCP tools\n\n- `search`: takes `query`\n- `read`: takes `id`\n",
+                     "## MCP tools\n\n| Tool | Argument |\n|---|---|\n| `search` | `query` |\n| `read` | `id` |\n",
+                     "## MCP tools\n\n### `search`\n\nArguments: `query`, `mode`, `limit`.\n",
+                     "Over MCP its tools are `search` and `read`. Both answer in JSON.",
+                     "Over MCP, both tools ask the search server, which answers `busy`.",
+                     "Over MCP the tools `search` and `read` call `hayfind search` and `hayfind show`.",
+                     "The `search` tool's `mode` is `exact` or `meaning`.",
+                     "## MCP tools\n\nOK: both answer.\n",
+                     "## MCP tools\n\nSee [Troubleshooting](#troubleshooting).\n",
+                     "## Troubleshooting MCP\n\n- Tools missing: run `hayfind mcp connect` again.\n",
+                     "Over MCP, `hayfind mcp` answers `search` and `read` calls; `show` and `history` stay the "
+                     "command's.",
+                     "The plugin has no MCP server. It runs `search`, `show`, `mark` and `history`.",
+                     "`hayfind mcp` offers only `search` and `show`, as its tools `search` and `read`.",
+                     "Over MCP, `search` and `read` are the tools; the command line has `search` and `show`.",
+                     "## MCP\n\n### `search`\n\nFinds.\n\n### `read`\n\nReads.\n\n### Troubleshooting\n\nRetry.\n"):
+            with self.subTest(text=text):
+                self.assertEqual(self._forget(text), [])
+
+    def test_commands_after_a_versioned_runner_and_in_more_shells(self):
+        for text in ("`uvx hayfind@0.1.1 serch`", "`uvx hayfind@latest serch`", "`uvx hayfind==0.1.1 serch`",
+                     "`uv tool run hayfind@0.1.1 serch`", "`pipx run hayfind==0.1.1 serch`",
+                     "```\n[user@mac ~]$ hayfind serch\n```\n", "`exec -a name hayfind serch`",
+                     "`case x in *) hayfind serch;; esac`", "`find . -exec hayfind serch {} \\;`",
+                     "```\nalias hs='hayfind serch'\n```\n", "```yaml\n- run: hayfind serch\n```\n",
+                     "`launchctl asuser 501 hayfind serch`", "`npx hayfind serch`", "`builtin hayfind serch`"):
+            with self.subTest(text=text):
+                self.assertEqual(self.cmd(text), ["`hayfind serch`: no such command"])
+        for text in ("`uvx hayfind@0.1.1 search x`", "`pip install hayfind==0.1.1`", "`brew info hayfind@1`",
+                     "`find . -name hayfind`", "```\nalias hs='hayfind search'\n```\n"):
             with self.subTest(text=text):
                 self.assertEqual(self.cmd(text), [])
