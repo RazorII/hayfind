@@ -22,13 +22,14 @@ answers an error that names `hayfind setup --load server`, so a model never load
 op is reachable: not forget, mark, history, shutdown, replay or report, and no tool writes anything. The tools'
 annotations say so (readOnlyHint), but what keeps them read-only is that no other op is offered.
 
-How it treats what a model sends: an id loses the quotes (ASCII and typographic), backticks, markdown emphasis,
-angle brackets, white space and literal trailing `\\n` a model leaves around an id it copies (clean_id), and an
-id that isn't found that way is asked once more with only its white space taken off; half of a UTF-16 pair (a
-lone surrogate, which can't be sent to the server) becomes a space in a query and makes an id or a source name
-a wrong argument. hayfind's own errors (no result or no such document, a refused request, no vectors, a busy or
-restarting server, a server that isn't there) come back as tool results marked isError, in words the model can
-act on, never as protocol errors.
+How it treats what a model sends: an id loses the quotes (ASCII, typographic and full-width), backticks,
+markdown emphasis (asterisks or underscores), angle brackets, corner brackets, white space, invisible characters
+(zero-width space, word joiner, byte order mark) and literal trailing `\\n` a model leaves around an id it copies
+(clean_id), and an id that isn't found that way is asked once more with only its white space taken off; half of a
+UTF-16 pair (a lone surrogate, which can't be sent to the server) becomes a space in a query and makes an id or a
+source name a wrong argument. hayfind's own errors (no result or no such document, a refused request, no
+vectors, a busy or restarting server, a server that isn't there) come back as tool results marked isError, in
+words the model can act on, never as protocol errors.
 
 One call at a time: calls ask the server one after another, in the order they came, and a call waits its turn
 until the one before it has its answer from the server. Each call has BUDGET_S seconds from when it came, its
@@ -197,13 +198,17 @@ def tool_list():
 TOOL_NAMES = ("search", "read")
 
 _STRAY_TAIL = re.compile(r"(?:\s|\\[ntr])+\Z")
-# Quotes a model may leave at either end of an id it copies: backticks, the ASCII quotes, and the typographic ones
-# (single and double curly quotes, low-9 quotes, guillemets), named by code point.
+# Quotes a model may leave at either end of an id it copies: backticks, the ASCII quotes, the typographic ones
+# (single and double curly quotes, low-9 quotes, guillemets) and the full-width ones, named by code point.
 _QUOTES = "`\"'" + "".join(chr(c) for c in (0x2018, 0x2019, 0x201A, 0x201B, 0x201C, 0x201D, 0x201E, 0x201F,
-                                              0xAB, 0xBB, 0x2039, 0x203A))
-# Markup around a whole id (markdown emphasis, angle brackets): taken off only as a pair, since an id starts with
-# its source's name and never with one of these.
-_WRAPPERS = (("**", "**"), ("*", "*"), ("<", ">"))
+                                              0xAB, 0xBB, 0x2039, 0x203A, 0xFF02, 0xFF07))
+# Characters that show as nothing, taken off either end with the white space: the zero-width space, the word
+# joiner and the byte order mark.
+_INVISIBLE = "".join(chr(c) for c in (0x200B, 0x2060, 0xFEFF))
+# Markup around a whole id (markdown emphasis with asterisks or underscores, angle brackets, corner brackets):
+# taken off only as a pair, since an id starts with its source's name and never with one of these.
+_WRAPPERS = (("**", "**"), ("__", "__"), ("*", "*"), ("_", "_"), ("<", ">"), (chr(0x300C), chr(0x300D)),
+             (chr(0x300E), chr(0x300F)))
 _SURROGATE = re.compile("[%s-%s]" % (chr(0xD800), chr(0xDFFF)))
 
 
@@ -215,14 +220,15 @@ def _unwrap(s):
 
 
 def clean_id(value):
-    """An id as a model copied it, without what models add around one: white space, quotes (ASCII and
-    typographic) and backticks at either end, markdown emphasis or angle brackets around it, and a literal
-    backslash-n (or -t, -r) at the end. Anything that isn't a string is left as it is."""
+    """An id as a model copied it, without what models add around one: white space and invisible characters,
+    quotes (ASCII, typographic and full-width) and backticks at either end, markdown emphasis, angle brackets or
+    corner brackets around it, and a literal backslash-n (or -t, -r) at the end. Anything that isn't a string is
+    left as it is."""
     if not isinstance(value, str):
         return value
     s = value
     for _ in range(12):
-        t = _unwrap(_STRAY_TAIL.sub("", s.strip()).strip(_QUOTES).strip())
+        t = _unwrap(_STRAY_TAIL.sub("", s.strip().strip(_INVISIBLE).strip()).strip(_QUOTES + _INVISIBLE).strip())
         if t == s:
             break
         s = t
@@ -373,7 +379,8 @@ def _given_sources(value):
     return words
 
 
-# The end of a refusal that already names the sources the server knows ("unknown source 'x' (file, note)").
+# The end of a refusal that already names the sources the server knows ("unknown source 'x' (file, note)"), as
+# the answer shows it: a list cut short to fit isn't one.
 _NAMES_GIVEN = re.compile(r"\([^()]+\)\s*\Z")
 
 
@@ -406,7 +413,8 @@ def tool_search(srv, args, deadline):
     resp = ask("search", deadline, **fields)
     if not resp.get("ok"):
         err = _refused(resp, "search")
-        if err.kind == "bad-request" and words and not _NAMES_GIVEN.search(resp.get("detail") or ""):
+        shown = _one_line(resp.get("detail") or "", NOTE_WIDTH)
+        if err.kind == "bad-request" and words and not _NAMES_GIVEN.search(shown):
             names = source_names()
             if names:
                 err.text += " This Mac's sources: %s." % ", ".join(names)
