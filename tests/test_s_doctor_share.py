@@ -16,6 +16,7 @@
 - a free-text path with spaces is cleaned whole: quoted, or as far as a path that is there on disk goes; a URL,
   a relative path and the system's own paths (/bin/bash, /usr/bin/python3, Homebrew's) stay as they are, and a
   folder every Mac has keeps its name (~/Documents) while a path inside it doesn't (~/<path>);
+- a plug-in notify backend's own subject prefix is <prefix> too, and its name a plug-in's number;
 - with a profile it can't use it still cleans the row that names it;
 - it writes nothing;
 - the tool.gitleaks.version row, with doctor's own stand-ins for gitleaks: a gitleaks whose `gitleaks version`
@@ -62,6 +63,11 @@ if [ "$1" = version ]; then
   %s
 fi
 exit 0
+'''
+BACKEND_PREFIX = "[%s post] " % BACKEND
+BACKEND_PLUGIN = '''from hayfind import notify
+
+NOTIFY_BACKEND = notify.NotifyBackend(%r, lambda *a: "sent", subject_prefix=%r)
 '''
 PLUGIN = '''from hayfind.registry import ReaderSpec
 
@@ -295,6 +301,23 @@ class TestShareEdges(unittest.TestCase):
         rc, out = self.w.json("--share", HAYFIND_PROFILE=prof)
         self.assertEqual([s["subject"] for s in out["alerts"]["subjects"]], ["deploy failed"])
         self.assertEqual(out["alerts"]["left_out"], 0)
+
+    def test_a_plug_in_backends_own_prefix(self):
+        plugins = self.w.at("post plugins")
+        os.makedirs(plugins)
+        with open(os.path.join(plugins, BACKEND + ".py"), "w") as f:
+            f.write(BACKEND_PLUGIN % (BACKEND, BACKEND_PREFIX))
+        prof = self.ready(plugin_paths=[plugins], notify={"backend": BACKEND})
+        logs = os.path.join(self.w.state, "logs")
+        os.makedirs(logs, exist_ok=True)
+        with open(os.path.join(logs, "events-2026-11.jsonl"), "w") as f:
+            f.write(alert_line(BACKEND_PREFIX + "deploy failed", "sent") + "\n")
+        rc, out = self.w.json("--share", HAYFIND_PROFILE=prof)
+        self.assertEqual(out["alerts"]["subjects"], [{"subject": "<prefix> deploy failed", "count": 1,
+                                                      "results": [{"result": "sent", "count": 1}]}])
+        text = json.dumps(out, ensure_ascii=False)
+        for s in (BACKEND, BACKEND_PREFIX.strip(), self.w.home, self.w.root):
+            self.assertNotIn(s, text)
 
     def test_a_profile_it_cant_use_is_still_cleaned(self):
         bad = self.w.at("Fern Box", "bad profile.json")
