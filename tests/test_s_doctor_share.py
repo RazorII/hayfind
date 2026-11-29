@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import json
 import os
+import plistlib
 import pwd
 import re
 import shutil
@@ -47,6 +48,7 @@ require_temp_home("test_s_doctor_share")
 
 from test_s_doctor import Doctor, tools   # noqa: E402
 from test_s_doctor_log import make_log    # noqa: E402
+from hayfind import labels                # noqa: E402
 
 PINNED = "8.30.1"                         # the version the secret scan's slicing bounds come from
 NAME = "quillmarsh"                       # the owner's name: in the home folder, the log, the label, the prefix
@@ -292,15 +294,72 @@ class TestShareEdges(unittest.TestCase):
                                                       "results": [{"result": "sent", "count": 1}]}])
         self.assertEqual(out["alerts"]["left_out"], 1)
 
-    def test_an_empty_subject_prefix_keeps_every_subject(self):
+    def test_an_empty_subject_prefix_keeps_only_hayfinds_own_subjects(self):
         prof = self.ready(notify={"subject_prefix": ""})
         logs = os.path.join(self.w.state, "logs")
         os.makedirs(logs, exist_ok=True)
         with open(os.path.join(logs, "events-2026-10.jsonl"), "w") as f:
-            f.write(alert_line("deploy failed", "sent") + "\n")
+            for subject in ("deploy failed", "collect couldn't read %s, file" % READER, "index job stale",
+                            "[%s box] deploy failed" % OTHER, "%s: no index" % NAME, "deploy failed, %s" % NAME):
+                f.write(alert_line(subject, "sent") + "\n")
         rc, out = self.w.json("--share", HAYFIND_PROFILE=prof)
-        self.assertEqual([s["subject"] for s in out["alerts"]["subjects"]], ["deploy failed"])
-        self.assertEqual(out["alerts"]["left_out"], 0)
+        self.assertEqual(sorted(s["subject"] for s in out["alerts"]["subjects"]),
+                         ["collect couldn't read plugin-1, file", "deploy failed", "index job stale"])
+        self.assertEqual(out["alerts"]["left_out"], 3)
+        r = self.w.run("--share", HAYFIND_PROFILE=prof)
+        self.assertIn("  3 alert(s) left out: the profile's subject prefix is empty, and their subjects aren't ones "
+                      "hayfind sends", r.stdout.splitlines())
+        for s in (OTHER, NAME, READER):
+            self.assertNotIn(s, json.dumps(out, ensure_ascii=False))
+            self.assertNotIn(s, r.stdout + r.stderr)
+
+    def test_the_smtp_settings_in_an_alert_result(self):
+        host, user, service = "mx.%s.example" % NAME, "%s-mailer" % NAME, "%s mail key" % NAME
+        prof = self.ready(notify={"backend": "smtp", "smtp": {
+            "host": host, "from": ADDRESS, "to": ADDRESS, "user": user, "keychain_service": service}})
+        logs = os.path.join(self.w.state, "logs")
+        os.makedirs(logs, exist_ok=True)
+        with open(os.path.join(logs, "events-2026-11.jsonl"), "w") as f:
+            f.write(alert_line("hayfind: deploy failed", "not sent: SMTPAuthenticationError: (535, b'%s refused "
+                               "by %s') (item %s)" % (user, host, service)) + "\n")
+        rc, out = self.w.json("--share", HAYFIND_PROFILE=prof)
+        r = self.w.run("--share", HAYFIND_PROFILE=prof)
+        self.assertEqual(out["alerts"]["subjects"][0]["results"],
+                         [{"result": "not sent: SMTPAuthenticationError: (535, b'<address> refused by <host>') "
+                                     "(item <service>)", "count": 1}])
+        self.assertIn("  hayfind: deploy failed -- 1 not sent: SMTPAuthenticationError: (535, b'<address> refused "
+                      "by <host>') (item <service>)", r.stdout.splitlines())
+        for text in (json.dumps(out, ensure_ascii=False), r.stdout + r.stderr):
+            for s in (NAME, "mx.", "mailer", "mail key"):
+                self.assertNotIn(s, text)
+
+    def test_plug_in_names_that_are_doctors_own_words_stay(self):
+        plugins = self.w.at("own plugins")
+        os.makedirs(plugins)
+        for name in ("state", "run", READER):
+            with open(os.path.join(plugins, name + "_reader.py"), "w") as f:
+                f.write(PLUGIN % ("ok", name))
+        prof = self.ready(plugin_paths=[plugins], notify={"subject_prefix": "hayfind "})
+        rc, plain = self.w.json(HAYFIND_PROFILE=prof)
+        rc_s, out = self.w.json("--share", HAYFIND_PROFILE=prof)
+        self.assertEqual(rc_s, rc)
+        ids = [r["id"] for r in plain["checks"]]
+        for cid in ("state", "reader.state", "reader.run", "reader." + READER):
+            self.assertIn(cid, ids)
+        self.assertEqual([r["id"] for r in out["checks"]], [i.replace(READER, "plugin-1") for i in ids])
+        self.assertEqual(sorted(out["kept_names"]), ["hayfind", "run", "state"])
+        c = {r["id"]: r for r in out["checks"]}
+        self.assertEqual(c["state"]["message"], "state folder ~/.hayfind")
+        self.assertIn("echo verify > ~/.hayfind/run/manual-run", c["launchd_proof"]["message"])
+        self.assertIn("gui/$(id -u)/io.github.razorii.hayfind.index", c["launchd_proof"]["message"])
+        r = self.w.run("--share", HAYFIND_PROFILE=prof)
+        lines = r.stdout.rstrip("\n").splitlines()
+        self.assertTrue(lines[-1].startswith("names kept as they are, since doctor uses each word itself: "), lines[-1])
+        self.assertEqual(sorted(lines[-1].split(": ", 1)[1].split(", ")), ["hayfind", "run", "state"])
+        self.assertIn("ok   reader.plugin-1: ok from this process (needs no permission)", lines)
+        self.assertNotIn(READER, r.stdout + json.dumps(out, ensure_ascii=False))
+        rc, out = self.w.json("--share", HAYFIND_PROFILE=self.ready())
+        self.assertEqual(out["kept_names"], [])
 
     def test_a_plug_in_backends_own_prefix(self):
         plugins = self.w.at("post plugins")
@@ -332,6 +391,92 @@ class TestShareEdges(unittest.TestCase):
         rc, out = self.w.json("--share", HAYFIND_PROFILE=bad)
         self.assertEqual(rc, 3)
         self.assertNotIn(self.w.home, json.dumps(out, ensure_ascii=False))
+
+
+GONE = ("Brimlet Nook", "old tarrow")      # a folder of the owner's with spaces in its names, not there on disk;
+# each file in it has a space before its last word too, so only knowing the whole path cleans it
+GONE_WORDS = ("Brimlet", "Nook", "tarrow")
+
+
+class TestShareGonePaths(unittest.TestCase):
+    """The paths doctor's own rows print from a job's plist or the GPU lock folder's parents, gone from disk and
+    with spaces in their names (a moved or deleted install): none of them survives, in text or JSON."""
+
+    def setUp(self):
+        self.w = World(self)
+
+    def ready(self, load=True, **profile):
+        data = tools()
+        data.update(profile)
+        prof = self.w.profile(data)
+        r = self.w.setup(*(("--load", "all") if load else ("--no-deploy",)), HAYFIND_PROFILE=prof)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return prof
+
+    def edit_plist(self, kind, fn):
+        p = os.path.join(self.w.home, "Library", "LaunchAgents", labels.label(kind) + ".plist")
+        with open(p, "rb") as f:
+            d = plistlib.load(f)
+        fn(d)
+        with open(p, "wb") as f:
+            plistlib.dump(d, f)
+
+    def shared_row(self, prof, cid, words=GONE_WORDS, **env):
+        rc, out = self.w.json("--share", HAYFIND_PROFILE=prof, **env)
+        r = self.w.run("--share", HAYFIND_PROFILE=prof, **env)
+        self.assertEqual(rc, r.returncode)
+        for text in (json.dumps(out, ensure_ascii=False), r.stdout + r.stderr):
+            for s in words + (self.w.home, self.w.root):
+                self.assertNotIn(s, text)
+        return {x["id"]: x for x in out["checks"]}[cid], r.stdout
+
+    def test_a_gone_script(self):
+        prof = self.ready()
+        self.edit_plist("index", lambda d: d["ProgramArguments"].__setitem__(1, self.w.at(*GONE + ("run tarrow.sh",))))
+        row, text = self.shared_row(prof, "job.index", STUB_LOADED="1")
+        self.assertEqual(row["level"], "fail")
+        self.assertIn("its script ~/<path> is gone", row["message"])
+        self.assertIn("its script ~/<path> is gone", text)
+
+    def test_a_gone_server_interpreter(self):
+        prof = self.ready()
+        self.edit_plist("server", lambda d: d["ProgramArguments"].__setitem__(0, self.w.at(*GONE + ("py tarrow",))))
+        row, text = self.shared_row(prof, "job.server", STUB_LOADED="1")
+        self.assertEqual(row["level"], "fail")
+        self.assertIn("its interpreter ~/<path> doesn't exist", row["message"])
+
+    def test_a_gone_server_program(self):
+        prof = self.ready()
+
+        def gone_program(d):
+            args = d["ProgramArguments"]
+            i = next(i for i in range(1, len(args)) if not str(args[i]).startswith("-"))
+            args[i] = "/Volumes/%s/%s/run tarrow" % GONE
+        self.edit_plist("server", gone_program)
+        row, text = self.shared_row(prof, "job.server", STUB_LOADED="1")
+        self.assertEqual(row["level"], "fail")
+        self.assertIn("its program <path> is gone", row["message"])
+
+    def test_a_lock_folder_whose_parents_are_gone(self):
+        self.ready(load=False)
+        data = tools()
+        data["gpu"] = {"lock_dir": self.w.at(*GONE + ("gpu",))}
+        row, text = self.shared_row(self.w.profile(data, name="profile2.json"), "gpu_lock")
+        self.assertEqual(row["level"], "fail")
+        self.assertIn("the GPU lock folder ~/<path> (the profile's gpu.lock_dir) doesn't exist, nor does ~/<path>,",
+                      row["message"])
+
+    def test_a_lock_folder_others_may_write_has_its_fix_cleaned(self):
+        lock = self.w.at(GONE[0] + " " + NAME, "locks")
+        prof = self.ready(load=False, gpu={"lock_dir": lock})
+        os.chmod(lock, 0o777)
+        self.addCleanup(os.chmod, lock, 0o700)
+        row, text = self.shared_row(prof, "gpu_lock", GONE_WORDS + (NAME,))
+        self.assertEqual(row["level"], "warn")
+        self.assertIn("is writable by other accounts (mode 0777)", row["message"])
+        self.assertEqual(row["hint"],
+                         "`chmod 700 ~/<path>` if it is yours, or name a folder of your own in gpu.lock_dir")
+        self.assertIn("       fix: `chmod 700 ~/<path>` if it is yours", text)
 
 
 class TestSharerRules(unittest.TestCase):
@@ -380,9 +525,25 @@ class TestSharerRules(unittest.TestCase):
                 ("the state folder %s doesn't exist" % self.state, "the state folder <path> doesn't exist"),
                 ("mail to a.b@c-d.example failed", "mail to <address> failed"),
                 ("in ~/.claude and ~/Documents, ~/Desktop", "in ~/.claude and ~/Documents, ~/Desktop"),
-                ("run/ and a/b, 1/2", "run/ and a/b, 1/2")):
+                ("run/ and a/b, 1/2", "run/ and a/b, 1/2"),
+                ("can't open /Volumes/Gone Disk/old place/x.txt now", "can't open <path> now"),
+                ("can't open %s/Gone x/y.txt: gone" % h, "can't open ~/<path>: gone"),
+                ("/usr/bin/python3 /Volumes/Gone Disk/x runs", "/usr/bin/python3 <path> runs"),
+                ("`chmod 700 /Volumes/Gone/locks` if it is yours", "`chmod 700 <path>` if it is yours")):
             with self.subTest(raw=raw):
                 self.assertEqual(t(raw), want)
+
+    def test_the_accounts_own_home(self):
+        """The account's home from the password database is ~ too, though HOME is elsewhere (a moved HOME, as
+        here). Only path() and a quoted or bounded path are used, so nothing under it is looked at."""
+        pw = pwd.getpwuid(os.getuid()).pw_dir
+        self.assertNotEqual(os.path.realpath(pw), os.path.realpath(self.home))
+        p, t = self.sh.path, self.sh.text
+        self.assertEqual(p(pw), "~")
+        self.assertEqual(p(pw + "/Gone Box/x y"), "~/<path>")
+        self.assertEqual(p(pw + "/.hayfind/run/manual-run"), "~/.hayfind/run/manual-run")
+        self.assertEqual(t("see '%s/Gone Box/x y' (and %s/Boxes/z)" % (pw, pw)), "see '~/<path>' (and ~/<path>)")
+        self.assertNotIn(pw, t("at (%s/Gone)" % pw))
 
 
 class TestGitleaksVersion(unittest.TestCase):

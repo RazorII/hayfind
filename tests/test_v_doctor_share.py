@@ -22,6 +22,10 @@ class TestShareEdges(_share.TestShareEdges):
     pass
 
 
+class TestShareGonePaths(_share.TestShareGonePaths):
+    pass
+
+
 class TestSharerRules(_share.TestSharerRules):
     pass
 
