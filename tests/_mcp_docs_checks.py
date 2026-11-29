@@ -13,18 +13,22 @@ What it holds them to:
     connect osaurus`, `profile set-tier`), and only options of the parser it has reached (a pass-through command's
     are read from its own module's add_argument calls). Every command of a line is read: the line is cut at && ||
     ; & and pipes, and what a $(…) or `…` substitution, a shell's -c ('bash -c "…"') or a quoted ssh command runs
-    is read as a line of its own. The command may come after a prompt (`$`, `%`, a zsh or bash prompt with the user,
-    the Mac and the folder, or one of the marks other shells' themes use), NAME=value settings, a subshell's or a
-    group's bracket, `!`, a shell keyword (if, then, do, else, elif, while, until), exec or command, a program that
-    runs the one after it (sudo, doas, env, nohup, time, nice, caffeinate, watch, xargs, timeout, stdbuf, arch,
-    unbuffer, uvx, `uv run`, `uv tool run`, `pipx run`), by its name or a path, with its options, or ssh and its
-    Mac, or script and its file; and hayfind may be written as a path, quoted or not, whole or in parts
-    (`~/.local/bin/hayfind`, `"$HOME"/.local/bin/hayfind`), or as `"$(command -v hayfind)"`. A command written
-    without the subcommand it needs is a mention, not a problem (`hayfind mcp connect`), and so is the bare name.
-    Quoted text, <placeholders>, [optional] brackets, comments and whatever follows a redirect are left out first,
-    so `hayfind doctor 2>&1 | sed -e …` checks doctor alone;
+    is read as a line of its own, and so is what an alias stands for (`alias hs='hayfind search'`). The command
+    may come after a prompt (`$`, `%`, a zsh or bash prompt with the user, the Mac and the folder, bash's
+    `[user@mac ~]$`, or one of the marks other shells' themes use), NAME=value settings, a subshell's or a group's
+    bracket, `!`, a shell keyword (if, then, do, else, elif, while, until), command or builtin, a case arm (`case x
+    in *)`, `*)`), a CI file's `run:` key, a program that runs the one after it (sudo, doas, env, exec, nohup, time,
+    nice, caffeinate, watch, xargs, timeout, stdbuf, arch, unbuffer, uvx, npx, `uv run`, `uv tool run`, `pipx
+    run`), by its name or a path, with its options, or ssh and its Mac, script and its file, `launchctl asuser` and
+    its user id, or find and its arguments up to -exec, -execdir or -ok; and hayfind may be written as a path,
+    quoted or not, whole or in parts (`~/.local/bin/hayfind`, `"$HOME"/.local/bin/hayfind`), as
+    `"$(command -v hayfind)"`, or after uvx, `uv tool run` or `pipx run` with its version (`hayfind@0.1.1`,
+    `hayfind==0.1.1`). A command written without the subcommand it needs is a mention, not a problem (`hayfind mcp
+    connect`), and so is the bare name. Quoted text, <placeholders>, [optional] brackets, comments and whatever
+    follows a redirect are left out first, so `hayfind doctor 2>&1 | sed -e …` checks doctor alone;
   * every `hayfind_<name>` anywhere in them (the names Osaurus gives the tools of the server called hayfind), and
     every `mcp__hayfind__<name>` (Claude Code's), their underscores escaped or not, is a tool `hayfind mcp` lists;
+    so is every "name" of a JSON block's "tools" list of objects (a tools/list answer) when the prose is about MCP;
     and so is every other name the prose about MCP gives as a tool. The prose (code and YAML front matter left out)
     is read in blocks: headings (# or underlined), paragraphs, lists (an item with its indented and lazy lines, and
     its nested items; blank lines between items don't end a list) and tables (each cell on its own). A block is
@@ -34,47 +38,81 @@ What it holds them to:
     a table also when it is a label of six words at most or its last sentence ends in a tool word ("tool", "tools",
     "toolset") or in below, following, follow or here. A name is a word in backticks, bold, italics, quotes, <code>
     or a link's text (`search`, **search**, *search*, "search", [`search`](#…)), one trailing "()" and a
-    client's "hayfind/", "hayfind:" or "hayfind." taken off; a tool word or a word that shapes a sentence (a count,
-    an article, and, over …) in bold or italics stays a word. In a block about MCP, each sentence (each cell,
-    item and heading is read as one; a full stop after e.g., i.e., cf. or vs. ends none) gives as tools:
+    client's "hayfind/", "hayfind:" or "hayfind." taken off; an HTML table's cells and an HTML list's items are
+    read as a list with commas; a tool word or a word that shapes a sentence (a count, an article, and, over …) in
+    bold or italics stays a word. In a block about MCP, each sentence (each cell, item and heading is read as one;
+    a full stop after e.g., i.e., cf. or vs. ends none) gives as tools:
       - the run a tool word introduces: up to six words (`hayfind mcp` among them) and colons, commas, brackets or
         dashes, then the first name ("two tools, `search`", "tools here: `search`", "the tools `hayfind mcp` offers
         are `search`", "the tool list over MCP: `search`"), unless the word right before it says the name is
         something else (over, for, from, through, via, by, with, of, in, to, runs, calls, uses, names, asks,
-        prints …: "two tools over `search` and `show`");
-      - a run followed, after at most four words such as as, is, are, a, the, its, only, not or MCP and at most one
-        colon or dash, by a tool word, or with a tool word in a bracketed gloss ("a `read` tool", "`search` and
-        `read` are its tools", "`forget` (a tool)", "`forget` is not a tool": a name given as no tool is still
-        named as one);
-      - the run `hayfind mcp` (or the MCP server) has, offers, gives, lists, exposes, provides, supports,
-        includes, ships, comes with, brings, adds, defines, registers, carries, contains, serves, publishes,
-        advertises, declares or exports, after at most four more words;
+        prints, takes, returns, carries, gives, answers, sets, accepts …: "two tools over `search` and `show`"),
+        a word on the way is one a tool's own arguments and results follow (takes, returns, carries, gives,
+        answers, sets, accepts …: "the `read` tool takes an `id`"), or the word after the run names another owner
+        (ops, commands …);
+      - a run followed, after at most six words such as as, is, are, a, the, its, only, not, MCP, available,
+        offered, listed, one, of or third and at most one colon or dash, by a tool word, or with a tool word in a
+        bracketed gloss ("a `read` tool", "`search` and `read` are its tools", "`forget` is available as a tool",
+        "`forget` (a tool)", "`forget` is not a tool": a name given as no tool is still named as one);
+      - the run `hayfind mcp` (or the MCP server; its "server" or a gloss in brackets may come after it) has,
+        offers, gives, lists, exposes, provides, supports, includes, ships, comes with, brings, adds, defines,
+        registers, carries, contains, serves, publishes, advertises, declares or exports, after at most four more
+        words, unless ", as its tools `…`" follows it ("offers only `search` and `show`, as its tools `search` and
+        `read`");
       - when the sentence before it in the same paragraph, item or cell has a tool word, the run right after they,
         these, those, both or namely (and are, and a colon or dash): "two tools. They are `search` and `read`.";
+        and when the sentence before it ends in a name it gave, the run right after and, or or plus ("its tools
+        are `search`; and `forget`.");
       - without marks, the words a tool word and a colon or dash introduce, up to three words between, each
         followed by a comma, "and", "or" or the end ("MCP tools: search, read, forget"), and exactly as many words
         as a count before "tools" says (one to six), the last after "and" or "or", ending the clause ("two tools,
-        search and read.").
-    A run is names joined by commas, "and", "or", "plus", a slash or "&", each name followed or not by a gloss in
-    brackets, or by up to eight words before the next separator ("`search`, which finds, and `read`", "`search` to
-    find and `read` to read"). In a block about MCP a tool word leads (the paragraph that introduces it has a tool
-    word in its last sentence, or the heading it comes under has one), so does the first name of each list item (a
-    bare word too, when a colon or a dash follows it) and of each table row; under such a heading, so does the first
-    name of each heading under it and the run each sentence of a paragraph starts with; in any list about MCP, so
-    does the first name of each nested item of an item that ends in a colon after a tool word; and in any table
-    about MCP, so does a row's first cell when the header's first cell has a tool word or another cell of the row
-    says only that it is a tool ("MCP tool"). hayfind's own name (`hayfind`, `hayfind mcp`) is the server's, not a
-    tool's, and so is what couldn't be a tool's name (`ollama pull x`: a name has only letters, digits, _, - and .,
-    up to 128) or is an option or a number (`--json`, `0.1.1`). A hayfind_ name is reported by the first rule only,
-    once. A block about MCP that names another program's tools these ways fails the check: give them a block of
-    their own;
+        search and read.");
+      - when the sentence says it is about MCP itself, or a heading it comes under, the paragraph that introduces
+        it or (for a list or a table) the paragraph right before it does, or for an item the item above it, for a
+        cell its row or the header (a mention that says there is none, "no MCP servers" or "needs no `hayfind
+        mcp`", doesn't count): every name of a run that holds a tool `hayfind mcp` lists, whatever the words
+        around it ("`hayfind mcp` is the MCP server. It offers `search` and `forget`.", "Over MCP the agent can
+        call `search` and `forget`."), unless the sentence sets the run apart: the word before it (past adverbs)
+        is a preposition or one a tool's arguments follow, or a verb such as runs, calls or uses with no model, app,
+        client, Claude or you before it to do the calling; a word before it names another owner (command, CLI,
+        skill, plugin, op, ops, API) or the search server; one of those follows it; or ", as its tools `…`" does.
+    A run is names joined by commas, "and", "or", "plus", a slash, "&", a middle dot or a bullet, a dash before and
+    or or, or side by side (`search` `read`, as a hard line break leaves them), each name followed or not by a gloss
+    in brackets ("(and `read`)" joins the run instead), or by up to eight words before the next separator and words
+    such as also, as well or then after it ("`search`, which finds, and `read`", "`search` to find and `read` to
+    read", ", as well as `read`"); it ends at the name after its "and" or "or", so a later ", and `x` takes …"
+    starts a clause of its own. In a block about MCP a tool word leads (the paragraph that introduces it has a tool
+    word in its last sentence or names the server, the MCP server or an app `hayfind mcp connect` knows, then a
+    verb such as has, offers, exposes or shows and nothing after it but these, the following, below, a count or a
+    model: "`hayfind mcp` offers these:"; or the heading it comes under does either: "## What `hayfind mcp`
+    offers"), so does the first name of each list item and of each table row; under such a heading, so does the
+    first name of each heading under it, and the run a paragraph starts with when a colon or a dash follows it; in
+    any list about MCP, so does the first name of each nested item of an item that ends in a colon after a tool
+    word; and in any table about MCP, so does a row's first cell when the header's first cell has a tool word or
+    another cell of the row says only that it is a tool ("MCP tool"). And beside a tool `hayfind mcp` lists, a name
+    is a tool whatever the wording: when one of them is the name a group starts with, every name the group starts
+    with is, in the items of a list (each list, and the nested items of each item, a group of their own: the first
+    run of names of each, past no words or past the same words two items start with, "Use `search` …"), the cells
+    of a table's column and of its header row, sibling headings (one level under one heading: "### `search`",
+    "### `forget`") and the sentences that start with a name under a tools heading; with them the plain lower-case
+    word a group's member starts with, when it is a label ("forget: forgets", a cell of one word) or the list is
+    led. Such a group counts when its block is about MCP as the last rule has it (for sibling headings: a heading
+    they come under, or the block right before the first of them), or the list or table is led, or a row says it
+    is a tool, but never under a heading that names another owner and no tool word ("## Commands"). hayfind's own
+    name (`hayfind`, `hayfind mcp`) is the server's, not a tool's, and so is what couldn't be a tool's name
+    (`ollama pull x`: a name has only letters, digits, _, - and ., up to 128) or is an option or a number
+    (`--json`, `0.1.1`). A hayfind_ name is reported by the first rule only, once. A block about MCP that names
+    another program's tools these ways fails the check: give them a block of their own;
   * a JSON block holding an mcpServers entry for hayfind starts it as `hayfind mcp connect claude-desktop` prints
     it, and a YAML block holding an mcp_servers entry named hayfind as `hayfind mcp connect osaurus` does: the same
     args, and a full path as the command.
 Each rule is a function that returns problems, tested on planted texts as well as the real documents. The rules
-read the shapes above and no others: a sentence that names a tool in another order of words (a model "calls" it, a
-name that only a later paragraph calls a tool) can still pass, which is why the real documents' own tool sentences
-are also tested in their shipped wording.
+read the shapes above and no others. What can still pass: a wrong name alone, in no group with a tool `hayfind mcp`
+lists and in none of the phrasings above (a name that only a later paragraph calls a tool, "Over MCP, call `x`
+like `search`.", a lone "It offers `x`."), and a name a clause adds after a run has had its "and" ("`search` and
+`read` are read-only, `x` too."); and a run beside a listed tool can fail a correct text when it mixes kinds
+("Over MCP: `search` for finding, and `HAYFIND_HOME` for the folder."): write such names in a sentence of their
+own. The real documents' own tool sentences are also tested in their shipped wording.
 KNOWN_GAPS lists what the documents say today that the command line doesn't have, exactly: a gap that is fixed
 fails the check until its line goes, as a new one fails it until someone decides.
 
@@ -116,18 +154,26 @@ _MARKS = "".join(chr(c) for c in (0x276F, 0x279C, 0x00BB, 0x25B6, 0x03BB))
 _PROMPTS = (r"[$%][ \t]+",
             r"[" + _MARKS + r"][ \t]+(?:\S+[ \t]+){0,2}?",
             r"(?:\([^()\s]+\)[ \t]+)?[\w.+-]+@[\w.-]+(?::\S*)?(?:[ \t]+[^\s$%#]+)*?[ \t]*[$%#][ \t]+",
-            r"[\w.-]+:\S*[ \t]+[\w.-]+[$#][ \t]+")
-_KEYWORDS = r"[({!][ \t]*|(?:if|then|do|else|elif|while|until|exec|command)[ \t]+"
-_WRAPPERS = (_AT + r"(?:sudo|doas|env|nohup|time|nice|caffeinate|watch|xargs|stdbuf|arch|unbuffer|uvx"
+            r"[\w.-]+:\S*[ \t]+[\w.-]+[$#][ \t]+",
+            r"\[[\w.+-]+@[\w.-]+(?:[ \t]+[^\]\s]+)*\][$#][ \t]+")          # bash's [user@mac ~]$
+# Shell keywords and builtins, a case arm ("case x in *)"), and a CI file's run: key.
+_KEYWORDS = (r"[({!][ \t]*|(?:if|then|do|else|elif|while|until|command|builtin)[ \t]+"
+             r"|(?:case[ \t]+\S+[ \t]+in[ \t]+)?\(?[^\s()]+\)[ \t]+|(?:-[ \t]+)?run:[ \t]+")
+_WRAPPERS = (_AT + r"(?:sudo|doas|env|nohup|time|nice|caffeinate|watch|xargs|stdbuf|arch|unbuffer|uvx|npx|exec"
              r"|uv[ \t]+(?:tool[ \t]+)?run|pipx[ \t]+run|g?timeout)[ \t]+" + _OPTIONS + r"(?:\d[\w.]*[ \t]+)?")
-# ssh and script take one word (the Mac, the file) before the command they run.
-_HOSTED = _AT + r"(?:ssh|script)[ \t]+" + _OPTIONS + r"[^\s-]\S*[ \t]+"
+# ssh and script take one word (the Mac, the file) before the command they run, launchctl asuser a user id; find
+# runs it after -exec.
+_HOSTED = (_AT + r"(?:ssh|script)[ \t]+" + _OPTIONS + r"[^\s-]\S*[ \t]+|" + _AT
+           + r"launchctl[ \t]+asuser[ \t]+\S+[ \t]+|" + _AT + r"find[ \t]+(?:[^\s;|&]+[ \t]+)*?-(?:exec|execdir|ok)"
+           r"[ \t]+")
 _ASSIGN = r"""[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s"']*)[ \t]+"""
 # What may come before hayfind on its line (module doc).
 _PREFIX = "(?:%s)*" % "|".join("(?:%s)" % p for p in _PROMPTS + (_KEYWORDS, _WRAPPERS, _HOSTED, _ASSIGN))
-# hayfind itself: by its name, by a path quoted or not, or as the shell finds it.
+# uvx, uv tool run and pipx run may name the version with the package (hayfind@0.1.1, hayfind==0.1.1).
+_RUNNER = _AT + r"(?:uvx|uv[ \t]+tool[ \t]+run|pipx[ \t]+run)[ \t]+" + _OPTIONS
+# hayfind itself: by its name, by a path quoted or not, as the shell finds it, or with a version after a runner.
 _COMMAND = (r"""(?:"?\$\((?:command\s+-v|which)\s+hayfind\)"?|"[^"\n]*/hayfind"|'[^'\n]*/hayfind'|"""
-            + _AT + r"hayfind)")
+            + _AT + r"hayfind|" + _RUNNER + r"hayfind(?:@|==)[\w.+-]+)")
 # A command line that runs hayfind; group 1 is the rest of the line.
 INVOCATION = re.compile(r"^[ \t]*" + _PREFIX + _COMMAND + r"(\s.*)?$")
 FINDER = re.compile(r"\s*(?:command\s+-v|which)\s+hayfind\s*\Z")      # a substitution that is hayfind itself
@@ -137,6 +183,8 @@ SHELL_C = re.compile(r"""^[ \t]*(?:\S*/)?(?:ba|z|da|k)?sh[ \t]+(?:-[A-Za-z]+[ \t
 # ssh with the command line it runs on the other Mac quoted (`ssh mac 'hayfind …'`); group 2 is that line.
 SSH_QUOTED = re.compile(r"""^[ \t]*(?:\S*/)?ssh[ \t]+(?:-\S+(?:[ \t]+[^\s-]\S*)?[ \t]+)*[^\s-]\S*[ \t]+"""
                         r"""(["'])(.*)\1[ \t]*$""")
+# An alias with the command line it stands for quoted (`alias hs='hayfind search'`); group 2 is that line.
+ALIAS = re.compile(r"""^[ \t]*alias[ \t]+(?:-[A-Za-z]+[ \t]+)*[\w.:-]+=(["'])(.*)\1[ \t]*$""")
 BLOCKQUOTE = re.compile(r"^(?:[ \t]{0,3}>[ \t]?)+")
 WORD = re.compile(r"[a-z][a-z0-9-]*\Z")
 OPTION = re.compile(r"--?[A-Za-z][A-Za-z0-9-]*\Z")
@@ -175,16 +223,42 @@ TOOL_NAME = re.compile(r"[A-Za-z0-9_.-]{1,128}\Z")    # what a tool's name can b
 NOT_A_TOOL = re.compile(r"-|[\d.]+\Z")               # an option or a number, as a document writes it
 # What may stand between a tool word and the names it introduces, besides words.
 _LEAD = (":", ",", "(", "-", "--") + tuple(_DASHES)
-# The word right before a run that says it is something other than the tool word's names.
-_NOT_NAMED = frozenset("over for from through via by behind than on in into onto to with without of about under "
-                       "after before beside between around per runs run running calls call calling uses use using "
-                       "wraps wrap names asks ask needs need starts start prints print answers".split())
+# The word right before a run that says it is something other than the tool word's names: a preposition, a verb a
+# tool or the server does to something else, or a verb a tool's own arguments and results follow ("the search tool
+# takes `query`", "each tool returns `isError`").
+_PREPOSITIONS = frozenset("over for from through via by behind than on in into onto to with without of about under "
+                          "after before beside between around per".split())
+_ARG_VERBS = frozenset("takes take took returns return returned carries carry gives give gave answers answer "
+                       "answered sets set accepts accept expects expect sends send".split())
+_NOT_NAMED = _PREPOSITIONS | _ARG_VERBS | frozenset("runs run running calls call calling uses use using wraps wrap "
+                                                    "names asks ask needs need starts start prints print".split())
 # The words that may stand between a run and the tool word after it.
 _BEFORE_TOOL = frozenset("as is are was were be been being isn't aren't remain remains stay stays become becomes a an "
                          "the "
                          "its their this these those that both all each every any one two three four five six only "
                          "also just still too not never always exactly mcp hayfind hayfind's server server's own "
-                         "other separate single extra new read-only".split())
+                         "other separate single extra new read-only available offered exposed provided listed "
+                         "registered shipped included given known called named there here now either neither nor "
+                         "of first second third fourth fifth last"
+                         .split())
+# Who uses a tool: a run after "can call", "uses" … with one of these before it is the tools it calls.
+_MODEL_WORDS = frozenset("model models agent agents app apps client clients you claude assistant llm chat user "
+                         "users".split())
+# Words that name another owner of a run of names than the server: the command line's commands, the skill's, the
+# query API's ops ("the command line has `search` and `show`").
+_OTHER_OWNERS = frozenset("command commands cli subcommand subcommands skill plugin terminal socket op ops "
+                          "api".split())
+# What may follow the server's verb in a line that leads a list, a table or a section ("`hayfind mcp` offers these:").
+_LEAD_OBJECTS = frozenset("these this those the following below here its their all of them a an model models you "
+                          "app apps one two three four five six".split()) | frozenset(TOOL_WORDS)
+# Besides commas, and, or and plus: what may stand between two names of a run (a slash, &, a middle dot, a bullet).
+_SEPARATORS = ("/", "&", chr(0xB7), chr(0x2022), "|")
+# The words that may stand between a separator and the next name of a run ("and also `b`", ", as well as `b`").
+_JOINERS = frozenset("also as well along with together then finally lastly even too".split())
+_JOINED = ("as well as", "along with", "together with")
+_BARE = re.compile(r"[a-z][a-z0-9_.-]*\Z")             # a plain word that could be a tool's name ("search")
+# A mention of MCP that says there is none ("no MCP servers", "needs no `hayfind mcp`"): not about it.
+NEGATED_MCP = re.compile(r"(?i)\b(?:no|not|never|without)\s+(?:an?\s+|the\s+|any\s+)?(?:`hayfind mcp`|mcp\b)")
 _SERVER_VERBS = frozenset("has have offers offer gives give lists list exposes expose provides provide supports "
                           "support "
                           "includes include ships ship comes come brings bring adds add defines define registers "
@@ -401,13 +475,13 @@ def substitutions(line):
 
 
 def command_list(line, depth=0):
-    """Every command a code line runs: its commands as substitutions leave them (commands), what a shell's -c runs,
-    and what each substitution runs, each read the same way."""
+    """Every command a code line runs: its commands as substitutions leave them (commands), what a shell's -c, a
+    quoted ssh command or an alias runs, and what each substitution runs, each read the same way."""
     flat, bodies = substitutions(line)
     out = []
     for one in commands(flat):
         out.append(one)
-        m = SHELL_C.match(one) or SSH_QUOTED.match(one)
+        m = SHELL_C.match(one) or SSH_QUOTED.match(one) or ALIAS.match(one)
         if m and depth < 4:
             out += command_list(m.group(2), depth + 1)
     if depth < 4:
@@ -523,8 +597,10 @@ def _about_mcp(text):
 # --- reading prose: tokens and sentences
 
 def _markup(text):
-    """The text with <code>, <kbd>, <strong>, <b>, <em> and <i> written as Markdown, other inline tags left out, a
-    link as its text and entities read."""
+    """The text with <code>, <kbd>, <strong>, <b>, <em> and <i> written as Markdown, an HTML table's cells and an
+    HTML list's items as a list with commas, other inline tags left out, a link as its text and entities read."""
+    text = re.sub(r"</(?:t[dh]|li)\s*>", ", ", text, flags=re.I)
+    text = re.sub(r"</?(?:table|thead|tbody|tfoot|tr|t[dh]|[ou]l|li)\b[^<>]*>", " ", text, flags=re.I)
     text = re.sub(r"<(code|kbd)>(.*?)</\1>", lambda m: "`%s`" % m.group(2), text, flags=re.I | re.S)
     text = re.sub(r"<(strong|b)>(.*?)</\1>", r"**\2**", text, flags=re.I | re.S)
     text = re.sub(r"<(em|i)>(.*?)</\1>", r"*\2*", text, flags=re.I | re.S)
@@ -591,15 +667,18 @@ def _server(tok):
 
 
 def _sep(toks, k):
-    """How many tokens the separator at k takes (a comma, ", and", ", or", "and", "or", "plus", a slash or "&"),
-    else 0."""
+    """How many tokens the separator at k takes (a comma, ", and", ", or", a dash before and or or, "and", "or",
+    "plus", or one of _SEPARATORS), else 0."""
     if k >= len(toks):
         return 0
     kind, text = toks[k]
+    nxt = toks[k + 1] if k + 1 < len(toks) else ("", "")
+    and_or = nxt[0] == "word" and nxt[1].lower() in ("and", "or")
     if kind == "punct" and text == ",":
-        nxt = toks[k + 1] if k + 1 < len(toks) else ("", "")
-        return 2 if nxt[0] == "word" and nxt[1].lower() in ("and", "or") else 1
-    if (kind == "punct" and text in ("/", "&")) or (kind == "word" and text.lower() in ("and", "or", "plus")):
+        return 2 if and_or else 1
+    if kind == "punct" and text in tuple(_DASHES) + ("--",) and and_or:
+        return 2
+    if (kind == "punct" and text in _SEPARATORS) or (kind == "word" and text.lower() in ("and", "or", "plus")):
         return 1
     return 0
 
@@ -613,30 +692,62 @@ def _gloss(toks, k):
     return k
 
 
+def _joins(toks, k, j):
+    """Whether the words and commas toks[k:j] join the name at toks[j] to the run before them: they hold a
+    separator and only _JOINERS come after the last one ("`search`, which finds, and `read`", ", and also", ", as
+    well as"), or they are "as well as", "along with" or "together with"."""
+    seps = [x for x in range(k, j) if _sep(toks, x)]
+    words = [t[1].lower() for t in toks[(seps[-1] + 1) if seps else k:j]]
+    return (bool(seps) and all(w in _JOINERS for w in words)) or " ".join(words) in _JOINED
+
+
+def _skip_gloss(toks, k):
+    """_gloss, but a bracket that opens with and, or or plus and a name ("(and `forget`)") is part of the run."""
+    if (k + 2 < len(toks) and toks[k] == ("punct", "(") and toks[k + 1][0] == "word"
+            and toks[k + 1][1].lower() in ("and", "or", "plus") and toks[k + 2][0] == "name"):
+        return k
+    return _gloss(toks, k)
+
+
 def run(toks, i):
     """(end, [indexes]) of the run of names that starts at toks[i] (module doc): end is the index after its last
     name and that name's bracketed gloss."""
-    names, k = [i], _gloss(toks, i + 1)
+    names, k, closed = [i], _skip_gloss(toks, i + 1), False
     while True:
+        if closed and not (k + 2 < len(toks) and toks[k] == ("punct", "(")):
+            return k, names
+        if k < len(toks) and toks[k][0] == "name" and not _server(toks[k]):     # side by side: `a` `b`
+            names.append(k)
+            k = _skip_gloss(toks, k + 1)
+            continue
+        if (k + 2 < len(toks) and toks[k] == ("punct", "(") and toks[k + 1][0] == "word"    # "(and `b`)"
+                and toks[k + 1][1].lower() in ("and", "or", "plus") and toks[k + 2][0] == "name"):
+            names.append(k + 2)
+            k = _skip_gloss(toks, k + 3)
+            k += 1 if k < len(toks) and toks[k] == ("punct", ")") else 0
+            continue
         s = _sep(toks, k)
         if s and k + s < len(toks) and toks[k + s][0] == "name":
             names.append(k + s)
-            k = _gloss(toks, k + s + 1)
+            closed = toks[k + s - 1][0] == "word" and toks[k + s - 1][1].lower() in ("and", "or")
+            k = _skip_gloss(toks, k + s + 1)
             continue
         j = k
         while j < len(toks) and j - k < 8 and ((toks[j][0] == "word" and not _tool_word(toks[j]))
                                                 or toks[j] == ("punct", ",")):
             j += 1
-        if j > k and j < len(toks) and toks[j][0] == "name" and _sep(toks, j - 1) == 1:
+        if j > k and j < len(toks) and toks[j][0] == "name" and _joins(toks, k, j):
             names.append(j)
-            k = _gloss(toks, j + 1)
+            closed = any(t[0] == "word" and t[1].lower() in ("and", "or") for t in toks[k:j])
+            k = _skip_gloss(toks, j + 1)
             continue
         return k, names
 
 
 def _introduced(toks, k, words_max, free=None):
     """The index of the first name from k on, past up to words_max words (`hayfind mcp` counts as one) and _LEAD
-    marks, unless the word right before it is one of _NOT_NAMED (but `free`, an index, may be); else None."""
+    marks, unless the word right before it is one of _NOT_NAMED or a word on the way is one of _ARG_VERBS (but
+    `free`, an index, may be); else None."""
     words = 0
     while k < len(toks):
         kind, text = toks[k]
@@ -645,7 +756,7 @@ def _introduced(toks, k, words_max, free=None):
             if before[0] == "word" and before[1].lower() in _NOT_NAMED and k - 1 != free:
                 return None
             return k
-        if kind == "word" and _tool_word(toks[k]):
+        if kind == "word" and (_tool_word(toks[k]) or (text.lower() in _ARG_VERBS and k != free)):
             return None
         if kind == "word" or kind == "name":
             words += 1
@@ -659,18 +770,10 @@ def _introduced(toks, k, words_max, free=None):
 
 def _after_server(toks, i):
     """The index of the first name the server at toks[i] has, offers, … (module doc), else None."""
-    if _server(toks[i]) and toks[i][1] == "hayfind mcp":
-        k = i + 1
-    elif (i + 1 < len(toks) and toks[i][0] == toks[i + 1][0] == "word"
-          and (toks[i][1].lower(), toks[i + 1][1].lower()) in (("hayfind", "mcp"), ("mcp", "server"))):
-        k = i + 2
-    else:
+    k = _server_verb(toks, i)
+    if k is None:
         return None
-    while k < len(toks) and toks[k][0] == "word" and toks[k][1].lower() in _ADVERBS:
-        k += 1
-    if not (k < len(toks) and toks[k][0] == "word" and toks[k][1].lower() in _SERVER_VERBS):
-        return None
-    free = None
+    free = k
     if toks[k][1].lower() in ("comes", "come", "ships", "ship") and k + 1 < len(toks) \
             and toks[k + 1][1].lower() == "with":
         free, k = k + 1, k + 1
@@ -726,8 +829,58 @@ def _counted(toks, t):
     return []
 
 
-def sentence_names(toks):
-    """The indexes of the names one sentence gives as tools (module doc)."""
+def _tool_name(name):
+    """A name as a tool's name is compared: escaped underscores read, one trailing "()" and a client's "hayfind/",
+    "hayfind:" or "hayfind." taken off."""
+    name = name.replace("\\_", "_")
+    name = name[:-2] if name.endswith("()") else name
+    return name[len("hayfind") + 1:] if SERVER_PART.match(name) else name
+
+
+def _mapped(toks, end):
+    """Whether the run that ends at toks[end] is followed by ", as its tools `…`": names the tools stand for, not
+    tools ("`search` and `show`, as its tools `search` and `read`")."""
+    k = end + (1 if end < len(toks) and toks[end] == ("punct", ",") else 0)
+    if not (k < len(toks) and toks[k][0] == "word" and toks[k][1].lower() == "as"):
+        return False
+    for j in range(k + 1, min(len(toks), k + 5)):
+        if _tool_word(toks[j]):
+            return j + 1 < len(toks) and toks[j + 1][0] == "name"
+        if toks[j][0] != "word":
+            return False
+    return False
+
+
+def _set_apart(toks, first, end):
+    """Whether the sentence says the run toks[first:end] is something other than tools: the word before it (past
+    adverbs) is a preposition or one of _ARG_VERBS, or another of _NOT_NAMED (runs, calls, uses …) with no model or
+    app before it to do the calling; a word before it names another owner (_OTHER_OWNERS) or the search server; or
+    one of _OTHER_OWNERS follows it ("`search` and `show` ops")."""
+    k = first - 1
+    while k >= 0 and toks[k][0] == "word" and toks[k][1].lower() in _ADVERBS:
+        k -= 1
+    before = toks[k][1].lower() if k >= 0 and toks[k][0] == "word" else ""
+    words = [t[1].lower() for t in toks[:first] if t[0] == "word"]
+    if before in _PREPOSITIONS or before in _ARG_VERBS:
+        return True
+    if before in _NOT_NAMED and not (set(words) & _MODEL_WORDS):
+        return True
+    return (bool(set(words) & _OTHER_OWNERS) or _owner_after(toks, end)
+            or ("search", "server") in zip(words, words[1:]))
+
+
+def _owner_after(toks, end):
+    """Whether the word right after a run that ends at toks[end] names another owner ("`search` and `show` ops")."""
+    return end < len(toks) and toks[end][0] == "word" and toks[end][1].lower() in _OTHER_OWNERS
+
+
+def _listed(toks, names, listed):
+    return any(_tool_name(toks[n][1]) in listed for n in names)
+
+
+def sentence_names(toks, listed=(), about=False):
+    """The indexes of the names one sentence gives as tools (module doc); with `about` (the sentence is about MCP
+    and says so), also every name of a run that holds a tool of `listed`, unless the sentence sets the run apart."""
     found, runs, i = [], [], 0
     while i < len(toks):
         if toks[i][0] == "name":
@@ -740,14 +893,20 @@ def sentence_names(toks):
         if _tool_word(tok):
             k = _introduced(toks, t + 1, 6)
             if k is not None:
-                found += run(toks, k)[1]
+                end, names = run(toks, k)
+                found += [] if _owner_after(toks, end) else names
             found += _bare_after_colon(toks, t) + _counted(toks, t)
         k = _after_server(toks, t)
         if k is not None:
-            found += run(toks, k)[1]
+            end, names = run(toks, k)
+            if not _mapped(toks, end):
+                found += names
     for end, names in runs:
+        if (about and len(names) > 1 and _listed(toks, names, listed) and not _set_apart(toks, names[0], end)
+                and not _mapped(toks, end)):
+            found += names
         k, words, marks = end, 0, 0
-        while k < len(toks) and words < 4 and not _tool_word(toks[k]):
+        while k < len(toks) and words < 6 and not _tool_word(toks[k]):
             if toks[k][0] == "word" and toks[k][1].lower() in _BEFORE_TOOL:
                 words += 1
             elif toks[k][0] == "punct" and toks[k][1] in (":",) + _LEAD[3:] and not marks:
@@ -846,22 +1005,23 @@ def _list_items(lines, i):
 
 
 def prose_blocks(prose):
-    """[{kind, text, units, rows, chain, prev}] of the prose (module doc): kind heading, para, list or table; units
-    the texts read as sentences (a heading's or a paragraph's text, each item, each cell); rows a list's items or a
-    table's (header, body rows); chain the headings it comes under, as (level, text); prev the block before it."""
+    """[{kind, text, units, rows, chain, prev, level}] of the prose (module doc): kind heading, para, list or
+    table; units the texts read as sentences (a heading's or a paragraph's text, each item, each cell); rows a list's
+    items or a table's (header, body rows); chain the headings it comes under, as (level, text); prev the block
+    before it; level a heading's."""
     lines, i, blocks, chain = prose.split("\n"), 0, [], []
     if lines and lines[0].strip() == "---":                     # YAML front matter
         end = next((k for k in range(1, len(lines)) if lines[k].strip() in ("---", "...")), None)
         i = 0 if end is None else end + 1
 
-    def add(kind, text, units, rows=None):
+    def add(kind, text, units, rows=None, level=None):
         blocks.append({"kind": kind, "text": text, "units": units, "rows": rows, "chain": list(chain),
-                       "prev": blocks[-1] if blocks else None})
+                       "prev": blocks[-1] if blocks else None, "level": level})
 
     def heading(level, text):
         while chain and chain[-1][0] >= level:
             chain.pop()
-        add("heading", text, [text])
+        add("heading", text, [text], level=level)
         chain.append((level, text))
 
     while i < len(lines):
@@ -941,74 +1101,262 @@ def _intro(b):
     return None
 
 
-def _first_name(text, label=False):
-    """The run of names a list item, cell, heading or paragraph starts with; with label, a bare word too, when a
-    colon or a dash follows it."""
+def _first_name(text):
+    """The run of names a list item, cell, heading or paragraph starts with (a plain word is no name: _kin reads
+    those, beside a listed tool)."""
     toks = tokens(text)
     if toks and toks[0][0] == "name":
         return [toks[n][1] for n in run(toks, 0)[1]]
-    if label and toks and toks[0][0] == "word" and (len(toks) == 1 or toks[1][1] in (":",) + _LEAD[3:]):
-        return [toks[0][1]]
     return []
 
 
-def tool_names(text):
-    """The names the text's prose about MCP gives as tools (module doc), in the order they come."""
-    found, mcp = [], {}
-    for bi, b in enumerate(prose_blocks(blocks_and_prose(text)[1])):
-        intro = _intro(b)
+def _affirms_mcp(text):
+    """Whether the text is about MCP (_about_mcp) once the mentions that say there is none are left out."""
+    return _about_mcp(NEGATED_MCP.sub(" ", text))
+
+
+_APP_WORDS = []
+
+
+def _app_words():
+    """The words of each app `hayfind mcp connect` knows, lower case (claude-desktop: claude, desktop)."""
+    if not _APP_WORDS:
+        connect = _subparsers(_subparsers(cli.parser({})).choices["mcp"]).choices["connect"]
+        _APP_WORDS.extend(tuple(app.split("-")) for app in _subparsers(connect).choices)
+    return _APP_WORDS
+
+
+def _server_verb(toks, i, apps=False, verbs=_SERVER_VERBS):
+    """The index of the verb when toks[i] starts the server (`hayfind mcp`, hayfind mcp, the MCP server; with apps,
+    also an app `hayfind mcp connect` knows) and one of `verbs` follows it, past its "server", a gloss in brackets
+    and adverbs ("The `hayfind mcp` server has", "`hayfind mcp` (the MCP server) has"); else None."""
+    if _server(toks[i]) and toks[i][1] == "hayfind mcp":
+        k = i + 1
+    elif (i + 1 < len(toks) and toks[i][0] == toks[i + 1][0] == "word"
+          and (toks[i][1].lower(), toks[i + 1][1].lower()) in (("hayfind", "mcp"), ("mcp", "server"))):
+        k = i + 2
+    else:
+        k = None
+        for w in (_app_words() if apps else ()):
+            if all(i + n < len(toks) and toks[i + n][0] == "word" and toks[i + n][1].lower() == x
+                   for n, x in enumerate(w)):
+                k = i + len(w)
+                break
+        if k is None:
+            return None
+    if k < len(toks) and toks[k][0] == "word" and toks[k][1].lower() == "server":
+        k += 1
+    k = _gloss(toks, k)
+    while k < len(toks) and toks[k][0] == "word" and toks[k][1].lower() in _ADVERBS:
+        k += 1
+    if k < len(toks) and toks[k][0] == "word" and toks[k][1].lower() in verbs:
+        return k
+    return None
+
+
+def _server_leads(text):
+    """Whether the text's last sentence has the server or an app `hayfind mcp connect` knows, then a server verb
+    (or shows), and after it only words that point at what comes next (_LEAD_OBJECTS): "`hayfind mcp` offers
+    these:", "The MCP server exposes:", "Claude Desktop then shows:", "## What `hayfind mcp` offers"."""
+    s = sentences(text)
+    toks = s[-1] if s else []
+    for i in range(len(toks)):
+        k = _server_verb(toks, i, apps=True, verbs=_SERVER_VERBS | frozenset(("shows", "show")))
+        if k is not None and all((t[0] == "word" and t[1].lower() in _LEAD_OBJECTS)
+                                 or (t[0] == "punct" and t[1] in _LEAD) for t in toks[k + 1:]):
+            return True
+    return False
+
+
+def _lead(text):
+    """(prefix, names, bare, label) of a list item, a cell or a heading: names, the run of names it starts with,
+    past a prefix of up to three plain words (prefix, lower case: "Use `search` to find." has ("use",)); else bare,
+    the plain lower-case word it starts with (_BARE), and label, whether a colon or a dash follows that word or it
+    is all there is."""
+    toks = tokens(text)
+    names, prefix = [], None
+    for f in range(min(4, len(toks))):
+        if toks[f][0] == "name":
+            if all(t[0] == "word" and not _tool_word(t) for t in toks[:f]):
+                names, prefix = [toks[n][1] for n in run(toks, f)[1]], tuple(t[1].lower() for t in toks[:f])
+            break
+        if toks[f][0] != "word":
+            break
+    bare = toks[0][1] if not names and toks and toks[0][0] == "word" and _BARE.match(toks[0][1]) else None
+    label = bare is not None and (len(toks) == 1 or toks[1][1] in (":",) + _LEAD[3:])
+    return prefix, names, bare, label
+
+
+def _kin(shapes, listed, led):
+    """[(index, names)] of a group of list items, cells of one column or sibling headings (their _lead shapes)
+    when the group holds a tool of `listed` (module doc): the names each starts with, past no prefix or past one
+    that two of them share, and the bare word each starts with when it is a label or the group is led; else []."""
+    if not listed:
+        return []
+    prefixes = [s[0] for s in shapes if s[1]]
+    common = set(p for p in prefixes if p == () or prefixes.count(p) >= 2)
+    picked = []
+    for i, (prefix, names, bare, label) in enumerate(shapes):
+        if names and prefix in common:
+            picked.append((i, names))
+        elif bare and (label or led):
+            picked.append((i, [bare]))
+    if any(_tool_name(n) in listed for _, names in picked for n in names):
+        return picked
+    return []
+
+
+def _owned(text):
+    """Whether a heading names another owner (_OTHER_OWNERS: "## Commands") and no tool word."""
+    words = [t for t in tokens(text) if t[0] == "word"]
+    return bool(set(t[1].lower() for t in words) & _OTHER_OWNERS) and not any(_tool_word(t) for t in words)
+
+
+def _unit_about(b, about):
+    """For each unit of block b, whether it is about MCP and says so (_affirms_mcp): the block's context (about),
+    the unit itself, for a nested item the item above it, for a cell its row or the header."""
+    if b["kind"] == "list":
+        out = []
+        for text, kids in b["rows"]:
+            item = about or _affirms_mcp(text)
+            out += [item] + [item or _affirms_mcp(k) for k in kids]
+        return out
+    if b["kind"] == "table":
+        header, rows = b["rows"]
+        head = about or _affirms_mcp(" ".join(header))
+        return [head] * len(header) + [head or _affirms_mcp(" ".join(r)) for r in rows for _ in r]
+    return [about or _affirms_mcp(b["text"])]
+
+
+def tool_names(text, listed=()):
+    """The names the text's prose about MCP gives as tools (module doc), in the order they come; `listed`, the
+    tools `hayfind mcp` lists, gives the names beside one of them (sentence_names, _kin)."""
+    listed = set(listed)
+    found, mcp, about, heads, opened = [], {}, {}, {}, {}
+    blocks = prose_blocks(blocks_and_prose(text)[1])
+    for bi, b in enumerate(blocks):
+        intro, prev = _intro(b), b["prev"]
         mcp[bi] = (_about_mcp(b["text"]) or any(_about_mcp(t) for _, t in b["chain"])
                    or bool(intro and mcp.get(bi - 1)))
-        if not mcp[bi]:
-            continue
+        about[bi] = (any(_affirms_mcp(t) for _, t in b["chain"]) or bool(intro and _affirms_mcp(intro["text"]))
+                     or (b["kind"] in ("list", "table") and prev is not None and prev["kind"] == "para"
+                         and _affirms_mcp(prev["text"])))
+        units = _unit_about(b, about[bi])
+        on = mcp[bi] or about[bi]
+        owned = bool(b["chain"]) and _owned(b["chain"][-1][1])     # under "## Commands": no names beside a tool
+        under = bool(b["chain"]) and (_has_tool_word(b["chain"][-1][1]) or _server_leads(b["chain"][-1][1]))
+        led = under or bool(intro and (_ends_with_tools(intro["text"]) or _server_leads(intro["text"])))
+        block_about = about[bi] or _affirms_mcp(b["text"])
+        starts = []                                           # (unit index, sentence index, names)
         for ui, unit in enumerate(b["units"]):
-            before = False
+            if not (on or units[ui]):
+                continue
+            before, last = False, []
             for si, toks in enumerate(sentences(unit)):
-                got = sentence_names(toks) + (follow_up_names(toks) if before else [])
+                got = sentence_names(toks, listed, units[ui] and not owned) + (follow_up_names(toks) if before
+                                                                               else [])
+                if (last and len(toks) > 1 and toks[0][0] == "word" and toks[0][1].lower() in ("and", "or", "plus")
+                        and toks[1][0] == "name"):            # "its tools are `a`; and `b`."
+                    got += run(toks, 1)[1]
                 found += [((bi, ui, si, k), toks[k][1]) for k in got]
                 before = any(_tool_word(t) for t in toks)
-        under = bool(b["chain"]) and _has_tool_word(b["chain"][-1][1])
-        led = under or bool(intro and _ends_with_tools(intro["text"]))
-        starts = []                                           # (unit index, sentence index, names)
+                last = [k for k in got if k == len(toks) - 1]
         if b["kind"] == "list":
-            ui = 0
+            ui, groups = 0, [([], led)]
             for text, kids in b["rows"]:
-                if led:
-                    starts.append((ui, -1, _first_name(text, label=True)))
-                if kids and re.sub(r"[*_\s]+$", "", text).endswith(":") and _ends_with_tools(text):
-                    starts += [(ui + 1 + ci, -1, _first_name(k, label=True)) for ci, k in enumerate(kids)]
+                if on and led:
+                    starts.append((ui, -1, _first_name(text)))
+                if on and kids and re.sub(r"[*_\s]+$", "", text).endswith(":") and _ends_with_tools(text):
+                    starts += [(ui + 1 + ci, -1, _first_name(k)) for ci, k in enumerate(kids)]
+                groups[0][0].append((ui, text))
+                if kids:
+                    groups.append(([(ui + 1 + ci, k) for ci, k in enumerate(kids)], _has_tool_word(text)))
                 ui += 1 + len(kids)
+            if (block_about or led) and not owned:
+                for members, group_led in groups:
+                    shapes = [_lead(t) for _, t in members]
+                    starts += [(members[i][0], -1, names) for i, names in _kin(shapes, listed, group_led)]
         elif b["kind"] == "table":
-            width, headed = len(b["rows"][0]), _has_tool_word(b["rows"][0][0] if b["rows"][0] else "")
-            for ri, r in enumerate(b["rows"][1]):
-                if r and (led or headed or any(_says_tool(c) for c in r[1:])):
-                    ui = width + sum(len(x) for x in b["rows"][1][:ri])
-                    starts.append((ui, -1, _first_name(r[0], label=True)))
-        elif b["kind"] == "heading" and under:
-            starts = [(0, -1, _first_name(b["text"]))]
-        elif b["kind"] == "para" and under:                  # each sentence that starts with a name
+            header, rows = b["rows"]
+            width, headed = len(header), _has_tool_word(header[0] if header else "")
+            says = [any(_says_tool(c) for c in r[1:]) for r in rows]
+            for ri, r in enumerate(rows):
+                if on and r and (led or headed or says[ri]):
+                    starts.append((width + sum(len(x) for x in rows[:ri]), -1, _first_name(r[0])))
+            if (block_about or led or headed or any(says)) and not owned:
+                for c in range(max([len(r) for r in rows] + [0])):
+                    members = [(width + sum(len(x) for x in rows[:ri]) + c, r[c]) for ri, r in enumerate(rows)
+                               if c < len(r)]
+                    shapes = [_lead(t) for _, t in members]
+                    starts += [(members[i][0], -1, names) for i, names in _kin(shapes, listed, False)]
+                starts += [(i, -1, names) for i, names in _kin([_lead(h) for h in header], listed, False)]
+        elif b["kind"] == "heading":
+            if on and under:
+                starts = [(0, -1, _first_name(b["text"]))]
+            heads.setdefault((tuple(b["chain"]), b["level"]), []).append(bi)
+        elif b["kind"] == "para" and under and on:            # a sentence that starts with a name
             for si, toks in enumerate(sentences(b["text"])):
+                if (si == 0 and len(toks) > 1 and toks[0][0] == "word" and _BARE.match(toks[0][1])
+                        and toks[1][1] in (":",) + _LEAD[3:]):
+                    opened.setdefault(tuple(b["chain"]), []).append((bi, si, [toks[0][1]]))   # "forget: forgets."
                 if toks and toks[0][0] == "name":
-                    starts.append((0, si, [toks[n][1] for n in run(toks, 0)[1]]))
-        for ui, si, names in starts:
-            found += [((bi, ui, si, n - 99), name) for n, name in enumerate(names)]
+                    end, names = run(toks, 0)
+                    if end < len(toks) and toks[end][1] in (":",) + _LEAD[3:]:     # "`forget`: forgets."
+                        starts.append((0, si, [toks[n][1] for n in names]))
+                    opened.setdefault(tuple(b["chain"]), []).append((bi, si, [toks[n][1] for n in names]))
+        found += [((bi, ui, si, n - 99), name) for ui, si, names in starts for n, name in enumerate(names)]
+    for (chain, _), members in heads.items():                 # sibling headings
+        first = blocks[members[0]]["prev"]
+        if len(members) > 1 and not (chain and _owned(chain[-1][1])) and (any(_affirms_mcp(t) for _, t in chain)
+                                 or bool(first and _affirms_mcp(first["text"]))):
+            shapes = [_lead(blocks[bi]["text"]) for bi in members]
+            found += [((members[i], 0, -1, n - 99), name) for i, names in _kin(shapes, listed, False)
+                      for n, name in enumerate(names)]
+    for members in opened.values():                           # sentences under one tools heading that start alike
+        if any(_tool_name(n) in listed for _, _, names in members for n in names):
+            found += [((bi, 0, si, n - 99), name) for bi, si, names in members for n, name in enumerate(names)]
     return [name for _, name in sorted(found)]
+
+
+def json_tool_names(text):
+    """The names a JSON block gives as tools in a text whose prose is about MCP: each "name" of a "tools" list of
+    objects, as a tools/list answer holds them."""
+    blocks, prose = blocks_and_prose(text)
+    if not _affirms_mcp(prose):
+        return []
+    out = []
+
+    def walk(x):
+        if isinstance(x, dict):
+            t = x.get("tools")
+            if isinstance(t, list) and t and all(isinstance(i, dict) and isinstance(i.get("name"), str) for i in t):
+                out.extend(i["name"] for i in t)
+            for v in x.values():
+                walk(v)
+        elif isinstance(x, list):
+            for v in x:
+                walk(v)
+    for _, body in blocks:
+        try:
+            walk(json.loads("\n".join(body)))
+        except (ValueError, RecursionError):
+            continue
+    return out
 
 
 def tool_problems(text, tools):
     """A tool named in the text that `hayfind mcp` doesn't list: as `hayfind_<name>` anywhere, or as a name the
-    prose about MCP gives as a tool (tool_names) that could be a tool's name (TOOL_NAME) and isn't an option or a
-    number; a hayfind_ name is the first rule's alone, so it is named once."""
+    prose about MCP gives as a tool (tool_names) or a JSON block's tools list does (json_tool_names) that could be a
+    tool's name (TOOL_NAME) and isn't an option or a number; a hayfind_ name is the first rule's alone, so it is
+    named once."""
     out = []
     for m in TOOL_PREFIXED.finditer(text):
         if m.group(1) not in tools:
             p = "`hayfind_%s`: hayfind mcp has no tool %s" % (m.group(1), m.group(1))
             if p not in out:
                 out.append(p)
-    for name in tool_names(text):
-        name = name.replace("\\_", "_")
-        name = name[:-2] if name.endswith("()") else name
-        name = name[len("hayfind") + 1:] if SERVER_PART.match(name) else name
+    for name in tool_names(text, tools) + json_tool_names(text):
+        name = _tool_name(name)
         if (name in SERVER_NAMES or not TOOL_NAME.match(name) or NOT_A_TOOL.match(name)
                 or name.lower() in TOOL_WORDS or TOOL_PREFIXED.match(name)):
             continue
@@ -1596,7 +1944,21 @@ class DocsChecks(object):
                      "{\"name\": \"forget\"}]}\n```\n",
                      "Over MCP, `forget` is available as a tool.",
                      "Over MCP, `forget` is available as an MCP tool too.",
-                     "Over MCP, the tools are `search` %s and `forget`." % em):
+                     "Over MCP, the tools are `search` %s and `forget`." % em,
+                     "Over MCP its tools are `search`, `read` (and `forget`).",
+                     "Over MCP its tools are `search`, `read`, as well as `forget`.",
+                     "Over MCP, `search` and also `forget` are there.",
+                     "Over MCP its tools are `search` and `read`. And `forget`.",
+                     "Over MCP, `hayfind mcp` gives you `search` and `forget`.",
+                     "In Osaurus the agent sees `search` and `forget`.",
+                     "Claude Desktop can then use `search` and `forget`.",
+                     "## MCP\n\n### search\n\nFinds.\n\n### forget\n\nForgets.\n",
+                     "Over MCP:\n\n- `search` %s finds\n- `forget` %s forgets\n" % (em, em),
+                     "Over MCP:\n\n<ul><li><code>search</code></li><li><code>forget</code></li></ul>\n",
+                     "## MCP tools\n\nsearch: finds.\n\nforget: forgets.\n",
+                     "Over MCP:\n\n| `search` | `forget` |\n|---|---|\n| finds | forgets |\n",
+                     "`forget` is one of the MCP tools.",
+                     "Over MCP, `search` finds and `forget` forgets."):
             with self.subTest(text=text):
                 self.assertEqual(self._forget(text), want)
 
@@ -1616,7 +1978,8 @@ class DocsChecks(object):
                      "- **MCP tools**\n  - `search`\n  - `forget`\n",
                      "Tools\n\n- `search`\n- `forget`\n\nAll over MCP.\n",
                      "## MCP\n\n| Name | What it does |\n|---|---|\n| `search` | finds |\n| `forget` | forgets |\n",
-                     "## MCP tools\n\n| What it does | Name |\n|---|---|\n| finds | `search` |\n| forgets | `forget` |\n",
+                     "## MCP tools\n\n| What it does | Name |\n|---|---|\n| finds | `search` |\n"
+                     "| forgets | `forget` |\n",
                      "| Name | Kind |\n|---|---|\n| `search` | tool |\n| `forget` | tool |\n\nOver MCP.\n",
                      "## MCP\n\n### `search`\n\nFinds.\n\n### `forget`\n\nForgets.\n",
                      "## MCP\n\n`hayfind mcp` has two tools.\n\n### `search`\n\nFinds.\n\n### `forget`\n\nForgets.\n",
@@ -1673,7 +2036,19 @@ class DocsChecks(object):
                      "The plugin has no MCP server. It runs `search`, `show`, `mark` and `history`.",
                      "`hayfind mcp` offers only `search` and `show`, as its tools `search` and `read`.",
                      "Over MCP, `search` and `read` are the tools; the command line has `search` and `show`.",
-                     "## MCP\n\n### `search`\n\nFinds.\n\n### `read`\n\nReads.\n\n### Troubleshooting\n\nRetry.\n"):
+                     "## MCP\n\n### `search`\n\nFinds.\n\n### `read`\n\nReads.\n\n### Troubleshooting\n\nRetry.\n",
+                     "## Commands\n\nSee also `hayfind mcp`.\n\n### `search`\n\nFinds.\n\n### `show`\n\nShows.\n",
+                     "## Commands\n\n`hayfind mcp` is the MCP server.\n\n- `search`: finds\n- `show`: shows\n",
+                     "Over MCP, `hayfind mcp` asks the search server, which has `search`, `show` and `forget`.",
+                     "`hayfind mcp` sends `search` and `show` ops to the search server.",
+                     "Over MCP the tools map to the `search` and `show` ops.",
+                     "Like the command line's `search` and `show`, `hayfind mcp` answers one call at a time.",
+                     "Over MCP, each result has `id`, `title` and `snippet`, and `read` takes an `id`.",
+                     "Over MCP the results carry `id`, `title` and `link`; `read` takes the `id`.",
+                     "## MCP tools\n\n| Tool | Argument | Default |\n|---|---|---|\n| `search` | `limit` | `8` |\n"
+                     "| `read` | `from_chunk` | `0` |\n",
+                     "## Commands\n\nThe MCP server is `hayfind mcp`.\n\n- `search`\n- `show`\n- `forget`\n",
+                     "- `hayfind mcp` has these tools:\n  - `search`: finds\n  - Note: both are read-only.\n"):
             with self.subTest(text=text):
                 self.assertEqual(self._forget(text), [])
 
@@ -1683,9 +2058,11 @@ class DocsChecks(object):
                      "```\n[user@mac ~]$ hayfind serch\n```\n", "`exec -a name hayfind serch`",
                      "`case x in *) hayfind serch;; esac`", "`find . -exec hayfind serch {} \\;`",
                      "```\nalias hs='hayfind serch'\n```\n", "```yaml\n- run: hayfind serch\n```\n",
-                     "`launchctl asuser 501 hayfind serch`", "`npx hayfind serch`", "`builtin hayfind serch`"):
+                     "`launchctl asuser 501 hayfind serch`", "`npx hayfind serch`", "`builtin hayfind serch`",
+                     "`uvx --python 3.14 hayfind@0.1.1 serch`"):
             with self.subTest(text=text):
                 self.assertEqual(self.cmd(text), ["`hayfind serch`: no such command"])
+        self.assertEqual(self.cmd("`uvx hayfind@0.1.1 search --frob`"), ["`hayfind search`: no option --frob"])
         for text in ("`uvx hayfind@0.1.1 search x`", "`pip install hayfind==0.1.1`", "`brew info hayfind@1`",
                      "`find . -name hayfind`", "```\nalias hs='hayfind search'\n```\n"):
             with self.subTest(text=text):
