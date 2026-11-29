@@ -18,6 +18,10 @@ class TestHayfindsOwnPlaces(_clean.TestHayfindsOwnPlaces):
     pass
 
 
+class TestQuotedValues(_clean.TestQuotedValues):
+    pass
+
+
 class TestFreeText(_clean.TestFreeText):
     pass
 

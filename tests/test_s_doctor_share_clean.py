@@ -13,6 +13,10 @@ it may survive, in the text output or in the JSON:
 - a left-out root whose last part holds a `)`;
 - a URL, a plug-in notify backend's webhook among them, in a probe's text or an alert's result: <url>, but for the
   ones doctor's own fixes give;
+- a value of the owner's that the profile and deny_lists rows quote (a deny-list entry a plug-in's DENYLIST_EXTRA
+  holds, a list name it made up, a profile value that is refused): <value>, the deny-lists' own names kept;
+- a file of the owner's in a package manager's folder (/opt/homebrew, /usr/local/bin): like a place of hayfind's
+  own, while Apple's folders stay as they are;
 - and the command line registers doctor's arguments without importing doctor, so no other command pays for it,
   with the same options and help doctor's own parser has.
 
@@ -112,6 +116,51 @@ class TestHayfindsOwnPlaces(ShareCase):
                 prof = self.ready(self.w.at(".config", "hayfind", name), log={"owner_initiator": NAME})
                 c, out, text = self.shared(prof)
                 self.assertEqual(c["profile"]["message"], want)
+                self.assertIn(want, text)
+
+
+class TestQuotedValues(ShareCase):
+    """The deny_lists and profile rows quote what a plug-in or the profile holds: each value planted, none survives."""
+
+    def write(self, prof, **profile):
+        data = tools()
+        data.update({"contract": "profile", "contract_version": 1})
+        data.update(profile)
+        with open(prof, "w") as f:
+            json.dump(data, f)
+        return prof
+
+    def test_a_plug_ins_deny_list_entries_and_names(self):
+        for i, (extra, want) in enumerate((
+                ({"CREDENTIAL_PATHS": ["Documents/%s Ledger" % WORD]},
+                 "DENYLIST_EXTRA['CREDENTIAL_PATHS'] entry '<value>' must start with / or ~/"),
+                ({"CREDENTIAL_FILES": ["%s/%s" % (WORD, NAME)]},
+                 "DENYLIST_EXTRA['CREDENTIAL_FILES'] entry '<value>' is matched against one name"),
+                ({"CREDENTIAL_FILES": ["%s's/x" % WORD]},
+                 "DENYLIST_EXTRA['CREDENTIAL_FILES'] entry \"<value>\" is matched against one name"),
+                ({WORD.upper() + "_PATHS": ["x"]}, ", not '<value>'"),
+                ({"SAFARI_ALLOWED": ["History.db"]}, ", not 'SAFARI_ALLOWED'"))):
+            with self.subTest(extra=extra):
+                plugins = self.w.at("extras %d" % i)
+                os.makedirs(plugins)
+                with open(os.path.join(plugins, "extras.py"), "w") as f:
+                    f.write("DENYLIST_EXTRA = %r\n" % (extra,))
+                prof = self.write(self.w.at("profile %d.json" % i), plugin_paths=[plugins])
+                c, out, text = self.shared(prof, PLANTED + (WORD.upper(),))
+                self.assertEqual(c["deny_lists"]["level"], "fail")
+                self.assertIn("refuses to start: ~/<path>: DENYLIST_EXTRA", c["deny_lists"]["message"])
+                self.assertIn(want, c["deny_lists"]["message"])
+                self.assertIn(want, text)
+
+    def test_a_refused_profile_value(self):
+        for name, data, want in (
+                ("roots", {"roots": ["Documents/%s Ledger" % WORD]}, "holds '<value>', which must be an absolute"),
+                ("tier", {"tier": WORD}, "not '<value>'")):
+            with self.subTest(name=name):
+                prof = self.write(self.w.at(name + ".json"), **data)
+                c, out, text = self.shared(prof)
+                self.assertEqual(c["profile"]["level"], "fail")
+                self.assertIn(want, c["profile"]["message"])
                 self.assertIn(want, text)
 
 
@@ -224,8 +273,33 @@ class TestSharerCleaning(unittest.TestCase):
                  "~/.hayfind/venv/lib/python3.14/site-packages/onnxruntime"),
                 (h + "/.local/share/uv/tools/hayfind/bin/python3", "~/.local/share/uv/tools/hayfind/bin/python3"),
                 (self.state + "/run/server.sock", "<path>/run/server.sock"),
-                (self.state + "/plugins/%s.py" % WORD, "<path>/plugins/<path>")):
+                (self.state + "/plugins/%s.py" % WORD, "<path>/plugins/<path>"),
+                ("/opt/homebrew/bin/gitleaks", "/opt/homebrew/bin/gitleaks"),
+                ("/opt/homebrew/opt/poppler/bin/pdftotext", "/opt/homebrew/opt/poppler/bin/pdftotext"),
+                ("/opt/homebrew/bin/%s-gitleaks" % WORD, "/opt/homebrew/bin/<path>"),
+                ("/opt/homebrew/etc/%s/profile.json" % WORD, "/opt/homebrew/<path>"),
+                ("/usr/local/bin/%s.sh" % WORD, "/usr/local/bin/<path>"),
+                ("/usr/local/bin/%s_tool" % READER, "/usr/local/bin/plugin-1_tool"),
+                ("/usr/bin/true", "/usr/bin/true"), ("/bin/bash", "/bin/bash"),
+                ("/usr/bin/python3", "/usr/bin/python3")):
             self.clean(self.sh.path, raw, want)
+
+    def test_quoted_values_in_the_rows_that_repeat_settings(self):
+        rows = (("deny_lists", "x.py: DENYLIST_EXTRA['CREDENTIAL_PATHS'] entry '%s Ledger' must start with / or ~/"
+                 % WORD, "x.py: DENYLIST_EXTRA['CREDENTIAL_PATHS'] entry '<value>' must start with / or ~/"),
+                ("deny_lists", "x.py: DENYLIST_EXTRA may add only to CREDENTIAL_PATHS, not 'SAFARI_ALLOWED'",
+                 "x.py: DENYLIST_EXTRA may add only to CREDENTIAL_PATHS, not 'SAFARI_ALLOWED'"),
+                ("deny_lists", "x.py: DENYLIST_EXTRA[\"CREDENTIAL_FILES\"] entry \"%s's/x\" can't" % WORD,
+                 "x.py: DENYLIST_EXTRA[\"CREDENTIAL_FILES\"] entry \"<value>\" can't"),
+                ("profile", "bad_value: roots holds 'Documents/%s', which must be absolute" % WORD,
+                 "bad_value: roots holds '<value>', which must be absolute"),
+                ("profile", "bad_value: roots holds '%s/%s', which" % (self.home, WORD),
+                 "bad_value: roots holds '~/<path>', which"),
+                ("profile", "wrong_contract: x.json says contract '%s'; a profile says 'profile'" % WORD,
+                 "wrong_contract: x.json says contract '<value>'; a profile says 'profile'"))
+        for cid, raw, want in rows:
+            with self.subTest(raw=raw):
+                self.assertEqual(self.sh.row({"level": "fail", "id": cid, "message": raw})["message"], want)
 
     def test_apostrophes(self):
         h = self.home
