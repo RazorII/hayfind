@@ -314,6 +314,67 @@ class DocsChecks(object):
                          ["`hayfind_mark`: hayfind mcp has no tool mark",
                           "`hayfind_mark` is named as a tool of hayfind mcp, which lists only search, read"])
 
+    def test_tool_names_in_other_phrasings(self):
+        bad = {
+            "`hayfind mcp` has two tools: `search` and `forget`.": ["forget"],
+            "Over MCP, `hayfind mcp` has a `forget` tool.": ["forget"],
+            "The `history` and `mark` tools of hayfind mcp are not offered.": ["history", "mark"],
+            "It lists exactly two tools, **`search`** and **`forget`**, over MCP.": ["forget"],
+            "Over MCP it has the tools called `search` and `forget`.": ["forget"],
+            "`hayfind mcp` has these tools:\n- `search`: finds things\n- **`forget`**: forgets them\n": ["forget"],
+            "Its MCP tools are `search`, `read` and `shutdown`.": ["shutdown"],
+            "Use the `history` MCP tool.": ["history"],
+        }
+        for text, names in bad.items():
+            with self.subTest(text=text):
+                self.assertEqual(tool_problems(text, self.tools),
+                                 ["`%s` is named as a tool of hayfind mcp, which lists only search, read" % n
+                                  for n in names])
+        for text in ("MCP tool hayfind_forget, unquoted.", "In Osaurus the tool is hayfind_history."):
+            with self.subTest(text=text):
+                self.assertEqual(len(tool_problems(text, self.tools)), 1)
+                self.assertIn("hayfind mcp has no tool", tool_problems(text, self.tools)[0])
+        for text in ("The `hayfind mcp` tools are search and read.", "Over MCP the `hayfind` tools answer.",
+                     "Over MCP, two read-only tools over `search` and `show`.",
+                     "It offers only `search` and `show`, as its tools `search` and `read`, over MCP.",
+                     "MCP tools:\n- `search`: finds\n- `read`: reads\n\nThe `jq` tool is another program.",
+                     "Tools & MCP, All Tools lists them as `hayfind_search` and `hayfind_read`."):
+            with self.subTest(text=text):
+                self.assertEqual(tool_problems(text, self.tools), [])
+
+    def test_commands_after_a_prompt_uvx_a_quoted_path_or_another_command(self):
+        for text in ("```\n% hayfind serch x\n```\n", "`uvx hayfind serch`", "`uvx --python 3.14 hayfind serch`",
+                     '`"$HOME/.local/bin/hayfind" serch x`', "`'/opt/a folder/hayfind' serch`",
+                     "`cd /tmp && hayfind serch x`", "```\nhayfind status; hayfind serch x\n```\n",
+                     "`HAYFIND_PROFILE=/tmp/p.json hayfind serch x`", "`$HOME/.local/bin/hayfind serch`",
+                     "`./hayfind serch`"):
+            with self.subTest(text=text):
+                self.assertEqual(self.cmd(text), ["`hayfind serch`: no such command"])
+        for text in ("`uv tool install hayfind`", "`which hayfind`", "`hayfind-run server`",
+                     "`echo 'a; hayfind serch'`", "`hayfind doctor 2>&1 | sed -e 's;a;b;'`"):
+            with self.subTest(text=text):
+                self.assertEqual(self.cmd(text), [])
+
+    def test_every_public_document_is_read(self):
+        names = [n for n, _ in doc_files()]
+        for n in ("README.md", "PRIVACY.md", "SUPPORT.md", "SECURITY.md", "CONTRIBUTING.md", "docs/other-apps.md",
+                  "docs/contracts.md", "docs/benchmarks.md", "claude-plugin/README.md",
+                  "claude-plugin/skills/hayfind/SKILL.md"):
+            self.assertIn(n, names)
+        import shutil
+        import tempfile
+        d = Path(tempfile.mkdtemp(prefix="hf-md-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, str(d), True)
+        for rel in ("CONTRIBUTING.md", "docs/benchmarks.md", "claude-plugin/skills/other/SKILL.md",
+                    "docs/guides/deeper.md"):
+            (d / rel).parent.mkdir(parents=True, exist_ok=True)
+            (d / rel).write_text("Run `hayfind serch x`.\n", encoding="utf-8")
+        (d / "tests").mkdir()
+        (d / "tests" / "fixture.md").write_text("`hayfind serch x`\n", encoding="utf-8")
+        self.assertEqual(sorted(n for n, _ in all_problems(d)),
+                         ["CONTRIBUTING.md", "claude-plugin/skills/other/SKILL.md", "docs/benchmarks.md",
+                          "docs/guides/deeper.md"])
+
     def test_the_mcp_servers_block(self):
         good = "```json\n" + MCP.claude_desktop_block("/Users/example/.local/bin/hayfind") + "```\n"
         self.assertEqual(connect_block_problems(good), [])
