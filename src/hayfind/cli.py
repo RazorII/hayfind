@@ -114,13 +114,35 @@ def running_from_deploy():
 
 def maybe_autodeploy(cmd):
     """Run from a work tree (running_from_deploy() is false), the CLI first redeploys when the code changed
-    (deploy.sh writes nothing when every hash matches), so an edit reaches the deployed copy. Run from the
-    deployed copy or an installed wheel it returns at once, without deploy.sh's hash check (most of a second on
-    a small Mac): there the index job's own deploy, `hayfind setup` and `hayfind deploy` bring the deployed copy
-    up to date."""
-    if cmd in ("deploy", "selftest", "calibrate-reword", "migrate", "setup", "doctor") or running_from_deploy():
+    (deploy.sh writes nothing when every hash matches), so an edit reaches the deployed copy. Run from an
+    installed wheel it runs deploy.sh only when the deployed copy holds another version than this package (a
+    plain upgrade), told by one small file instead of deploy.sh's hash check of every file (most of a second on
+    a small Mac); a deployed copy that tells no version is redeployed too. The index job's own deploy, `hayfind
+    setup` and `hayfind deploy` bring any other change across (a plug-in folder's edit, say). Run from the
+    deployed copy it never does."""
+    if cmd in ("deploy", "selftest", "calibrate-reword", "migrate", "setup", "doctor"):
         return
-    if os.environ.get("HAYFIND_NO_AUTODEPLOY") == "1" or not C.P.code.exists():
+    if os.environ.get("HAYFIND_NO_AUTODEPLOY") == "1":
+        return
+    if running_from_deploy():
+        try:
+            if str(HERE).startswith(os.path.realpath(str(C.HOME)) + os.sep):
+                return                                   # the deployed copy
+        except OSError:
+            pass
+        from hayfind import __version__
+        try:
+            with open(str(C.P.code / "hayfind" / "__init__.py"), encoding="utf-8") as f:
+                deployed = f.read(1 << 16).splitlines()
+        except (OSError, ValueError):                    # no deployed copy (below), or one that can't be read
+            deployed = []
+        for ln in deployed:
+            key, eq, value = ln.strip().partition("=")
+            if eq and key.strip() == "__version__":
+                if value.split("#", 1)[0].strip() in ('"%s"' % __version__, "'%s'" % __version__):
+                    return                               # the same version: nothing to redeploy
+                break
+    if not C.P.code.exists():
         return
     r = subprocess.run(["/bin/bash", str(LIBEXEC / "deploy.sh")], capture_output=True, text=True,
                        env=dict(os.environ, _HAYFIND_DEPLOY_GIT="1"))   # a terminal run: record the commit

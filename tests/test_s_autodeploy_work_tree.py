@@ -1,5 +1,6 @@
-"""test_s_autodeploy_work_tree.py: the command line redeploys only from a git work tree of hayfind, never from an
-installed wheel or the deployed copy, on /usr/bin/python3.
+"""test_s_autodeploy_work_tree.py: the command line redeploys before a command from a git work tree of hayfind,
+from an installed wheel only after an upgrade, and never from the deployed copy,
+on /usr/bin/python3.
 
     scripts/run-tests.sh test_s_autodeploy_work_tree
 
@@ -25,6 +26,10 @@ class TestEachLayout(A.EachLayout, unittest.TestCase):
 
 
 class TestWithTheRealDeploy(A.WithTheRealDeploy, unittest.TestCase):
+    pass
+
+
+class TestAfterAnUpgrade(A.AfterAnUpgrade, unittest.TestCase):
     pass
 
 

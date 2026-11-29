@@ -1,5 +1,6 @@
-"""test_v_autodeploy_work_tree.py: the command line redeploys only from a git work tree of hayfind, never from an
-installed wheel or the deployed copy, on the venv's Python (the one a uv tool runs on).
+"""test_v_autodeploy_work_tree.py: the command line redeploys before a command from a git work tree of hayfind,
+from an installed wheel only after an upgrade, and never from the deployed copy,
+on the venv's Python (the one a uv tool runs on).
 
     scripts/run-tests.sh test_v_autodeploy_work_tree
 
@@ -25,6 +26,10 @@ class TestVenvEachLayout(A.EachLayout, unittest.TestCase):
 
 
 class TestVenvWithTheRealDeploy(A.WithTheRealDeploy, unittest.TestCase):
+    pass
+
+
+class TestVenvAfterAnUpgrade(A.AfterAnUpgrade, unittest.TestCase):
     pass
 
 

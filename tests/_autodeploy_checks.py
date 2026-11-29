@@ -1,5 +1,6 @@
-"""_autodeploy_checks.py: the command line redeploys only from a work tree. test_s_autodeploy_work_tree
-(/usr/bin/python3) and test_v_autodeploy_work_tree (the venv's Python, the one a uv tool runs on) both run these.
+"""_autodeploy_checks.py: the command line redeploys before a command from a work tree, from an installed wheel
+only after an upgrade, and never from the deployed copy. test_s_autodeploy_work_tree (/usr/bin/python3) and
+test_v_autodeploy_work_tree (the venv's Python, the one a uv tool runs on) both run these.
 
 - running_from_deploy() is false only for src/hayfind in a git work tree of hayfind (a .git folder, or the file a
   linked worktree leaves, and a pyproject.toml whose [project] table names the project hayfind beside src/, the
@@ -9,16 +10,21 @@
   in another table, included), a checkout without a pyproject.toml and one whose pyproject.toml isn't UTF-8 each
   have no work tree to redeploy from, and an installed copy is judged without reading a file;
 - so maybe_autodeploy runs deploy.sh from a work tree as before (once per command, the package's own deploy.sh,
-  asked to record the commit), and from an installed wheel or the deployed copy never, whatever the command
-  (search, show, mark, history, mcp and collect among them); in a work tree the excluded commands,
-  HAYFIND_NO_AUTODEPLOY=1 and a state folder with no deployed code still deploy nothing;
+  asked to record the commit); from an installed wheel only when the deployed copy's __init__.py holds another
+  __version__ (a plain upgrade) or tells none, whatever the command (search, show, mark, history, mcp and collect
+  among them), and not at all while it holds this one; from the deployed copy never, whatever version it holds;
+  the excluded commands and HAYFIND_NO_AUTODEPLOY=1 deploy nothing in either place, without reading a file, and a
+  state folder with no deployed code deploys nothing;
 - end to end, with copies of the package in three layouts (the uv tool's site-packages run through a console
   script like uv's, a work tree, and the deployed copy run as the jobs run it) whose deploy.sh is a stand-in that
-  records its run and sleeps 2 s: only the work tree's runs, and maybe_autodeploy returns in well under a second
-  from the installed copy while the work tree's takes the stand-in's 2 s (the timing check);
-- with each copy's own deploy.sh: once the installed copy's package changed in place (an upgrade), its command
-  deploys nothing and the state's code link stays where setup's deploy put it, while the same change in a work
-  tree is deployed.
+  records its run and sleeps 2 s: at the same version only the work tree's runs, and maybe_autodeploy returns in
+  well under a second from the installed copy while the work tree's takes the stand-in's 2 s (the timing check);
+  after the installed copy's version changed, its first command waits for the stand-in, run from the installed
+  copy;
+- with each copy's own deploy.sh: once the installed copy's package changed in place at the same version, its
+  command deploys nothing and the state's code link stays where setup's deploy put it, while the same change in a
+  work tree is deployed; once its version changed (an upgrade), its first command deploys it, from the installed
+  copy, and the next one finds nothing to do, in well under a second.
 
 The in-process cases replace cli.HERE and subprocess.run; the others run children on this interpreter with a temp
 HOME and state folder and no profile. stdlib only; runs on /usr/bin/python3 3.9 and on the venv's Python.
@@ -187,20 +193,41 @@ class WhereItRuns(object):
             self.assertTrue(self.judged(here))
 
 
+def write_version(code, version, quote='"'):
+    """A deployed copy's __init__.py in code/hayfind/ holding `version`, as the package's own is written."""
+    (code / "hayfind").mkdir(parents=True, exist_ok=True)
+    (code / "hayfind" / "__init__.py").write_text('"""hayfind."""\n__version__ = %s%s%s\n' % (quote, version, quote),
+                                                  encoding="utf-8")
+
+
+def this_version():
+    import hayfind
+    return hayfind.__version__
+
+
+INSTALLED = "tools/hayfind/lib/python3.14/site-packages/hayfind"     # under a temp root: the uv tool's
+
+
+def autodeploy_calls(code, here, cmds, **env):
+    """maybe_autodeploy(cmd) for each command, run as if from `here` with `code` as the state's code link and
+    HAYFIND_NO_AUTODEPLOY unset unless env sets it; subprocess.run is a Calls, which is returned."""
+    fake = Calls()
+    e = dict((k, v) for k, v in os.environ.items() if k != "HAYFIND_NO_AUTODEPLOY")
+    e.update(env)
+    with mock.patch.dict(os.environ, e, clear=True), mock.patch.object(C.P, "code", code), \
+            mock.patch.object(cli, "HERE", Path(here)), mock.patch.object(cli.subprocess, "run", fake):
+        for cmd in cmds:
+            cli.maybe_autodeploy(cmd)
+    return fake
+
+
 class TheAutomaticDeploy(object):
     def setUp(self):
         self.root = temp_root(self, "hf-ad-")
-        (self.root / "code").mkdir()                  # a deployed copy's folder: a deploy needs one
+        write_version(self.root / "code", this_version())   # a deployed copy of this version: a deploy needs one
 
     def run_cmds(self, here, cmds, **env):
-        fake = Calls()
-        e = dict((k, v) for k, v in os.environ.items() if k != "HAYFIND_NO_AUTODEPLOY")
-        e.update(env)
-        with mock.patch.dict(os.environ, e, clear=True), mock.patch.object(C.P, "code", self.root / "code"), \
-                mock.patch.object(cli, "HERE", Path(here)), mock.patch.object(cli.subprocess, "run", fake):
-            for cmd in cmds:
-                cli.maybe_autodeploy(cmd)
-        return fake
+        return autodeploy_calls(self.root / "code", here, cmds, **env)
 
     def test_a_work_tree_redeploys_as_before(self):
         here = make_tree(self.root / "wt")
@@ -212,24 +239,107 @@ class TheAutomaticDeploy(object):
         fake = self.run_cmds(here, EVERYDAY)
         self.assertEqual((len(fake.deploys()), len(fake.seen)), (len(EVERYDAY), len(EVERYDAY)))
 
-    def test_an_installed_wheel_never_deploys(self):
-        for rel in ("tools/hayfind/lib/python3.14/site-packages/hayfind", "env/lib/python3.9/site-packages/hayfind"):
+    def test_an_installed_wheel_deploys_nothing_at_the_deployed_version(self):
+        for rel in (INSTALLED, "env/lib/python3.9/site-packages/hayfind"):
             self.assertEqual(self.run_cmds(self.root / rel, EVERYDAY + EXCLUDED).argvs(), [], rel)
+        write_version(self.root / "code", this_version(), quote="'")
+        self.assertEqual(self.run_cmds(self.root / INSTALLED, EVERYDAY).argvs(), [])
 
     def test_the_deployed_copy_never_deploys(self):
         self.assertEqual(self.run_cmds(deployed_here(), EVERYDAY).argvs(), [])
+        write_version(self.root / "code", "0.0.1")            # whatever version the code link's copy holds
+        self.assertEqual(self.run_cmds(deployed_here(), EVERYDAY).argvs(), [])
 
-    def test_a_copy_that_isnt_a_work_tree_never_deploys(self):
+    def test_a_copy_that_isnt_a_work_tree_deploys_nothing_at_the_deployed_version(self):
         self.assertEqual(self.run_cmds(make_tree(self.root / "archive", git=None), EVERYDAY).argvs(), [])
 
     def test_in_a_work_tree_the_exclusions_still_hold(self):
         here = make_tree(self.root / "wt")
         self.assertEqual(self.run_cmds(here, EXCLUDED).argvs(), [])
         self.assertEqual(self.run_cmds(here, EVERYDAY, HAYFIND_NO_AUTODEPLOY="1").argvs(), [])
-        (self.root / "code").rmdir()
+        shutil.rmtree(str(self.root / "code"))
         self.assertEqual(self.run_cmds(here, EVERYDAY).argvs(), [])
         (self.root / "code").mkdir()
         self.assertEqual(len(self.run_cmds(here, ["gc"]).deploys()), 1)       # the control: it deploys
+
+
+class AfterAnUpgrade(object):
+    """An installed wheel whose deployed copy holds another version (a plain upgrade) runs deploy.sh first."""
+
+    def setUp(self):
+        self.root = temp_root(self, "hf-au-")
+        self.code = self.root / "code"
+        self.installed = self.root / INSTALLED
+
+    def run_cmds(self, here, cmds, **env):
+        return autodeploy_calls(self.code, here, cmds, **env)
+
+    def test_another_deployed_version_is_redeployed_from_the_installed_copy(self):
+        write_version(self.code, "0.0.1")
+        fake = self.run_cmds(self.installed, ["search"])
+        self.assertEqual(len(fake.seen), 1, fake.argvs())
+        argv, env = fake.seen[0]
+        self.assertEqual(argv, ["/bin/bash", str(cli.LIBEXEC / "deploy.sh")])
+        self.assertEqual(env.get("_HAYFIND_DEPLOY_GIT"), "1")
+        fake = self.run_cmds(self.installed, EVERYDAY)        # each command, until the deploy takes
+        self.assertEqual((len(fake.deploys()), len(fake.seen)), (len(EVERYDAY), len(EVERYDAY)))
+        write_version(self.code, this_version() + ".1")       # a newer one deployed: back to this one
+        self.assertEqual(len(self.run_cmds(self.installed, ["search"]).deploys()), 1)
+
+    def test_a_deployed_copy_that_tells_no_version_is_redeployed(self):
+        (self.code / "hayfind").mkdir(parents=True)          # no __init__.py
+        self.assertEqual(len(self.run_cmds(self.installed, ["search"]).deploys()), 1)
+        init = self.code / "hayfind" / "__init__.py"
+        for data in (b'"""hayfind."""\n', b'__version__ = "caf\xe9"\n', b'version = "%s"\n' % this_version().encode()):
+            init.write_bytes(data)
+            self.assertEqual(len(self.run_cmds(self.installed, ["search"]).deploys()), 1, data)
+        shutil.rmtree(str(self.code))                         # no deployed copy at all: nothing to redeploy
+        self.assertEqual(self.run_cmds(self.installed, EVERYDAY).argvs(), [])
+
+    def test_the_switch_and_the_exclusions_stop_it_without_a_read(self):
+        write_version(self.code, "0.0.1")
+
+        def refuse(*a, **kw):
+            raise AssertionError("a file was read: %r" % (a[:1],))
+        with mock.patch("builtins.open", refuse), mock.patch.object(Path, "exists", refuse):
+            self.assertEqual(self.run_cmds(self.installed, EVERYDAY, HAYFIND_NO_AUTODEPLOY="1").argvs(), [])
+            self.assertEqual(self.run_cmds(self.installed, EXCLUDED).argvs(), [])
+        self.assertEqual(len(self.run_cmds(self.installed, ["gc"]).deploys()), 1)   # the control: it deploys
+
+    def test_the_stand_in_deploy_runs_once_the_installed_version_changed(self):
+        w = Layouts(self)
+        init = w.installed / "__init__.py"
+        text = init.read_text(encoding="utf-8")
+        old = '__version__ = "%s"' % this_version()
+        self.assertIn(old, text)
+        init.write_text(text.replace(old, '__version__ = "9.9.9"'), encoding="utf-8")
+        got = w.timed(w.site, "search")
+        self.assertEqual(got["here"], str(w.installed))
+        self.assertGreaterEqual(got["elapsed"], SLEEP_S, got)
+        self.assertEqual(w.lines(), ["deploy git=1 from=%s" % w.installed])
+
+    def test_a_version_bump_of_the_installed_copy_is_deployed_once(self):
+        w = Layouts(self, real=True)
+        r = w.deploy(w.installed)                      # setup's deploy, from the installed wheel
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        first = w.code_link()
+        init = w.installed / "__init__.py"
+        text = init.read_text(encoding="utf-8")
+        old = '__version__ = "%s"' % this_version()
+        self.assertIn(old, text)
+        init.write_text(text.replace(old, '__version__ = "9.9.9"'), encoding="utf-8")
+        got = w.timed(w.site, "search")                # the first command after the upgrade deploys it
+        self.assertEqual(got["here"], str(w.installed))
+        second = w.code_link()
+        self.assertNotEqual(second, first)
+        with open(str(w.state / "code" / "DEPLOYED.json"), encoding="utf-8") as f:
+            dep = json.load(f)
+        self.assertEqual(dep["source"], str(w.installed))
+        self.assertIn('__version__ = "9.9.9"', (w.state / "code" / "hayfind" / "__init__.py").read_text(
+            encoding="utf-8"))
+        got = w.timed(w.site, "search")                # the next one has nothing to do, at once
+        self.assertEqual(w.code_link(), second)
+        self.assertLess(got["elapsed"], 1.0, got)
 
 
 class Layouts(object):
@@ -309,7 +419,7 @@ class EachLayout(object):
             self.assertEqual(r.stdout, "", name)
         self.assertEqual(self.w.lines(), ["deploy git=1 from=%s" % self.w.work])
 
-    def test_the_installed_command_no_longer_waits_for_deploy_sh(self):
+    def test_at_the_deployed_version_the_installed_command_doesnt_wait_for_deploy_sh(self):
         got = self.w.timed(self.w.site, "search")
         self.assertEqual(got["here"], str(self.w.installed))
         self.assertLess(got["elapsed"], 1.0, got)
@@ -327,13 +437,13 @@ class EachLayout(object):
 class WithTheRealDeploy(object):
     """Each copy's own deploy.sh, into a state folder setup's deploy from the installed copy made."""
 
-    def test_an_upgraded_install_deploys_nothing_while_a_work_tree_edit_is_deployed(self):
+    def test_a_change_at_the_same_version_installed_deploys_nothing_while_a_work_tree_edit_is_deployed(self):
         w = Layouts(self, real=True)
         r = w.deploy(w.installed)                      # setup's deploy, from the installed wheel
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         first = w.code_link()
         self.assertEqual(w.code_folders(), [first])
-        for pkg in (w.installed, w.work):              # the same change in both: an upgrade in place, an edit
+        for pkg in (w.installed, w.work):              # the same change in both, the version kept: in place, an edit
             (pkg / "edit-marker.txt").write_text("changed\n", encoding="utf-8")
         got = w.timed(w.site, "search")
         self.assertEqual(got["here"], str(w.installed))
