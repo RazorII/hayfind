@@ -10,7 +10,7 @@ It finds things the way you remember them, not the way you saved them: "the butt
 - The Command Line Tools (`xcode-select --install`), which bring the system Python, `/usr/bin/python3`. The parts of hayfind that read your files run on it, with the standard library only.
 - [uv](https://docs.astral.sh/uv/), which installs hayfind and, for search by meaning, makes the separate Python environment the model runs in.
 - [Homebrew](https://brew.sh), with [gitleaks](https://github.com/gitleaks/gitleaks) and poppler installed and linked (`brew install gitleaks poppler` does both). gitleaks scans every document for secrets before it is stored, and `pdftotext` from poppler reads PDFs. hayfind looks for them on your PATH, then in Homebrew's folder.
-- Disk space: a few MB for hayfind itself, and about 80 MB more when uv downloads its own Python 3.14. Search by meaning takes about 2 to 34 GB more, by tier (see [Tiers](#tiers)). The index comes on top and grows with what you index.
+- Disk space: a few MB for hayfind itself, and about 80 MB more when uv downloads its own Python 3.14. Search by meaning takes about 2 to 34 GB more, by tier (see [Tiers](#tiers)), and runs on uv's own Python 3.14.8, which `--venv` downloads if uv doesn't have it yet, even when Homebrew's Python 3.14 is installed. The index comes on top and grows with what you index.
 
 hayfind is tested with gitleaks 8.30.1, and `hayfind doctor` warns when yours is another version. Redaction cuts each secret out at the position gitleaks reports, so every scan also checks where gitleaks reports markers that hayfind planted in the text. If your gitleaks reports them anywhere else, the index job stores nothing from that scan and alerts you.
 
@@ -24,14 +24,14 @@ uv tool update-shell
 uv puts the `hayfind` command in `~/.local/bin`, and `uv tool update-shell` adds that folder to your PATH in the startup file of the shell you use (`~/.zshenv` for zsh, the Mac's default). Open a new Terminal window, so the shell reads it, then set hayfind up (`~/Notes` stands for the folder you want indexed, and it must exist already):
 
 ```
-hayfind setup --plan                    # what it would do; writes nothing
+hayfind setup --plan --root ~/Notes --venv --load all   # what the next line would do; writes nothing
 hayfind setup --root ~/Notes --venv --load all
 ```
 
 `hayfind setup` makes the state folder `~/.hayfind` (private to you, and excluded from Time Machine), writes your profile to `~/.config/hayfind/profile.json`, copies hayfind's code from where uv installed it into the state folder, where the background jobs run it, and renders three background jobs: the index job (every 15 minutes), the search server (started when a search asks for it) and a daily freshness check. Each step is safe to run again.
 
 - `--root PATH` names a folder to index. Repeat it for more folders; run setup again with `--root` to add one later. Setup tells you which of them macOS protects (see Full Disk Access below).
-- `--venv` makes the model's Python environment with uv and downloads the pinned model weights for your tier (`--models` does the download on its own). Leave it out for exact search only.
+- `--venv` makes the model's Python environment with uv and downloads the pinned model weights for your tier (`--models` does the download on its own); on tier 1 that is about 1.3 GB in all. Leave it out for exact search only.
 - `--load all` installs and starts the three jobs. Without it nothing is loaded: you can read the rendered jobs in `~/.hayfind/launchd/` first. `--unload` takes them out again.
 
 Then check it, and search:
@@ -45,7 +45,7 @@ hayfind search --source chat --since 2026-01-01 "grinder settings"
 hayfind show <id>                       # one result in full
 ```
 
-The first full index runs when the Mac is idle and on power. `hayfind status` shows how far it has got; searches work from the start, on whatever is indexed so far.
+The first full index runs when the Mac is idle and on power. `hayfind status` shows how far it has got; searches work from the start, on whatever is indexed so far. To build the index now instead, or after a setup without `--load`, run `hayfind collect`, then `hayfind embed run --full` for search by meaning.
 
 The search server loads the model on the first search it answers, and leaves after 10 minutes without a request. So a search after a pause waits while the model loads: about 7 seconds for tier 1's model on an M1 MacBook Air. Searches less than 10 minutes apart don't wait.
 
@@ -89,6 +89,8 @@ The disk column is the model's Python environment, about 1.1 GB on every tier th
 
 Every model is pinned to an exact revision, and the model libraries to exact versions, so an update can't quietly change your index. Only one model runs at a time. `hayfind models show` prints what your profile runs.
 
+A search by meaning is a full search unless you ask for `--fast`. On tier 3 a full search has the reranker reorder its top 20 results; tiers 1 and 2 have no reranker, so there both are the same search. The reranker costs about 25 GB more memory, and a warm full search takes about 8 to 12 seconds where a fast one takes about 0.2 seconds ([Benchmarks](#benchmarks)), for a small gain in ranking: 0.009 nDCG@10 on SciFact, and a small gain on the maintainer's own searches so far. `hayfind profile set-reranker off` turns it off, so a full search answers as a fast one does; `hayfind profile set-reranker on` turns it back on.
+
 The index job decides every 15 minutes what to do: on battery, when the Mac is hot or short of memory, or in your quiet hours it waits; while you work it only collects new text and embeds a little, at background priority; the heavy work (a first build, a new tier) runs only when the Mac is idle and on power, and stops when you come back. A search always comes first: a running batch gives the GPU back to it.
 
 ## Benchmarks
@@ -107,6 +109,8 @@ On SciFact, a public retrieval benchmark of 5,183 scientific abstracts and 300 t
 ## Full Disk Access
 
 None is needed by default. Your Claude conversations (`~/.claude`) and folders outside the places macOS protects are read without it.
+
+If setup said `no Full Disk Access needed` for each folder you index, and you don't index Notes or Reminders, you can skip the rest of this section and the Full Disk Access steps setup and `hayfind doctor` print. The `needs full_disk_access` doctor prints beside a reader is what that reader needs for the places macOS protects, not a sign that your folders need it.
 
 macOS protects `~/Documents`, `~/Desktop`, `~/Downloads`, iCloud Drive, other volumes, Notes and Reminders. A folder there reads as denied in `hayfind status` and `hayfind doctor` until you grant access, and nothing of it is deleted from the index meanwhile. To index those places, grant Full Disk Access to `/bin/bash`, the program launchd starts the index job with:
 

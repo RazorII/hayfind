@@ -63,14 +63,17 @@ hayfind doctor --share
 
 It's the same checks, cleaned for a report:
 
-- `~` in place of your home folder, and `<path>` in place of any other path;
+- `~` in place of your home folder, and `<path>` in place of any other path of yours;
 - `folder` for each folder doctor names;
-- `plugin-1`, `plugin-2` for your plug-in readers' names;
+- `plugin-1`, `plugin-2` for your plug-in readers' and alert backends' names (a name that is also a word doctor uses, such as `state`, stays as it is, and the last line lists it);
 - `owner` for a search log owner name of your own, and `my.prefix` for a launchd label prefix of your own;
+- `<address>`, `<host>` and `<service>` for the mail addresses, mail server and Keychain service your `notify.smtp` names;
 - `$(id -u)` for your user id, so the `launchctl` line under `launchd_proof` still runs as it is;
 - your time zone as its UTC offset, in the `zone` row.
 
-It ends with the alerts hayfind sent or tried to send: each subject, how often, and whether it went out, with paths removed, your plug-ins' names numbered as above and your `notify.subject_prefix` replaced. `hayfind doctor --share --json` is the same, as JSON. Read it through before you paste it, as with anything you post.
+Paths that say nothing about you stay readable: hayfind's own folders keep the rest of their path (`~/.hayfind/run`), the folders every Mac has keep their names (`~/Documents`), and the system's, Homebrew's and Xcode's paths stay as they are (`/bin/bash`).
+
+It ends with the alerts hayfind sent or tried to send: each subject, how often, and whether it went out, with paths removed, your plug-ins' names numbered as above and your `notify.subject_prefix` replaced. An alert whose subject starts with a prefix your profile no longer sets is left out and only counted, and so, when your profile has no prefix, is any alert hayfind doesn't send itself. `hayfind doctor --share --json` is the same, as JSON. Read it through before you paste it, as with anything you post.
 
 What `hayfind setup` prints isn't cleaned for you: it names in full each folder you pass it, so replace those by hand.
 

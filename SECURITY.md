@@ -8,7 +8,7 @@ hayfind runs on your own Mac and sends nothing anywhere (see [PRIVACY.md](PRIVAC
 - **Text where it shouldn't be**: a secret gitleaks would catch reaching the index unredacted; document text in a log, an alert, an error message or a process's command line; anything from a credential store, a browser profile or a password manager in the index.
 - **A network connection** from indexing or searching, or from page fetching while `pages.fetch` is off; a page request to a logged-in page, a local network address or an address a skip rule refuses.
 - **The search server answering someone else**: another account on the Mac reaching the socket, or a peer that isn't the owner getting `forget`, `shutdown`, `replay` or `report`, or a result's detail.
-- **A way past the pins**: a model loaded at a revision other than its pinned one, or a Python package installed at another version than setup pins.
+- **A way past the pins**: a model loaded at a revision other than its pinned one, a Python package installed at another version than setup pins, or the plugin's skill installing a wheel that doesn't match the SHA-256 it pins.
 - **The state folder escaping**: `~/.hayfind` or its files readable by other users, a state folder accepted inside a cloud-synced folder, or the index written into a folder that is backed up when setup says it isn't.
 - **A background job doing more than it says**: a job that writes outside the state folder and the log folder, or reads a folder the profile excludes.
 

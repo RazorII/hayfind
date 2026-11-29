@@ -59,7 +59,7 @@ body:
     id: tier
     attributes:
       label: Tier
-      description: "`hayfind models show` says which. If you changed the tier or the embedder setup picked, say so below."
+      description: "`hayfind models show` says which. If you changed the tier or the embedder setup picked, or turned the reranker off, say so below."
       options:
         - 0, exact search only
         - 1, small
@@ -150,6 +150,12 @@ body:
     attributes:
       label: Benchmark result
       description: If you ran the SciFact benchmark, attach the file `scripts/bench_scifact.py combine` wrote. It refuses paths, names and questions, so it can go in as it is.
+  - type: textarea
+    id: reranker
+    attributes:
+      label: Reranker report
+      description: Optional, tier 3 only. The "keep the reranker?" lines of `hayfind report`, the pair with the lines under it and the `keep the reranker:` verdict when there is one. They hold counts and model names, never a search question; replace a plug-in's source name, and your own name if you put it in `log.owner_initiator`.
+      render: text
   - type: checkboxes
     id: privacy
     attributes:

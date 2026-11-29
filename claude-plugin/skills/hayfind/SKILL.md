@@ -42,7 +42,7 @@ hayfind search "<question>" --json --initiator <owner|claude>
 ```
 
 - **The question**: the user's own words, or a short rewording of what they want. One search per question; if the first finds nothing useful, reword once.
-- **Mode**: the default searches by meaning and reranks when the user's tier runs a reranker. `--fast` skips the reranker. `--exact` finds exact words, phrases in double quotes, codes and numbers, and needs no model. On a Mac whose profile runs no model, every search is answered and logged in exact mode.
+- **Mode**: the default searches by meaning and reranks when the user's profile runs a reranker (tier 3, unless `hayfind profile set-reranker off` turned it off). `--fast` skips the reranker. `--exact` finds exact words, phrases in double quotes, codes and numbers, and needs no model. On a Mac whose profile runs no model, every search is answered and logged in exact mode.
 - **Narrowing**: `--source <name>` (repeatable: `file`, `convo`, `note`, `reminder`, `page`, or any other source the index holds), `--since YYYY-MM-DD`, `--until YYYY-MM-DD`, and `-k N` for the number of results (1 to 50, 8 by default). The conversation you are in is left out unless you pass `--include-self`.
 - **Busy**: when another job holds the model, the search exits 4 saying `busy`. Run it again with `--fallback-exact` to get exact-word results at once.
 
