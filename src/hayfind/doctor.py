@@ -864,6 +864,8 @@ SHARE_HOST = "<host>"                   # the smtp backend's server
 SHARE_SERVICE = "<service>"             # the smtp backend's Keychain service name
 SHARE_URL = "<url>"                     # a URL, but for the pages doctor's own fixes give (OWN_URLS)
 SHARE_VALUE = "<value>"                 # a quoted value of the owner's a profile or deny_lists row repeats
+SHARE_KEY = "<key>"                     # a part of a profile key that is neither the schema's nor doctor's own words
+SHARE_PERMISSION = "permission-%d"      # a plug-in's own permission name, numbered in first use
 # Under the home folder, places whose every name is hayfind's, macOS's or a tool's own, the same on every Mac: a
 # path in one keeps what follows ~/ (with names of the owner's in it replaced).
 HOME_TREES = (".hayfind", ".config/hayfind", "Library/Logs/hayfind", "Library/LaunchAgents", ".local/bin",
@@ -883,10 +885,14 @@ SYSTEM_TREES = ("/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/libexec", "/usr/
                 "/Library/Developer/CommandLineTools", "/Applications/Xcode.app", "/opt/homebrew", "/usr/local/bin",
                 "/usr/local/Cellar", "/usr/local/opt", "/nonexistent", "/dev/null")
 PACKAGE_TREES = ("/opt/homebrew", "/usr/local/bin", "/usr/local/Cellar", "/usr/local/opt")
+# The data volume, under which every path on it has a second spelling (/System/Volumes/Data/Users/... is /Users/...):
+# what follows it is cleaned as a path of its own.
+DATA_VOLUME = "/System/Volumes/Data"
 # The reader words that are the package's own: its built-in readers' names and aliases, the contract's switch keys.
 BUILTIN_WORDS = ("note", "notes", "reminder", "reminders", "convo", "conversation", "conversations", "chat", "chats",
                  "file", "files", "page", "pages", "claude_transcripts", "apple_notes", "apple_reminders")
 NOTIFY_BUILTINS = ("none", "log", "macos", "smtp")
+BUILTIN_PERMISSIONS = ("full_disk_access",)     # the permissions the package's own readers name (ReaderSpec)
 # The names in hayfind's own state folder (common.P's, setup's, gpu.py's, a deploy's): a kept path's rest is made of
 # them, so a plug-in named like one keeps its name (Sharer.own_words).
 STATE_WORDS = ("run", "manual-run", "server.sock", "server-direct.sock", "server.lock", "job.lock", "collect.lock",
@@ -895,6 +901,9 @@ STATE_WORDS = ("run", "manual-run", "server.sock", "server-direct.sock", "server
                "alerts.jsonl", "alerts-dry.jsonl", "events", "jsonl", "index.db", "log.db", "derived.db", "vec",
                "pages", "snap", "manifest.jsonl", "staging", "stores", "reports", "state", "plugins", "DEPLOYED.json",
                "db", "wal", "shm", "plist", "launchd.err.log", "launchd.out.log", "profile.json")
+# The names doctor uses whole, after which a gone path's words are never taken (Sharer._whole): hayfind's state
+# names and the tools'.
+WHOLE_NAMES = frozenset(STATE_WORDS + tuple(name for name, _, _, _ in TOOLS))
 # doctor's own row ids and the words of its fixed lines (a row id other than reader.<name> is never changed).
 CHECK_WORDS = ("platform", "python3", "state", "state_synced", "state_place", "socket_path", "time_machine", "profile",
                "gpu_lock", "zone", "log_initiator", "deny_lists", "reader", "readers", "index_read", "jobs", "job",
@@ -910,9 +919,11 @@ TREE_WORDS = ("py", "pyc", "json", "jsonl", "plist", "log", "sock", "lock", "db"
 # profile's or of a plug-in's DENYLIST_EXTRA prints) is <value>, but for a cleaned path, doctor's own words and the
 # deny-lists' names (Sharer._values).
 VALUE_ROWS = ("profile", "deny_lists")
-# The pages doctor's own fixes give: a URL kept as it is when it starts with one of these and goes on with no query,
-# fragment or user part; any other URL is <url> (a plug-in notify backend's webhook, say, which can hold a token).
-OWN_URLS = (GITLEAKS_RELEASE.split("%")[0], "https://docs.astral.sh/uv/")
+# The pages doctor's own fixes give, whole: a gitleaks version's release page and uv's install page. A URL is kept as
+# it is only when it is one of them with nothing added; any other URL is <url> (a plug-in notify backend's webhook,
+# say, which can hold a token, or one that goes on from one of these pages).
+OWN_URLS = (re.compile(re.escape(GITLEAKS_RELEASE.split("%")[0]) + "[0-9]+(?:\\.[0-9]+)*"),
+            re.compile(re.escape("https://docs.astral.sh/uv/")))
 # The subjects hayfind's own alerts have after their prefix (collect's, derived's, report's, freshness_check.sh's,
 # run_job.sh's, job_steps.sh's): with an empty notify.subject_prefix only these are kept, since a subject sent under
 # an earlier prefix can't be told apart from the rest of it.
@@ -930,19 +941,26 @@ _FOUND = (chr(0), chr(1))
 _HELD = (chr(2), chr(3))
 _MARKS = "".join(_FOUND + _HELD)
 # One character of a path in free text: a space, a quote, a bracket or a ` ends one (a fix's `command` holds a `), but
-# an apostrophe a word goes on after (a name's 's) doesn't.
-_PATH_CHAR = "(?:[^\\s'\"`<>(),;\\[\\]{}" + _MARKS + "]|'(?=\\w))"
+# an apostrophe a word goes on after (a name's 's) doesn't, nor one that ends a word before a / (Smiths'/x); one that
+# ends a word before a space (Smiths' Files) is weighed in Sharer.text.
+_PATH_CHAR = "(?:[^\\s'\"`<>(),;\\[\\]{}" + _MARKS + "]|'(?=\\w)|(?<=\\w)'(?=/))"
 _FOUND_RE = re.compile(_FOUND[0] + "([0-9]+)" + _FOUND[1])
 _HELD_RE = re.compile(_HELD[0] + "([0-9]+)" + _HELD[1])
 # A path in free text: one the known pass found, or a run from a / (not inside a word, a URL or a relative path)
-# or a ~ that starts one.
-_TOKEN_RE = re.compile("(?:" + _FOUND[0] + "[0-9]+" + _FOUND[1] + "|(?<![\\w.~$)/-])/(?!/)|(?<![\\w.$)/-])~(?![\\w.-]))"
-                       + _PATH_CHAR + "*")
-# A quoted path, whole: a quote like the opening one closes it only where no word goes on after it, so an apostrophe
-# in a name stays inside (Python's error text puts a path holding one in double quotes; a message may quote one in
-# single quotes).
-_QUOTED_RE = re.compile("(['\"])((?:" + _FOUND[0] + "[0-9]+" + _FOUND[1] + "|/|~/)(?:(?!\\1)[^\\n" + _MARKS
-                        + "]|\\1(?=\\w))*)\\1(?!\\w)")
+# or a ~ that starts one, another account's ~name/ among them.
+_TOKEN_RE = re.compile("(?:" + _FOUND[0] + "[0-9]+" + _FOUND[1] + "|(?<![\\w.~$)/-])/(?!/)|(?<![\\w.$)/-])~(?![\\w.-])"
+                       + "|(?<![\\w.$)/~-])~[^\\W_][\\w.-]*(?=/))" + _PATH_CHAR + "*")
+# What a quoted span holds besides any character but its quote: a quote a word goes on after (a name's 's), one that
+# ends a word before a / (Smiths'/x), and one that ends a word before a space when the next quote of its kind on the
+# line, but for one inside a word, closes a span (a character before it, no word after it): so '~/Smiths' Files/x'
+# is one span and '/a' and '/b' are two.
+_IN_QUOTES = ("(?!\\1)[^\\n" + _MARKS + "]|\\1(?=\\w)|(?<=\\w)\\1(?=/)|(?<=\\w)\\1(?=[ \\t](?:(?!\\1)[^\\n]"
+              "|(?<=\\w)\\1(?=\\w))*?(?<=\\S)\\1(?!\\w))")
+# A quoted path, whole: a quote like the opening one closes it only where no word goes on after it and it doesn't
+# stay inside (_IN_QUOTES), so an apostrophe in a name stays inside (Python's error text puts a path holding one in
+# double quotes; a message may quote one in single quotes).
+_QUOTED_RE = re.compile("(['\"])((?:" + _FOUND[0] + "[0-9]+" + _FOUND[1] + "|/|~/|~[^\\W_][\\w.-]*/)(?:" + _IN_QUOTES
+                        + ")*)\\1(?!\\w)")
 _CHUNKS_RE = re.compile("(?: " + _PATH_CHAR + "+)+")
 # A left-out root, (.../<its last part>) followed by what doctor says of it (_left_out): the last part may hold a ),
 # never a /; then any other (.../<name>).
@@ -950,15 +968,26 @@ _LEFT_OUT_RE = re.compile(r"\(\.\.\./[^/\n]*\)(?= (?:isn't there|can't be listed
 _LEFT_OUT_ANY_RE = re.compile(r"\(\.\.\./[^)]*\)")
 _URL_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"`<>]*")
 _URL_TAIL = ".,:;!?)]}"                 # what may end a sentence after a URL, left outside it
-_OWN_URL_REST = re.compile(r"[\w./-]*\Z")
+# A web address with no scheme: a host (two or more dotted parts, the last starting with a letter), with a user part
+# and a port or not, then a /; a webhook a plug-in or an error prints that way is <url> as a URL is.
+_HOST_PATH_RE = re.compile("(?<![\\w.@/~-])(?:[\\w.+-]+@)?(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\\.)+[A-Za-z]"
+                           "(?:[A-Za-z0-9-]*[A-Za-z0-9])?(?::[0-9]+)?/[^\\s'\"`<>" + _MARKS + "]*")
+# A host= value an error prints (urllib3's and requests' connection pools), quoted or not: <host>.
+_HOST_KEY_RE = re.compile("(?<![\\w.-])(host=)(?:(['\"])[^'\"\\n]*\\2|[^\\s,;)'\"]+)")
 _CLAUSE_END = ".:,!?;"                  # a word a path in free text ends at, or a run of words after it does
-_LITERAL_RE = re.compile("(?<![\\w'\"])(['\"])((?:(?!\\1)[^\\n]|\\1(?=\\w))*)\\1(?!\\w)")
+_LITERAL_RE = re.compile("(?<![\\w'\"])(['\"])((?:\\\\.|" + _IN_QUOTES + ")*)\\1(?!\\w)")
 _ADDRESS_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _SAME_OFFSET_RE = re.compile(r"(UTC[+-][0-9]{2}:[0-9]{2}) \(\1 now\)")
 # Alert subjects that name sources (collect's): the reader names in them are numbered as the rows number them.
 _SOURCE_SUBJECTS = (re.compile(r"\A(collect couldn't (?:read|find) )(.+)\Z"),
                     re.compile(r"\A(collect held [0-9]+ deletes \()([^)]*)(\))\Z"))
 MAX_EXTEND = 8                          # how many words after a space a path in free text may go on for
+# The profile rows' key names, as config's and common's messages put them: an unknown key (and how to nest it), a
+# key given twice, a bad value's key, a reader's setting; each part of one is cleaned (Sharer._key).
+_UNKNOWN_KEY_RE = re.compile("\\Aunknown key (.+?) \\(ignored(?:; keys nest: write (.+) as an object)?\\)\\Z", re.S)
+_KEY_RES = (re.compile("(gives the key )(.+?)( twice in one object)"),
+            re.compile("(\\bbad_value: )([^\\s/]+)( )"),
+            re.compile("(can't be used: )(readers\\.[^\\s/]+)( must be )"))
 
 
 def _words(names, before=None, after=None):
@@ -1001,24 +1030,31 @@ class Sharer(object):
       the state folder wherever that is, keeps the parts after it that are made of doctor's own words (own_words,
       TREE_WORDS, the built-in readers' words) and numbers once the owner's names in them are replaced, and is
       <path> from the first part that isn't (a profile or a plug-in file the owner named there: _kept); a folder of
-      HOME_PLACES keeps its name; a path in SYSTEM_TREES stays as it is; any other path is <path> (~/<path> in the
-      home folder). A path is found as doctor knows it (the home folder, the state folder, the profile, the roots,
-      the plug-in folders, the tools, the GPU lock folder, the log and LaunchAgents folders, the readers' places,
-      every path the jobs' plists hold, and every folder above each of these up to a home folder or the root) or, in
-      free text, as a run from a / or a ~ (an apostrophe a word goes on after stays in it), a quoted one whole (an
-      apostrophe inside a name too); one followed by a space goes on as far as a path that is there on disk does
-      (lstat only), or as far as its last word holding a / that isn't a path of its own, and one that isn't there
-      then, beyond what doctor knows of it, and would be <path>, takes the words after it up to the end of their
-      clause, since a last part with spaces in it can't be told from them (_gone_tail). (.../<name>) is
+      HOME_PLACES keeps its name; a path in SYSTEM_TREES stays as it is, but what follows the data volume
+      (DATA_VOLUME) is cleaned as a path of its own; another account's ~name/ is <path>; any other path is <path>
+      (~/<path> in the home folder). A path is found as doctor knows it (the home folder, the state folder and
+      hayfind's own files in it, the profile, the roots, the plug-in folders, the tools, the GPU lock folder, the log
+      and LaunchAgents folders, the readers' places, every path the jobs' plists hold, and every folder above each of
+      these up to a home folder or the root) or, in free text, as a run from a / or a ~ (an apostrophe a word goes on
+      after stays in it, and one that ends a word does when what follows goes on with it), a quoted one whole (an
+      apostrophe inside a name too, one that ends a word included: _IN_QUOTES); one followed by a space goes on as
+      far as a path that is there on disk does (lstat only), or as far as its last word holding a / that isn't a
+      path of its own, and one that isn't there then, beyond what doctor knows of it, takes the words after it up to
+      the end of their clause when it would be <path>, or when it is made of doctor's own words, the next word isn't
+      and it doesn't end where a name doctor uses whole does (_whole), since a last part with spaces in it can't be
+      told from them (_gone_tail). (.../<name>) is
       (.../folder), a ) in the name included.
-    - URLs: <url>, but for the pages doctor's own fixes give (OWN_URLS) with nothing after them but a path.
+    - URLs: <url>, but for the pages doctor's own fixes give (OWN_URLS), whole; a host with no scheme followed by a
+      / is <url> too, and a host= value <host>.
     - Names: plug-in readers' and notify backends' names (any reader word the package doesn't own) are plugin-1,
       plugin-2, numbered the same in every row and in the alert summary; the profile's log.owner_initiator is
       owner, any other name of the owner's that an old search log's CHECK lists owner-2 on; the profile's own
       launchd.label_prefix is my.prefix; the user id in launchctl's gui/<uid> is $(id -u); every zone doctor
       names (the profile's, the index's, the system's) is its UTC offset now, or <zone>; mail addresses, and the
       smtp backend's server, user and Keychain service, are <address>, <host> and <service>. The profile's own
-      notify.subject_prefix, and a plug-in backend's, is <prefix> in an alert subject. A name of the owner's (a
+      notify.subject_prefix, and a plug-in backend's, is <prefix> in an alert subject. In a profile row, a part of a
+      key name that is neither the schema's nor doctor's own words is <key> (_keys); in a reader row, a permission
+      a plug-in names, not a built-in one, is permission-1, permission-2 (_needs). A name of the owner's (a
       plug-in's, an owner name, a subject prefix, an smtp setting) that is one of doctor's own words (own_words: its
       row ids, the words of the places it keeps, hayfind's state names) names nothing of the owner's, so it stays as
       it is, and `kept` lists it.
@@ -1052,6 +1088,7 @@ class Sharer(object):
                     states.append(v)
         self.states = sorted(states, key=len, reverse=True)
         self.plugins = {}
+        self.permissions = {}                          # a plug-in's own permission name -> permission-N
         self.builtin = set(BUILTIN_WORDS)
         self.owners = {}
         self.label = None
@@ -1061,6 +1098,7 @@ class Sharer(object):
         self.bare_subjects = False                      # the profile's notify.subject_prefix is empty
         self._gather()
         self.tree_words = self.own_words | _tokens(TREE_WORDS + BUILTIN_WORDS + NOTIFY_BUILTINS) | _tokens(self.builtin)
+        self.schema_words = _tokens(k.replace("<name>", " ") for k in config.SCHEMA)
         self._known = self._known_re()
         self._zones = _words(self.zones, "\\w/+-", "\\w/+-")
         self._names = None
@@ -1078,7 +1116,8 @@ class Sharer(object):
         words it puts in place of the owner's (<path>, plugin-1, my.prefix and the rest)."""
         texts = list(HOME_TREES + HOME_PLACES + SYSTEM_TREES + STATE_WORDS + CHECK_WORDS + labels.KINDS)
         texts += [SHARE_PATH, SHARE_FOLDER, SHARE_PLUGIN % 1, SHARE_OWNER, SHARE_OTHER_OWNER % 2, SHARE_LABEL,
-                  SHARE_UID, SHARE_SUBJECT, SHARE_ZONE, SHARE_ADDRESS, SHARE_HOST, SHARE_SERVICE, SHARE_URL]
+                  SHARE_UID, SHARE_SUBJECT, SHARE_ZONE, SHARE_ADDRESS, SHARE_HOST, SHARE_SERVICE, SHARE_URL,
+                  SHARE_VALUE, SHARE_KEY, SHARE_PERMISSION % 1]
         texts += [labels.DEFAULT_PREFIX] + [name for name, _, _, _ in TOOLS]
         texts += [i for i in ids if isinstance(i, str) and not i.startswith("reader.")]
         C = self.C
@@ -1108,6 +1147,15 @@ class Sharer(object):
             self.plugins[name] = SHARE_PLUGIN % (len(self.plugins) + 1)
             self._names = None
         return self.plugins[name]
+
+    def permission(self, name):
+        """permission-N for a permission name a plug-in reader gives, numbered in first use; a built-in one, or one
+        made of doctor's own words (own()), stays."""
+        if name in BUILTIN_PERMISSIONS or self.own(name):
+            return name
+        if name not in self.permissions:
+            self.permissions[name] = SHARE_PERMISSION % (len(self.permissions) + 1)
+        return self.permissions[name]
 
     def _gather(self):
         C = self.C
@@ -1218,6 +1266,8 @@ class Sharer(object):
             for attr in ("PROJECTS", "NOTES_DB", "REM_DIR"):
                 if getattr(C, attr, None) is not None:
                     extra.append(str(getattr(C, attr)))
+            for ns in (getattr(C, "P", None), getattr(C, "GPU", None)):     # hayfind's own files, each found whole
+                extra += [str(v) for v in (vars(ns).values() if ns is not None else ()) if isinstance(v, (str, Path))]
         jobs = self._job_paths()
         extra += jobs
         literal = {p for p in jobs if p.startswith("~/")}          # a ~ launchd never expanded, printed as it is
@@ -1291,8 +1341,13 @@ class Sharer(object):
         return out + "/" if slash and not out.endswith("/") else out
 
     def _path(self, p):
+        if p.startswith("~"):                   # another account's ~name/ (this one's ~ and ~/ are expanded: _abs)
+            return SHARE_PATH
         if not p.startswith("/") or p == "/":
             return self.names(p)
+        if p.startswith(DATA_VOLUME + "/"):     # a path's other spelling: the rest cleaned as a path of its own
+            rest = self._path(p[len(DATA_VOLUME):])
+            return rest if rest.startswith("~") else DATA_VOLUME + ("" if rest.startswith("/") else "/") + rest
         for h in self.homes:
             if p == h:
                 return "~"
@@ -1392,6 +1447,7 @@ class Sharer(object):
         def real(t):
             return _FOUND_RE.sub(lambda m: found[int(m.group(1))], t)
 
+        s = _HOST_KEY_RE.sub(lambda m: hold(m.group(1) + (m.group(2) or "") + SHARE_HOST + (m.group(2) or "")), s)
         s = _URL_RE.sub(lambda m: self._url(m.group(0), hold), s)
         if self._known is not None:
             s = self._known.sub(find, s)
@@ -1404,40 +1460,80 @@ class Sharer(object):
                 break
             out.append(s[pos:m.start()])
             p, end = real(m.group(0)), m.end()
-            more = _CHUNKS_RE.match(s, end)
-            if more:                                    # a space: go on as far as a path that is there, or as
-                words = more.group(0).split(" ")[1:]                    # far as a word holding a / (not a path
-                best = 0                                                # of its own: no / or ~ first)
-                for k in range(1, min(len(words), MAX_EXTEND) + 1):
-                    if os.path.lexists(self._abs((p + " " + " ".join(words[:k])).rstrip(".:,!?"))):
-                        best = k
-                for k, w in enumerate(words[:MAX_EXTEND], 1):
-                    if w.startswith(("/", "~")):
-                        break
-                    if "/" in w:
-                        best = max(best, k)
-                best = self._gone_tail(m.group(0), p, words, best)
-                if best:
-                    tail = " " + " ".join(words[:best])
-                    p, end = p + tail, end + len(tail)
+            tail = self._extend(m.group(0), p, s, end)
+            p, end = p + tail, end + len(tail)
+            while s.startswith("'", end) and re.search("\\w\\Z", p):     # an apostrophe that ends a word (Smiths'
+                tail = self._extend(None, p + "'", s, end + 1)          # Files): in the path when what follows
+                if not tail and not self._there(p + "'"):              # it goes on with it, or it is there
+                    break
+                p, end = p + "'" + tail, end + 1 + len(tail)
             core = p.rstrip(".:,!?")
             out.append(hold(self.path(core)) + p[len(core):])
             pos = end
-        s = self.names("".join(out))
+        s = _HOST_PATH_RE.sub(lambda m: self._url(m.group(0), hold), "".join(out))
+        s = self.names(s)
         return _HELD_RE.sub(lambda m: held[int(m.group(1))], s)
+
+    def _extend(self, token, p, s, at):
+        """What the path `p` (its text `token` as the known pass left it; None: not one the known pass found) takes
+        of the words that follow it in `s` from `at` (a space first, else nothing): as far as a path that is there
+        on disk goes (lstat only), or as far as its last word holding a / that isn't a path of its own (no / or ~
+        first), and then what _gone_tail adds. The words taken, with the space before each ("" for none)."""
+        more = _CHUNKS_RE.match(s, at)
+        if not more:
+            return ""
+        words = more.group(0).split(" ")[1:]
+        best = 0
+        for k in range(1, min(len(words), MAX_EXTEND) + 1):
+            if self._there((p + " " + " ".join(words[:k])).rstrip(".:,!?")):
+                best = k
+        for k, w in enumerate(words[:MAX_EXTEND], 1):
+            if w.startswith(("/", "~")):
+                break
+            if "/" in w:
+                best = max(best, k)
+        best = self._gone_tail(token, p, words, best)
+        return "".join(" " + w for w in words[:best])
+
+    def _there(self, p):
+        """Whether the path `p` (~ and ~/ this account's) is there on disk, by lstat; never for a relative path or
+        another account's ~name/."""
+        q = self._abs(p)
+        return q.startswith("/") and os.path.lexists(q)
+
+    def _whole(self, p):
+        """Whether the path `p` ends where a name doctor uses whole ends: a home folder, one of HOME_PLACES or
+        HOME_TREES (all of it after the home folder), a name of hayfind's own state (STATE_WORDS), a tool's name,
+        or a file name with an extension."""
+        q = self._norm(self._abs(p))
+        last = q.rsplit("/", 1)[-1]
+        if last in WHOLE_NAMES or re.search("\\A[^.].*\\.[^\\W_]+\\Z", last):
+            return True
+        return any(q == h or (q.startswith(h + "/") and q[len(h) + 1:] in HOME_PLACES + HOME_TREES)
+                   for h in self.homes)
+
+    def _own_only(self, w):
+        """Whether the word `w` is made of doctor's own words (tree_words) and numbers only."""
+        parts = _tokens([w])
+        return bool(parts) and all(t.isdigit() or t in self.tree_words for t in parts)
 
     def _gone_tail(self, token, p, words, best):
         """How many of `words` (the words after the path `p` in free text, `best` of them taken so far) the path
-        takes: when what is taken isn't there on disk and its cleaned form is <path> (or ends in one), a last part
-        with spaces in it can't be told from the words after it, so it takes them up to the end of their clause (a
-        word ending in one of _CLAUSE_END, the end of the run, or before a word starting another path or holding no
-        letter or digit). Not when the known pass found the path whole (`token` is its mark alone: doctor knows
-        where it ends), or it already ends at a clause end."""
+        takes: when what is taken isn't there on disk, a last part with spaces in it can't be told from the words
+        after it, so it takes them up to the end of their clause (a word ending in one of _CLAUSE_END, the end of the
+        run, or before a word starting another path or holding no letter or digit). That is so when its cleaned
+        form is <path> (or ends in one), and also when it is made of doctor's own words (~/.hayfind/plugins/notes)
+        while the next word isn't. Not when the known pass found the path whole (`token` is its mark
+        alone: doctor knows where it ends), nor when it already ends at a clause end; and one made of doctor's own
+        words takes none when it ends where a name doctor uses whole ends (_whole: doctor's own texts name those
+        followed by words, as in "Conversations in ~/.claude and folders ...")."""
         taken = p + "".join(" " + w for w in words[:best])
-        if (not best and _FOUND_RE.fullmatch(token)) or taken.endswith(tuple(_CLAUSE_END)) or best == len(words):
+        known = not best and token is not None and _FOUND_RE.fullmatch(token)
+        if known or taken.endswith(tuple(_CLAUSE_END)) or best == len(words):
             return best
         core = taken.rstrip(".:,!?")
-        if os.path.lexists(self._abs(core)) or not self.path(core).endswith(SHARE_PATH):
+        if self._there(core) or (not self.path(core).endswith(SHARE_PATH)
+                                 and (self._own_only(words[best]) or self._whole(core))):
             return best
         for w in words[best:]:
             if w.startswith(("/", "~")) or not re.search("[^\\W_]", w):
@@ -1452,21 +1548,64 @@ class Sharer(object):
         """A URL in free text: <url>, or the URL as it is when it is one of OWN_URLS' pages; what may end a sentence
         after it (_URL_TAIL) stays outside. Held (`hold`), so nothing later reads into it."""
         core = u.rstrip(_URL_TAIL)
-        if any(core.startswith(own) and _OWN_URL_REST.match(core[len(own):]) for own in OWN_URLS):
+        if any(own.fullmatch(core) for own in OWN_URLS):
             return hold(core) + u[len(core):]
         return hold(SHARE_URL) + u[len(core):]
 
     def row(self, r):
         """One row cleaned: its level and id as they are (doctor's own), but the <name> of a reader.<name>."""
-        cid = r["id"]
+        cid, msg = r["id"], r["message"]
         if cid.startswith("reader."):
             cid = "reader." + self.names(cid[len("reader."):])
-        out = {"level": r["level"], "id": cid, "message": self.text(r["message"])}
+            msg = self._needs(msg)
+        if cid == "profile":
+            msg = self._keys(msg)
+        out = {"level": r["level"], "id": cid, "message": self.text(msg)}
         if cid in VALUE_ROWS:
             out["message"] = self._values(out["message"])
         if r.get("hint"):
             out["hint"] = self.text(r["hint"])
         return out
+
+    def _needs(self, s):
+        """A reader row's message with the permission names it ends with, (needs <name>, ...), cleaned
+        (permission())."""
+        i = s.rfind("(needs ") if isinstance(s, str) else -1
+        if i < 0 or not s.endswith(")") or s[i + 7:-1] == "no permission":
+            return s
+        return s[:i + 7] + ", ".join(self.permission(n) for n in s[i + 7:-1].split(", ")) + ")"
+
+    def _keys(self, s):
+        """A profile row's message with the key names config and common put in it cleaned (_key): an unknown key's
+        (and the nested form it gives), a key given twice, a bad value's key (one the schema has a place for), a
+        reader's setting that must be some kind of value."""
+        if not isinstance(s, str):
+            return s
+        m = _UNKNOWN_KEY_RE.match(s)
+        if m:
+            return "unknown key %s (ignored%s)" % (self._key(m.group(1)), "" if m.group(2) is None else
+                                                   "; keys nest: write %s as an object" % self._key(m.group(2)))
+        for rx in _KEY_RES:
+            s = rx.sub(lambda m: m.group(1) + (self._key(m.group(2)) if rx is not _KEY_RES[1]
+                                               or config.schema_entry(m.group(2))[0] is not None
+                                               else m.group(2)) + m.group(3), s)
+        return s
+
+    def _key(self, k):
+        """A profile key cleaned part by part (its parts split at a .): the owner's names replaced (names()), and a
+        part that is neither made of the schema's words nor of doctor's own words and numbers <key>; but a built-in
+        reader's own settings (readers.<built-in>.*) stay."""
+        parts = k.split(".")
+        out = []
+        for i, part in enumerate(parts):
+            part = self.names(part)
+            words = _tokens([part])
+            if (i >= 2 and parts[0] in ("readers", "sources") and parts[1] in self.builtin) or (
+                    words and all(t.isdigit() or t in self.schema_words or t in self.tree_words for t in words)):
+                out.append(part)
+            else:
+                out.append(SHARE_KEY)
+        return ".".join(out)
 
     def _values(self, s):
         """A quoted value in a cleaned row that repeats the owner's settings (VALUE_ROWS): <value>, unless it holds

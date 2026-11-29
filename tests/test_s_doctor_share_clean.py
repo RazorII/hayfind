@@ -21,7 +21,8 @@ it may survive, in the text output or in the JSON:
 - a home path spelled through the data volume (/System/Volumes/Data/...), and another account's ~name/ path;
 - a webhook without its scheme (host/path), a quoted host= value, and a URL that climbs out of doctor's own page
   with ..;
-- a gone path whose head is made of hayfind's own words, or is a folder every Mac has, followed by more words;
+- a gone path whose head is made of hayfind's own words, inside one of hayfind's own folders, followed by more
+  words (but not after a name doctor uses whole, which its own texts follow with words);
 - a profile key the schema doesn't know (unknown key ...), and a plug-in's permission names in its reader row;
 - the mail settings: an address on the smtp server's own domain, the smtp user beside a _ or a .;
 - and the command line registers doctor's arguments without importing doctor, so no other command pays for it,
@@ -66,7 +67,7 @@ WORD2 = "marrowlit"                      # another word of the owner's: a host, 
 PERMISSION = WORD2 + " pellock"          # a permission a plug-in reader names
 DATA = "/System/Volumes/Data"            # the data volume, through which every home path has a second spelling
 PLANTED2 = PLANTED + ("Zorbels", "Glimmet", "plonkett", "Quiffens", "Sprocket", "Mibbles", "Vantry", "Skellum",
-                      "Quorvel", "Brimtack", WORD2, "Marrowlit", "pellock")
+                      "Quorvel", WORD2, "Marrowlit", "pellock")
 PERM_PLUGIN = '''from hayfind.registry import ReaderSpec
 
 
@@ -306,18 +307,17 @@ class TestWordFinalApostrophes(ShareCase):
 
 class TestOtherSpellingsAndHosts(ShareCase):
     """A probe's text and the alerts' results holding a home path through the data volume, another account's
-    ~name/ path, gone paths whose heads are hayfind's own words or a folder every Mac has, a URL climbing out of
-    doctor's own page, a webhook with no scheme and a quoted host=; and the plug-in's own permission name."""
+    ~name/ path, a gone path whose head is hayfind's own words, a URL climbing out of doctor's own page, a webhook
+    with no scheme and a quoted host=; and the plug-in's own permission name."""
 
     def setUp(self):
         ShareCase.setUp(self)
         w = self.w
         self.assertFalse(os.path.lexists(w.at("Documents")))
-        self.assertFalse(os.path.lexists(w.at("Box")))
-        answer = ("can't open %s/Documents/Skellum Box/x now; see ~%s/Documents/x; can't read %s now; can't read "
-                  "~/Documents Quorvel now; can't read %s now; see https://docs.astral.sh/uv/../../%s/x"
+        answer = ("can't open %s/Documents/Skellum Box/x now; see ~%s/Documents/x; can't read %s now; see "
+                  "https://docs.astral.sh/uv/../../%s/x"
                   % (DATA + os.path.realpath(w.home), WORD2, w.at(".config", "hayfind", "plugins", "notes %s.py"
-                                                                     % WORD), w.at("Box Brimtack"), WORD2))
+                                                                     % WORD), WORD2))
         plugins = w.at("fern plugins")
         os.makedirs(plugins)
         with open(os.path.join(plugins, READER + "_reader.py"), "w") as f:
@@ -334,13 +334,18 @@ class TestOtherSpellingsAndHosts(ShareCase):
     def test_none_of_it_survives(self):
         c, out, text = self.shared(self.prof, PLANTED2 + (DATA,))
         self.assertEqual(c["reader.plugin-1"]["message"],
-                         "can't open ~/<path>; see <path>; can't read ~/.config/hayfind/plugins/<path>; can't read "
-                         "~/<path>; can't read ~/<path>; see <url> (needs permission-1, full_disk_access)")
+                         "can't open ~/<path>; see <path>; can't read ~/.config/hayfind/plugins/<path>; see <url> "
+                         "(needs permission-1, full_disk_access)")
         got = {s["subject"]: sorted(r["result"] for r in s["results"]) for s in out["alerts"]["subjects"]}
         self.assertEqual(got, {"hayfind: deploy failed": [
             "not sent: HTTPSConnectionPool(host='<host>', port=443): Max retries exceeded with url: <path>",
             "not sent: POST <url>: 403"]})
         self.assertIn("warn reader.plugin-1: can't open ~/<path>; see <path>;", text)
+        self.assertFalse(os.path.lexists(self.w.at(".claude")))     # doctor's own texts keep their words
+        for line in ("Conversations in ~/.claude and folders outside the places macOS protects are read without it.",
+                     "~/Library/Logs/hayfind/launchd.err.log holds no 'Operation not permitted' and no EX_CONFIG."):
+            self.assertIn(line, c["launchd_proof"]["message"])
+            self.assertIn(line, text)
 
 
 class TestSharerCleaning(unittest.TestCase):
@@ -572,14 +577,19 @@ class TestSharerCleaning(unittest.TestCase):
                 ("the state folder %s doesn't exist" % self.state, "the state folder <path> doesn't exist"),
                 ("%s/.hayfind/logs/alerts.jsonl, so it waits" % h, "~/.hayfind/logs/alerts.jsonl, so it waits"),
                 ("%s/.hayfind/run manual-run" % h, "~/.hayfind/run manual-run"),
-                ("can't read %s/.hayfind/logs/alerts.jsonl %s now" % (h, WORD), "can't read ~/.hayfind/logs/<path>"),
+                ("can't read %s/.hayfind/plugins/convo %s now" % (h, WORD), "can't read ~/.hayfind/plugins/<path>"),
                 ("can't read %s/.config/hayfind/plugins/notes %s.py now" % (h, WORD),
                  "can't read ~/.config/hayfind/plugins/<path>"),
-                ("can't read ~/Documents Quorvel now", "can't read ~/<path>"),
-                ("can't read %s/Documents Quorvel now" % h, "can't read ~/<path>"),
-                ("can't read %s/Box Brimtack now. Then" % h, "can't read ~/<path>. Then"),
+                ("can't read ~/.hayfind/staging/chats %s now" % WORD, "can't read ~/.hayfind/staging/<path>"),
                 ("can't read /usr/local/bin/%s tool now" % WORD, "can't read /usr/local/bin/<path>")):
             self.clean(self.sh.text, raw, want)
+        for raw in (                                    # doctor's own texts, with nothing of theirs on disk
+                "  Conversations in ~/.claude and folders outside the places macOS protects are read without it. A",
+                "  ~/Library/Logs/hayfind/launchd.err.log holds no 'Operation not permitted' and no EX_CONFIG. A",
+                "the root holds ~/Documents and ~/Desktop",
+                "%s/.hayfind/logs/alerts.jsonl holds it" % h, "%s/.local/bin/gitleaks is missing" % h):
+            self.assertFalse(os.path.lexists(os.path.join(h, ".claude")))
+            self.clean(self.sh.text, raw, raw.replace(h, "~"))
 
     def test_a_left_out_roots_closing_parenthesis(self):
         for raw, want in (
