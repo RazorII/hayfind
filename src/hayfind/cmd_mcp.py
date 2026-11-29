@@ -554,20 +554,20 @@ class Server(object):
                 box["out"] = HANDLERS[name](self, args, deadline)
             except ToolError as e:
                 box["err"] = e
-            except Exception as e:                       # noqa: BLE001  (the class only, never its message)
+            except BaseException as e:                   # noqa: BLE001  (the class only, never its message)
                 box["err"] = ToolError("internal", "hayfind mcp failed on that call (%s). Ask again."
                                                    % type(e).__name__)
 
         th = threading.Thread(target=work, name="hayfind-mcp-call")
         th.daemon = True
         th.start()
-        sent = 0
+        sent, got = 0, box
         while True:
             th.join(max(0.0, min(PROGRESS_EVERY_S, deadline + GRACE_S - time.monotonic())))
             if not th.is_alive():
                 break
-            if time.monotonic() >= deadline + GRACE_S:
-                box = {"err": ToolError("budget", BUSY_TEXT)}
+            if time.monotonic() >= deadline + GRACE_S:      # left to end on its own; its answer goes nowhere
+                got = {"err": ToolError("budget", BUSY_TEXT)}
                 break
             if token is not None and _key(self.current) not in self.cancelled:
                 sent += 1
@@ -577,11 +577,11 @@ class Server(object):
                 self.write({"jsonrpc": "2.0", "method": "notifications/progress", "params": note})
         ms = int((time.monotonic() - t0) * 1000)
         mode = _logged_mode(name, args)
-        if "out" in box:
-            text, items, mode = box["out"]
+        if "out" in got:
+            text, items, mode = got["out"]
             return ({"content": [{"type": "text", "text": text}], "isError": False},
                     {"tool": name, "mode": mode, "ok": True, "items": items, "ms": ms})
-        err = box["err"]
+        err = got.get("err") or ToolError("internal", "hayfind mcp failed on that call. Ask again.")
         return ({"content": [{"type": "text", "text": err.text}], "isError": True},
                 {"tool": name, "mode": mode, "ok": False, "items": 0, "ms": ms, "why": err.kind})
 
