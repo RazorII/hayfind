@@ -45,7 +45,7 @@ hayfind search --source chat --since 2026-01-01 "grinder settings"
 hayfind show <id>                       # one result in full
 ```
 
-The first full index runs when the Mac is idle and on power. `hayfind status` shows how far it has got; searches work from the start, on whatever is indexed so far. To build the index now instead, or after a setup without `--load`, run `hayfind collect`, then `hayfind embed run --full` for search by meaning.
+The first full index runs when the Mac is idle and on power. `hayfind status` shows how far it has got. Exact searches (`--exact`) work from the start; search by meaning works once the first embed has run, on whatever is embedded so far. To build the index now instead, or after a setup without `--load`, run `hayfind collect`, then `hayfind embed run --full` for search by meaning, with the Mac on power.
 
 The search server loads the model on the first search it answers, and leaves after 10 minutes without a request. So a search after a pause waits while the model loads: about 7 seconds for tier 1's model on an M1 MacBook Air. Searches less than 10 minutes apart don't wait.
 
