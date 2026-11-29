@@ -4,16 +4,18 @@ words, and texts NFC leaves alone, come out as before.
 
     scripts/run-tests.sh test_s_card_words_nfc
 
-redact_cards takes the 40 characters on each side of a card-shaped number, counted in the text as written, puts
-that stretch in NFC and casefolds it before it looks for a word of CARD_WORDS. TestDecomposed: each card word that
-NFD changes (those with an accented letter), decomposed, before and after the number, in capitals and on a whole
-line written decomposed, beside a number that passes Luhn, is redacted, and the rest of the text comes back as it
-was written, still decomposed; for the words whose decomposed form holds no other card word, the NFC step is what
-finds them. A number that isn't a card's, or one on an exempt line, stays as it was beside a decomposed word too.
-TestComposed: the same words composed are redacted as before, and a compatibility form NFC leaves alone (a
-fullwidth word) isn't a card word, as before. TestTheWindow: the 40 characters are counted before NFC, so a
-decomposed word, longer as written than composed, counts within 40 characters as written and not beyond. The
-numbers are made up here and pass Luhn: never a real card.
+redact_cards takes the 40 characters on each side of a card-shaped number, counted in the text as written, and looks
+for a word of CARD_WORDS in that stretch casefolded, then, if none is there, in the same stretch put in NFC and
+casefolded. TestDecomposed: each card word that NFD changes (those with an accented letter), decomposed, before and
+after the number, in capitals and on a whole line written decomposed, beside a number that passes Luhn, is redacted,
+and the rest of the text comes back as it was written, still decomposed; for the words whose decomposed form holds
+no other card word, the NFC step is what finds them. A number that isn't a card's, or one on an exempt line, stays
+as it was beside a decomposed word too. TestComposed: the same words composed are redacted as before, and a
+compatibility form NFC leaves alone (a fullwidth word) isn't a card word, as before. TestAsWritten: a word found as
+written still counts when a mark that composes with its last letter follows it, though NFC would make it another
+word. TestTheWindow: the 40 characters are counted before NFC, so a decomposed word, longer as written than
+composed, counts within 40 characters as written and not beyond. The numbers are made up here and pass Luhn: never a
+real card.
 
 stdlib only; runs on /usr/bin/python3 3.9.
 """
@@ -166,6 +168,38 @@ class TestComposed(unittest.TestCase):
             with self.subTest(text=ascii(text)):
                 self.assertFalse(written(text))
                 self.assertEqual(X.redact_cards(text), (text, 0))
+
+
+# Marks that compose with a letter; composing_mark gives the first that makes one character with `letter`.
+MARKS = tuple(chr(c) for c in (0x0301, 0x0300, 0x0302, 0x0303, 0x0308, 0x0307, 0x030C, 0x0327, 0x0323))
+
+
+def composing_mark(letter):
+    for m in MARKS:
+        if len(unicodedata.normalize("NFC", letter + m)) == 1:
+            return m
+    return None
+
+
+class TestAsWritten(unittest.TestCase):
+    def test_a_word_found_as_written_still_counts(self):
+        seen = 0
+        for w in X.CARD_WORDS:
+            for form in (w, w.upper()):
+                m = composing_mark(form[-1])
+                if m is None:
+                    continue
+                d = form + m                                # NFC puts the mark on the last letter: another word
+                for text in ("%s %s" % (d, VISA), "%s %s" % (VISA, d)):
+                    with self.subTest(text=ascii(text)):
+                        self.assertTrue(written(text))
+                        self.assertFalse(written(unicodedata.normalize("NFC", text)))
+                        self.assertEqual(X.redact_cards(text), (text.replace(VISA, RED), 1))
+                        seen += 1
+        skipped = [w for w in X.CARD_WORDS if composing_mark(w[-1]) is None]
+        self.assertLessEqual(len(skipped), 1)                              # only the Thai word
+        self.assertTrue(all(0x0E00 <= ord(c) <= 0x0E7F for w in skipped for c in w))
+        self.assertEqual(seen, 4 * (len(X.CARD_WORDS) - len(skipped)))                # each word, in capitals too
 
 
 class TestTheWindow(unittest.TestCase):
