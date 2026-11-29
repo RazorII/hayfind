@@ -2,8 +2,9 @@
 published are checked by a scanner outside this repository.
 
 * **No home folder but a placeholder.** No file holds a ``/Users/<name>/`` path except the placeholders
-  (``/Users/example/``, and ``/Users/me/`` in a docstring's example): a real account's name never lands in the
-  tree.
+  (``/Users/example/``, and ``/Users/me/`` in a docstring's example), and in a Markdown document also the account
+  ``you`` (``DOC_PLACEHOLDER_HOMES``), where a page shows a path as hayfind prints it for the reader; code and tests
+  never use that one: a real account's name never lands in the tree.
 * **No other engine's state folder, no vault-style folder names.** No path names a dot-folder under a home with
   an engine's state in it (``~/.<name>/run``, ``/venv``, ``/index`` and the like) but the package's own
   (``~/.hayfind*``), the general ones every Mac or toolchain has (``~/.config``, ``~/.cache``, ``~/.local``,
@@ -54,6 +55,9 @@ PKG = SRC / "hayfind"
 STRICT = os.environ.get("HAYFIND_RELEASE_STRICT") == "1"
 
 PLACEHOLDER_HOMES = ("example", "me")
+# A placeholder account a Markdown document may use, as in a settings block hayfind prints for the reader's own
+# account; never in code or tests.
+DOC_PLACEHOLDER_HOMES = ("you",)
 SKIP_DIRS = {".git", "__pycache__", ".pytest_cache", "build", "dist", ".venv", "venv", "node_modules"}
 
 STATE_NAMES = re.compile(r"(\.(db|sqlite|sqlite3|db3|npy|npz|safetensors|onnx|parquet|gguf|pt|bin|faiss|index)"
@@ -91,9 +95,10 @@ IMPORT_TELEMETRY_OFF = dict(TELEMETRY_OFF, ORT_DISABLE_TELEMETRY="1")
 # A dot-folder under a home (~/, $HOME/, a placeholder account's), with what an engine keeps in it below.
 STATE_PATH = re.compile(r"(?:~|\$HOME|\$\{HOME\}|/Users/(?:%s))/(\.[A-Za-z0-9_][A-Za-z0-9_.-]*)/"
                         r"(?:run|state|logs?|staging|venv|code|index|stores|vec|bin|data|db|tmp|cache|snap|pages|a2)\b"
-                        % "|".join(PLACEHOLDER_HOMES))
+                        % "|".join(PLACEHOLDER_HOMES + DOC_PLACEHOLDER_HOMES))
 # A dot-folder under a home named as a scratch or staging area, whatever is below it.
-HOME_DOT = re.compile(r"(?:~|\$HOME|\$\{HOME\}|/Users/(?:%s))/(\.[A-Za-z0-9_][A-Za-z0-9_.-]*)" % "|".join(PLACEHOLDER_HOMES))
+HOME_DOT = re.compile(r"(?:~|\$HOME|\$\{HOME\}|/Users/(?:%s))/(\.[A-Za-z0-9_][A-Za-z0-9_.-]*)"
+                      % "|".join(PLACEHOLDER_HOMES + DOC_PLACEHOLDER_HOMES))
 SCRATCH_NAME = re.compile(r"^\.(?:scratch|tmp|temp|staging|sandbox|work|runs?)(?:[-_.][A-Za-z0-9_.-]*)?$", re.I)
 OWN_STATE_PREFIX = ".hayfind"
 GENERAL_DOT_FOLDERS = {".config", ".cache", ".local", ".cargo"}
@@ -161,6 +166,11 @@ def state_paths(text):
 def home_folders(text):
     """The account names of every /Users/<name>/ path in a text."""
     return set(re.findall(r"(?<![A-Za-z0-9_.-])/Users/([^/\s\"'`$<>{}()\[\],;:*|\\]+)", text))
+
+
+def placeholder_homes(path):
+    """The placeholder accounts a file may name: a Markdown document's one besides everyone's."""
+    return set(PLACEHOLDER_HOMES) | (set(DOC_PLACEHOLDER_HOMES) if path.suffix == ".md" else set())
 
 
 def looks_like_a_search_log(text):
@@ -282,7 +292,7 @@ class TestTreeContents(unittest.TestCase):
             t = text_of(p)
             if t is None:
                 continue
-            names = home_folders(t) - set(PLACEHOLDER_HOMES)
+            names = home_folders(t) - placeholder_homes(p)
             if names:
                 bad[self.rel(p)] = len(names)
         self.assertEqual(bad, {}, "home folders other than a placeholder (file: how many names)")
@@ -292,6 +302,10 @@ class TestTreeContents(unittest.TestCase):
         self.assertEqual(home_folders('x = "%ssomeone/Documents"; y = "%sexample/a"' % (users, users)),
                          {"someone", "example"})
         self.assertEqual(home_folders("-Users-someone-x and C:/Users not a path"), set())
+        text = '"command": "%syou/.local/bin/hayfind"' % users
+        self.assertEqual(home_folders(text) - placeholder_homes(Path("docs/a-page.md")), set())
+        self.assertEqual(home_folders(text) - placeholder_homes(Path("src/hayfind/a_module.py")), {"you"})
+        self.assertEqual(home_folders(text) - placeholder_homes(Path("tests/test_a_file.py")), {"you"})
 
     def test_no_other_engines_state_folder(self):
         found = {}

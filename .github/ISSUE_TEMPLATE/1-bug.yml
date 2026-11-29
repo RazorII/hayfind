@@ -86,7 +86,7 @@ body:
     id: what-happened
     attributes:
       label: What happened
-      description: What you ran, what it printed (cleaned, as below), and the exit code (`echo $?` straight after). If setup stopped, which numbered step. Setup's own output names your folders, so clean it as doctor's.
+      description: What you ran, what it printed (cleaned, as below), and the exit code (`echo $?` straight after). If setup stopped, which numbered step. Setup's own output names your folders: replace them by hand.
     validations:
       required: true
   - type: textarea
@@ -109,11 +109,9 @@ body:
   - type: textarea
     id: doctor
     attributes:
-      label: hayfind doctor, cleaned
+      label: hayfind doctor --share
       description: |
-        Run this, then read every line and replace what's left by hand, as [Cleaning doctor and status output](https://github.com/RazorII/hayfind/blob/main/SUPPORT.md#cleaning-doctor-and-status-output) says: other paths and folder names, your plug-ins' names, your name in a label prefix or as the search log's owner, and your zone's name if you like.
-
-        `hayfind doctor 2>&1 | sed -e "s|$HOME|~|g" -e 's|(\.\.\./[^)]*)|(.../folder)|g'`
+        Paste what `hayfind doctor --share` prints, after reading it through. It's doctor's checks with your paths, names and user id replaced, as [Cleaning doctor and status output](https://github.com/RazorII/hayfind/blob/main/SUPPORT.md#cleaning-doctor-and-status-output) says.
       render: text
   - type: textarea
     id: status

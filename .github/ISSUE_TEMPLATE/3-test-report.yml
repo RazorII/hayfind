@@ -141,11 +141,9 @@ body:
   - type: textarea
     id: doctor
     attributes:
-      label: hayfind doctor, cleaned
+      label: hayfind doctor --share
       description: |
-        Run this, then read every line and replace what's left by hand, as [Cleaning doctor and status output](https://github.com/RazorII/hayfind/blob/main/SUPPORT.md#cleaning-doctor-and-status-output) says.
-
-        `hayfind doctor 2>&1 | sed -e "s|$HOME|~|g" -e 's|(\.\.\./[^)]*)|(.../folder)|g'`
+        Paste what `hayfind doctor --share` prints, after reading it through. It's doctor's checks with your paths, names and user id replaced, as [Cleaning doctor and status output](https://github.com/RazorII/hayfind/blob/main/SUPPORT.md#cleaning-doctor-and-status-output) says.
       render: text
   - type: textarea
     id: benchmark
