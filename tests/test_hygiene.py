@@ -60,6 +60,11 @@ STATE_NAMES = re.compile(r"(\.(db|sqlite|sqlite3|db3|npy|npz|safetensors|onnx|pa
                          r"|-wal|-shm|\.mlmodelc|\.mlpackage)$", re.I)
 DOC_NAMES = re.compile(r"\.(pdf|docx?|rtf|odt|pages|numbers|key|xlsx?|pptx?|eml|emlx|mbox|msg|vcf|ics|heic|jpe?g|"
                        r"png|gif|tiff?|webp|mp3|m4a|wav|aiff?|flac|mov|mp4|m4v|webarchive|zip|gz|tar|7z)$", re.I)
+# The plugin's icon is the one image the tree carries: the README's title and the plugin directory show it. It is
+# let through by its exact path, and only while it stays a plain PNG (test_the_icon_is_a_plain_png).
+ICON = "claude-plugin/.claude-plugin/icon.png"
+# Chunks that hold pixels and how to show them. Anything else (tEXt, iTXt and zTXt above all) could carry text.
+ICON_CHUNKS = {b"IHDR", b"PLTE", b"IDAT", b"IEND", b"sRGB", b"gAMA", b"cHRM", b"pHYs", b"eXIf"}
 MAGIC = ((b"SQLite format 3\x00", "a SQLite database"), (b"\x93NUMPY", "a numpy array"), (b"%PDF-", "a PDF"),
          (b"PK\x03\x04", "a zip archive (an office document?)"), (b"{\\rtf", "an RTF document"),
          (b"\xff\xd8\xff", "a JPEG"), (b"\x89PNG", "a PNG"), (b"GIF8", "a GIF"), (b"ID3", "an MP3"),
@@ -356,6 +361,8 @@ class TestTreeContents(unittest.TestCase):
     def test_no_real_documents(self):
         bad = []
         for p in self.files:
+            if self.rel(p) == ICON:
+                continue
             if DOC_NAMES.search(p.name):
                 bad.append(self.rel(p) + " (by name)")
                 continue
@@ -366,6 +373,22 @@ class TestTreeContents(unittest.TestCase):
             if MAIL_HEAD.match(h):
                 bad.append("%s (a mail message)" % self.rel(p))
         self.assertEqual(bad, [], "fixtures are made at test time, never committed")
+
+    def test_the_icon_is_a_plain_png(self):
+        data = (ROOT / ICON).read_bytes()
+        self.assertTrue(data.startswith(b"\x89PNG\r\n\x1a\n"), ICON + " isn't a PNG")
+        chunks, i = [], 8
+        while i + 8 <= len(data):
+            n = int.from_bytes(data[i:i + 4], "big")
+            chunks.append((data[i + 4:i + 8], n))
+            i += 12 + n
+        self.assertEqual(i, len(data), ICON + " doesn't end where its last chunk does")
+        self.assertEqual(chunks[-1][0], b"IEND")
+        self.assertEqual(sorted({c for c, _ in chunks} - ICON_CHUNKS), [],
+                         ICON + " carries chunks that could hold text")
+        # Quick Look's eXIf holds the image's size alone (56 bytes); a longer one could hold more.
+        self.assertTrue(all(n <= 128 for c, n in chunks if c == b"eXIf"), ICON + " has a long eXIf chunk")
+        self.assertLess(len(data), 2 * 1024 * 1024)
 
 
 class TestModules(unittest.TestCase):
