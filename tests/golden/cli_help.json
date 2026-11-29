@@ -26,7 +26,8 @@
   "forget",
   "setup",
   "doctor",
-  "history"
+  "history",
+  "mcp"
  ],
  "structure": {
   "": {
@@ -61,7 +62,7 @@
      "required": null,
      "action": "_SubParsersAction",
      "type": null,
-     "detail": "4fcecf72dd72"
+     "detail": "851a7de6c1a7"
     }
    ],
    "exclusive": [],
@@ -918,7 +919,7 @@
      "required": null,
      "action": "_SubParsersAction",
      "type": null,
-     "detail": "be3fab2e9aa0"
+     "detail": "86f2a9d57074"
     }
    ],
    "exclusive": [],
@@ -1169,11 +1170,60 @@
    ],
    "exclusive": [],
    "parser": "916365f662fb"
+  },
+  "mcp": {
+   "actions": [
+    {
+     "opts": [
+      "-h",
+      "--help"
+     ],
+     "dest": "help",
+     "nargs": "0",
+     "required": false,
+     "action": "_HelpAction",
+     "type": null,
+     "detail": "55b6beedab3f"
+    },
+    {
+     "opts": [
+      "--asker"
+     ],
+     "dest": "asker",
+     "nargs": "None",
+     "required": false,
+     "action": "_StoreAction",
+     "type": null,
+     "detail": "4941db663621"
+    },
+    {
+     "opts": [
+      "--no-log"
+     ],
+     "dest": "no_log",
+     "nargs": "0",
+     "required": false,
+     "action": "_StoreTrueAction",
+     "type": null,
+     "detail": "5048a423d398"
+    },
+    {
+     "opts": [],
+     "dest": "mcp_cmd",
+     "nargs": "'A...'",
+     "required": null,
+     "action": "_SubParsersAction",
+     "type": null,
+     "detail": "af9afd667927"
+    }
+   ],
+   "exclusive": [],
+   "parser": "634a7edb07ff"
   }
  },
  "help": {
   "3.9": {
-   "": "034e2e2f54df",
+   "": "964bbe110e21",
    "search": "f210a00f34c7",
    "mark": "2060456ab4f8",
    "show": "933fa1413a06",
@@ -1193,15 +1243,16 @@
    "record-run": "b498b1828c00",
    "jobmeta": "d07f937016da",
    "migrate": "50b6ba845a55",
-   "profile": "6a5239cd4db6",
+   "profile": "69610e16552c",
    "models": "683cc816f9d4",
    "forget": "68c45d13dc66",
    "setup": "3a5fcdaba285",
    "doctor": "784bf037ee45",
-   "history": "f3a337741cae"
+   "history": "f3a337741cae",
+   "mcp": "d7cc66d45385"
   },
   "3.14": {
-   "": "bb31055cc057",
+   "": "f810f01bc3eb",
    "search": "0a7dc9a7338e",
    "mark": "1cff3c544522",
    "show": "6a53929dfe47",
@@ -1221,12 +1272,13 @@
    "record-run": "5dd854881d56",
    "jobmeta": "ee3bda805b3b",
    "migrate": "4a1d60176e2d",
-   "profile": "8ac701779b80",
+   "profile": "4ab6bd1f8bc9",
    "models": "9781f75358d8",
    "forget": "c90564534efd",
    "setup": "320ffd664cfa",
    "doctor": "8c39f7a0d643",
-   "history": "820c903d64f3"
+   "history": "820c903d64f3",
+   "mcp": "26c7aae5d557"
   }
  }
 }

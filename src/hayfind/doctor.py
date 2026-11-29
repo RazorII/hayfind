@@ -21,6 +21,10 @@ check is one line: its level (ok, info, warn or fail), an id, what it found and,
   tool.<name>     gitleaks (fail when missing: collect scans for secrets with it), pdftotext and pdfinfo (warn,
                   named: PDFs aren't read without them), each with how to install it
   profile         the profile reads; its warnings
+  reranker        whether a full search reranks (cmd_tier.reranker_check): on (ok, naming the reranker and the
+                  memory it needs available), off (info: the tier has a reranker and the profile turns it off, so
+                  a full search answers as a fast one does; the fix turns it back on) or none (ok: the tier runs
+                  none, or the profile searches in exact mode only)
   gpu_lock        the GPU lock folder (the profile's gpu.lock_dir, else the state folder's run/) is a folder this
                   account can write, and its gpu.lock, when there, one it can open. Every search by meaning and
                   the index job's embed step take the lock there, so it fails when the folder is missing and no
@@ -196,6 +200,16 @@ def check_profile(rep, prof):
     rep.add("ok", "profile", "profile %s" % src)
     for w in prof.warnings:
         rep.add("warn", "profile", w)
+
+
+def check_reranker(rep, prof):
+    """The reranker row: on, off or none, as cmd_tier.reranker_check reads it from the profile and tiers.json."""
+    try:
+        from hayfind import cmd_tier
+        level, message, hint = cmd_tier.reranker_check(prof)
+    except Exception as e:                              # noqa: BLE001 — the other checks still run
+        level, message, hint = "warn", "can't tell whether the reranker runs: %s: %s" % (type(e).__name__, e), None
+    rep.add(level, "reranker", message, hint)
 
 
 def gpu_lock_problem(folder):
@@ -766,6 +780,7 @@ def checks(env=None):
         rep.add("fail", "profile", str(e.code))
         return rep
     check_profile(rep, C.PROFILE)
+    check_reranker(rep, C.PROFILE)
     check_gpu_lock(rep, C, env)
     check_tools(rep, C)
     lag = False
