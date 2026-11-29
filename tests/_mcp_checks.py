@@ -386,6 +386,13 @@ class ProtocolChecks(_Base):
         self.assertEqual(len(err.splitlines()), 1, err)
         self.assertTrue(err.startswith("hayfind mcp: tool=search mode=fast ok=1 items=1 ms="), err)
 
+    def test_text_that_isnt_valid_unicode_never_ends_the_session(self):
+        lone = "a" + chr(0xD800) + "b"
+        with fake_server(doc(chunks=["half of a pair: " + lone])):
+            rc, msgs, _ = serve_bytes(lines(tool_req("read", {"id": SHED}, 1), req("ping", 2)))
+        self.assertEqual(sorted(m["id"] for m in msgs), [1, 2])
+        self.assertIn("half of a pair: a?b", [m for m in msgs if m["id"] == 1][0]["result"]["content"][0]["text"])
+
     def test_a_closed_stdout_ends_it_quietly(self):
         class Shut(io.BytesIO):
             def write(self, b):

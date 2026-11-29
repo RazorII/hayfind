@@ -274,7 +274,7 @@ def ask(op, deadline, **fields):
     return resp
 
 
-BUSY_TEXT = ("hayfind is busy: this search took more than about %d seconds and was stopped. Ask again with mode "
+BUSY_TEXT = ("hayfind is busy: this call took more than about %d seconds and was stopped. Ask again with mode "
              "fast, or with mode exact for exact words." % BUDGET_S)
 
 
@@ -457,7 +457,8 @@ class Server(object):
     # --- writing
 
     def write(self, obj):
-        data = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n"
+        # "replace": a lone surrogate in a document's text must not end the session (UnicodeEncodeError)
+        data = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "replace") + b"\n"
         with self.write_lock:
             if self.closed or self.out is None:
                 return
