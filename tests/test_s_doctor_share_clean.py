@@ -17,8 +17,16 @@ it may survive, in the text output or in the JSON:
   holds, a list name it made up, a profile value that is refused): <value>, the deny-lists' own names kept;
 - a file of the owner's in a package manager's folder (/opt/homebrew, /usr/local/bin): like a place of hayfind's
   own, while Apple's folders stay as they are;
+- a path holding an apostrophe that ends a word (a plural's, Smiths' Files), quoted or not, there on disk or gone;
+- a home path spelled through the data volume (/System/Volumes/Data/...), and another account's ~name/ path;
+- a webhook without its scheme (host/path), a quoted host= value, and a URL that climbs out of doctor's own page
+  with ..;
+- a gone path whose head is made of hayfind's own words, or is a folder every Mac has, followed by more words;
+- a profile key the schema doesn't know (unknown key ...), and a plug-in's permission names in its reader row;
+- the mail settings: an address on the smtp server's own domain, the smtp user beside a _ or a .;
 - and the command line registers doctor's arguments without importing doctor, so no other command pays for it,
   with the same options and help doctor's own parser has.
+A plug-in or owner name made only of doctor's own words (state_run) is kept, and kept_names lists it.
 
 The doctor runs are subprocesses on this interpreter with a temp HOME and temp state (test_s_doctor_share's
 world); the cleaner's rules are also checked in this process. The names are invented. test_v_doctor_share_clean
@@ -52,6 +60,26 @@ WEBHOOK = "https://hooks.example.net/T0SAMPLE/B1SAMPLE/" + SECRET
 RELEASE = "https://github.com/gitleaks/gitleaks/releases/tag/v8.30.1"     # a URL doctor's own fix gives
 PLANTED = (NAME, READER, BACKEND, WORD, "Wren", "Den", "dusk", "Pellet", "Shelf", "Vellum", "Crate", "2019", SECRET,
            "hooks.example", "SAMPLE")
+PLURAL = ("Zorbels' Glimmet", "plonkett log.txt")     # a folder whose name holds a word-final apostrophe, a file in it
+PLURAL_GONE = ("Quiffens' Sprocket", "Mibbles' Vantry")     # two such folders, not there on disk
+WORD2 = "marrowlit"                      # another word of the owner's: a host, a key, a permission, an account
+PERMISSION = WORD2 + " pellock"          # a permission a plug-in reader names
+DATA = "/System/Volumes/Data"            # the data volume, through which every home path has a second spelling
+PLANTED2 = PLANTED + ("Zorbels", "Glimmet", "plonkett", "Quiffens", "Sprocket", "Mibbles", "Vantry", "Skellum",
+                      "Quorvel", "Brimtack", WORD2, "Marrowlit", "pellock")
+PERM_PLUGIN = '''from hayfind.registry import ReaderSpec
+
+
+def scan(ctx):
+    return iter(())
+
+
+def probe(source, fresh=False, stats=None):
+    return %r
+
+
+READER = ReaderSpec(name=%r, scan=scan, probe=probe, permissions=%r)
+'''
 
 
 class ShareCase(unittest.TestCase):
@@ -118,6 +146,18 @@ class TestHayfindsOwnPlaces(ShareCase):
                 self.assertEqual(c["profile"]["message"], want)
                 self.assertIn(want, text)
 
+    def test_a_name_made_of_doctors_own_words_is_kept_and_listed(self):
+        plugins = self.w.at("own plugins")
+        os.makedirs(plugins)
+        with open(os.path.join(plugins, "state_run_reader.py"), "w") as f:
+            f.write(PLUGIN % ("ok", "state_run"))
+        prof = self.ready(self.w.at("profile.json"), plugin_paths=[plugins])
+        c, out, text = self.shared(prof)
+        self.assertEqual(c["reader.state_run"]["message"], "ok from this process (needs no permission)")
+        self.assertEqual(out["kept_names"], ["state_run"])
+        self.assertEqual(text.rstrip("\n").splitlines()[-1],
+                         "names kept as they are, since doctor uses each word itself: state_run")
+
 
 class TestQuotedValues(ShareCase):
     """The deny_lists and profile rows quote what a plug-in or the profile holds: each value planted, none survives."""
@@ -162,6 +202,17 @@ class TestQuotedValues(ShareCase):
                 self.assertEqual(c["profile"]["level"], "fail")
                 self.assertIn(want, c["profile"]["message"])
                 self.assertIn(want, text)
+
+    def test_profile_keys_the_schema_doesnt_know(self):
+        prof = self.write(self.w.at("keys.json"), **{WORD2 + "_key": 1, "notify": {"Marrowlit Box": 1},
+                                                     "notify." + WORD2: 1})
+        c, out, text = self.shared(prof, PLANTED2)
+        got = sorted(r["message"] for r in out["checks"] if r["id"] == "profile" and r["level"] == "warn")
+        want = sorted(["unknown key <key> (ignored)", "unknown key notify.<key> (ignored)",
+                       "unknown key notify.<key> (ignored; keys nest: write notify.<key> as an object)"])
+        self.assertEqual(got, want)
+        for w in want:
+            self.assertIn("warn profile: " + w, text.splitlines())
 
 
 class TestFreeText(ShareCase):
@@ -217,6 +268,81 @@ class TestFreeText(ShareCase):
                       "sent: PermissionError: [Errno 1] Operation not permitted: \"~/<path>\"", text.splitlines())
 
 
+class TestWordFinalApostrophes(ShareCase):
+    """A path whose folder name ends in an apostrophe (a plural's), in a probe's text and an alert's result:
+    unquoted and single-quoted, there on disk and gone."""
+
+    def setUp(self):
+        ShareCase.setUp(self)
+        w = self.w
+        there = w.at(PLURAL[0])
+        os.makedirs(there)
+        with open(os.path.join(there, PLURAL[1]), "w") as f:
+            f.write("")
+        self.file = os.path.join(there, PLURAL[1])
+        gone, gone2 = w.at(PLURAL_GONE[0], "x.txt"), w.at(PLURAL_GONE[1], "ledger.txt")
+        self.answer = ("can't open %s now; see '%s'; can't open %s now; see '%s'; or '%s' then; or %s"
+                       % (self.file, self.file, gone, gone2, w.at(PLURAL_GONE[0]), w.at(PLURAL_GONE[1])))
+        plugins = w.at("fern plugins")
+        os.makedirs(plugins)
+        with open(os.path.join(plugins, READER + "_reader.py"), "w") as f:
+            f.write(PLUGIN % (self.answer, READER))
+        self.prof = self.ready(w.at("profile.json"), plugin_paths=[plugins])
+        logs = os.path.join(w.state, "logs")
+        os.makedirs(logs, exist_ok=True)
+        with open(os.path.join(logs, "events-2026-11.jsonl"), "w", encoding="utf-8") as f:
+            f.write(alert_line("hayfind: deploy failed", "not sent: can't write %s now" % gone) + "\n"
+                    + alert_line("hayfind: deploy failed", "not sent: see '%s'" % self.file) + "\n")
+
+    def test_none_of_it_survives(self):
+        c, out, text = self.shared(self.prof, PLANTED2)
+        self.assertEqual(c["reader.plugin-1"]["message"],
+                         "can't open ~/<path> now; see '~/<path>'; can't open ~/<path>; see '~/<path>'; or '~/<path>' "
+                         "then; or ~/<path> (needs no permission)")
+        got = {s["subject"]: sorted(r["result"] for r in s["results"]) for s in out["alerts"]["subjects"]}
+        self.assertEqual(got, {"hayfind: deploy failed": ["not sent: can't write ~/<path>",
+                                                          "not sent: see '~/<path>'"]})
+
+
+class TestOtherSpellingsAndHosts(ShareCase):
+    """A probe's text and the alerts' results holding a home path through the data volume, another account's
+    ~name/ path, gone paths whose heads are hayfind's own words or a folder every Mac has, a URL climbing out of
+    doctor's own page, a webhook with no scheme and a quoted host=; and the plug-in's own permission name."""
+
+    def setUp(self):
+        ShareCase.setUp(self)
+        w = self.w
+        self.assertFalse(os.path.lexists(w.at("Documents")))
+        self.assertFalse(os.path.lexists(w.at("Box")))
+        answer = ("can't open %s/Documents/Skellum Box/x now; see ~%s/Documents/x; can't read %s now; can't read "
+                  "~/Documents Quorvel now; can't read %s now; see https://docs.astral.sh/uv/../../%s/x"
+                  % (DATA + os.path.realpath(w.home), WORD2, w.at(".config", "hayfind", "plugins", "notes %s.py"
+                                                                     % WORD), w.at("Box Brimtack"), WORD2))
+        plugins = w.at("fern plugins")
+        os.makedirs(plugins)
+        with open(os.path.join(plugins, READER + "_reader.py"), "w") as f:
+            f.write(PERM_PLUGIN % (answer, READER, (PERMISSION, "full_disk_access")))
+        self.prof = self.ready(w.at("profile.json"), plugin_paths=[plugins])
+        logs = os.path.join(w.state, "logs")
+        os.makedirs(logs, exist_ok=True)
+        with open(os.path.join(logs, "events-2026-11.jsonl"), "w", encoding="utf-8") as f:
+            f.write(alert_line("hayfind: deploy failed", "not sent: POST hooks.%s.example/T0/%s: 403"
+                               % (WORD2, SECRET)) + "\n"
+                    + alert_line("hayfind: deploy failed", "not sent: HTTPSConnectionPool(host='relay.%s.example', "
+                                 "port=443): Max retries exceeded with url: /services/T0/%s" % (WORD2, SECRET)) + "\n")
+
+    def test_none_of_it_survives(self):
+        c, out, text = self.shared(self.prof, PLANTED2 + (DATA,))
+        self.assertEqual(c["reader.plugin-1"]["message"],
+                         "can't open ~/<path>; see <path>; can't read ~/.config/hayfind/plugins/<path>; can't read "
+                         "~/<path>; can't read ~/<path>; see <url> (needs permission-1, full_disk_access)")
+        got = {s["subject"]: sorted(r["result"] for r in s["results"]) for s in out["alerts"]["subjects"]}
+        self.assertEqual(got, {"hayfind: deploy failed": [
+            "not sent: HTTPSConnectionPool(host='<host>', port=443): Max retries exceeded with url: <path>",
+            "not sent: POST <url>: 403"]})
+        self.assertIn("warn reader.plugin-1: can't open ~/<path>; see <path>;", text)
+
+
 class TestSharerCleaning(unittest.TestCase):
     """The cleaner's rules for each kind, in this process, with no profile and two names it knows."""
 
@@ -238,7 +364,7 @@ class TestSharerCleaning(unittest.TestCase):
         with self.subTest(raw=raw):
             got = fn(raw)
             self.assertEqual(got, want)
-            for s in PLANTED:
+            for s in PLANTED2:
                 self.assertNotIn(s, got)
 
     def test_names_beside_an_underscore_or_a_hyphen(self):
@@ -318,6 +444,122 @@ class TestSharerCleaning(unittest.TestCase):
         self.clean(self.sh.text, str(PermissionError(1, "Operation not permitted", h + "/Gone " + APOSTROPHE[0])),
                    "[Errno 1] Operation not permitted: \"~/<path>\"")
 
+    def test_word_final_apostrophes(self):
+        h = self.home
+        there = os.path.join(h, PLURAL[0])
+        os.makedirs(there)
+        with open(os.path.join(there, PLURAL[1]), "w") as f:
+            f.write("")
+        gone, gone2 = h + "/" + PLURAL_GONE[0], h + "/" + PLURAL_GONE[1]
+        for raw, want in (
+                ("can't open %s/%s now" % (there, PLURAL[1]), "can't open ~/<path> now"),
+                ("can't open %s now" % there, "can't open ~/<path> now"),
+                ("see '%s/%s' now" % (there, PLURAL[1]), "see '~/<path>' now"),
+                ("see '%s'" % there, "see '~/<path>'"),
+                ("can't open %s/x.txt now" % gone, "can't open ~/<path>"),
+                ("can't open %s/x.txt: gone" % gone, "can't open ~/<path>: gone"),
+                ("see '%s/ledger.txt' now" % gone2, "see '~/<path>' now"),
+                ("see '%s' now" % gone2, "see '~/<path>' now"),
+                ("see %s" % gone2, "see ~/<path>"),
+                ("see %s/" % gone2, "see ~/<path>/"),
+                ("can't open /Volumes/%s/x now" % PLURAL_GONE[0], "can't open <path>"),
+                ("see '/a/b' and '%s/c' now that's it" % h, "see '<path>' and '~/<path>' now that's it"),
+                ("see '/a/b' and 'c d'", "see '<path>' and 'c d'"),
+                ('PermissionError: [Errno 1] Operation not permitted: "%s/x"' % gone,
+                 'PermissionError: [Errno 1] Operation not permitted: "~/<path>"')):
+            self.clean(self.sh.text, raw, want)
+        self.clean(self.sh.text, str(PermissionError(1, "Operation not permitted", gone + "/x y")),
+                   "[Errno 1] Operation not permitted: \"~/<path>\"")
+
+    def test_the_data_volume_and_another_accounts_home(self):
+        h = self.home
+        for raw, want in ((DATA + h, "~"), (DATA + h + "/Documents/Skellum Box", "~/<path>"),
+                          (DATA + h + "/.hayfind/run/manual-run", "~/.hayfind/run/manual-run"),
+                          (DATA + "/opt/homebrew/bin/gitleaks", DATA + "/opt/homebrew/bin/gitleaks"),
+                          (DATA + "/Volumes/Skellum", DATA + "/<path>"), (DATA, DATA),
+                          ("/System/Library/CoreServices/x", "/System/Library/CoreServices/x"),
+                          ("~%s/Documents/x" % WORD2, "<path>"), ("~%s/" % WORD2, "<path>/")):
+            self.clean(self.sh.path, raw, want)
+        for raw, want in (
+                ("can't open %s/Documents/Skellum Box/x now" % (DATA + h), "can't open ~/<path>"),
+                ("see ~%s/Documents/Quorvel x, then" % WORD2, "see <path>, then"),
+                ("see '~%s/Quorvel x'" % WORD2, "see '<path>'"),
+                ("in ~/Library/Mobile Documents/com~apple~CloudDocs/x", "in ~/<path>"),
+                ("about ~5 minutes", "about ~5 minutes")):
+            self.clean(self.sh.text, raw, want)
+
+    def test_hosts_and_urls_without_a_scheme(self):
+        for raw, want in (
+                ("not sent: POST hooks.%s.example/T0/%s: 403" % (WORD2, SECRET), "not sent: POST <url>: 403"),
+                ("sent to relay.%s.example:8443/hook/%s." % (WORD2, SECRET), "sent to <url>."),
+                ("HTTPSConnectionPool(host='relay.%s.example', port=443): Max retries exceeded with url: "
+                 "/services/T0/%s" % (WORD2, SECRET),
+                 "HTTPSConnectionPool(host='<host>', port=443): Max retries exceeded with url: <path>"),
+                ("connect(host=relay.%s.example, port=25) failed" % WORD2, "connect(host=<host>, port=25) failed"),
+                ("see https://docs.astral.sh/uv/../../%s/x" % WORD2, "see <url>"),
+                ("see https://docs.astral.sh/uv/%s" % WORD2, "see <url>"),
+                ("see https://github.com/gitleaks/gitleaks/releases/tag/v8.30.1/../../%s" % WORD2, "see <url>"),
+                ("see %s" % RELEASE, "see %s" % RELEASE),
+                ("or the installer on https://docs.astral.sh/uv/), then",
+                 "or the installer on https://docs.astral.sh/uv/), then"),
+                ("python3.14/site-packages and 10.0.0.1/x stay", "python3.14/site-packages and 10.0.0.1/x stay")):
+            self.clean(self.sh.text, raw, want)
+
+    def test_mail_settings(self):
+        from hayfind import doctor
+        host, user = "mx.%s.example" % WORD2, "quill%s" % WORD2
+        self.sh.exact.update({host: doctor.SHARE_HOST, user: doctor.SHARE_ADDRESS})
+        for raw, want in (
+                ("brindle@%s refused" % host, "<address> refused"),
+                ("user %s_2 refused" % user, "user <address>_2 refused"),
+                ("user box.%s refused" % user, "user box.<address> refused"),
+                ("by %s." % host, "by <host>."),
+                ("%sx and x%s stay" % (user, user), "%sx and x%s stay" % (user, user))):
+            with self.subTest(raw=raw):
+                self.assertEqual(self.sh.text(raw), want)
+
+    def test_names_made_of_doctors_own_words_are_kept_and_listed(self):
+        for name in ("state_run", "job-lock", "reader"):
+            with self.subTest(name=name):
+                self.assertEqual(self.sh.plugin(name), name)
+                self.assertIn(name, self.sh.kept)
+                self.assertNotIn(name, self.sh.plugins)
+        self.assertEqual(self.sh.plugin(WORD2 + "_run"), "plugin-2")
+        self.assertNotIn(WORD2 + "_run", self.sh.kept)
+
+    def test_unknown_profile_keys_and_a_plug_ins_permissions(self):
+        row = self.sh.row
+        with open(os.path.join(self.root, "p.json"), "w") as f:      # the profile that gives a key twice is there
+            f.write("{}")
+        for raw, want in (
+                ("unknown key %s_key (ignored)" % WORD2, "unknown key <key> (ignored)"),
+                ("unknown key notify.%s (ignored)" % WORD2, "unknown key notify.<key> (ignored)"),
+                ("unknown key notify.Marrowlit Box (ignored)", "unknown key notify.<key> (ignored)"),
+                ("unknown key notify.%s (ignored; keys nest: write notify.%s as an object)" % (WORD2, WORD2),
+                 "unknown key notify.<key> (ignored; keys nest: write notify.<key> as an object)"),
+                ("unknown key notify.smtp.porst (ignored)", "unknown key notify.smtp.<key> (ignored)"),
+                ("unknown key readers.%s (ignored)" % READER, "unknown key readers.plugin-1 (ignored)"),
+                ("unknown key pages.fetch_state (ignored)", "unknown key pages.fetch_state (ignored)"),
+                ("hayfind: the profile can't be used: bad_value: sources.%s must be bool, not str" % WORD2,
+                 "hayfind: the profile can't be used: bad_value: sources.<key> must be bool, not str"),
+                ("hayfind: the profile can't be used: bad_value: %s/p.json gives the key notify.%s twice in one "
+                 "object; JSON keeps only the last, so one of them would be dropped" % (self.root, WORD2),
+                 "hayfind: the profile can't be used: bad_value: <path> gives the key notify.<key> twice in one "
+                 "object; JSON keeps only the last, so one of them would be dropped"),
+                ("hayfind: the profile can't be used: readers.%s.%s_dir must be a path" % (WORD2, WORD2),
+                 "hayfind: the profile can't be used: readers.<key>.<key> must be a path"),
+                ("contract_version is missing; read as 1", "contract_version is missing; read as 1")):
+            with self.subTest(raw=raw):
+                self.assertEqual(row({"level": "warn", "id": "profile", "message": raw})["message"], want)
+        for raw, want in (
+                ("ok from this process (needs %s)" % PERMISSION, "ok from this process (needs permission-1)"),
+                ("off in the profile (needs full_disk_access, %s)" % PERMISSION,
+                 "off in the profile (needs full_disk_access, permission-1)"),
+                ("nothing there to read (needs %s_b)" % WORD2, "nothing there to read (needs permission-2)"),
+                ("ok from this process (needs no permission)", "ok from this process (needs no permission)")):
+            with self.subTest(raw=raw):
+                self.assertEqual(row({"level": "ok", "id": "reader." + READER, "message": raw})["message"], want)
+
     def test_a_gone_path_with_spaces_in_its_last_part(self):
         h = self.home
         for raw, want in (
@@ -328,7 +570,15 @@ class TestSharerCleaning(unittest.TestCase):
                 ("can't read %s/%s/x.txt: gone" % (h, GONE), "can't read ~/<path>: gone"),
                 ("from plugin:%s/Gone/q.py: refused" % self.root, "from plugin:<path>: refused"),
                 ("the state folder %s doesn't exist" % self.state, "the state folder <path> doesn't exist"),
-                ("%s/.hayfind/logs/alerts.jsonl holds it" % h, "~/.hayfind/logs/alerts.jsonl holds it")):
+                ("%s/.hayfind/logs/alerts.jsonl, so it waits" % h, "~/.hayfind/logs/alerts.jsonl, so it waits"),
+                ("%s/.hayfind/run manual-run" % h, "~/.hayfind/run manual-run"),
+                ("can't read %s/.hayfind/logs/alerts.jsonl %s now" % (h, WORD), "can't read ~/.hayfind/logs/<path>"),
+                ("can't read %s/.config/hayfind/plugins/notes %s.py now" % (h, WORD),
+                 "can't read ~/.config/hayfind/plugins/<path>"),
+                ("can't read ~/Documents Quorvel now", "can't read ~/<path>"),
+                ("can't read %s/Documents Quorvel now" % h, "can't read ~/<path>"),
+                ("can't read %s/Box Brimtack now. Then" % h, "can't read ~/<path>. Then"),
+                ("can't read /usr/local/bin/%s tool now" % WORD, "can't read /usr/local/bin/<path>")):
             self.clean(self.sh.text, raw, want)
 
     def test_a_left_out_roots_closing_parenthesis(self):

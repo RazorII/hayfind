@@ -26,6 +26,14 @@ class TestFreeText(_clean.TestFreeText):
     pass
 
 
+class TestWordFinalApostrophes(_clean.TestWordFinalApostrophes):
+    pass
+
+
+class TestOtherSpellingsAndHosts(_clean.TestOtherSpellingsAndHosts):
+    pass
+
+
 class TestSharerCleaning(_clean.TestSharerCleaning):
     pass
 
