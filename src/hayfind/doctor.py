@@ -964,8 +964,9 @@ _FOUND_RE = re.compile(_FOUND[0] + "([0-9]+)" + _FOUND[1])
 _HELD_RE = re.compile(_HELD[0] + "([0-9]+)" + _HELD[1])
 # A path in free text: one the known pass found, or a run from a / (not inside a word, a URL or a relative path)
 # or a ~ that starts one, another account's ~name/ among them.
-_TOKEN_RE = re.compile("(?:" + _FOUND[0] + "[0-9]+" + _FOUND[1] + "|(?<![\\w.~$)/-])/(?!/)|(?<![\\w.$)/-])~(?![\\w.-])"
-                       + "|(?<![\\w.$)/~-])~[^\\W_][\\w.-]*(?=/))" + _PATH_CHAR + "*")
+_TOKEN_HEAD = ("(?:" + _FOUND[0] + "[0-9]+" + _FOUND[1] + "|(?<![\\w.~$)/-])/(?!/)|(?<![\\w.$)/-])~(?![\\w.-])"
+               + "|(?<![\\w.$)/~-])~[^\\W_][\\w.-]*(?=/))")
+_TOKEN_RE = re.compile(_TOKEN_HEAD + _PATH_CHAR + "*")
 # What a quoted span holds besides any character but its quote: a quote a word goes on after (a name's 's), one that
 # ends a word before a / (Smiths'/x), and one that ends a word before a space when the next quote of its kind on the
 # line, but for one inside a word, closes a span (a character before it, no word after it): so '~/Smiths' Files/x'
@@ -983,7 +984,7 @@ _CHUNK_RE = re.compile("( +)(" + _PATH_CHAR + "+)")
 # The same three for a text that isn't doctor's own (Sharer.text with own=False: a built-in backend's result), where no
 # fix's `command` follows a path, so a double quote, a < or > or a ` goes on with one as any other character does.
 _ANY_PATH_CHAR = "(?:[^" + _BLANKS + "'" + _MARKS + "]|'(?=\\w)|(?<=\\w)'(?=/))"
-_ANY_TOKEN_RE = re.compile(_TOKEN_RE.pattern[:-len(_PATH_CHAR + "*")] + _ANY_PATH_CHAR + "*")
+_ANY_TOKEN_RE = re.compile(_TOKEN_HEAD + _ANY_PATH_CHAR + "*")
 _ANY_CHUNKS_RE = re.compile("(?: +" + _ANY_PATH_CHAR + "+)+")
 _ANY_CHUNK_RE = re.compile("( +)(" + _ANY_PATH_CHAR + "+)")
 # A left-out root, (.../<its last part>) followed by what doctor says of it (_left_out): the last part may hold a ),
@@ -1776,9 +1777,8 @@ class Sharer(object):
         """A message or a fix cleaned: the names an OS error in it gives (_os_errors), its paths (path()), URLs, hosts
         and the owner's names (names()). own: the text is doctor's (a row, a fix, a subject), whose paths are ones
         doctor knows and whose words after a folder it names are its own; own=False (a built-in backend's result,
-        written by the OS or a server): a double quote, a < or > or a ` doesn't end a path, and a path that isn't
-        there on disk as it stands with the words after it, or that is a folder there, takes those words up to the
-        end of their sentence (_gone_tail)."""
+        written by the OS or a server): a double quote, a < or > or a ` doesn't end a path, and a path that isn't a
+        file there on disk takes the words after it up to the end of their sentence (_gone_tail)."""
         if not isinstance(s, str) or not s:
             return s
         saved, self._own_text = self._own_text, own
