@@ -17,7 +17,13 @@ Python (3.9).
   `hayfind-run server serve --bind` on the folder's socket) is asked to leave before the server job's bootstrap,
   and one that starts during the bootstrap after it; a launchd server stand-in then takes the lock. Another
   folder's direct server, a pid the record names that another program has, and launchd's own server are left
-  alone; command lines close to a direct server's are each refused by one rule of direct_server_process alone;
+  alone; command lines close to a direct server's are each refused by one rule of direct_server_process alone
+  (code or a module joined to its flag, and a program read from stdin, among them);
+- a direct server a search starts in the gap (as launchd lets go of the old job, or during the bootstrap) that
+  takes the lock and writes its record only a moment later, or whose shell hasn't started it yet: setup waits for
+  it and asks it to leave; one that never records itself, and a lock holder nothing names, are problems within
+  the budget and are never signalled; launchd's own server starting meanwhile is waited for only until its record
+  says so; another folder's server and code run before the program are neither waited for nor signalled;
 - doctor: a job listed as SIGTERMed or SIGKILLed warns that it is going away, one in another state warns in
   neutral words, a job listed after a failed last load warns, the server job listed while a direct server holds
   the lock fails (naming the state it is listed in when that isn't a steady one), each with the line to run; a
@@ -62,12 +68,21 @@ SERVER = labels.label("server")
 # fail_rc even when nothing is listed), fail_rc, lock (a lock file whose state each bootstrap records), taken (the
 # next bootstrap finds the job loaded by someone else first), print_fail_after_bootout (how many looks after a
 # bootout fail with print_fail_rc, saying nothing). A bootstrap of a job that is listed fails with 5. Every call is
-# logged, and a bootstrap made while the job is listed in bootstrap-while-listed.txt.
+# logged, and a bootstrap made while the job is listed in bootstrap-while-listed.txt. Two hooks a test may write:
+# during-bootstrap (run by a bootstrap that loads the job, before it does) and on-unlisted (run by the first look
+# that finds a booted-out job gone: the moment a search would find the job not loaded).
 LAUNCHCTL = r'''#!/bin/bash
 D="$(cd "$(dirname "$0")" && pwd -P)/lc"
 mkdir -p "$D"
 echo "$*" >> "$D/calls.txt"
 conf() { if [ -f "$D/$1" ]; then cat "$D/$1"; else echo "$2"; fi; }
+unlisted() {   # "not listed"; the first such look after a bootout runs on-unlisted
+  if [ -f "$D/$L.after-bootout" ]; then
+    rm -f "$D/$L.after-bootout"
+    [ -x "$D/on-unlisted" ] && "$D/on-unlisted"
+  fi
+  exit 113
+}
 before() {   # true while the time in file $1 is still to come
   /usr/bin/python3 -I -c 'import sys, time; sys.exit(0 if time.time() < float(open(sys.argv[1]).read()) else 1)' "$1"
 }
@@ -87,7 +102,7 @@ case "$1" in
         exit 0
       fi
       rm -f "$D/$L.until"
-      exit 113
+      unlisted
     fi
     if [ -f "$D/$L.going" ]; then
       n="$(cat "$D/$L.going")"
@@ -97,17 +112,18 @@ case "$1" in
         exit 0
       fi
       rm -f "$D/$L.going"
-      exit 113
+      unlisted
     fi
     if [ -f "$D/$L.loaded" ]; then
       printf '%s = {\n\tstate = running\n\tpid = %s\n}\n' "$2" 4242
       exit 0
     fi
-    exit 113 ;;
+    unlisted ;;
   bootout)
     L="${2##*/}"
     if [ -f "$D/$L.loaded" ]; then
       rm -f "$D/$L.loaded"
+      touch "$D/$L.after-bootout"
       s="$(conf going_s "")"
       n="$(conf polls 0)"
       if [ -n "$s" ]; then
@@ -153,18 +169,26 @@ exit 64
 # `... server serve --launchd` (launchd's): it takes the state folder's run/server.lock as the server does, writes
 # run/server.json, says it is ready, and on SIGTERM waits STANDIN_EXIT_S (a server with a model loaded takes about
 # 2 s), removes the record, lets go and writes why it left. A launchd one started with STANDIN_PROBE=1 only tries
-# the lock and exits 0 when it got it, 3 when it was held. It leaves by itself after STANDIN_LIFE_S.
+# the lock and exits 0 when it got it, 3 when it was held. It leaves by itself after STANDIN_LIFE_S. STANDIN_DELAY_S
+# (before it tries the lock: a real server's imports take about 0.14 s) and STANDIN_RECORD_DELAY_S (between taking
+# the lock and writing the record) make it start as slowly as a test needs; one that finds the lock held writes
+# why it left too.
 SERVER_STANDIN = r'''import fcntl, json, os, signal, sys, time
 mode = "launchd" if sys.argv[-1] == "--launchd" else "bind"
 run = os.environ["STANDIN_RUN"]
 out = os.environ["STANDIN_OUT"]
+time.sleep(float(os.environ.get("STANDIN_DELAY_S") or "0"))
 fd = os.open(os.path.join(run, "server.lock"), os.O_RDWR | os.O_CREAT, 0o600)
 try:
     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
 except OSError:
+    if os.environ.get("STANDIN_PROBE") != "1":
+        with open(os.path.join(out, "left-%d" % os.getpid()), "w") as f:
+            f.write("already running")
     sys.exit(3)
 if os.environ.get("STANDIN_PROBE") == "1":
     sys.exit(0)
+time.sleep(float(os.environ.get("STANDIN_RECORD_DELAY_S") or "0"))
 info = {"pid": os.getpid(), "mode": mode, "sock": sys.argv[-1] if mode == "bind" else os.path.join(run, "server.sock"),
         "started": "2026-01-01T00:00:00+00:00", "tree_hash": None}
 if os.environ.get("STANDIN_RECORD") != "0":
@@ -324,6 +348,63 @@ class Box(object):
                    "sleep 0.02; done\n" % (q(self.run), q(self.out), q(str(exit_s)), q(sys.executable),
                                            q(self.standin), q(self.sock), q(self.out)))
         self.case.addCleanup(self.kill_started)
+
+    def standin_cmd(self, args=None, run=None, before=("-I", "-B"), delay_s=0, record_delay_s=0, exit_s=0.3,
+                    record=True, life_s=60, wrapper_s=None):
+        """(environment, argv) of a server stand-in as client.spawn_direct starts one, `<python> -I -B
+        <libexec>/hayfind-run server serve ARGS` (by default --bind this folder's socket; `before` in place of
+        -I -B), slow to start as delay_s and record_delay_s say; with wrapper_s, under the /bin/sh that starts it,
+        which waits that long and then becomes it."""
+        env = {"STANDIN_RUN": run or self.run, "STANDIN_OUT": self.out, "STANDIN_EXIT_S": str(exit_s),
+               "STANDIN_DELAY_S": str(delay_s), "STANDIN_RECORD_DELAY_S": str(record_delay_s),
+               "STANDIN_RECORD": "1" if record else "0", "STANDIN_LIFE_S": str(life_s)}
+        argv = [sys.executable] + list(before) + [self.standin, "server", "serve"] + list(args or ["--bind", self.sock])
+        if wrapper_s is not None:
+            argv = ["/bin/sh", "-c", 'sleep %s; exec "$@"' % wrapper_s, "sh"] + argv
+        return env, argv
+
+    def on_hook(self, hook, *cmds):
+        """The stand-in launchctl's hook `hook` (on-unlisted or during-bootstrap) starts each (environment, argv) of
+        `cmds` in the background and returns at once, as a search starting a server of its own does; their pids go
+        into out/spawned-<i>. None outlives the test."""
+        q = shlex.quote
+        lines = ["#!/bin/bash"]
+        for i, (env, argv) in enumerate(cmds):
+            lines.append("%s %s </dev/null >/dev/null 2>&1 &" % (" ".join("%s=%s" % (k, q(v)) for k, v in
+                                                                            sorted(env.items())),
+                                                                   " ".join(q(a) for a in argv)))
+            lines.append("echo $! > %s" % q(os.path.join(self.out, "spawned-%d" % i)))
+        write_exec(os.path.join(self.lc, hook), "\n".join(lines) + "\n")
+        self.case.addCleanup(self.kill_spawned)
+
+    def spawned(self):
+        """The pids the hook started, in its order (empty before it ran)."""
+        out = []
+        while os.path.exists(os.path.join(self.out, "spawned-%d" % len(out))):
+            with open(os.path.join(self.out, "spawned-%d" % len(out))) as f:
+                out.append(int(f.read()))
+        return out
+
+    def kill_spawned(self):
+        for pid in self.spawned():                               # each still this test's stand-in, by its arguments
+            got = S.process_args(pid)
+            if got and any(a.startswith(self.root) for a in got[1]):
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+
+    def alive(self, pid, s=2.0):
+        """True when the process `pid` this test started runs (its arguments name this tree), looked at for up to
+        `s` seconds: one started a moment ago may still be between its shell's fork and its exec."""
+        t_end = time.monotonic() + s
+        while True:
+            got = S.process_args(pid)
+            if got and any(a.startswith(self.root) for a in got[1]):
+                return True
+            if time.monotonic() >= t_end:
+                return False
+            time.sleep(0.05)
 
     def started(self):
         return [int(n[6:]) for n in os.listdir(self.out) if n.startswith("ready-")]
@@ -704,6 +785,111 @@ class TestTheDirectServer(unittest.TestCase):
         self.assertFalse(S.direct_server_process(pid, b.sock))
 
 
+class TestADirectServerStillStarting(unittest.TestCase):
+    """A search that found the job not loaded, in the gap between the bootout's end and the bootstrap, starts a
+    direct server that takes run/server.lock and writes its record only a moment later (a real one about 0.14 s
+    after its start): setup waits for it, within the job's budget, and then asks it to leave; nothing the rule
+    doesn't name is waited for or signalled."""
+
+    def assert_asked_and_gone(self, b, pid, problems):
+        self.assertEqual(problems, [])
+        self.assertEqual(b.wait_left(pid, 5), "signal 15")
+        self.assertTrue(any(("pid %d" % pid) in s and "leave" in s for s in b.said), b.said)
+        self.assertTrue(S.server_lock_free(b.state))
+        self.assertIsNone(S.direct_server(b.state))
+        self.assertEqual(b.start(["--launchd"], probe=True), 0)    # launchd's server takes the lock
+
+    def test_one_started_as_launchd_lets_go_is_asked_once_it_has_recorded_itself(self):
+        b = Box(self)
+        b.loaded()
+        b.conf(polls=2)
+        b.on_hook("on-unlisted", b.standin_cmd(delay_s=0.3))         # no lock and no record for 0.3 s
+        problems, _ = b.load()
+        pid = b.spawned()[0]
+        self.assertEqual(b.calls()[-1], "bootstrap")
+        self.assert_asked_and_gone(b, pid, problems)
+
+    def test_one_started_during_the_bootstrap_holding_the_lock_before_its_record(self):
+        b = Box(self)
+        b.on_hook("during-bootstrap", b.standin_cmd(record_delay_s=0.4))    # the lock held, no record for 0.4 s
+        problems, _ = b.load()
+        self.assert_asked_and_gone(b, b.spawned()[0], problems)
+
+    def test_one_whose_shell_hasnt_started_it_yet(self):
+        b = Box(self)
+        b.on_hook("during-bootstrap", b.standin_cmd(wrapper_s=0.4))         # /bin/sh, then the server
+        problems, _ = b.load()
+        self.assert_asked_and_gone(b, b.spawned()[0], problems)
+
+    def test_one_that_never_records_itself_is_a_problem_within_the_budget_and_isnt_signalled(self):
+        b = Box(self)
+        b.on_hook("during-bootstrap", b.standin_cmd(record=False))
+        problems, took = b.load(budget=1.0)
+        pid = b.spawned()[0]
+        self.assertLess(took, 3)
+        self.assertGreaterEqual(took, 0.9)
+        self.assertTrue(b.is_loaded())
+        self.assertEqual(len(problems), 1, problems)
+        for word in (SERVER, "pid %d" % pid, "run/server.json", "kill %d" % pid, "wait for this job ran out"):
+            self.assertIn(word, problems[0])
+        time.sleep(0.2)
+        self.assertIsNone(b.left(pid))                              # never signalled
+        self.assertTrue(b.alive(pid))
+        self.assertFalse(S.server_lock_free(b.state))
+
+    def test_a_lock_holder_nothing_names_is_a_problem_naming_the_lock_and_isnt_signalled(self):
+        import fcntl
+        b = Box(self)
+        fd = os.open(os.path.join(b.run, "server.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)                # this process: a signal would end the test
+        problems, took = b.load(budget=0.6)
+        self.assertLess(took, 3)
+        self.assertTrue(b.is_loaded())
+        self.assertEqual(len(problems), 1, problems)
+        for word in (SERVER, "run/server.lock", "lsof", os.path.join(b.run, "server.lock"),
+                     "`hayfind setup --load server`"):
+            self.assertIn(word, problems[0])
+
+    def test_launchds_own_server_starting_meanwhile_is_waited_for_only_until_it_has_recorded_itself(self):
+        b = Box(self)
+        b.on_hook("during-bootstrap", b.standin_cmd(args=["--launchd"], record_delay_s=0.3))
+        problems, took = b.load(budget=10.0)
+        pid = b.spawned()[0]
+        self.assertEqual(problems, [])
+        self.assertLess(took, 5)
+        time.sleep(0.2)
+        self.assertIsNone(b.left(pid))
+        self.assertTrue(b.alive(pid))
+
+    def test_another_folders_server_starting_meanwhile_is_neither_waited_for_nor_asked(self):
+        b = Box(self)
+        cmds = []
+        for i, kw in enumerate(({"delay_s": 0.3}, {"wrapper_s": 0.3})):     # one folder each, so both stay
+            other = os.path.join(b.root, "other%d" % i, "run")
+            os.makedirs(other)
+            cmds.append(b.standin_cmd(args=["--bind", os.path.join(other, "server-direct.sock")], run=other, **kw))
+        b.on_hook("during-bootstrap", *cmds)
+        problems, took = b.load(budget=10.0, poll=5.0)               # a wait would take 5 s
+        self.assertEqual(problems, [])
+        self.assertLess(took, 4)
+        for pid in b.spawned():
+            self.assertIsNone(b.wait_left(pid, 1.5))
+            self.assertTrue(b.alive(pid))
+
+    def test_code_before_the_program_is_neither_waited_for_nor_asked(self):
+        b = Box(self)
+        code = "import time; time.sleep(30)"
+        b.on_hook("during-bootstrap", b.standin_cmd(before=["-c" + code]), b.standin_cmd(before=["-Ic" + code]),
+                  b.standin_cmd(before=["-I", "-B", "-c", "-1;" + code]))
+        problems, took = b.load(budget=10.0, poll=5.0)
+        self.assertEqual(problems, [])
+        self.assertLess(took, 4)
+        for pid in b.spawned():
+            self.assertTrue(b.alive(pid))
+        self.assertTrue(S.server_lock_free(b.state))
+
+
 PROBE = "import os, sys, time\nopen(os.environ['READY'], 'w').close()\ntime.sleep(30)\n"
 
 
@@ -756,6 +942,40 @@ class TestTheCommandLineRule(unittest.TestCase):
     def test_code_before_the_program(self):
         prog = self.prog("hayfind-run")
         self.assertFalse(self.judge([sys.executable, "-c", PROBE, prog, "server", "serve", "--bind", self.b.sock]))
+
+    def test_code_or_a_module_attached_to_its_flag_before_the_program(self):
+        prog = self.prog("hayfind-run")
+        self.prog("probe_mod.py")
+        code = "-1;" + PROBE.replace("\n", ";").rstrip(";")              # code that starts like a flag
+        for before in (["-c" + PROBE], ["-Ic" + PROBE], ["-IBc" + PROBE], ["-I", "-B", "-c", code], ["-c", code],
+                       ["-mprobe_mod"], ["-Bmprobe_mod"], ["-m", "probe_mod"]):
+            with self.subTest(before=[a[:12] for a in before]):
+                self.assertFalse(self.judge([sys.executable] + before + [prog, "server", "serve", "--bind",
+                                                                         self.b.sock], cwd=self.b.libexec))
+
+    def test_the_program_read_from_stdin(self):
+        prog = self.prog("hayfind-run")
+        self.n += 1
+        ready = os.path.join(self.b.out, "probe-%d" % self.n)
+        p = subprocess.Popen([sys.executable, "-", prog, "server", "serve", "--bind", self.b.sock],
+                             env={"PATH": "/usr/bin:/bin", "READY": ready}, stdin=subprocess.PIPE,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        threading.Thread(target=p.wait, daemon=True).start()
+        self.addCleanup(Box._end, p)
+        p.stdin.write(PROBE.encode())
+        p.stdin.close()
+        t_end = time.monotonic() + 15
+        while not os.path.exists(ready) and time.monotonic() < t_end and p.poll() is None:
+            time.sleep(0.02)
+        self.assertTrue(os.path.exists(ready))
+        self.assertFalse(S.direct_server_process(p.pid, self.b.sock))
+
+    def test_flags_whose_own_argument_holds_those_letters(self):
+        prog = self.prog("hayfind-run")
+        for before in (["-Wignore::DeprecationWarning"], ["-I", "-Xfrozen_modules=off"], ["-IB"]):
+            with self.subTest(before=before):
+                self.assertTrue(self.judge([sys.executable] + before + [prog, "server", "serve", "--bind",
+                                                                        self.b.sock]))
 
     def test_another_program_name(self):
         for name in ("hayfind-run-x", "hayfind-runner", "xhayfind-run"):
