@@ -956,9 +956,10 @@ def installed_differs(rendered, env=None):
 
 # How setup waits for launchd when it loads a job that is loaded already (load_agents, unload_agents). A bootout
 # returns while launchd still lists the old job (as SIGTERMed, with its pid) until its process has exited: a server
-# with a model loaded takes about 2 s, and launchd kills a job that is still there 20 s after the TERM (its default
-# ExitTimeOut, which no job of hayfind's changes). A bootstrap of the label meanwhile fails. Each wait looks at once,
-# then every RELOAD_POLL_S seconds, and gives up after RELOAD_BUDGET_S (both arguments of the functions, for tests).
+# with a model loaded takes about 2 s, and launchd kills a job still there once its ExitTimeOut has passed (no job of
+# hayfind's sets one; launchd.plist(5) leaves the default system-defined, long 20 s). A bootstrap of the label
+# meanwhile fails. Each wait looks at once, then every RELOAD_POLL_S seconds, and gives up after RELOAD_BUDGET_S
+# (both arguments of the functions, for tests).
 RELOAD_BUDGET_S = 30.0
 RELOAD_POLL_S = 0.2
 BOOTSTRAP_TRIES = 4                  # bootstraps of one job, the first included, while it fails as a transient one

@@ -17,7 +17,7 @@ Python (3.9).
   alone;
 - doctor: a job listed as SIGTERMed warns, a job listed after a failed last load warns, the server job loaded while
   a direct server holds the lock fails, each with the line to run; a direct server with the job not loaded is the
-  fallback and fails nothing; doctor writes nothing.
+  fallback and fails nothing; doctor writes nothing, and doctor --share keeps those rows' words and names no path.
 
 The stand-ins keep their state in their own folder; no real launchctl ever runs, and every process signalled is a
 stand-in this file started. stdlib only; runs on /usr/bin/python3 3.9 (test_v_launchd_reload runs the same tests
@@ -37,7 +37,7 @@ import threading
 import time
 import unittest
 
-from _harness import require_temp_home   # noqa: E402
+from _harness import LIBEXEC, require_temp_home   # noqa: E402
 
 require_temp_home("test_s_launchd_reload")
 
@@ -609,6 +609,31 @@ esac
         self.assertEqual(c["job.server"]["message"], "%s is installed but not loaded" % SERVER)
         self.assertEqual(self.w.listing(), before)                # doctor wrote nothing
         self.assertIsNone(b.left(pid))                            # and signalled nothing
+
+    def test_the_rows_as_doctor_share_prints_them(self):
+        b = Box(self)
+        pid = b.start(["--bind", os.path.join(self.w.state, "run", "server-direct.sock")],
+                      run=os.path.join(self.w.state, "run"))
+        for env, level, word in (({"STUB_STATE": "running"}, "fail", "direct server (pid %d)" % pid),
+                                 ({"STUB_STATE": "SIGTERMed", "STUB_PID": str(PID)}, "fail",
+                                  "direct server (pid %d)" % pid)):
+            r = subprocess.run([sys.executable, "-I", "-B", str(LIBEXEC / "hayfind"), "doctor", "--share", "--json"],
+                               env=self.w.env(HAYFIND_PROFILE=self.prof, **env), capture_output=True, text=True,
+                               timeout=300, stdin=subprocess.DEVNULL, cwd=self.w.root)
+            rows = {c["id"]: c for c in json.loads(r.stdout)["checks"]}
+            self.assertEqual(rows["job.server"]["level"], level)
+            self.assertIn(word, rows["job.server"]["message"])
+            self.assertIn("kill %d" % pid, rows["job.server"]["hint"])
+            for kind in labels.KINDS:
+                self.assertNotIn(self.w.root, json.dumps(rows["job." + kind]))
+        os.kill(pid, signal.SIGTERM)
+        b.wait_left(pid)
+        r = subprocess.run([sys.executable, "-I", "-B", str(LIBEXEC / "hayfind"), "doctor", "--share", "--json"],
+                           env=self.w.env(HAYFIND_PROFILE=self.prof, STUB_STATE="SIGTERMed", STUB_PID=str(PID)),
+                           capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL, cwd=self.w.root)
+        row = {c["id"]: c for c in json.loads(r.stdout)["checks"]}["job.server"]
+        self.assertEqual(row["level"], "warn")
+        self.assertIn("SIGTERMed (pid %d)" % PID, row["message"])
 
 
 if __name__ == "__main__":
