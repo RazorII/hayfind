@@ -8,6 +8,8 @@ Tested on 2026-11-29 on a clean macOS 26.6 account, with hayfind 0.1.1, Claude D
 
 The index and every search stay on the Mac on every route. What differs is which model reads the results, and where they go from there.
 
+Ollama and Osaurus are needed only for the Osaurus route, and Osaurus's iPhone app only to ask from the phone.
+
 | Route | Where you ask | Who reads the results | Where the results go |
 |---|---|---|---|
 | The terminal | the Mac | you | nowhere |
