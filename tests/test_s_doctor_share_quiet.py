@@ -13,6 +13,13 @@ route is real. A probe that exits (SystemExit) keeps the rows before it and adds
 checked in a child: what is written to file descriptors 1 and 2 while it runs is counted, never kept, and the
 streams come back afterwards unless it seals them.
 
+The cleaner's edges the same audit found, in this process (TestTheCleanersEdges): in a built-in backend's result,
+a host of two parts whose last is a top-level domain and a file extension too (x.app, x.sh, x.zip) is <host>, and
+an unquoted path takes the words after it to the end of their sentence when it isn't a file there on disk, past a
+folder doctor knows, a comma, a bracket, a double quote, a < or > or a backtick; doctor's own texts keep their
+words. A refused reader's result_from_extra keys holding "; " are <value> up to the next problem the registry words
+itself, and a probe's answer is doctor's roots sentence only in the forms doctor makes it.
+
 The doctor runs are subprocesses on this interpreter with a temp HOME and temp state (test_s_doctor_share's
 world). The names are invented. test_v_doctor_share_quiet runs the same tests on the venv's Python. stdlib only.
 """
@@ -30,6 +37,7 @@ require_temp_home("test_s_doctor_share_quiet")
 
 from test_s_doctor import tools              # noqa: E402
 from test_s_doctor_share import World, alert_line  # noqa: E402
+import test_s_doctor_share_routes as _routes  # noqa: E402  (its in-process cleaner case only)
 
 MARK = "zorblatt"                            # what every planted write says
 FOLDER = "Pellow plugins"                    # the owner's plug-in folder
@@ -414,6 +422,108 @@ class TestTheDrain(QuietCase):
         self.assertEqual(r.returncode, 0)
         self.assertEqual(r.stdout, "counted 6\n")
         self.assertEqual(r.stderr, "")
+
+
+WORD = "Frumple"                             # a name of the owner's, in a host or a path in free text
+BQ = chr(96)                                 # a backtick
+
+
+class TestTheCleanersEdges(_routes.SharerCase):
+    """The cleaner in this process (no profile): a host of two parts ending in a top-level domain that is also a file
+    extension; a path in a built-in backend's result that a known folder, a comma or a bracket, a quote, a < or > or
+    a backtick once cut short; and two of a plug-in's texts shaped like doctor's own forms."""
+
+    def words(self, got):
+        self.assertNotIn(WORD.lower(), got.lower())
+        self.assertNotIn("quillmarsh", got.lower())
+
+    def test_two_part_hosts_in_a_built_in_backends_result(self):
+        for raw, want in (
+                ("can't reach quillmarsh.app right now", "can't reach <host> right now"),
+                ("can't reach quillmarsh.sh right now", "can't reach <host> right now"),
+                ("can't reach quillmarsh.md right now", "can't reach <host> right now"),
+                ("can't reach quillmarsh.py right now", "can't reach <host> right now"),
+                ("relay quillmarsh.zip refused", "relay <host> refused"),
+                ("can't reach quillmarsh.so now", "can't reach <host> now"),
+                ("POST quillmarsh.app failed", "POST <host> failed"),
+                ("can't reach quillmarsh.tools or quillmarsh.data", "can't reach <host> or <host>"),
+                ("wrote index.db and ledger.txt", "wrote index.db and ledger.txt")):
+            for backend in ("smtp", "macos", "log"):
+                with self.subTest(raw=raw, backend=backend):
+                    self.assertEqual(self.sh.result("not sent: " + raw, backend), "not sent: " + want)
+        for raw in ("deploy.sh is stuck in iCloud", "the profile's gpu.lock_dir", "x.py: DENYLIST_EXTRA"):
+            with self.subTest(raw=raw):
+                self.assertEqual(self.sh.text(raw), raw)            # doctor's own texts name its own files
+
+    def test_paths_in_a_built_in_backends_result(self):
+        h = self.home
+        for there in (False, True):
+            if there:
+                for d in ("Desktop", "Documents", "Downloads", ".hayfind"):
+                    os.makedirs(os.path.join(h, d))
+            for raw in ("%s/Desktop %s right now" % (h, WORD), "%s/Documents (%s) now" % (h, WORD),
+                        "%s/Desktop, %s now" % (h, WORD), "%s/Downloads [%s] now" % (h, WORD),
+                        "%s/.hayfind %s now" % (h, WORD), "%s/Quill%s%s%s/x.txt now" % (h, BQ, WORD, BQ),
+                        '%s/Invoice "%s".pdf now' % (h, WORD)):
+                for backend in ("smtp", "macos", "log"):
+                    with self.subTest(raw=raw, there=there, backend=backend):
+                        got = self.sh.result("not sent: can't open " + raw, backend)
+                        self.assertEqual(got, "not sent: can't open ~/<path>")
+            got = self.sh.result("not sent: can't open /Volumes/Quill<%s>/x.txt now" % WORD, "smtp")
+            self.assertEqual(got, "not sent: can't open <path>")
+
+    def test_a_file_there_ends_a_path_in_a_result(self):
+        p = os.path.join(self.home, "Documents", "notes.txt")
+        os.makedirs(os.path.dirname(p))
+        with open(p, "w") as f:
+            f.write("")
+        self.assertEqual(self.sh.result("not sent: can't open %s right now" % p, "smtp"),
+                         "not sent: can't open ~/<path> right now")
+
+    def test_doctors_own_rows_keep_their_words(self):
+        """Doctor's own texts still keep the words after a folder they name (its own sentences say so)."""
+        for raw in ("Conversations in ~/.claude and folders outside the places macOS protects are read without it",
+                    "A protected source (~/Documents, ~/Desktop, ~/Downloads, iCloud Drive, Notes, Reminders) reads as "
+                    "denied"):
+            with self.subTest(raw=raw):
+                self.assertEqual(self.sh.text(raw), raw)
+
+    def test_extra_keys_holding_a_semicolon(self):
+        o = "plugin:" + os.path.join(self.root, "x", "snorvel_reader.py")
+        for raw, want in (
+                ("a reader was refused: bad_spec: reader 'snorvel' from %s: result_from_extra names keys outside "
+                 "extra_keys: wexley; %s" % (o, WORD), "a reader was refused: bad_spec: reader 'plugin-1' from "
+                 "plugin:<path>: result_from_extra names keys outside extra_keys: <value>"),
+                ("a reader was refused: bad_spec: reader 'snorvel' from %s: result_from_extra names keys outside "
+                 "extra_keys: wexley, %s; result_from_extra needs a result_field; probe is not callable" % (o, WORD),
+                 "a reader was refused: bad_spec: reader 'plugin-1' from plugin:<path>: result_from_extra names keys "
+                 "outside extra_keys: <value>, <value>; result_from_extra needs a result_field; probe is not "
+                 "callable")):
+            with self.subTest(raw=raw):
+                self.sh.plugin("snorvel")
+                got = self.sh.row({"level": "warn", "id": "readers", "message": raw})["message"]
+                self.assertEqual(got, want)
+                self.words(got)
+
+    def test_a_probe_answer_shaped_like_the_roots_sentence(self):
+        self.sh.plugin("snorvel")
+        tail = (", so collect leaves it out, keeping its documents, and alerts (at most once a day) until it is "
+                "fixed; it reads the other roots")
+        for raw, want in (
+                ("root 1 of 2 trindle %s" % WORD + tail + " (needs no permission)", "<text> (needs no permission)"),
+                ("a root %s" % WORD + tail + ", which answer %s (needs no permission)" % WORD,
+                 "<text> (needs no permission)"),
+                ("root 1 of 2 (.../%s) isn't there" % WORD + tail + " (needs no permission)",
+                 "root 1 of 2 (.../folder) isn't there" + tail + " (needs no permission)"),
+                ("root 1 of 3 (.../%s) can't be listed; root 3 of 3 (.../%s) isn't there" % (WORD, WORD)
+                 + tail.replace("it out, keeping its", "them out, keeping their") + ", which answer evicted "
+                 "(needs no permission)", "root 1 of 3 (.../folder) can't be listed; root 3 of 3 (.../folder) isn't "
+                 "there" + tail.replace("it out, keeping its", "them out, keeping their") + ", which answer evicted "
+                 "(needs no permission)")):
+            with self.subTest(raw=raw):
+                got = self.sh.row({"level": "warn", "id": "reader.snorvel", "message": raw})["message"]
+                self.assertEqual(got, want)
+                self.words(got)
 
 
 if __name__ == "__main__":

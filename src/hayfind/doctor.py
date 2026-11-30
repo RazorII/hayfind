@@ -7,7 +7,12 @@
     --share runs the same checks and prints them cleaned for a public issue (Sharer, below), then a summary of
     the alerts the event logs hold (alert_summary) and, when there are any, the names it kept as they are (a
     plug-in named like one of doctor's own words); with --json, {"ok", "version", "share", "checks", "alerts",
-    "kept_names"}. The exit codes stay the same
+    "kept_names", "left_out_lines"}. The exit codes stay the same. Its checks run with stdout and stderr on a
+    drain (_Drain): nothing a plug-in, a program it starts or Python about one writes while they import, parse
+    and probe the plug-ins is shown, only how many lines were left out (a last text line when there were any, and
+    left_out_lines); the report is printed from doctor's own cleaned values (share_report), and stdout and stderr
+    stay closed off to the end of the process. A check that stops on an error (a plug-in's SystemExit) keeps the
+    rows before it and adds a failing `doctor` row, so the exit is 3
 
 It writes nothing and opens no network connection: the event lines a reader's probe would log are kept in
 memory, and the index is read without writing its files (read_index, which names one race it leaves). Each
@@ -975,6 +980,12 @@ _QUOTED_RE = re.compile("(['\"])((?:" + _FOUND[0] + "[0-9]+" + _FOUND[1] + "|/|~
 # What follows a path in free text: words, each after one space or more (a name may hold two), and each of them.
 _CHUNKS_RE = re.compile("(?: +" + _PATH_CHAR + "+)+")
 _CHUNK_RE = re.compile("( +)(" + _PATH_CHAR + "+)")
+# The same three for a text that isn't doctor's own (Sharer.text with own=False: a built-in backend's result), where no
+# fix's `command` follows a path, so a double quote, a < or > or a ` goes on with one as any other character does.
+_ANY_PATH_CHAR = "(?:[^" + _BLANKS + "'" + _MARKS + "]|'(?=\\w)|(?<=\\w)'(?=/))"
+_ANY_TOKEN_RE = re.compile(_TOKEN_RE.pattern[:-len(_PATH_CHAR + "*")] + _ANY_PATH_CHAR + "*")
+_ANY_CHUNKS_RE = re.compile("(?: +" + _ANY_PATH_CHAR + "+)+")
+_ANY_CHUNK_RE = re.compile("( +)(" + _ANY_PATH_CHAR + "+)")
 # A left-out root, (.../<its last part>) followed by what doctor says of it (_left_out): the last part may hold a ),
 # never a /; then any other (.../<name>).
 _LEFT_OUT_RE = re.compile(r"\(\.\.\./[^/\n]*\)(?= (?:isn't there|can't be listed))")
@@ -1000,7 +1011,11 @@ _IPV4_RE = re.compile("(?<![\\w.:-])(?:%s\\.){3}%s(:[0-9]{1,5}(?![0-9]))?(?![\\w
 FILE_EXTENSIONS = frozenset(w.lower() for w in TREE_WORDS) | frozenset((
     "pdf", "md", "html", "csv", "xml", "yml", "yaml", "ini", "conf", "dylib", "so", "zip", "gz", "tar", "png", "jpg",
     "jpeg", "heic", "docx", "xlsx", "pptx", "rtf", "bak", "tmp", "pid", "whl", "dmg", "pkg", "js", "app", "command"))
+# Those that are also top-level domains (IANA's root zone list, read 2026-11-30): in a text that isn't doctor's own, a
+# name of two parts ending in one is as likely a host as a file, so it is a host there (Sharer._hosts).
+DOMAIN_EXTENSIONS = frozenset(("app", "data", "md", "pid", "py", "sh", "so", "tools", "zip"))
 _CLAUSE_END = ".:,!?;"                  # a word a path in free text ends at, or a run of words after it does
+_ANY_CLAUSE_END = ".:!?"                # the same in a text that isn't doctor's own (a comma may be in a name there)
 # A quoted value, as %r prints one: the same spans as _IN_QUOTES, but a backslash only ever starts an escape (\\.), so
 # a run of backslashes is read one way, in linear time.
 _IN_LITERAL = _IN_QUOTES.replace("(?!\\1)[^\\n" + _MARKS + "]", "(?!\\1)[^\\n\\\\" + _MARKS + "]", 1)
@@ -1054,6 +1069,13 @@ _UNKNOWN_KEY_RE = re.compile("\\Aunknown key (.+?) \\(ignored(?:; keys nest: wri
 _KEY_RES = (re.compile("(gives the key )(.+?)( twice in one object)"),
             re.compile("(\\bbad_value: )([^\\s/]+)( )"),
             re.compile("(can't be used: )(readers\\.[^\\s/]+)( must be )"))
+# The keys result_from_extra lists outside extra_keys (registry.validate): a key may hold "; ", so the list runs to the
+# next problem validate words itself (those it can give after this one) or to the end.
+_AFTER_EXTRA_KEYS = ("result_from_extra needs a result_field", "result is not callable", "result needs a result_field",
+                     "probe is not callable", "probe must accept ", "claims is not callable", "on_gone must be one of ",
+                     "listed_after names ", "a reader can't be listed after itself", "id_prefix ")
+_EXTRA_KEYS_RE = re.compile("(result_from_extra names keys outside extra_keys: )(.*?)(?=; (?:%s)|\\Z)"
+                            % "|".join(map(re.escape, _AFTER_EXTRA_KEYS)), re.S)
 # A plug-in module as the registry names it (hayfind_plugin_<8 hex>_<the file's stem>): <path>.
 _PLUGIN_MODULE_WORD_RE = re.compile("hayfind_plugin_[0-9a-f]{8}_[\\w-]*")
 # The rows that print a plug-in's own words or Python's error about one, as check_readers and check_deny_lists make
@@ -1067,10 +1089,11 @@ READER_HEADS = ("off in the profile", "no probe", "denied from this process", "n
                 "ok from this process", "switched on in the profile, but no installed reader serves it",
                 "not probed: the deny-lists can't be put together, so collect reads nothing (see deny_lists)",
                 "ok", "evicted", "denied", "missing")
-_ROOTS_HEAD_RE = re.compile("\\A(?:root [0-9]+ of [0-9]+ |a root |[0-9]+ of the folders the profile lists under roots )"
-                            ".*, so collect leaves (?:it|them) out, keeping (?:its|their) documents, and alerts \\(at "
-                            "most once a day\\) until it is fixed; it reads the other roots(?:, which answer [a-z]+)?"
-                            "\\Z", re.S)
+_ROOT_LEFT_OUT = "(?:root [0-9]+ of [0-9]+|a root) \\(\\.\\.\\./[^/\\n]*\\) (?:isn't there|can't be listed)"
+_ROOTS_HEAD_RE = re.compile("\\A(?:[0-9]+ of the folders the profile lists under roots (?:is|are) missing or can't be "
+                            "listed|" + _ROOT_LEFT_OUT + "(?:; " + _ROOT_LEFT_OUT + ")*), so collect leaves (?:it|them) "
+                            "out, keeping (?:its|their) documents, and alerts \\(at most once a day\\) until it is "
+                            "fixed; it reads the other roots(?:, which answer (?:evicted|denied|missing))?\\Z")
 
 
 def _forms(*forms):
@@ -1260,6 +1283,7 @@ class Sharer(object):
     def __init__(self, env=None, C=None, ids=()):
         self.env = os.environ if env is None else env
         self.C = C
+        self._own_text = True                           # text() is cleaning doctor's own words (its `own`)
         self.uid = os.getuid()
         self.kept = []                                 # plug-in and owner names left as they are (own_words)
         self.own_words = self._own_words(ids)
@@ -1748,12 +1772,22 @@ class Sharer(object):
             s = wre.sub(lambda m: words[m.group(0)], s)
         return s
 
-    def text(self, s):
+    def text(self, s, own=True):
         """A message or a fix cleaned: the names an OS error in it gives (_os_errors), its paths (path()), URLs, hosts
-        and the owner's names (names())."""
+        and the owner's names (names()). own: the text is doctor's (a row, a fix, a subject), whose paths are ones
+        doctor knows and whose words after a folder it names are its own; own=False (a built-in backend's result,
+        written by the OS or a server): a double quote, a < or > or a ` doesn't end a path, and a path that isn't
+        there on disk as it stands with the words after it, or that is a folder there, takes those words up to the
+        end of their sentence (_gone_tail)."""
         if not isinstance(s, str) or not s:
             return s
-        s = _nfc(s)
+        saved, self._own_text = self._own_text, own
+        try:
+            return self._text(_nfc(s))
+        finally:
+            self._own_text = saved
+
+    def _text(self, s):
         s = _LEFT_OUT_RE.sub("(.../%s)" % SHARE_FOLDER, s)
         s = _LEFT_OUT_ANY_RE.sub("(.../%s)" % SHARE_FOLDER, s)
         found, held = [], []
@@ -1776,8 +1810,9 @@ class Sharer(object):
             s = self._known.sub(find, s)
         s = _QUOTED_RE.sub(lambda m: m.group(1) + hold(self.path(real(m.group(2)))) + m.group(1), s)
         out, pos = [], 0
+        token_re = _TOKEN_RE if self._own_text else _ANY_TOKEN_RE
         while True:
-            m = _TOKEN_RE.search(s, pos)
+            m = token_re.search(s, pos)
             if m is None:
                 out.append(s[pos:])
                 break
@@ -1818,13 +1853,18 @@ class Sharer(object):
     def _hosts(self, s):
         """`s` with each host outside a URL <host> (_BARE_HOST_RE, _IPV4_RE), its port kept; but a name made only of
         doctor's own words, the schema's and the package's module names (my.prefix.index, gpu.lock, tools.gitleaks,
-        hayfind.common), or a file's name of two parts (deploy.sh)."""
+        hayfind.common), or a file's name of two parts (deploy.sh, index.db). In a text that isn't doctor's own (a
+        built-in backend's result, text(own=False)), where a host it doesn't know can appear, a name of two parts
+        whose extension is also a top-level domain (DOMAIN_EXTENSIONS: x.app, x.sh, x.zip) is a host unless it is made
+        of doctor's own words; doctor's own texts name no host but the ones it knows (the smtp server: exact)."""
         def host(m):
             name, port = m.group(1), m.group(2) or ""
             if all(t.isdigit() or t in self.tree_words or t in self.schema_words or t in self.module_words
                    for t in _tokens([name])):
                 return m.group(0)
-            if name.count(".") == 1 and not port and name.rsplit(".", 1)[1].lower() in FILE_EXTENSIONS:
+            ext = name.rsplit(".", 1)[1].lower()
+            if name.count(".") == 1 and not port and ext in FILE_EXTENSIONS and (self._own_text
+                                                                             or ext not in DOMAIN_EXTENSIONS):
                 return m.group(0)
             return SHARE_HOST + port
         s = _BARE_HOST_RE.sub(host, s)
@@ -1836,10 +1876,11 @@ class Sharer(object):
         is there on disk goes (lstat only), or as far as its last word holding a / that isn't a path of its own (no
         / or ~ first) and leaves no bracket open (_opens: doctor's own words in brackets after a folder it names), and
         then what _gone_tail adds. The words taken, with the spaces before each ("" for none)."""
-        more = _CHUNKS_RE.match(s, at)
+        own = self._own_text
+        more = (_CHUNKS_RE if own else _ANY_CHUNKS_RE).match(s, at)
         if not more:
             return ""
-        parts = _CHUNK_RE.findall(more.group(0))
+        parts = (_CHUNK_RE if own else _ANY_CHUNK_RE).findall(more.group(0))
 
         def joined(k):
             return "".join(sp + w for sp, w in parts[:k])
@@ -1888,19 +1929,23 @@ class Sharer(object):
         ends (_whole: doctor's own texts name those followed by words, as in "Conversations in ~/.claude and
         folders ...")."""
         words = [w for _, w in parts]
+        ends = tuple(_CLAUSE_END if self._own_text else _ANY_CLAUSE_END)
         taken = p + "".join(sp + w for sp, w in parts[:best])
-        known = not best and token is not None and _FOUND_RE.fullmatch(_trim(token))
-        if known or taken.endswith(tuple(_CLAUSE_END)) or best == len(words):
+        known = self._own_text and not best and token is not None and _FOUND_RE.fullmatch(_trim(token))
+        if known or taken.endswith(ends) or best == len(words):
             return best
         core = _trim(taken)
-        if self._there(core) or (not self.path(core).endswith(SHARE_PATH)
-                                 and (self._own_only(words[best]) or self._whole(core))):
+        if not self._own_text:                          # nothing after it is doctor's: only a file there ends it
+            if self._there(core) and not os.path.isdir(self._abs(core)):
+                return best
+        elif self._there(core) or (not self.path(core).endswith(SHARE_PATH)
+                                   and (self._own_only(words[best]) or self._whole(core))):
             return best
         for w in words[best:]:
             if w.startswith(("/", "~")) or not re.search("[^\\W_]", w):
                 break
             best += 1
-            if w.endswith(tuple(_CLAUSE_END)):
+            if w.endswith(ends):
                 break
         return best
 
@@ -2090,7 +2135,7 @@ class Sharer(object):
         """A spec's problems (registry.validate's, joined by "; "): each value it quotes <value> but for a name doctor
         knows, and the keys result_from_extra lists."""
         s = _REPR_RE.sub(lambda m: self._repr_name(m.group(0)), s)
-        return re.sub("(extra_keys: )([^;]*)", lambda m: m.group(1) + ", ".join(
+        return _EXTRA_KEYS_RE.sub(lambda m: m.group(1) + ", ".join(
             k if self._is_own(k) else SHARE_VALUE for k in m.group(2).split(", ")), s)
 
     def _rebuild(self, m, kinds):
@@ -2199,7 +2244,7 @@ class Sharer(object):
         if r in ("sent", "dry run", "debounced"):
             return r
         if isinstance(backend, str) and backend in NOTIFY_BUILTINS and not self.blind:
-            return self.text(r)
+            return self.text(r, own=False)
         if not r.startswith(("not sent", "dry run")):
             return SHARE_TEXT
         if r == "not sent":

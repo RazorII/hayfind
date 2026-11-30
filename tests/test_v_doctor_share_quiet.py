@@ -27,5 +27,9 @@ class TestTheDrain(_quiet.TestTheDrain):
     pass
 
 
+class TestTheCleanersEdges(_quiet.TestTheCleanersEdges):
+    pass
+
+
 if __name__ == "__main__":
     unittest.main()
