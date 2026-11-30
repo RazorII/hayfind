@@ -123,8 +123,8 @@ from datetime import datetime, timezone
 SCRIPT_VERSION = 1
 CONTRACT = "hayfind-bench-runner-speed"
 PAIR_CONTRACT = "hayfind-bench-runner-speed-pair"
-# "About as fast": each runner reaches at least this share of the other's rate. A project decision, proposed at
-# 0.90; this is the one place it is set, and every verdict reads it.
+# "About as fast": each runner reaches at least this share of the other's rate. A project decision, proposed here;
+# this is the one place it is set, and every verdict reads it.
 ABOUT_AS_FAST = 0.90
 RUNNERS = ("ollama", "osaurus", "other")
 KNOWN_RUNNERS = ("ollama", "osaurus")
@@ -1207,10 +1207,11 @@ def fairness(a, b, declared):
     return out
 
 
-def judge(ratio, tolerance=ABOUT_AS_FAST):
+def judge(ratio, tolerance=None):
     """The second runner against the first from its rate's ratio: "faster", "about as fast" or "slower". About as
-    fast means each reaches at least `tolerance` of the other's rate (ratios compared to 6 decimals, so a ratio of
-    exactly the tolerance is about as fast)."""
+    fast means each reaches at least the tolerance (ABOUT_AS_FAST, read at each call) of the other's rate; ratios
+    are compared to 6 decimals, so a ratio of exactly the tolerance is about as fast."""
+    tolerance = ABOUT_AS_FAST if tolerance is None else tolerance
     if not _num(ratio) or ratio <= 0:
         return None
     if round(ratio, 6) < tolerance:
