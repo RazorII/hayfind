@@ -386,9 +386,9 @@ class Box(object):
         return out
 
     def kill_spawned(self):
-        for pid in self.spawned():                               # each still this test's stand-in, by its arguments
+        for pid in self.spawned():                               # each still this test's, by its arguments
             got = S.process_args(pid)
-            if got and any(a.startswith(self.root) for a in got[1]):
+            if got and any(a.startswith(self.root) or a == self.sock for a in got[1]):
                 try:
                     os.kill(pid, signal.SIGKILL)
                 except OSError:
@@ -858,13 +858,43 @@ class TestADirectServerStillStarting(unittest.TestCase):
         fd = os.open(os.path.join(b.run, "server.lock"), os.O_RDWR | os.O_CREAT, 0o600)
         self.addCleanup(os.close, fd)
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)                # this process: a signal would end the test
-        problems, took = b.load(budget=0.6)
-        self.assertLess(took, 3)
+        at = os.path.join(b.out, "bootstrapped-at")
+        write_exec(os.path.join(b.lc, "during-bootstrap"), "#!/bin/bash\n/usr/bin/python3 -I -c 'import time; "
+                   "print(time.time())' > %s\n" % shlex.quote(at))
+        t0 = time.time()
+        problems, took = b.load(budget=2.0)
+        with open(at) as f:
+            self.assertLess(float(f.read()) - t0, 1.0)              # the bootstrap isn't held back for it
+        self.assertGreaterEqual(took, 1.9)                          # the look after it waits, then names it
+        self.assertLess(took, 5)
         self.assertTrue(b.is_loaded())
         self.assertEqual(len(problems), 1, problems)
         for word in (SERVER, "run/server.lock", "lsof", os.path.join(b.run, "server.lock"),
                      "`hayfind setup --load server`"):
             self.assertIn(word, problems[0])
+
+    def test_a_real_direct_server_started_during_the_bootstrap_is_asked_once_it_has_recorded_itself(self):
+        b = Box(self)
+        q = shlex.quote
+        env = dict((k, v) for k, v in os.environ.items() if k.startswith("HAYFIND_") and k != "HAYFIND_HOME")
+        env.update(PATH="/usr/bin:/bin", HOME=b.home, HAYFIND_HOME=b.state)
+        write_exec(os.path.join(b.lc, "during-bootstrap"),
+                   "#!/bin/bash\nenv -i %s %s -I -B %s server serve --bind %s </dev/null >%s 2>&1 &\necho $! > %s\n"
+                   % (" ".join("%s=%s" % (k, q(v)) for k, v in sorted(env.items())), q(sys.executable),
+                      q(str(LIBEXEC / "hayfind-run")), q(b.sock), q(os.path.join(b.out, "direct.log")),
+                      q(os.path.join(b.out, "spawned-0"))))        # as client.spawn_direct starts one: no wait
+        self.addCleanup(b.kill_spawned)
+        problems, _ = b.load()
+        pid = b.spawned()[0]
+        self.assertEqual(problems, [])
+        self.assertTrue(any(("pid %d" % pid) in s and "leave" in s for s in b.said), b.said)
+        t_end = time.monotonic() + 10
+        while S.process_args(pid) and time.monotonic() < t_end:
+            time.sleep(0.05)
+        self.assertIsNone(S.process_args(pid))
+        self.assertTrue(S.server_lock_free(b.state))
+        self.assertIsNone(S.direct_server(b.state))
+        self.assertEqual(b.start(["--launchd"], probe=True), 0)    # launchd's server takes the lock
 
     def test_launchds_own_server_starting_meanwhile_is_waited_for_only_until_it_has_recorded_itself(self):
         b = Box(self)
