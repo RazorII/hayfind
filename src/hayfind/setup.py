@@ -1019,22 +1019,77 @@ def direct_socket(state):
     return socket_paths(state)[1]
 
 
+_PIDINFO_BSD, _BSDINFO_SIZE, _ZOMBIE = 3, 136, 5    # libproc's PROC_PIDTBSDINFO, sizeof(proc_bsdinfo), SZOMB
+_CTL_KERN, _KERN_ARGMAX, _KERN_PROCARGS2 = 1, 8, 49
+
+
+def process_args(pid):
+    """(uid, argv) of the live process `pid`, as the kernel has them: its owner from libproc's proc_pidinfo
+    (PROC_PIDTBSDINFO) and its arguments, each one whole, from sysctl's KERN_PROCARGS2. None when the process is
+    gone or a zombie (proc_pidinfo then fails, or its status is SZOMB), belongs to another user (whose arguments the
+    kernel doesn't hand over), or can't be read at all. Neither signals nor runs anything: /bin/ps is setuid, so a
+    sandboxed process couldn't run it, and it joins the arguments with spaces."""
+    import ctypes
+    import struct
+    try:
+        libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+        info = libc.proc_pidinfo
+        info.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
+        info.restype = ctypes.c_int
+        ctl = libc.sysctl
+        ctl.argtypes = [ctypes.POINTER(ctypes.c_int), ctypes.c_uint, ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t),
+                        ctypes.c_void_p, ctypes.c_size_t]
+        ctl.restype = ctypes.c_int
+        buf = ctypes.create_string_buffer(_BSDINFO_SIZE)
+        if info(pid, _PIDINFO_BSD, 0, buf, _BSDINFO_SIZE) != _BSDINFO_SIZE:
+            return None
+        status, _, got, _, uid = struct.unpack_from("=5I", buf.raw, 4)   # pbi_status, xstatus, pid, ppid, uid
+        if got != pid or status == _ZOMBIE:
+            return None
+        argmax = ctypes.c_int(0)
+        size = ctypes.c_size_t(ctypes.sizeof(argmax))
+        if ctl((ctypes.c_int * 2)(_CTL_KERN, _KERN_ARGMAX), 2, ctypes.byref(argmax), ctypes.byref(size), None, 0):
+            return None
+        args = ctypes.create_string_buffer(max(argmax.value, 4096))
+        size = ctypes.c_size_t(len(args))
+        if ctl((ctypes.c_int * 3)(_CTL_KERN, _KERN_PROCARGS2, pid), 3, args, ctypes.byref(size), None, 0):
+            return None
+    except (OSError, AttributeError, ValueError, TypeError, struct.error):
+        return None
+    raw = args.raw[:size.value]
+    if len(raw) < 4:
+        return None
+    argc = struct.unpack_from("=i", raw, 0)[0]
+    rest = raw[4:]
+    i = rest.find(b"\0")                                 # the executable's path, then NUL padding, then argv
+    if i < 0:
+        return None
+    while i < len(rest) and rest[i:i + 1] == b"\0":
+        i += 1
+    argv = rest[i:].split(b"\0")
+    if argc < 1 or len(argv) < argc:
+        return None
+    return uid, [os.fsdecode(a) for a in argv[:argc]]
+
+
 def direct_server_process(pid, sock):
     """True when process `pid` is a direct server of the state folder whose direct socket is `sock`: alive (not a
-    zombie), this user's, and running the command line client.spawn_direct starts, `<python> [-I -B]
-    <...>/hayfind-run server serve --bind <sock>`, that last path resolving to `sock`. Read with /bin/ps (which
-    joins the arguments with spaces), never by signalling it; this process itself never counts."""
+    zombie), this user's, and started as client.spawn_direct starts one, `<python> [its flags] <...>/hayfind-run
+    server serve --bind <sock>`, that last argument resolving to `sock` (process_args: the arguments as the kernel
+    has them). Never signals it; this process itself never counts."""
     if type(pid) is not int or pid <= 1 or pid == os.getpid():
         return False
-    rc, out, _ = _run(["/bin/ps", "-ww", "-o", "uid=,stat=,command=", "-p", str(pid)], timeout=10)
-    lines = [ln for ln in (out or "").splitlines() if ln.strip()]
-    if rc != 0 or len(lines) != 1:
+    got = process_args(pid)
+    if got is None or got[0] != os.getuid():
         return False
-    parts = lines[0].split(None, 2)
-    if len(parts) != 3 or parts[0] != str(os.getuid()) or parts[1].startswith("Z"):
+    argv = got[1]
+    if len(argv) < 6 or argv[-4:-1] != ["server", "serve", "--bind"]:
         return False
-    head, sep, bound = parts[2].rpartition(" server serve --bind ")
-    return bool(sep) and head.endswith("/hayfind-run") and _same_path(bound, sock)
+    if not os.path.basename(argv[0]).lower().startswith("python") or os.path.basename(argv[-5]) != "hayfind-run":
+        return False
+    if any(not a.startswith("-") for a in argv[1:-5]):  # nothing but the interpreter's flags before the program
+        return False
+    return _same_path(argv[-1], sock)
 
 
 def _server_record(state):
@@ -1130,11 +1185,11 @@ def stop_direct_server(state, budget=RELOAD_BUDGET_S, poll=RELOAD_POLL_S, env=No
                 break                                    # gone; the lock free, launchd's, or a new direct server's
             if time.monotonic() >= deadline:
                 if there:
-                    return ("the direct server (pid %d) of this state folder still holds run/server.lock %.0f s after "
+                    return ("the direct server (pid %d) of this state folder still holds run/server.lock %g s after "
                             "it was asked to leave (it answers the search it is on first): until it has gone, "
                             "launchd's server leaves at once and searches through it fail; once `hayfind doctor` "
                             "no longer names it, all is well (or stop it with `kill %d`)" % (pid, budget, pid))
-                return ("run/server.lock is still held %.0f s after the direct server (pid %d) left, by a process "
+                return ("run/server.lock is still held %g s after the direct server (pid %d) left, by a process "
                         "run/server.json doesn't name: run `hayfind doctor`" % (budget, pid))
             time.sleep(poll)
     if direct_server(state) is None:
@@ -1245,24 +1300,25 @@ def load_agents(kinds, rendered, state, launchctl, env=None, say=print, budget=N
             rc, _, _ = _run([launchctl, "bootout", "%s/%s" % (domain, label)], timeout=60)
             left = wait_unlisted(launchctl, label, deadline, poll)
             if left is not None:
-                why = ("%s: launchd still lists the old job as %s %.0f s after the bootout%s, so it isn't loaded "
+                why = ("%s: launchd still lists the old job as %s %g s after the bootout%s, so it isn't loaded "
                        "again: once `launchctl print %s/%s` no longer finds it (or its process has ended), run `%s`"
                        % (label, _listed_as(*left), budget,
                           " (launchctl bootout exited %d)" % rc if rc != 0 else "", domain, label, again))
             elif time.monotonic() - t0 >= poll:
                 say("  waited %.1f s for launchd to let go of the old %s" % (time.monotonic() - t0, label))
+        in_way = None
         if why is None and kind == "server":
-            p = stop_direct_server(state, budget, poll, env, say)
-            if p:
-                problems.append("%s: %s" % (label, p))
+            in_way = stop_direct_server(state, budget, poll, env, say)
+            if in_way:
+                problems.append("%s: %s" % (label, in_way))
         if why is None:
             rc, said = bootstrap_job(launchctl, label, dest, deadline, poll)
             if rc == 0:
                 say("  loaded %s" % label)
-                if kind == "server":
-                    p = stop_direct_server(state, budget, poll, env, say)
-                    if p:
-                        problems.append("%s: %s" % (label, p))
+                if kind == "server" and not in_way:            # one already named isn't asked twice
+                    in_way = stop_direct_server(state, budget, poll, env, say)
+                    if in_way:
+                        problems.append("%s: %s" % (label, in_way))
             else:
                 why = "%s: launchctl bootstrap exited %d %s" % (label, rc, said)
         if why:
@@ -1287,7 +1343,7 @@ def unload_agents(state, launchctl, env=None, prefix=None, say=print, budget=Non
             left = wait_unlisted(launchctl, label, time.monotonic() + budget, poll)
             if left is not None:
                 problems.append("%s: launchctl bootout exited %d" % (label, rc) if rc != 0 else
-                                "%s: launchd still lists it as %s %.0f s after the bootout"
+                                "%s: launchd still lists it as %s %g s after the bootout"
                                 % (label, _listed_as(*left), budget))
                 continue
             say("  booted out %s" % label)
