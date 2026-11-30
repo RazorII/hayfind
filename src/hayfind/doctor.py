@@ -76,7 +76,11 @@ check is one line: its level (ok, info, warn or fail), an id, what it found and,
                   The server job fails when its interpreter or its program (hayfind-run) doesn't exist (launchd
                   couldn't start it, and every search through it would fail), and warns when it runs on
                   /usr/bin/python3 without the stdlib server's flags, or there though a venv exists (setup now
-                  puts it on the venv)
+                  puts it on the venv). A job launchd lists in a state other than running or not running (SIGTERMed:
+                  its process still going away, as the old job after a bootout; or one a starting job passes
+                  through), or lists though setup's last --load recorded it as failed, warns; the server job listed
+                  while a direct server of this state folder holds run/server.lock fails (launchd's server leaves
+                  at once, so every search through it fails)
   launchd_proof   how to prove the /bin/bash Full Disk Access grant from launchd (never from a terminal)
   telemetry       onnxruntime's telemetry folder in ~/Library/Application Support: ok when there is none; info when
                   another app made it (hayfind's venv holds no onnxruntime, or nothing in the folder is newer than
@@ -644,12 +648,20 @@ def check_readers(rep, C, probe=True, index_db=None):
 
 
 def check_jobs(rep, state, env, prefix):
-    """The three jobs as installed in ~/Library/LaunchAgents, and whether launchd has them loaded."""
+    """The three jobs as installed in ~/Library/LaunchAgents, and whether launchd has them loaded: ok when launchd
+    lists one as running or not running (setup.STEADY_STATES, or with no state line); warn when it lists one in
+    another state (SIGTERMed or SIGKILLed: its process still going away, after a bootout the old job still
+    exiting, which setup now waits for; any other state, such as one a starting server passes through, in neutral
+    words), or lists one whose last --load setup recorded as failed (setup.load_record), or doesn't list one; fail
+    when launchd lists the server job (in whatever state, named when it isn't a steady one) while a direct server
+    of this state folder holds run/server.lock (setup.direct_server), since every search through launchd then
+    fails. Each with the line to run."""
     try:
         launchctl = S.resolve_tool("launchctl", env)
     except S.SetupError as e:
         launchctl = None
         rep.add("warn", "jobs", "launchd not asked: %s" % e)
+    failed_loads = S.load_record(state)
     logs = os.path.realpath(config.log_dir(env))
     documents = os.path.realpath(os.path.join(S.home_dir(env), "Documents"))
     for kind in labels.KINDS:
@@ -696,11 +708,36 @@ def check_jobs(rep, state, env, prefix):
         if launchctl is None:
             rep.add("ok", cid, "%s installed" % label)
             continue
-        rc, _, _ = S._run([launchctl, "print", "gui/%d/%s" % (os.getuid(), label)], timeout=30)
-        if rc == 0:
+        listed, st, pid = S.job_listing(launchctl, label)
+        again = "hayfind setup --load %s" % ("server" if kind == "server" else "all")
+        failed = " ".join(failed_loads[label].split()) if failed_loads.get(label) else None
+        direct = S.direct_server(state) if kind == "server" and listed else None
+        as_listed = "%s%s" % (st, " (pid %d)" % pid if pid else "")
+        if direct:
+            rep.add("fail", cid, "%s, but a direct server (pid %d) a search started while it wasn't loaded holds "
+                    "run/server.lock: every server launchd starts finds the lock held and leaves at once (already "
+                    "running), so searches through it fail until that one has gone"
+                    % ("%s is loaded" % label if S._steady(st)
+                       else "%s is listed by launchd as %s" % (label, as_listed), direct["pid"]),
+                    "run `hayfind setup --load server`, which asks it to leave (or stop it with `kill %d`)"
+                    % direct["pid"])
+        elif listed and not S._steady(st) and st.startswith("SIG"):
+            rep.add("warn", cid, "%s is installed, but launchd lists it as %s: launchd has signalled its process, "
+                    "which is still going away (after a bootout, it isn't loaded again until that has ended)"
+                    % (label, as_listed),
+                    "wait a few seconds and run `hayfind doctor` again; if it is still listed so, run `%s`" % again)
+        elif listed and not S._steady(st):
+            rep.add("warn", cid, "%s is installed, and launchd lists it as %s, neither running nor not running: a "
+                    "state that usually passes in a moment" % (label, as_listed),
+                    "run `hayfind doctor` again in a few seconds; if it is still listed so, run `%s`" % again)
+        elif listed and failed:
+            rep.add("warn", cid, "%s is listed by launchd, but setup's last --load couldn't load it (%s), so what "
+                    "launchd holds may be the old job" % (label, failed), "run `%s`" % again)
+        elif listed:
             rep.add("ok", cid, "%s installed and loaded" % label)
         else:
-            rep.add("warn", cid, "%s is installed but not loaded" % label, "run `hayfind setup --load all`")
+            rep.add("warn", cid, "%s is installed but not loaded%s" % (
+                label, " (setup's last --load: %s)" % failed if failed else ""), "run `hayfind setup --load all`")
 
 
 def server_cannot_start(d):
