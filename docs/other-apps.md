@@ -12,7 +12,7 @@ The index and every search stay on the Mac on every route. What differs is which
 |---|---|---|---|
 | The terminal | the Mac | you | nowhere |
 | Claude Code, with the plugin | the Mac, or the iPhone through Remote Control | Claude | to Anthropic, like the rest of the conversation |
-| Claude Desktop's chat, with `hayfind mcp` | the Mac | Claude | to Anthropic, like the rest of the conversation |
+| Claude Desktop, chat and Cowork, with `hayfind mcp` | the Mac | Claude | to Anthropic, like the rest of the conversation |
 | Osaurus with a model in Ollama, with `hayfind mcp` | the Mac, or the iPhone in Osaurus's app | that model, on the Mac | nowhere off the Mac; asked from the iPhone, to the phone too: directly on the same network, or through Osaurus's servers, end-to-end encrypted, with Anywhere (Beta) on |
 
 Know what that hands over: an app connected to `hayfind mcp` can search and read everything hayfind indexes. Connect only apps you trust with all of it, keep an Osaurus agent that has these tools on a model that runs on the Mac, and don't share that agent with anyone.
@@ -27,7 +27,7 @@ Know what that hands over: an app connected to `hayfind mcp` can search and read
 
 2. **Claude Code.** Install the plugin as the README's [Use it with Claude](../README.md#use-it-with-claude) says. It runs the `hayfind` command and needs no `hayfind mcp`.
 3. **Claude Code from the iPhone.** In a Terminal on the Mac, run `claude remote-control` and answer its questions: trust the folder (in your home folder it asks every time) and Enable Remote Control. In a session that's already running, type `/remote-control` instead ([Claude Code's Remote Control docs](https://code.claude.com/docs/en/remote-control)). On an iPhone signed in to the same Claude account, the session then shows in the Claude app's Code tab; or press the space bar in the Terminal to show a QR code and scan it. The plugin works in that session as it does at the Mac. Remote Control needs a Pro, Max, Ultra, Team or Enterprise plan (on Team and Enterprise an Owner switches it on first), and API keys aren't supported. The session stops answering while the Mac sleeps and picks up again when it wakes. The Claude app's own chats on the iPhone can't reach hayfind: hayfind listens on nothing but a socket on the Mac.
-4. **Claude Desktop's chat.** Run `hayfind mcp connect claude-desktop`. It prints a block like this one, with the full path of your `hayfind` command:
+4. **Claude Desktop, chat and Cowork.** Run `hayfind mcp connect claude-desktop`. It prints a block like this one, with the full path of your `hayfind` command:
 
    ```json
    {
@@ -40,7 +40,7 @@ Know what that hands over: an app connected to `hayfind mcp` can search and read
    }
    ```
 
-   In Claude Desktop, open the Claude menu in the menu bar, then Settings…, Desktop app, Extensions, Manage, and under Local MCP servers click Edit config ([MCP's guide to local servers](https://modelcontextprotocol.io/docs/develop/connect-local-servers)). That makes `~/Library/Application Support/Claude/claude_desktop_config.json` if it isn't there and shows it in the Finder; open it in a text editor. Put the `hayfind` entry inside its `mcpServers`, beside any servers already there with a comma between them. Claude Desktop keeps settings of its own in the file too, so if it has no `mcpServers` yet, add the block's `"mcpServers": { … }` part beside them, with a comma after the entry before it. Save it, then quit Claude Desktop with Command-Q and open it again. To check: click + at the bottom left of the message box, then Plugins: hayfind should be listed and switched on. An answer that searched shows "Used Hayfind" above it.
+   In Claude Desktop, open the Claude menu in the menu bar, then Settings…, Desktop app, Extensions, Manage, and under Local MCP servers click Edit config ([MCP's guide to local servers](https://modelcontextprotocol.io/docs/develop/connect-local-servers)). That makes `~/Library/Application Support/Claude/claude_desktop_config.json` if it isn't there and shows it in the Finder; open it in a text editor. Put the `hayfind` entry inside its `mcpServers`, beside any servers already there with a comma between them. Claude Desktop keeps settings of its own in the file too, so if it has no `mcpServers` yet, add the block's `"mcpServers": { … }` part beside them, with a comma after the entry before it. Save it, then quit Claude Desktop with Command-Q and open it again. To check: click + at the bottom left of the message box, then Plugins: hayfind should be listed and switched on. An answer that searched shows "Used Hayfind" above it. Cowork tasks search through the same entry.
 
 ## Osaurus, with a model in Ollama
 
