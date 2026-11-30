@@ -786,7 +786,7 @@ def _strings(value, out):
         v = stack.pop()
         if isinstance(v, dict):
             stack.extend(v.values())
-        elif isinstance(v, list):
+        elif isinstance(v, (list, tuple)):
             stack.extend(v)
         elif isinstance(v, str):
             out.append(v)
@@ -1580,7 +1580,8 @@ def pair_composed(doc):
     a, b = clean_run(doc["first"])[0], clean_run(doc["second"])[0]
     same = doc.get("same_weights_declared") if doc.get("same_weights_declared") in ("yes", "no") else None
     checks = fairness(a, b, same)
-    return composed_strings(checks, warnings_of(a, b), verdicts(a, b, checks))
+    rows, overall = verdicts(a, b, checks)
+    return composed_strings(checks, warnings_of(a, b), rows, overall)
 
 
 def _get(d, *keys):

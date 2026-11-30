@@ -1986,6 +1986,29 @@ class TestNamesAmongTheValues(CombineCase):
                                            extra=["--prompt-tokens", "64", "--runs", "1", "--speculative", "off"])
             self.assertEqual(code, 0, (account, full, err))
 
+    def test_table_looks_for_names_in_a_text_combine_didnt_compose(self):
+        # the checks' details, the warnings and the verdicts are combine's words around the runs' values, so a name
+        # is looked for in the runs; a pair whose text was edited by hand to hold one is refused all the same
+        doc = self.pair(a=run_doc(machine__power_source="battery"),
+                        b=run_doc("osaurus", OSA_MODEL, results__0__short_answers=2))
+        self.assertTrue(doc["warnings"] and any(not c["held"] for c in doc["checks"]))
+        p = self.tmp / "hand-pair.json"
+        p.write_text(json.dumps(doc), encoding="utf-8")
+        self.assertEqual(main_of(["table", str(p)])[0], 0)
+        for where in ("detail", "warning", "verdict"):
+            hand = copy.deepcopy(doc)
+            if where == "detail":
+                hand["checks"][2]["detail"] += " at standinacct's desk"
+            elif where == "warning":
+                hand["warnings"][0] = "ask standinacct"
+            else:
+                hand["results"]["by_size"][0]["decode"]["verdict"] = "standinacct"
+            p.write_text(json.dumps(hand), encoding="utf-8")
+            code, out, err = main_of(["table", str(p)])
+            self.assertEqual((code, out), (3, ""), (where, err))
+            self.assertIn("holds a name", err)
+            self.assertNotIn("standinacct", err.lower())
+
     def test_a_name_among_what_is_read_first_refuses_before_anything_is_measured(self):
         st = StandIn("ollama")
         self.mac["chip"] = "Apple M0 by Standinacct"
