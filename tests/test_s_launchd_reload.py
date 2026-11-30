@@ -23,7 +23,9 @@ Python (3.9).
   takes the lock and writes its record only a moment later, or whose shell hasn't started it yet: setup waits for
   it and asks it to leave; one that never records itself, and a lock holder nothing names, are problems within
   the budget and are never signalled; launchd's own server starting meanwhile is waited for only until its record
-  says so; another folder's server and code run before the program are neither waited for nor signalled;
+  says so; another folder's server and code run before the program are neither waited for nor signalled. A hook
+  that starts such a process returns only once it runs its own code (a real server: once it has recorded itself),
+  so no test depends on how fast a runner forks and execs;
 - doctor: a job listed as SIGTERMed or SIGKILLed warns that it is going away, one in another state warns in
   neutral words, a job listed after a failed last load warns, the server job listed while a direct server holds
   the lock fails (naming the state it is listed in when that isn't a steady one), each with the line to run; a
@@ -36,6 +38,7 @@ on the venv's Python).
 """
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shlex
@@ -172,11 +175,12 @@ exit 64
 # the lock and exits 0 when it got it, 3 when it was held. It leaves by itself after STANDIN_LIFE_S. STANDIN_DELAY_S
 # (before it tries the lock: a real server's imports take about 0.14 s) and STANDIN_RECORD_DELAY_S (between taking
 # the lock and writing the record) make it start as slowly as a test needs; one that finds the lock held writes
-# why it left too.
+# why it left too. Its first act is out/began-<pid>, BEGAN's mark that it runs, which a hook that starts it waits for.
 SERVER_STANDIN = r'''import fcntl, json, os, signal, sys, time
 mode = "launchd" if sys.argv[-1] == "--launchd" else "bind"
 run = os.environ["STANDIN_RUN"]
 out = os.environ["STANDIN_OUT"]
+open(os.path.join(out, "began-%d" % os.getpid()), "w").close()
 time.sleep(float(os.environ.get("STANDIN_DELAY_S") or "0"))
 fd = os.open(os.path.join(run, "server.lock"), os.O_RDWR | os.O_CREAT, 0o600)
 try:
@@ -213,6 +217,11 @@ fcntl.flock(fd, fcntl.LOCK_UN)
 with open(os.path.join(out, "left-%d" % os.getpid()), "w") as f:
     f.write(stop[0] if stop else "idle")
 '''
+
+# What a process a hook starts does first, as the server stand-in does: out/began-<pid> (in STANDIN_OUT), written once
+# it runs its own code, past every exec on its way (/bin/sh's, a Python launcher's), so setup's look at this user's
+# processes finds it with the name and arguments it keeps. Code run with -c begins with it.
+BEGAN = "import os; open(os.path.join(os.environ['STANDIN_OUT'], 'began-%d' % os.getpid()), 'w').close()"
 
 
 class Box(object):
@@ -350,32 +359,48 @@ class Box(object):
         self.case.addCleanup(self.kill_started)
 
     def standin_cmd(self, args=None, run=None, before=("-I", "-B"), delay_s=0, record_delay_s=0, exit_s=0.3,
-                    record=True, life_s=60, wrapper_s=None):
+                    record=True, life_s=60, wrapper_s=None, wrapper_fifo=None):
         """(environment, argv) of a server stand-in as client.spawn_direct starts one, `<python> -I -B
         <libexec>/hayfind-run server serve ARGS` (by default --bind this folder's socket; `before` in place of
         -I -B), slow to start as delay_s and record_delay_s say; with wrapper_s, under the /bin/sh that starts it,
-        which waits that long and then becomes it."""
+        which first marks that it runs (out/began-<pid>, as BEGAN does), waits that long and then becomes it; with
+        wrapper_fifo, under such a shell that reads a line from that FIFO instead (with no process of its own
+        meanwhile, which a sleep would be) and then becomes it."""
+        q = shlex.quote
         env = {"STANDIN_RUN": run or self.run, "STANDIN_OUT": self.out, "STANDIN_EXIT_S": str(exit_s),
                "STANDIN_DELAY_S": str(delay_s), "STANDIN_RECORD_DELAY_S": str(record_delay_s),
                "STANDIN_RECORD": "1" if record else "0", "STANDIN_LIFE_S": str(life_s)}
         argv = [sys.executable] + list(before) + [self.standin, "server", "serve"] + list(args or ["--bind", self.sock])
-        if wrapper_s is not None:
-            argv = ["/bin/sh", "-c", 'sleep %s; exec "$@"' % wrapper_s, "sh"] + argv
+        if wrapper_s is not None or wrapper_fifo is not None:
+            wait = "sleep %s" % wrapper_s if wrapper_fifo is None else "read line < %s" % q(wrapper_fifo)
+            argv = ["/bin/sh", "-c", ': > %s$$; %s; exec "$@"' % (q(os.path.join(self.out, "began-")), wait),
+                    "sh"] + argv
         return env, argv
 
     def on_hook(self, hook, *cmds):
         """The stand-in launchctl's hook `hook` (on-unlisted or during-bootstrap) starts each (environment, argv) of
-        `cmds` in the background and returns at once, as a search starting a server of its own does; their pids go
-        into out/spawned-<i>. None outlives the test."""
+        `cmds` in the background, as a search starting a server of its own does, and returns once each runs its own
+        code (its mark out/began-<pid>: the stand-in's, the wrapper shell's, BEGAN's) or has gone: setup looks right
+        after the hook, so how fast a runner forks and execs decides nothing. Their pids go into out/spawned-<i>.
+        None outlives the test."""
         q = shlex.quote
-        lines = ["#!/bin/bash"]
+        lines = ["#!/bin/bash", "pids="]
         for i, (env, argv) in enumerate(cmds):
             lines.append("%s %s </dev/null >/dev/null 2>&1 &" % (" ".join("%s=%s" % (k, q(v)) for k, v in
                                                                             sorted(env.items())),
                                                                    " ".join(q(a) for a in argv)))
             lines.append("echo $! > %s" % q(os.path.join(self.out, "spawned-%d" % i)))
+            lines.append('pids="$pids $!"')
+        lines.append(self.until_each("$pids", '[ -e %s"$p" ]' % q(os.path.join(self.out, "began-"))))
         write_exec(os.path.join(self.lc, hook), "\n".join(lines) + "\n")
         self.case.addCleanup(self.kill_spawned)
+
+    @staticmethod
+    def until_each(pids, test):
+        """The bash loop a hook ends with: for each pid p of `pids` (unquoted words), wait until the bash test `test`
+        (of "$p") holds or p has gone, looking every 0.01 s, 2000 looks at most."""
+        return ('for p in %s; do n=0; until %s || ! kill -0 "$p" 2>/dev/null || [ "$n" -ge 2000 ]; do sleep 0.01; '
+                'n=$((n + 1)); done; done' % (pids, test))
 
     def spawned(self):
         """The pids the hook started, in its order (empty before it ran)."""
@@ -832,9 +857,40 @@ class TestADirectServerStillStarting(unittest.TestCase):
 
     def test_one_whose_shell_hasnt_started_it_yet(self):
         b = Box(self)
-        b.on_hook("during-bootstrap", b.standin_cmd(wrapper_s=0.4))         # /bin/sh, then the server
-        problems, _ = b.load()
-        self.assert_asked_and_gone(b, b.spawned()[0], problems)
+        go = os.path.join(b.out, "go")
+        os.mkfifo(go, 0o600)
+        b.on_hook("during-bootstrap", b.standin_cmd(wrapper_fifo=go))      # /bin/sh, the server once told to
+        found = S.starting_direct_servers
+        told = []
+
+        def look(state, env=None):
+            # setup's look; the first that finds the shell tells it to become the server and returns once that has
+            # recorded itself, so no look falls on the exec, a moment in which no look can name either of them
+            servers, shells = found(state, env)
+            pid = (b.spawned() or [None])[0]
+            if pid in shells and not told:
+                t_end = time.monotonic() + 20
+                while not told and time.monotonic() < t_end:          # the shell opens the FIFO as it begins
+                    try:
+                        fd = os.open(go, os.O_WRONLY | os.O_NONBLOCK)
+                    except OSError as e:
+                        if e.errno != errno.ENXIO:                      # ENXIO: not open for reading yet
+                            raise
+                        time.sleep(0.01)
+                        continue
+                    os.write(fd, b"go\n")
+                    os.close(fd)
+                    told.append(pid)
+                ready = os.path.join(b.out, "ready-%d" % pid)
+                while not os.path.exists(ready) and time.monotonic() < t_end:
+                    time.sleep(0.01)
+            return servers, shells
+        with mock.patch.object(S, "starting_direct_servers", look):
+            problems, _ = b.load()
+        pid = b.spawned()[0]
+        self.assertEqual(told, [pid])                                   # a look found the shell
+        self.assertTrue(any(("its shell, pid %d" % pid) in s for s in b.said), b.said)   # and setup waited for it
+        self.assert_asked_and_gone(b, pid, problems)
 
     def test_one_that_never_records_itself_is_a_problem_within_the_budget_and_isnt_signalled(self):
         b = Box(self)
@@ -858,13 +914,17 @@ class TestADirectServerStillStarting(unittest.TestCase):
         fd = os.open(os.path.join(b.run, "server.lock"), os.O_RDWR | os.O_CREAT, 0o600)
         self.addCleanup(os.close, fd)
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)                # this process: a signal would end the test
-        at = os.path.join(b.out, "bootstrapped-at")
-        write_exec(os.path.join(b.lc, "during-bootstrap"), "#!/bin/bash\n/usr/bin/python3 -I -c 'import time; "
-                   "print(time.time())' > %s\n" % shlex.quote(at))
-        t0 = time.time()
-        problems, took = b.load(budget=2.0)
-        with open(at) as f:
-            self.assertLess(float(f.read()) - t0, 1.0)              # the bootstrap isn't held back for it
+        done = os.path.join(b.out, "bootstrapped")
+        write_exec(os.path.join(b.lc, "during-bootstrap"), "#!/bin/bash\n: > %s\n" % shlex.quote(done))
+        looks = []                                                  # each look at the lock: after the bootstrap?
+        holder = S._lock_holder
+
+        def look(state):
+            looks.append(os.path.exists(done))
+            return holder(state)
+        with mock.patch.object(S, "_lock_holder", look):
+            problems, took = b.load(budget=2.0)
+        self.assertEqual(looks.count(False), 1, looks)              # the bootstrap isn't held back for it: one look
         self.assertGreaterEqual(took, 1.9)                          # the look after it waits, then names it
         self.assertLess(took, 5)
         self.assertTrue(b.is_loaded())
@@ -878,11 +938,14 @@ class TestADirectServerStillStarting(unittest.TestCase):
         q = shlex.quote
         env = dict((k, v) for k, v in os.environ.items() if k.startswith("HAYFIND_") and k != "HAYFIND_HOME")
         env.update(PATH="/usr/bin:/bin", HOME=b.home, HAYFIND_HOME=b.state)
+        # started as client.spawn_direct starts one; the hook returns once it has recorded itself, so how long a
+        # runner takes to start it decides nothing (setup's wait for one still starting is the stand-ins' to show)
+        recorded = "/usr/bin/grep -Eq '\"pid\": '\"$p\"'[,}]' %s 2>/dev/null" % q(os.path.join(b.run, "server.json"))
         write_exec(os.path.join(b.lc, "during-bootstrap"),
                    "#!/bin/bash\nenv -i %s %s -I -B %s server serve --bind %s </dev/null >%s 2>&1 &\necho $! > %s\n"
-                   % (" ".join("%s=%s" % (k, q(v)) for k, v in sorted(env.items())), q(sys.executable),
-                      q(str(LIBEXEC / "hayfind-run")), q(b.sock), q(os.path.join(b.out, "direct.log")),
-                      q(os.path.join(b.out, "spawned-0"))))        # as client.spawn_direct starts one: no wait
+                   "%s\n" % (" ".join("%s=%s" % (k, q(v)) for k, v in sorted(env.items())), q(sys.executable),
+                             q(str(LIBEXEC / "hayfind-run")), q(b.sock), q(os.path.join(b.out, "direct.log")),
+                             q(os.path.join(b.out, "spawned-0")), b.until_each("$!", recorded)))
         self.addCleanup(b.kill_spawned)
         problems, _ = b.load()
         pid = b.spawned()[0]
@@ -924,7 +987,7 @@ class TestADirectServerStillStarting(unittest.TestCase):
 
     def test_code_before_the_program_is_neither_waited_for_nor_asked(self):
         b = Box(self)
-        code = "import time; time.sleep(30)"
+        code = BEGAN + "; import time; time.sleep(30)"
         b.on_hook("during-bootstrap", b.standin_cmd(before=["-c" + code]), b.standin_cmd(before=["-Ic" + code]),
                   b.standin_cmd(before=["-I", "-B", "-c", "-1;" + code]))
         problems, took = b.load(budget=10.0, poll=5.0)
