@@ -26,6 +26,10 @@ class TestTheDirectServer(_reload.TestTheDirectServer):
     pass
 
 
+class TestADirectServerStillStarting(_reload.TestADirectServerStillStarting):
+    pass
+
+
 class TestTheCommandLineRule(_reload.TestTheCommandLineRule):
     pass
 

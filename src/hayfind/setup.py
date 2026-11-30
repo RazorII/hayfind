@@ -72,8 +72,8 @@ Every step is safe to repeat, in this order:
      returns while the old job is still exiting, and a bootstrap meanwhile fails); a bootstrap that fails as one
      does while launchd still lets go of the job is tried again, and a direct server of this state folder (one a
      search started while the server job wasn't loaded, which holds run/server.lock and so keeps launchd's server
-     out) is asked to leave before the server job is bootstrapped and once more after it (load_agents). --unload
-     returns once launchd no longer lists the jobs.
+     out) is asked to leave before the server job is bootstrapped and once more after it, one still starting
+     waited for until it has recorded itself (load_agents). --unload returns once launchd no longer lists the jobs.
   8. What Full Disk Access means here (fda_text): nothing is needed by default.
 
 --plan writes nothing and says what setup would do, the models step's models by name, pinned revision and download
@@ -1043,7 +1043,9 @@ def direct_socket(state):
 
 
 _PIDINFO_BSD, _BSDINFO_SIZE, _ZOMBIE = 3, 136, 5    # libproc's PROC_PIDTBSDINFO, sizeof(proc_bsdinfo), SZOMB
+_COMM_AT, _COMM_LEN = 48, 16                         # proc_bsdinfo's pbi_comm: the file name a process runs, cut
 _CTL_KERN, _KERN_ARGMAX, _KERN_PROCARGS2 = 1, 8, 49
+SHELLS = ("sh", "bash", "dash", "zsh")               # what /bin/sh runs as (its pbi_comm): client.spawn_direct's shell
 
 
 def process_args(pid):
@@ -1095,24 +1097,125 @@ def process_args(pid):
     return uid, [os.fsdecode(a) for a in argv[:argc]]
 
 
+def _only_flags(args):
+    """True when each of `args`, what stands between the interpreter and the program, is an option of the
+    interpreter's that neither runs code nor names what to run in the program's place: never "-" (a program read
+    from stdin), -c or -m, whether alone or joined to other one-letter options or to their own argument (-c<code>,
+    -Ic<code>, -IBm<module>); never anything that isn't an option. In a run of one-letter options, what follows -W
+    or -X is that option's own argument (-Wignore::DeprecationWarning), and "--" may come only last."""
+    for i, a in enumerate(args):
+        if a == "--":
+            if i != len(args) - 1:
+                return False
+            continue
+        if a.startswith("--"):
+            continue
+        if not a.startswith("-") or a == "-":
+            return False
+        for ch in a[1:]:
+            if ch in "cm":
+                return False
+            if ch in "WX":
+                break
+    return True
+
+
+def _direct_argv(argv, sock):
+    """True when `argv` is the command line client.spawn_direct starts a direct server of the socket `sock` with:
+    `<python> [its flags] <...>/hayfind-run server serve --bind <sock>`, with only options that run nothing else
+    before the program (_only_flags), the last argument resolving to `sock`."""
+    if len(argv) < 6 or argv[-4:-1] != ["server", "serve", "--bind"]:
+        return False
+    if not os.path.basename(argv[0]).lower().startswith("python") or os.path.basename(argv[-5]) != "hayfind-run":
+        return False
+    return _only_flags(argv[1:-5]) and _same_path(argv[-1], sock)
+
+
+def _spawn_shell(argv, sock):
+    """True when `argv` is the /bin/sh client.spawn_direct starts such a server with, before it has become the
+    server: `/bin/sh -c <its script> sh <the server's command line>` (_direct_argv)."""
+    return len(argv) > 4 and os.path.basename(argv[0]) == "sh" and argv[1] == "-c" and _direct_argv(argv[4:], sock)
+
+
 def direct_server_process(pid, sock):
     """True when process `pid` is a direct server of the state folder whose direct socket is `sock`: alive (not a
     zombie), this user's, and started as client.spawn_direct starts one, `<python> [its flags] <...>/hayfind-run
     server serve --bind <sock>`, that last argument resolving to `sock` (process_args: the arguments as the kernel
-    has them). Never signals it; this process itself never counts."""
+    has them; _direct_argv). Only options that run nothing else may stand before the program: with -c or -m (or
+    either joined to its flag or code, as in -c<code> or -Ic<code>), or "-", the interpreter runs other code and
+    never the program, so such a process isn't one. Never signals it; this process itself never counts."""
     if type(pid) is not int or pid <= 1 or pid == os.getpid():
         return False
     got = process_args(pid)
     if got is None or got[0] != os.getuid():
         return False
-    argv = got[1]
-    if len(argv) < 6 or argv[-4:-1] != ["server", "serve", "--bind"]:
-        return False
-    if not os.path.basename(argv[0]).lower().startswith("python") or os.path.basename(argv[-5]) != "hayfind-run":
-        return False
-    if any(not a.startswith("-") for a in argv[1:-5]):  # nothing but the interpreter's flags before the program
-        return False
-    return _same_path(argv[-1], sock)
+    return _direct_argv(got[1], sock)
+
+
+def _user_processes():
+    """[(pid, name)] of this user's live processes but this one, as libproc lists them: proc_listallpids, then each
+    one's proc_pidinfo (PROC_PIDTBSDINFO) for its owner, its status (a zombie is left out) and its name (pbi_comm,
+    the file name it runs, cut to 16 bytes). [] when the list can't be read. Reads; signals and runs nothing."""
+    import ctypes
+    import struct
+    out = []
+    try:
+        libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+        listall = libc.proc_listallpids
+        listall.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        listall.restype = ctypes.c_int
+        info = libc.proc_pidinfo
+        info.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
+        info.restype = ctypes.c_int
+        n = listall(None, 0)
+        if n <= 0:
+            return []
+        pids = (ctypes.c_int * (n + 256))()            # room for the processes started since
+        n = listall(pids, ctypes.sizeof(pids))
+        buf = ctypes.create_string_buffer(_BSDINFO_SIZE)
+        me, uid = os.getpid(), os.getuid()
+        for pid in pids[:max(0, n)]:
+            if pid <= 1 or pid == me or info(pid, _PIDINFO_BSD, 0, buf, _BSDINFO_SIZE) != _BSDINFO_SIZE:
+                continue
+            status, _, got, _, owner = struct.unpack_from("=5I", buf.raw, 4)
+            if got == pid and status != _ZOMBIE and owner == uid:
+                out.append((pid, os.fsdecode(buf.raw[_COMM_AT:_COMM_AT + _COMM_LEN].split(b"\0", 1)[0])))
+    except (OSError, AttributeError, ValueError, TypeError, struct.error):
+        return []
+    return out
+
+
+def starting_direct_servers(state, env=None):
+    """(servers, shells): the pids of this user's processes that run this state folder's direct server's command
+    line (direct_server_process: one still starting, before it has taken run/server.lock and written its record,
+    or one that never writes it), and of the shells client.spawn_direct starts one with that haven't become it yet
+    (_spawn_shell). Only Python and shell processes (by name) have their arguments read. Reads; signals nothing.
+    Under the test hooks a process whose socket argument lies, by its text alone, in the account's own state
+    folder (~/.hayfind, or where it leads) is passed over before anything of that path is looked at."""
+    sock = direct_socket(state)
+    live = ()
+    if is_fake(env):
+        own = os.path.join(account_home(), ".hayfind")
+        live = tuple(sorted({os.path.normpath(p).lower() for p in (own, real(own))}))
+    uid = os.getuid()
+    servers, shells = [], []
+    for pid, name in _user_processes():
+        name = name.lower()
+        shell = name in SHELLS
+        if not (shell or name.startswith("python")):
+            continue
+        got = process_args(pid)
+        if got is None or got[0] != uid or not got[1]:
+            continue
+        argv = got[1]
+        last = os.path.normpath(argv[-1]).lower()
+        if any(last == f or last.startswith(f + "/") for f in live):
+            continue
+        if shell and _spawn_shell(argv, sock):
+            shells.append(pid)
+        elif not shell and _direct_argv(argv, sock):
+            servers.append(pid)
+    return servers, shells
 
 
 def _server_record(state):
@@ -1168,63 +1271,132 @@ def _lock_holder(state):
     return "direct" if direct_server(state) else "unknown"
 
 
-def stop_direct_server(state, deadline=None, poll=RELOAD_POLL_S, env=None, say=print):
-    """Asks this state folder's direct server to leave and waits until it has. None when there is none (or it has
-    gone and run/server.lock is free, or held by launchd's server); else what stands in the way. A direct server is
-    one a search started itself (client.spawn_direct) while the server job wasn't loaded, a bootout's gap included;
-    it holds run/server.lock, and every server launchd starts meanwhile finds the lock held and leaves at once
-    ("already running"), so a search through launchd fails until the direct one goes. It is asked with SIGTERM, on
-    which a server answers the search it is on, lets go of the lock and exits; one a search started meanwhile is
-    asked too (DIRECT_ROUNDS). Every wait here ends at `deadline` (a time.monotonic() value; by default
-    RELOAD_BUDGET_S from now), which load_agents makes the job's own, so the rounds and both of its calls for one
-    job share the budget the bootout's wait and the bootstrap's tries use; it looks every `poll` seconds.
+def stop_direct_server(state, deadline=None, poll=RELOAD_POLL_S, env=None, say=print, unnamed=True):
+    """Asks this state folder's direct server to leave and waits until it has, first waiting for one a search is
+    still starting. None when there is none (or it has gone and run/server.lock is free, or held by launchd's
+    server); else what stands in the way. A direct server is one a search started itself (client.spawn_direct)
+    while the server job wasn't loaded, a bootout's gap included; it holds run/server.lock, and every server launchd
+    starts meanwhile finds the lock held and leaves at once ("already running"), so a search through launchd fails
+    until the direct one goes. It is asked with SIGTERM, on which a server answers the search it is on, lets go of
+    the lock and exits; one a search started meanwhile is asked too (DIRECT_ROUNDS).
+
+    One a search has only just started takes the lock and writes run/server.json a moment later (a real one about
+    0.14 s after its start, its imports first), so a look right after the bootstrap finds no record. So while a
+    process runs this folder's direct server's command line without a record naming it, or the shell
+    client.spawn_direct starts one with hasn't become it yet (starting_direct_servers), or run/server.lock is held
+    by a process neither launchd's record nor a direct server's names (_lock_holder "unknown"), this waits, and
+    asks the server once its record is there: a server sets up its answer to SIGTERM only after writing its record,
+    so one signalled before would die at once and fail the search that started it. Every wait here ends at
+    `deadline` (a time.monotonic() value; by default RELOAD_BUDGET_S from now), which load_agents makes the job's
+    own, so the rounds and both of its calls for one job share the budget the bootout's wait and the bootstrap's
+    tries use; it looks every `poll` seconds. What is still starting, or still holds the lock unnamed, at the
+    deadline is a problem naming it and what to run. With `unnamed` False (load_agents' look before the bootstrap)
+    a lock holder nothing names, with nothing starting, isn't waited for: it would hold the bootstrap back for the
+    whole budget, and the look after the bootstrap waits for it and names it. Nothing waits when nothing is there
+    or starting: a look reads run/server.json, tries the lock and reads the command lines of this user's Python and
+    shell processes. A search that has found the job not loaded but hasn't started its server yet when this looks
+    (the client's own few milliseconds) isn't seen; doctor fails the server job's row once such a server holds the
+    lock.
 
     Only a process direct_server names is ever signalled: the pid this folder's run/server.json records for a
     bind-mode server of its own run/server-direct.sock, looked at again just before, alive, this user's and running
-    `hayfind-run server serve --bind` on that socket. So another state folder's server (another install, a test
-    home) is never stopped, it serves other searches; a pid the record still names after its server died and the
-    system gave to another program is never signalled, since its command line differs; and launchd's own server
-    (`serve --launchd`, recorded as mode launchd) is never signalled, it is launchd's to start and stop. Under the
-    test hooks the account's own state folder (~/.hayfind of the account) is never looked at at all."""
+    `hayfind-run server serve --bind` on that socket, with no code run before the program (direct_server_process).
+    So another state folder's server (another install, a test home) is never stopped, it serves other searches; a
+    pid the record still names after its server died and the system gave to another program is never signalled,
+    since its command line differs; and launchd's own server (`serve --launchd`, recorded as mode launchd) is never
+    signalled, it is launchd's to start and stop. A process still starting, one that never writes its record, a
+    shell that starts one and a lock holder nothing names are only waited for. Under the test hooks the account's
+    own state folder (~/.hayfind of the account) is never looked at at all."""
     if is_fake(env) and _within(real(state), real(os.path.join(account_home(), ".hayfind"))):
         return None
     if deadline is None:
         deadline = time.monotonic() + RELOAD_BUDGET_S
     sock = direct_socket(state)
-    for _ in range(DIRECT_ROUNDS):
+    asked = 0
+    told = False
+    while True:
         found = direct_server(state)
-        if found is None:
-            return None
-        pid = found["pid"]
-        try:
-            os.kill(pid, signal.SIGTERM)
-        except ProcessLookupError:
+        if found is not None:
+            pid = found["pid"]
+            if asked >= DIRECT_ROUNDS:
+                return ("searches keep starting direct servers of this state folder (%d asked to leave, pid %d now): "
+                        "run `hayfind setup --load server` again once no search is running" % (asked, pid))
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                continue
+            except OSError as e:
+                return ("a direct server (pid %d) of this state folder holds run/server.lock and can't be asked to "
+                        "leave (%s): launchd's server can't start until it has gone; stop it with `kill %d`"
+                        % (pid, e, pid))
+            asked += 1
+            say("  asked the direct server (pid %d) to leave: it held run/server.lock, which launchd's server needs"
+                % pid)
+            why = _wait_direct_gone(state, pid, sock, deadline, poll)
+            if why:
+                return why
             continue
-        except OSError as e:
-            return ("a direct server (pid %d) of this state folder holds run/server.lock and can't be asked to leave "
-                    "(%s): launchd's server can't start until it has gone; stop it with `kill %d`" % (pid, e, pid))
-        say("  asked the direct server (pid %d) to leave: it held run/server.lock, which launchd's server needs" % pid)
-        asked = time.monotonic()
-        while True:
-            there = direct_server_process(pid, sock)
-            holder = None if there else _lock_holder(state)
-            if not there and holder != "unknown":
-                break                                    # gone; the lock free, launchd's, or a new direct server's
-            now = time.monotonic()
-            if now >= deadline:
-                if there:
-                    return ("the direct server (pid %d) of this state folder still holds run/server.lock %.1f s "
-                            "after it was asked to leave, when setup's wait for this job ran out (it answers the "
-                            "search it is on first): until it has gone, launchd's server leaves at once and searches "
-                            "through it fail; once `hayfind doctor` no longer names it, all is well (or stop it with "
-                            "`kill %d`)" % (pid, now - asked, pid))
-                return ("run/server.lock is still held %.1f s after the direct server (pid %d) was asked to leave, "
-                        "by a process run/server.json doesn't name: run `hayfind doctor`" % (now - asked, pid))
-            time.sleep(max(0.0, min(poll, deadline - now)))
-    if direct_server(state) is None:
-        return None
-    return ("searches keep starting direct servers of this state folder (%d asked to leave): run `hayfind setup "
-            "--load server` again once no search is running" % DIRECT_ROUNDS)
+        servers, shells = starting_direct_servers(state, env)
+        holder = _lock_holder(state)
+        if not servers and not shells and (holder in (None, "launchd") or holder == "unknown" and not unnamed):
+            return None
+        now = time.monotonic()
+        if now >= deadline:
+            return _starting_problem(state, servers, shells)
+        if (servers or shells) and not told:
+            say("  waiting for %s to take run/server.lock, so as to ask it to leave"
+                % ("the direct server a search is starting (pid %d)" % servers[0] if servers else
+                   "the direct server a search is starting (its shell, pid %d)" % shells[0]))
+            told = True
+        time.sleep(max(0.0, min(poll, deadline - now)))
+
+
+def _wait_direct_gone(state, pid, sock, deadline, poll):
+    """None once the direct server `pid`, asked to leave, has gone and run/server.lock is free or held by a server
+    that recorded itself; else, at `deadline`, what still stands in the way."""
+    asked = time.monotonic()
+    while True:
+        there = direct_server_process(pid, sock)
+        holder = None if there else _lock_holder(state)
+        if not there and holder != "unknown":
+            return None                                  # gone; the lock free, launchd's, or a new direct server's
+        now = time.monotonic()
+        if now >= deadline:
+            if there:
+                return ("the direct server (pid %d) of this state folder still holds run/server.lock %.1f s after "
+                        "it was asked to leave, when setup's wait for this job ran out (it answers the search it is "
+                        "on first): until it has gone, launchd's server leaves at once and searches through it fail; "
+                        "once `hayfind doctor` no longer names it, all is well (or stop it with `kill %d`)"
+                        % (pid, now - asked, pid))
+            return ("run/server.lock is still held %.1f s after the direct server (pid %d) was asked to leave, by a "
+                    "process run/server.json doesn't name: %s" % (now - asked, pid, _lock_hint(state)))
+        time.sleep(max(0.0, min(poll, deadline - now)))
+
+
+def _lock_hint(state):
+    import shlex
+    return ("`lsof %s` names it; once it has let go, run `hayfind setup --load server` again"
+            % shlex.quote(os.path.join(state, "run", "server.lock")))
+
+
+def _starting_problem(state, servers, shells):
+    """What stood in the way when the deadline came with nothing a direct server's record names (stop_direct_server):
+    a direct server still starting, the shell starting one, or a lock holder nothing names."""
+    if servers:
+        pid = servers[0]
+        return ("a direct server (pid %d) of this state folder, which a search started while the server job wasn't "
+                "loaded, hadn't recorded itself in run/server.json when setup's wait for this job ran out, so it "
+                "wasn't asked to leave: while it holds run/server.lock, launchd's server leaves at once and searches "
+                "through it fail; stop it with `kill %d`, or run `hayfind setup --load server` again once `hayfind "
+                "doctor` names it" % (pid, pid))
+    if shells:
+        return ("a search was still starting a direct server of this state folder (pid %d, the shell that starts it) "
+                "when setup's wait for this job ran out: once it holds run/server.lock, launchd's server leaves at "
+                "once and searches through it fail; when `hayfind doctor` names it, run `hayfind setup --load server` "
+                "again" % shells[0])
+    return ("run/server.lock is held by a process that is neither launchd's server nor a direct server of this state "
+            "folder (run/server.json names none of those) when setup's wait for this job ran out: launchd's server "
+            "leaves at once while it is held, so searches through it fail; %s" % _lock_hint(state))
 
 
 def boot_time():
@@ -1345,11 +1517,14 @@ def load_agents(kinds, rendered, state, launchctl, env=None, say=print, budget=N
     while it still lets go of a job (bootstrap_job); any other failure is reported as launchctl said it. For the
     server job, a direct server of this state folder is asked to leave (stop_direct_server) just before the
     bootstrap and once more after it, since one a search started in the gap would keep launchd's server out of
-    run/server.lock. Every wait for one job (the bootout's, the bootstrap's tries, the direct servers') ends at the
-    same deadline, `budget` seconds after its first look. Nothing waits where nothing is going away: a job launchd
-    doesn't list is bootstrapped at once, one it lets go of at once costs one `launchctl print`, and with no direct
-    server only run/server.json is read. Each job's outcome goes into the state folder's LOAD_RECORD (note_loads),
-    which doctor reads. `poll` defaults to RELOAD_POLL_S."""
+    run/server.lock; one still starting then (it takes the lock and writes its record a moment after its start) is
+    waited for and asked once its record is there. Every wait for one job (the bootout's, the bootstrap's tries,
+    the direct servers') ends at the same deadline, `budget` seconds after its first look. Nothing waits where
+    nothing is going away: a job launchd doesn't list is bootstrapped at once, one it lets go of at once costs one
+    `launchctl print`, and with no direct server there or starting, each look for one reads run/server.json, tries
+    run/server.lock and reads this user's Python and shell processes' command lines, with no pause. Each job's
+    outcome goes into the state folder's LOAD_RECORD (note_loads), which doctor reads. `poll` defaults to
+    RELOAD_POLL_S."""
     budget = RELOAD_BUDGET_S if budget is None else budget
     poll = RELOAD_POLL_S if poll is None else poll
     problems = []
@@ -1384,7 +1559,7 @@ def load_agents(kinds, rendered, state, launchctl, env=None, say=print, budget=N
                 say("  waited %.1f s for launchd to let go of the old %s" % (time.monotonic() - t0, label))
         in_way = None
         if why is None and kind == "server":
-            in_way = stop_direct_server(state, deadline, poll, env, say)
+            in_way = stop_direct_server(state, deadline, poll, env, say, unnamed=False)
             if in_way:
                 problems.append("%s: %s" % (label, in_way))
         if why is None:
