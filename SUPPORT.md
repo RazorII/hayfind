@@ -169,7 +169,7 @@ On any Mac:
 - **Cloud folders and other disks:** iCloud Drive with Optimize Mac Storage on, Dropbox, Google Drive and OneDrive files that are online only, external drives, network shares, exFAT and case-sensitive volumes, and file names that aren't plain ASCII.
 - **A gitleaks other than 8.30.1,** the version hayfind is tested with (`hayfind doctor` warns about any other). Homebrew installs the newest one. Tell us `gitleaks version`, whether the job log says `secret scan failed`, and the `ls-unsliceable` count on the redactions line (the one case where that line, or just that count, belongs in a report).
 - **Full Disk Access:** whether the grant survives a restart and a macOS update.
-- **Upgrades and uninstalling:** a newer release installed over an older one (`uv tool install --force` with the new wheel, then `hayfind doctor`), and anything an uninstall as the README says leaves behind.
+- **Upgrades and uninstalling:** a newer release installed over an older one (`uv tool install --force` with the new wheel, then `hayfind setup --load all` and `hayfind doctor`), and anything an uninstall as the README says leaves behind.
 - **The first `hayfind setup --venv` from an empty Hugging Face cache:** how long the download took, and whether it finished.
 - **The Claude Code plugin,** including with Claude Code's sandbox on.
 - **What macOS shows:** a notice about background items when setup loads the jobs, and whether hayfind's alerts show up as notifications, under which name.
