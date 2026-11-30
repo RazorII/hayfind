@@ -1271,7 +1271,7 @@ def _lock_holder(state):
     return "direct" if direct_server(state) else "unknown"
 
 
-def stop_direct_server(state, deadline=None, poll=RELOAD_POLL_S, env=None, say=print):
+def stop_direct_server(state, deadline=None, poll=RELOAD_POLL_S, env=None, say=print, unnamed=True):
     """Asks this state folder's direct server to leave and waits until it has, first waiting for one a search is
     still starting. None when there is none (or it has gone and run/server.lock is free, or held by launchd's
     server); else what stands in the way. A direct server is one a search started itself (client.spawn_direct)
@@ -1290,10 +1290,13 @@ def stop_direct_server(state, deadline=None, poll=RELOAD_POLL_S, env=None, say=p
     `deadline` (a time.monotonic() value; by default RELOAD_BUDGET_S from now), which load_agents makes the job's
     own, so the rounds and both of its calls for one job share the budget the bootout's wait and the bootstrap's
     tries use; it looks every `poll` seconds. What is still starting, or still holds the lock unnamed, at the
-    deadline is a problem naming it and what to run. Nothing waits when nothing is there or starting: a look reads
-    run/server.json, tries the lock and reads the command lines of this user's Python and shell processes. A
-    search that has found the job not loaded but hasn't started its server yet when this looks (the client's own
-    few milliseconds) isn't seen; doctor fails the server job's row once such a server holds the lock.
+    deadline is a problem naming it and what to run. With `unnamed` False (load_agents' look before the bootstrap)
+    a lock holder nothing names, with nothing starting, isn't waited for: it would hold the bootstrap back for the
+    whole budget, and the look after the bootstrap waits for it and names it. Nothing waits when nothing is there
+    or starting: a look reads run/server.json, tries the lock and reads the command lines of this user's Python and
+    shell processes. A search that has found the job not loaded but hasn't started its server yet when this looks
+    (the client's own few milliseconds) isn't seen; doctor fails the server job's row once such a server holds the
+    lock.
 
     Only a process direct_server names is ever signalled: the pid this folder's run/server.json records for a
     bind-mode server of its own run/server-direct.sock, looked at again just before, alive, this user's and running
@@ -1335,14 +1338,15 @@ def stop_direct_server(state, deadline=None, poll=RELOAD_POLL_S, env=None, say=p
             continue
         servers, shells = starting_direct_servers(state, env)
         holder = _lock_holder(state)
-        if not servers and not shells and holder in (None, "launchd"):
+        if not servers and not shells and (holder in (None, "launchd") or holder == "unknown" and not unnamed):
             return None
         now = time.monotonic()
         if now >= deadline:
             return _starting_problem(state, servers, shells)
         if (servers or shells) and not told:
-            say("  waiting for the direct server a search is starting (pid %d) to take run/server.lock, so as to ask "
-                "it to leave" % (servers or shells)[0])
+            say("  waiting for %s to take run/server.lock, so as to ask it to leave"
+                % ("the direct server a search is starting (pid %d)" % servers[0] if servers else
+                   "the direct server a search is starting (its shell, pid %d)" % shells[0]))
             told = True
         time.sleep(max(0.0, min(poll, deadline - now)))
 
@@ -1555,7 +1559,7 @@ def load_agents(kinds, rendered, state, launchctl, env=None, say=print, budget=N
                 say("  waited %.1f s for launchd to let go of the old %s" % (time.monotonic() - t0, label))
         in_way = None
         if why is None and kind == "server":
-            in_way = stop_direct_server(state, deadline, poll, env, say)
+            in_way = stop_direct_server(state, deadline, poll, env, say, unnamed=False)
             if in_way:
                 problems.append("%s: %s" % (label, in_way))
         if why is None:
