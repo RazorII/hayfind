@@ -181,7 +181,7 @@ Two tests need no files of yours at all. The SciFact benchmark ([docs/benchmarks
 ## Expected, not a bug
 
 - A search after 10 minutes without one waits while the model loads.
-- By default the index job waits while the Mac is on battery, hot, short of memory or in your quiet hours, and the first build of search by meaning runs only while the Mac is idle and on power. The job log line above says which. Searches work from the start, on whatever is indexed so far.
+- By default the index job waits while the Mac is on battery, hot, short of memory or in your quiet hours, and the first build of search by meaning runs only while the Mac is idle and on power. The job log line above says which. Exact searches (`--exact`) work from the start; search by meaning works once the first embed has run, on whatever is embedded so far.
 - A folder in `~/Documents`, `~/Desktop`, `~/Downloads`, iCloud Drive or another volume reads as denied until you grant Full Disk Access, as the [README](README.md#full-disk-access) says.
 - A file that is only a cloud placeholder (in iCloud Drive, Dropbox and the like) isn't downloaded or read: `hayfind status` counts it under `evicted skipped`.
 - A scanned PDF has no text to read, and an encrypted one can't be read: both are found by their name only. Text in images is planned.
