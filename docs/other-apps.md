@@ -2,7 +2,7 @@
 
 `hayfind mcp` lets apps on your Mac search hayfind: Claude Desktop, and Osaurus with a model that runs on the Mac, including from Osaurus's iPhone app. This page sets each one up and says what each one hands over. The steps are numbered through the whole page, so a report can name the step that went wrong.
 
-Tested on 2026-11-29 on a clean macOS 26.6 account, with hayfind 0.1.1, Claude Desktop 7.37095.0, Claude Code 2.1.296, Osaurus 1.0.15 and Ollama 0.40.19. The iPhone steps for Osaurus ran on another Mac (macOS 27.2.1, Osaurus 1.0.15, Ollama 0.40.19) with an agent set up by hand on a larger model, and the Osaurus iPhone app's TestFlight build 15. That Mac was already paired with the six-digit code, and the phone was away from home, so it went through Osaurus's servers; a new pairing (step 13) and a question on the same network weren't tried. These apps ship often, so a menu can have moved since: where a step links to an app's docs, those docs win where they differ.
+Tested on 2026-11-29 on a clean macOS 26.6 account, with hayfind 0.1.1, Claude Desktop 7.37095.0, Claude Code 2.1.296, Osaurus 1.0.15 and Ollama 0.40.19. The iPhone steps for Osaurus ran on another Mac (macOS 27.2.1, Osaurus 1.0.15, Ollama 0.40.19) with an agent set up by hand on a larger model, and the Osaurus iPhone app's TestFlight build 1.0 (15). That Mac was already paired with the six-digit code, and the phone was away from home, so it went through Osaurus's servers; a new pairing (step 13) and a question on the same network weren't tried. These apps ship often, so a menu can have moved since: where a step links to an app's docs, those docs win where they differ.
 
 ## Pick a route
 
