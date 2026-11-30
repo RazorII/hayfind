@@ -51,7 +51,10 @@ esac
 LAUNCHCTL = r'''#!/bin/bash
 echo "$*" >> "$CALLS_DIR/launchctl.txt"
 case "$1" in
-  print) [ "${STUB_LOADED:-0}" = 1 ] && { echo "state = running"; exit 0; }; exit 113 ;;
+  print) [ "${STUB_LOADED:-0}" = 1 ] && [ ! -e "$CALLS_DIR/out-${2##*/}" ] && { echo "state = running"; exit 0; }
+         exit 113 ;;
+  bootout) : > "$CALLS_DIR/out-${2##*/}"; exit 0 ;;
+  bootstrap) rm -f "$CALLS_DIR/out-$(basename "$3" .plist)"; exit 0 ;;
   *) exit 0 ;;
 esac
 '''
@@ -504,13 +507,13 @@ class TestLoading(unittest.TestCase):
         r = w.setup("--no-deploy", "--load", "all", STUB_LOADED="1")       # loaded already: out, then in
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(sorted(os.listdir(la)), sorted(l + ".plist" for l in labels.all_labels()))
-        calls = w.lines("launchctl.txt")
-        self.assertEqual([c.split()[0] for c in calls], ["print", "bootout", "bootstrap"] * 3)
+        calls = w.lines("launchctl.txt")      # bootstrapped once launchd no longer lists the old job
+        self.assertEqual([c.split()[0] for c in calls], ["print", "bootout", "print", "bootstrap"] * 3)
         os.unlink(os.path.join(w.calls, "launchctl.txt"))
         r = w.setup("--no-deploy", "--unload", STUB_LOADED="1")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(os.listdir(la), [])
-        self.assertEqual([c.split()[0] for c in w.lines("launchctl.txt")], ["print", "bootout"] * 3)
+        self.assertEqual([c.split()[0] for c in w.lines("launchctl.txt")], ["print", "bootout", "print"] * 3)
 
     def test_the_real_tools_are_never_stand_ins(self):
         w = World(self)
