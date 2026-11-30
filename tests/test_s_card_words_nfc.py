@@ -54,9 +54,9 @@ NFC_ONLY = tuple(w for w in ACCENTED if not written(nfd(w)))
 
 # The line a card's number is written on, for the accented words: {} is the number.
 LINES = (
-    ("k\u00e1rtya", "K\u00e1rtyasz\u00e1m: {}"),                  # Hungarian
+    ("k\u00e1rtya", "K\u00e1rtyasz\u00e1m: {}"),
     ("k\u00e1rtya", "Bankk\u00e1rtya {} elfogadva"),
-    ("cart\u00e3o", "N\u00famero do cart\u00e3o: {}"),              # Portuguese
+    ("cart\u00e3o", "N\u00famero do cart\u00e3o: {}"),
     ("cart\u00f5es", "Meus cart\u00f5es: {}"),                      # its plural
     ("cart\u00f5es", "Cart\u00f5es aceitos {}"),
 )
