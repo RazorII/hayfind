@@ -125,6 +125,8 @@ class StandIn(object):
         self.first_s = 0.0              # before the first delta of a new prompt
         self.cached_first_s = 0.0       # before the first delta of a prompt seen before
         self.step_s = 0.0               # between deltas
+        self.late_headers = False       # the headers go out only with the first delta, after the first-token delay
+        self.reasoning_tokens = None    # usage's completion_tokens_details.reasoning_tokens, when it sends them
         self.fail_after = None          # chat requests answered before every later one gets a 500
         self.key = None                 # Osaurus's access key, when it wants one
         self.version = "0.0.0-standin"
@@ -224,6 +226,9 @@ class StandIn(object):
         self.prompts.add(prompt)
         n = min(self.completion, int(body.get("max_tokens") or self.completion))
         ptoks = 12 if warm else self.prompt_tokens
+        delay = 0 if warm else self.cached_first_s if seen else self.first_s
+        if self.late_headers:
+            time.sleep(delay)
         h.send_response(200)
         h.send_header("Content-Type", "text/event-stream")
         h.end_headers()
@@ -234,7 +239,8 @@ class StandIn(object):
             h.wfile.write(b": ping\n\n")
             chunk({"choices": [], "osaurus_prefill": {"done": 0, "total": ptoks}})
         chunk({"choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}}]})
-        time.sleep(0 if warm else self.cached_first_s if seen else self.first_s)
+        if not self.late_headers:
+            time.sleep(delay)
         key = "reasoning_content" if self.kind == "osaurus" else "reasoning"
         group = max(1, int(self.group))
         for i in range(-(-n // group)):
@@ -245,8 +251,11 @@ class StandIn(object):
         if self.kind == "osaurus":
             chunk({"choices": [], "generation_metrics": {"tokens": n}})
         if self.usage:
-            chunk({"choices": [], "usage": {"prompt_tokens": ptoks, "completion_tokens": n, "total_tokens": ptoks + n,
-                                            "prompt_tokens_details": {"cached_tokens": ptoks - 1 if seen else 0}}})
+            usage = {"prompt_tokens": ptoks, "completion_tokens": n, "total_tokens": ptoks + n,
+                     "prompt_tokens_details": {"cached_tokens": ptoks - 1 if seen else 0}}
+            if self.reasoning_tokens is not None:
+                usage["completion_tokens_details"] = {"reasoning_tokens": self.reasoning_tokens}
+            chunk({"choices": [], "usage": usage})
         h.wfile.write(b"data: [DONE]\n\n")
 
 
@@ -462,6 +471,15 @@ class TestMeasure(unittest.TestCase):
         with self.assertRaises(B.SampleError) as cm:
             B.measure(10.0, dict(seen, usage=None))
         self.assertIn("no usage block", str(cm.exception))
+
+    def test_decode_counts_the_usage_blocks_tokens_whatever_the_deltas(self):
+        # decode is (completion_tokens - 1) over the span: a stream with fewer deltas than tokens (a draft, or a
+        # runner that groups its tokens) or more must give the same rate, never (deltas - 1) over the span
+        seen = {"first": 10.5, "last": 11.5, "usage": (1000, 21), "cached_tokens": 0, "reasoning_tokens": None,
+                "content_deltas": 7, "reasoning_deltas": 0}
+        self.assertEqual(B.measure(10.0, seen)["decode_tps"], 20.0)                # not (7 - 1) / 1.0
+        self.assertEqual(B.measure(10.0, dict(seen, content_deltas=5, reasoning_deltas=2))["decode_tps"], 20.0)
+        self.assertEqual(B.measure(10.0, dict(seen, content_deltas=40))["decode_tps"], 20.0)
 
     def test_a_stream_by_a_fake_clock(self):
         lines = [b": ping\n", b"\n"] + sse(
@@ -1493,7 +1511,7 @@ class TestCombine(CombineCase):
                               ("UTC-05:00", "a time zone"), ("Europe/Oslo", "a time zone"),
                               ("America/Argentina/Buenos_Aires", "a time zone"),
                               ("someone@example.com", "an email address"), ("192.168.1.20", "a network address"),
-                              ("10.0.0.7", "a network address"), ("100.101.102.103", "a network address"),
+                              ("10.0.0.7", "a network address"), ("198.51.100.23", "a network address"),
                               ("8.8.4.4", "a network address"), ("fe80::1c2b:3d4e", "a network address")):
             self.refused(run_doc("osaurus", OSA_MODEL, model__quantization=planted), kind=kind, planted=planted)
         # not private: versions, a loopback address, ratios, durations, a chip, a quantisation
@@ -1687,12 +1705,26 @@ class TestTable(CombineCase):
     def test_a_table_that_would_hold_private_text_isnt_printed(self):
         self.pair()
         real = B.table
-        for planted in ("in " + B.account_home() + "/x", "at 09:41:30", "by standinacct", "from 192.168.1.20"):
+        for planted in ("in " + B.account_home() + "/x", "at 09:41:30", "from 192.168.1.20"):
             self.patch("table", lambda pair, planted=planted: real(pair) + planted + "\n")
             code, out, err = main_of(["table", str(self.last_pair)])
             self.assertEqual((code, out), (3, ""), planted)
             self.assertIn("the table would hold", err)
             self.assertNotIn(planted.split()[-1], err)
+        self.patch("table", real)
+        # a name is looked for among the values the table prints, never in its own words: a value that would carry
+        # one (planted here where the pair is cleaned for the table) stops it as well
+        real_clean = B.clean_pair
+
+        def named(doc):
+            pair, left = real_clean(doc)
+            pair["second"]["model"]["quantization"] = "nvfp4 by standinacct"
+            return pair, left
+        self.patch("clean_pair", named)
+        code, out, err = main_of(["table", str(self.last_pair)])
+        self.assertEqual((code, out), (3, ""), err)
+        self.assertIn("the table would hold a name", err)
+        self.assertNotIn("standinacct", err.lower())
 
 # ------------------------------------------------------------------ end to end
 
@@ -1762,6 +1794,422 @@ class TestEndToEnd(Case):
         self.assertEqual(code, 1, err)
         self.assertEqual([c["check"] for c in doc["checks"] if not c["held"]], ["every_delta"])
         self.assertIn("grouped", [c for c in doc["checks"] if c["check"] == "every_delta"][0]["detail"])
+
+# ------------------------------------------------------------------ the method against two wrong ways to time it
+
+
+@needs_script
+class TestTheMethodsClock(Case):
+    def test_the_clock_starts_before_the_request_is_sent(self):
+        # on a fake clock: sending takes 10 ms, the headers come 290 ms later with the first delta, then a delta
+        # every 50 ms; the time to the first token is from before the request, so 300 ms, never 0 (a clock started
+        # after the headers) or 290 (one started after sending)
+        now = [100.0]
+        lines = sse({"choices": [{"delta": {"content": "a"}}]}, {"choices": [{"delta": {"content": "b"}}]},
+                    {"choices": [{"delta": {"content": "c"}}]},
+                    {"choices": [], "usage": {"prompt_tokens": 600, "completion_tokens": 3}}, "[DONE]")
+
+        class Resp(object):
+            status = 200
+
+            def __iter__(self):
+                for i, line in enumerate(lines):
+                    if i in (1, 2):
+                        now[0] += 0.05
+                    yield line
+
+        class Conn(object):
+            def request(self, *args, **kw):
+                now[0] += 0.01
+
+            def getresponse(self):
+                now[0] += 0.29
+                return Resp()
+
+            def close(self):
+                pass
+        self.patch("monotonic", lambda: now[0])
+        self.patch("open_connection", lambda host, port, timeout: Conn())
+        s = B.sample(B.Address("http://127.0.0.1:47001", "--base"), {"model": "m"})
+        self.assertAlmostEqual(s["ttft_ms"], 300.0, places=6)
+        self.assertAlmostEqual(s["prefill_tps"], 600 / 0.3, places=6)
+        self.assertAlmostEqual(s["decode_tps"], 2 / 0.1, places=6)
+
+    def test_a_runner_that_sends_its_headers_with_the_first_token(self):
+        # the stand-in holds its headers back until the first token, 300 ms (150 ms for the prompt it has seen):
+        # the samples show that delay, where a clock started after the headers would show next to nothing
+        st = StandIn("ollama", late_headers=True, first_s=0.3, cached_first_s=0.15, step_s=0.01, completion=11,
+                     prompt_tokens=1200)
+        code, doc, err = self.run_speed("ollama", "tiny-model:1b", ollama=self.net.add(st),
+                                        extra=["--prompt-tokens", "64", "--runs", "2"])
+        self.assertEqual(code, 0, err)
+        r = doc["results"][0]
+        for v in r["uncached"]["ttft_ms"]["samples"]:
+            self.assertTrue(300 <= v <= 600, v)
+        for v in r["uncached"]["prefill_tps"]["samples"]:
+            self.assertTrue(1200 / 0.6 <= v <= 1200 / 0.3, v)
+        for v in r["cached_ttft_ms"]["samples"]:
+            self.assertTrue(150 <= v <= 450, v)
+
+    def test_decode_counts_the_usage_tokens_not_the_deltas(self):
+        # 21 tokens in 7 deltas of 3, 60 ms apart: decode is (21 - 1) / 0.36 s = 55.6 tok/s by the method, and
+        # would be (7 - 1) / 0.36 s = 16.7 tok/s by a count of the deltas
+        st = StandIn("ollama", group=3, completion=21, step_s=0.02)
+        code, doc, err = self.run_speed("ollama", "tiny-model:1b", ollama=self.net.add(st),
+                                        extra=["--prompt-tokens", "64", "--runs", "2"])
+        self.assertEqual(code, 0, err)
+        r = doc["results"][0]
+        self.assertEqual((r["content_deltas"], r["completion_tokens"]["uncached"]), (7 * 4, [21, 21]))
+        want = 20 / 0.36
+        for v in r["uncached"]["decode_tps"]["samples"]:
+            self.assertTrue(want * 0.6 <= v <= want * 1.15, v)
+
+# ------------------------------------------------------------------ combine's privacy refusals on the command line
+
+
+@needs_script
+class TestCombineCommandLine(CombineCase):
+    STAND_IN_ACCOUNT = ("standinacct", "Maxi Max Example-Person")
+    STAND_IN_MAC = ["bench-host-77.local", "Stand-In Mac Mini", "bench-host-77"]
+
+    def cli(self, b, *opts):
+        out = self.tmp / ("cli-%d.json" % self.n)
+        code, _o, err = main_of(["combine", "--out", str(out)] + list(opts) + [self.put(run_doc()), self.put(b)])
+        return code, err, out
+
+    def own_stand_ins(self):
+        # own_names() itself, reading stand-ins where it reads the account and the Mac
+        self.patch("own_names", ORIGINAL["own_names"])
+        self.patch("account_names", lambda: self.STAND_IN_ACCOUNT)
+        self.patch("mac_names", lambda: list(self.STAND_IN_MAC))
+
+    def test_own_names_are_the_accounts_and_the_macs(self):
+        self.own_stand_ins()
+        self.assertEqual(B.own_names(), ["standinacct", "Maxi Max Example-Person", "Maxi", "Example", "Person",
+                                         "bench-host-77.local", "bench-host-77", "Stand-In Mac Mini"])
+
+    def test_combine_refuses_the_accounts_and_the_macs_names_by_default(self):
+        self.own_stand_ins()
+        for planted in ("standinacct", "STANDINACCT", "Maxi Max Example-Person", "example", "PERSON", "bench-host-77",
+                        "bench-host-77.local", "stand-in mac mini"):
+            code, err, out = self.cli(run_doc("osaurus", OSA_MODEL, model__quantization="nvfp4 " + planted))
+            self.assertEqual(code, 3, (planted, err))
+            self.assertIn("holds a name", err)
+            self.assertIn("not combined", err)
+            self.assertNotIn(planted.lower(), err.lower())
+            self.assertFalse(out.exists(), planted)
+        code, err, out = self.cli(run_doc("osaurus", OSA_MODEL, model__quantization="nvfp4 max"))   # a short word
+        self.assertEqual(code, 0, err)
+        self.assertTrue(out.exists())
+
+    def test_combine_passes_refuse_on(self):
+        b = run_doc("osaurus", "org/other-mac-9")
+        for opts in (["--refuse", "Other-Mac-9"], ["--refuse", "spare-name", "--refuse", "OTHER-MAC-9"]):
+            code, err, out = self.cli(b, *opts)
+            self.assertEqual(code, 3, (opts, err))
+            self.assertIn("holds a name", err)
+            self.assertNotIn("other-mac-9", err.lower())
+            self.assertFalse(out.exists())
+        code, err, out = self.cli(b)                  # the same files without --refuse: combined (not a matched pair)
+        self.assertEqual(code, 1, err)
+        self.assertTrue(out.exists())
+
+    def test_combine_checks_the_pair_before_it_writes_it(self):
+        # what combine adds to the pair is checked again before it is written: a warning or a value that would carry
+        # private text (planted through the functions that make them; the run files hold none) stops it
+        real_warnings, real_clean = B.warnings_of, B.clean_run
+        for planted, kind in (("in " + B.account_home() + "/x", "a path"), ("at 09:41:30", "a time of day"),
+                              ("UTC+05:30", "a time zone"), ("for someone@example.com", "an email address"),
+                              ("from 192.168.1.20", "a network address")):
+            self.patch("warnings_of", lambda a, b, planted=planted: real_warnings(a, b) + [planted])
+            code, err, out = self.cli(run_doc("osaurus", OSA_MODEL))
+            self.assertEqual(code, 3, (kind, err))
+            self.assertIn("the pair would hold %s" % kind, err)
+            self.assertIn("not written", err)
+            self.assertNotIn(planted.split()[-1], err)
+            self.assertFalse(out.exists(), kind)
+        self.patch("warnings_of", real_warnings)
+
+        def named(doc):
+            clean, left = real_clean(doc)
+            if _get(clean, "runner", "name") == "osaurus":
+                clean["model"]["quantization"] = "nvfp4 by standinacct"
+            return clean, left
+        self.patch("clean_run", named)
+        code, err, out = self.cli(run_doc("osaurus", OSA_MODEL))
+        self.assertEqual(code, 3, err)
+        self.assertIn("the pair would hold a name", err)
+        self.assertNotIn("standinacct", err.lower())
+        self.assertFalse(out.exists())
+
+# ------------------------------------------------------------------ names among the values; a version is no address
+
+
+def _get(d, *keys):
+    for k in keys:
+        d = d.get(k) if isinstance(d, dict) else None
+    return d
+
+
+@needs_script
+class TestNamesAmongTheValues(CombineCase):
+    """A name is looked for among the values a file holds, never in this script's field names or its own words."""
+    LIKE_ITS_OWN_WORDS = (("someacct", "Kevin Power"), ("someacct", "Anna Short"), ("someacct", "Mark Speed"),
+                          ("someacct", "Lee Kind"), ("someacct", "Sam Head"), ("someacct", "Chip Example"),
+                          ("someacct", "Example Bench"), ("someacct", "Nora Thinking Draft"), ("mac", ""),
+                          ("model", ""), ("other", ""), ("date", ""), ("power", ""), ("speed", ""), ("runner", ""),
+                          ("ollama", ""), ("osaurus", ""), ("first", ""), ("second", ""), ("decode", ""),
+                          ("verdict", ""), ("notes", ""))
+    refused = TestCombine.refused
+
+    def test_names_like_the_scripts_own_words_lose_no_run(self):
+        for i, (account, full) in enumerate(self.LIKE_ITS_OWN_WORDS):
+            names = B.names_of(account, full, ["bench-host-77.local"])
+            self.patch("own_names", lambda names=names: list(names))
+            oll = StandIn("ollama", model="qwen3.5:4b-nvfp4")
+            osa = StandIn("osaurus", model=OSA_MODEL, root=self.osaurus_folder(org="mlx-community",
+                                                                                repo="Qwen3.5-4B-nvfp4"))
+            ob, sb = self.net.add(oll), self.net.add(osa)
+            first, second, pair = (self.tmp / ("%s-%d.json" % (w, i)) for w in ("ollama", "osaurus", "pair"))
+            code, _d, err = self.run_speed("ollama", "qwen3.5:4b-nvfp4", ollama=ob, osaurus=sb, out=first)
+            self.assertEqual(code, 0, (account, full, err))
+            oll.ps = []
+            code, _d, err = self.run_speed("osaurus", OSA_MODEL, ollama=ob, osaurus=sb, out=second)
+            self.assertEqual(code, 0, (account, full, err))
+            code, _o, err = main_of(["combine", "--out", str(pair), str(first), str(second)])
+            self.assertEqual(code, 0, (account, full, err))
+            code, text, err = main_of(["table", str(pair)])
+            self.assertEqual(code, 0, (account, full, err))
+            code, _d, err = self.run_speed("other", "qwen3.5:4b-nvfp4",
+                                           base=self.net.add(StandIn("plain", model="qwen3.5:4b-nvfp4")),
+                                           out=self.tmp / ("other-%d.json" % i),
+                                           extra=["--prompt-tokens", "64", "--runs", "1", "--speculative", "off"])
+            self.assertEqual(code, 0, (account, full, err))
+
+    def test_a_name_among_what_is_read_first_refuses_before_anything_is_measured(self):
+        st = StandIn("ollama")
+        self.mac["chip"] = "Apple M0 by Standinacct"
+        code, doc, err = self.run_speed("ollama", "tiny-model:1b", ollama=self.net.add(st))
+        self.assertEqual(code, 3, err)
+        self.assertIn("would hold a name", err)
+        self.assertIn("before anything was measured", err)
+        self.assertEqual(st.chat_bodies(), [])
+        self.assertIsNone(doc)
+        self.mac["chip"] = MAC["chip"]
+        # a name only the runner reports after the warm-up is still caught before the file is written
+        osa = StandIn("osaurus", model=OSA_MODEL, strategy="standinacct_x",
+                      root=self.osaurus_folder(org="mlx-community", repo="Qwen3.5-4B-nvfp4"))
+        out = self.tmp / "late.json"
+        code, doc, err = self.run_speed("osaurus", OSA_MODEL, osaurus=self.net.add(osa), out=out)
+        self.assertEqual(code, 3, err)
+        self.assertIn("would hold a name", err)
+        self.assertIn("not written", err)
+        self.assertNotEqual(osa.chat_bodies(), [])
+        self.assertFalse(out.exists())
+
+    def test_a_version_of_four_numbers_isnt_an_address(self):
+        st = StandIn("ollama", version="1.0.9.2")
+        code, doc, err = self.run_speed("ollama", "tiny-model:1b", ollama=self.net.add(st))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(doc["runner"]["version"], "1.0.9.2")
+        code, doc, err = self.run_speed("other", "tiny-model:1b", base=self.net.add(StandIn("plain")),
+                                        out=self.tmp / "o.json", extra=["--prompt-tokens", "64", "--runs", "1",
+                                                                        "--speculative", "off", "--runner-version",
+                                                                        "10.0.0.7"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(doc["runner"]["version"], "10.0.0.7")
+        a = run_doc(runner__version="1.0.9.2")
+        b = run_doc("osaurus", OSA_MODEL, runner__version="192.168.1.20", machine__macos="10.0.0.1")
+        self.assertEqual(self.failed(self.pair(a=a, b=b)), [])
+        code, out, err = main_of(["table", str(self.last_pair)])
+        self.assertEqual(code, 0, err)
+        self.assertIn("ollama 1.0.9.2", out)
+        # an address anywhere else is still one, and a version still holds no time of day
+        self.refused(run_doc("osaurus", OSA_MODEL, model__quantization="10.0.0.7"), kind="a network address")
+        self.refused(run_doc("osaurus", OSA_MODEL, runner__name="lm 10.0.0.7"), kind="a network address")
+        self.refused(run_doc("osaurus", OSA_MODEL, runner__version="1.0 09:41:30"), kind="a time of day")
+        code, _o, err = main_of(["run", "--runner", "other", "--base", self.net.add(StandIn("plain")), "--speculative",
+                                 "off", "--model", "m", "--runner-name", "lm 10.0.0.7", "--out",
+                                 str(self.tmp / "r.json"), "--ollama-base", self.net.closed(), "--osaurus-base",
+                                 self.net.closed()])
+        self.assertEqual(code, 3, err)
+        self.assertIn("a network address", err)
+
+# ------------------------------------------------------------------ the medians, thinking by its tokens, hand edits
+
+
+REMOVE = object()
+BAD_VALUES = (None, "x", -1, True, 1e308, 10 ** 30, [], {}, [None, "x"], {"k": "x"}, REMOVE)
+
+
+def paths_in(doc, at=()):
+    """Every place in a JSON document, the first element standing for each list's others."""
+    if isinstance(doc, dict):
+        for k in doc:
+            yield at + (k,)
+            for p in paths_in(doc[k], at + (k,)):
+                yield p
+    elif isinstance(doc, list) and doc:
+        yield at + (0,)
+        for p in paths_in(doc[0], at + (0,)):
+            yield p
+
+
+def edited(doc, path, value):
+    d = copy.deepcopy(doc)
+    parent = d
+    for k in path[:-1]:
+        parent = parent[k]
+    if value is REMOVE:
+        del parent[path[-1]]
+    else:
+        parent[path[-1]] = value
+    return d
+
+
+def outcome(fn):
+    """main's exit code for what fn raises; anything else propagates."""
+    try:
+        fn()
+        return 0
+    except B.Refused:
+        return 3
+    except B.CheckFailed:
+        return 1
+    except B.Usage:
+        return 2
+
+
+@needs_script
+class TestMediansThinkingAndHandEdits(CombineCase):
+    def test_the_verdicts_come_from_the_medians_not_a_sample(self):
+        def spread(doc, key, samples):
+            for r in doc["results"]:
+                r["uncached"][key] = {"median": statistics.median(samples), "samples": list(samples)}
+            return doc
+        a = spread(spread(run_doc(), "decode_tps", [10.0, 100.0, 400.0]), "prefill_tps", [5000.0, 1000.0, 1000.0])
+        b = spread(spread(run_doc("osaurus", OSA_MODEL), "decode_tps", [400.0, 100.0, 10.0]), "prefill_tps",
+                   [100.0, 1000.0, 1000.0])
+        doc = self.pair(a=a, b=b)
+        for r in doc["results"]["by_size"]:
+            self.assertEqual((r["decode"]["ratio"], r["decode"]["verdict"]), (1.0, "about as fast"))
+            self.assertEqual((r["prefill"]["ratio"], r["prefill"]["verdict"]), (1.0, "about as fast"))
+        for m in ("decode", "prefill"):
+            self.assertEqual(doc["results"]["overall"][m]["verdict"], "about as fast", m)
+
+    def test_thinking_seen_counts_the_usage_blocks_reasoning_tokens(self):
+        # a runner that thinks without streaming the thinking: no reasoning delta, only usage's reasoning_tokens
+        st = StandIn("ollama", reasoning_tokens=5)
+        code, doc, err = self.run_speed("ollama", "tiny-model:1b", ollama=self.net.add(st),
+                                        extra=["--prompt-tokens", "64", "--runs", "2"])
+        self.assertEqual(code, 0, err)
+        r = doc["results"][0]
+        self.assertEqual((r["reasoning_deltas"], r["reasoning_tokens"]), (0, 5 * 4))
+        self.assertEqual((doc["thinking"]["seen"], doc["thinking"]["reasoning_deltas"],
+                          doc["thinking"]["reasoning_tokens"]), (True, 0, 20))
+        self.assertIn("thought anyway", err)
+        st = StandIn("ollama", reasoning_tokens=0)             # a usage block that says none is no thinking
+        code, doc, err = self.run_speed("ollama", "tiny-model:1b", ollama=self.net.add(st), out=self.tmp / "r2.json")
+        self.assertEqual(code, 0, err)
+        self.assertEqual((doc["thinking"]["seen"], doc["thinking"]["reasoning_tokens"]), (False, 0))
+        self.assertNotIn("thought anyway", err)
+
+    def test_a_hand_edited_run_file_never_ends_in_a_traceback(self):
+        good = self.put(run_doc())
+        base = run_doc("osaurus", OSA_MODEL)
+        crashed, n = [], 0
+        for path in paths_in(base):
+            for value in BAD_VALUES:
+                n += 1
+                p = self.tmp / "edited.json"
+                p.write_text(json.dumps(edited(base, path, value)), encoding="utf-8")
+                out = self.tmp / ("e-%d.json" % n)
+                try:
+                    code = outcome(lambda: B.combine([good, str(p)], str(out), home=self.home, names=list(NAMES)))
+                except Exception as e:
+                    crashed.append((path, "removed" if value is REMOVE else repr(value)[:12], type(e).__name__))
+                    continue
+                self.assertEqual(out.exists(), code == 0, (path, value, code))
+        self.assertGreater(n, 500)
+        self.assertEqual(crashed, [], (len(crashed), crashed[:8]))
+
+    def test_a_hand_edited_pair_file_never_ends_in_a_traceback(self):
+        doc = self.pair()
+        crashed, n = [], 0
+        p = self.tmp / "edited-pair.json"
+        for path in paths_in(doc):
+            values = BAD_VALUES
+            if path[0] in ("first", "second") and len(path) > 2:
+                if path[0] == "second":
+                    continue                                # the first run's places stand for the second's
+                values = (None, "x", {"k": "x"}, REMOVE)      # cleaned as combine cleans a run (the test above)
+            for value in values:
+                n += 1
+                p.write_text(json.dumps(edited(doc, path, value)), encoding="utf-8")
+                try:
+                    outcome(lambda: B.show_table(str(p), home=self.home, names=list(NAMES)))
+                except Exception as e:
+                    crashed.append((path, "removed" if value is REMOVE else repr(value)[:12], type(e).__name__))
+        self.assertGreater(n, 1000)
+        self.assertEqual(crashed, [], (len(crashed), crashed[:8]))
+
+    def test_the_two_hand_edits_on_the_command_line(self):
+        b = run_doc("osaurus", OSA_MODEL)
+        b["results"][0]["actual_prompt_tokens"] = [1014, "x", 1014]
+        out = self.tmp / "edited-pair.json"
+        code, _o, err = main_of(["combine", "--out", str(out), self.put(run_doc()), self.put(b)])
+        self.assertEqual(code, 0, err)
+        self.assertIn("left out", err)
+        doc = json.loads(out.read_text(encoding="utf-8"))
+        self.assertEqual((doc["left_out"]["second"], doc["results"]["by_size"][0]["actual_prompt_tokens"]["second"]),
+                         (1, 1014))
+        del doc["results"]["by_size"][0]["target_prompt_tokens"]
+        edited_pair = self.tmp / "hand-edited-pair.json"
+        edited_pair.write_text(json.dumps(doc), encoding="utf-8")
+        code, text, err = main_of(["table", str(edited_pair)])
+        self.assertEqual(code, 0, err)
+        self.assertIn("| - (1014 / 1014) | Prefill |", text)
+        deep = self.tmp / "deep.json"
+        deep.write_text("[" * 100000 + "]" * 100000, encoding="utf-8")
+        for args in (["combine", "--out", str(self.tmp / "deep-pair.json"), self.put(run_doc()), str(deep)],
+                     ["table", str(deep)]):
+            code, _o, err = main_of(args)
+            self.assertEqual(code, 1, err)
+            self.assertIn("failed:", err)
+
+# ------------------------------------------------------------------ every other runner it knows
+
+
+@needs_script
+class TestEveryOtherRunner(Case):
+    def test_another_ollama_is_checked_when_the_ollama_under_test_listens_elsewhere(self):
+        under, other = StandIn("ollama"), StandIn("ollama", ps=["big:27b"])
+        code, doc, err = self.run_speed("ollama", "tiny-model:1b", base=self.net.add(under),
+                                        ollama=self.net.add(other))
+        self.assertEqual(code, 3, err)
+        self.assertIn("ollama stop big:27b", err)
+        self.assertEqual(under.requests, [])
+        self.assertEqual(other.paths("POST"), [])
+        # with --unload-other that one is unloaded, and never the Ollama under test
+        under, other = StandIn("ollama", ps=["tiny-model:1b"]), StandIn("ollama", ps=["big:27b"])
+        code, doc, err = self.run_speed("ollama", "tiny-model:1b", base=self.net.add(under),
+                                        ollama=self.net.add(other), out=self.tmp / "r2.json",
+                                        extra=["--prompt-tokens", "64", "--runs", "1", "--unload-other"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual([b for m, p, h, b in other.requests if p == "/api/generate"],
+                         [{"model": "big:27b", "keep_alive": 0}])
+        self.assertEqual([p for m, p in under.paths() if p == "/api/generate"], [])
+        self.assertEqual(under.ps, ["tiny-model:1b"])
+        self.assertEqual(other.chat_bodies(), [])
+        self.assertEqual(doc["other_runners"]["ollama"], {"answered": True, "unloaded": 1})
+
+    def test_another_osaurus_is_checked_when_the_osaurus_under_test_listens_elsewhere(self):
+        under = StandIn("osaurus", model="org/m", root=None)
+        other = StandIn("osaurus", loaded=["org/big-model"])
+        code, doc, err = self.run_speed("osaurus", "org/m", base=self.net.add(under), osaurus=self.net.add(other))
+        self.assertEqual(code, 3, err)
+        self.assertIn("Osaurus has org/big-model loaded", err)
+        self.assertEqual(under.requests, [])
 
 # ------------------------------------------------------------------ the command line and the grammar
 

@@ -59,7 +59,8 @@ What it refuses, and why (exit 3):
     name is ever looked up); any other host is refused before anything connects, and a request follows no
     redirect and no proxy. It sends nothing but its own filler prompt and warm-up line, and reads what the runner
     reports about the model and what is loaded.
-  - A model loaded in another runner it knows (Ollama at --ollama-base, Osaurus at --osaurus-base), or another
+  - A model loaded in another runner it knows (Ollama at --ollama-base, Osaurus at --osaurus-base, each checked
+    unless it is the runner under test, so a second Ollama or Osaurus is checked too), or another
     model loaded in the Ollama under test: two models share the Mac's memory and the measurement. The refusal
     names the command that frees it. --unload-other unloads the other Ollama's models itself (keep_alive 0) and
     nothing else: it never unloads the runner under test (an address on this Mac with the runner's own port is
@@ -68,7 +69,12 @@ What it refuses, and why (exit 3):
   - An Ollama cloud model (it runs off the Mac), an --out file that is there already, and a --model,
     --runner-name or --runner-version holding a path (a model id may hold one slash, as org/repo, or two in
     Ollama's hf.co/org/repo form; a name or version none, and none of them may start with / ~ or .), the account's
-    or this Mac's name, a time of day or time zone, an email address or a network address.
+    or this Mac's name, a time of day or time zone, an email address or a network address. What the run file
+    would hold is checked the same way twice: before anything is measured (the Mac, the runner and the model as
+    they were read), and again before it is written.
+Names are looked for among the values a file holds (and any field name this script doesn't write), never in its
+own field names or the words it writes itself, so a name such as Power, or an account named mac, refuses nothing;
+and a runner's or macOS's version, four numbers between dots included, is never read as a network address.
 Osaurus, once exposed to the network (as pairing a phone does), wants an access key for /v1: the run sends
 OSAURUS_API_KEY from the environment as a bearer token, to Osaurus only, and never writes it.
 
@@ -82,6 +88,8 @@ network address (an IP address other than the loopback one); a date that isn't a
 name or runner version holding a path. The message names the file and the kind of string, never the string. It
 copies into the pair only the fields `run` writes, each only with a value of the kind `run` writes (a note only
 in the words `run` writes notes in), and counts the rest as left out, so nothing else a file was given rides along.
+A file it can't take whole (a value of another kind, a field gone, JSON nested too deep) gives a clean refusal, a
+"failed:" line with exit 1, or what was left out counted; never a traceback.
 It checks that the pair is fair, and records each check, held or not:
   1. same Mac: the same model id, chip and memory;
   2. same settings: the same prompt sizes, runs and max tokens;
@@ -205,8 +213,9 @@ MACOS = re.compile(r"\d{1,3}(?:\.\d{1,3}){0,3}")
 DIGEST = re.compile(r"[0-9a-f]{12}")
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 # Models known to be the same model and quantisation in Ollama and in Osaurus (from the Hugging Face repos and
-# Ollama's registry, read 2026-11-30). None of them holds the same weights byte for byte: Ollama's NVFP4 builds
-# are quantised by another tool than the MLX repos, and Ollama keeps the embeddings in BF16. Ids in lower case.
+# Ollama's registry, read 2026-11-30). None of them holds the same weights byte for byte: Ollama's 27B NVFP4 copies
+# are quantised by another tool than the MLX ones, and every Ollama copy keeps the embeddings in BF16. Ids in lower
+# case.
 MATCHED_PAIRS = {
     "qwen3.8-27b-nvfp4": {
         "ollama": ("qwen3.8:27b-mlx", "qwen3.8:27b-nvfp4"),
@@ -338,12 +347,20 @@ def account_home():
     return pwd.getpwuid(os.getuid()).pw_dir
 
 
+INT_LIMIT = 2 ** 53           # every count a run writes is far below this; a larger integer in a file isn't taken
+
+
 def _num(v):
-    return isinstance(v, (int, float)) and not isinstance(v, bool)
+    """A number as this script writes one: an int below INT_LIMIT or a finite float, never a bool."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return False
+    if isinstance(v, int):
+        return -INT_LIMIT <= v <= INT_LIMIT
+    return v == v and abs(v) != float("inf")
 
 
 def _int(v):
-    return v if isinstance(v, int) and not isinstance(v, bool) else None
+    return v if isinstance(v, int) and not isinstance(v, bool) and -INT_LIMIT <= v <= INT_LIMIT else None
 
 
 def _str(v, limit=200):
@@ -683,20 +700,29 @@ def names_of(account, full_name, hosts):
     return [n for n in dict.fromkeys((n or "").strip() for n in names) if n]
 
 
-def own_names():
-    """names_of the account running this and this Mac (its host name, and the computer name and local host name
-    System Settings shows under Sharing, read best effort)."""
+def account_names():
+    """The account's short name and full name, from the password database ("" for what it doesn't give)."""
     try:
         pw = pwd.getpwuid(os.getuid())
-        account, full_name = pw.pw_name, (pw.pw_gecos or "").split(",")[0]
+        return pw.pw_name, (pw.pw_gecos or "").split(",")[0]
     except KeyError:
-        account, full_name = "", ""
+        return "", ""
+
+
+def mac_names():
+    """This Mac's host name, and the computer name and local host name System Settings shows under Sharing (read
+    best effort; "" for one that can't be read)."""
     try:
         host = socket.gethostname()
     except OSError:
         host = ""
-    return names_of(account, full_name, [host] + [_text(["/usr/sbin/scutil", "--get", k], timeout=5)
-                                                  for k in ("ComputerName", "LocalHostName")])
+    return [host] + [_text(["/usr/sbin/scutil", "--get", k], timeout=5) for k in ("ComputerName", "LocalHostName")]
+
+
+def own_names():
+    """names_of the account running this (account_names) and this Mac (mac_names)."""
+    account, full_name = account_names()
+    return names_of(account, full_name, mac_names())
 
 
 def private_names(text, names):
@@ -728,15 +754,17 @@ def network_address(text):
     return IPV6.search(text) is not None
 
 
-def private_kinds(text, home, names, secrets=()):
+def private_kinds(text, home, names, secrets=(), name_text=None, address_text=None):
     """What kinds of private string `text` holds: "a path" (the account's home folder or any /Users/<name>), "a
-    name" (one of `names`), "a time of day" (TIME_OF_DAY), "a time zone" (TIME_ZONE), "an email address", "a
-    network address" (network_address), "an access key" (one of `secrets`). Never the strings."""
+    name" (one of `names`, looked for in `name_text` when given: the values a file holds, never its field names or
+    this script's own words), "a time of day" (TIME_OF_DAY), "a time zone" (TIME_ZONE), "an email address", "a
+    network address" (network_address, in `address_text` when given: the text without a version in it), "an
+    access key" (one of `secrets`). Never the strings."""
     kinds = []
     homes = [h for h in {home, os.path.realpath(home)} if h and h != "/"]
     if any(h in text for h in homes) or user_folders(text):
         kinds.append("a path")
-    if private_names(text, names):
+    if private_names(text if name_text is None else name_text, names):
         kinds.append("a name (the account's, this Mac's or one given with --refuse)")
     if TIME_OF_DAY.search(text):
         kinds.append("a time of day")
@@ -744,11 +772,65 @@ def private_kinds(text, home, names, secrets=()):
         kinds.append("a time zone")
     if EMAIL.search(text):
         kinds.append("an email address")
-    if network_address(text):
+    if network_address(text if address_text is None else address_text):
         kinds.append("a network address")
     if any(s and s in text for s in secrets):
         kinds.append("an access key")
     return kinds
+
+
+def _strings(value, out):
+    """Every string in a JSON value, into `out`."""
+    stack = [value]
+    while stack:
+        v = stack.pop()
+        if isinstance(v, dict):
+            stack.extend(v.values())
+        elif isinstance(v, list):
+            stack.extend(v)
+        elif isinstance(v, str):
+            out.append(v)
+    return out
+
+
+def name_text(doc, composed=()):
+    """The text a name is looked for in, from a run or pair document: each value it holds and each field name this
+    script doesn't write, but never one of its own field names (FIELD_NAMES), its own words (FIXED_WORDS, the notes
+    in NOTES' words) or a text in `composed`, which combine makes from the runs' values and its own words."""
+    out, stack = [], [doc]
+    while stack:
+        v = stack.pop()
+        if isinstance(v, dict):
+            out.extend(k for k in v if isinstance(k, str) and k not in FIELD_NAMES)
+            stack.extend(v.values())
+        elif isinstance(v, list):
+            stack.extend(v)
+        elif isinstance(v, str) and v not in FIXED_WORDS and v not in composed and not known_note(v):
+            out.append(v)
+    return "\n".join(out)
+
+
+def strip_versions(value):
+    """`value` with each runner's version and macOS's version taken out, at any depth: a version, four numbers
+    between dots included, is never read as a network address."""
+    if isinstance(value, list):
+        return [strip_versions(v) for v in value]
+    if not isinstance(value, dict):
+        return value
+    out = {}
+    for k, v in value.items():
+        v = strip_versions(v)
+        if k in ("runner", "machine") and isinstance(v, dict):
+            v = dict(v, **{"version" if k == "runner" else "macos": None})
+        out[k] = v
+    return out
+
+
+def private_in(doc, home, names, secrets=(), composed=()):
+    """private_kinds of a run or pair document as its file holds it: a name among its values (name_text), a
+    network address anywhere but in a version (strip_versions), every other kind anywhere in its text."""
+    return private_kinds(dump(doc), home, names, secrets, name_text=name_text(doc, composed),
+                         address_text=dump(strip_versions(doc)))
 
 
 def path_like(text, slashes):
@@ -943,13 +1025,21 @@ class SpeedRun(object):
     def runner_name(self):
         return self.a.runner_name if self.runner == "other" else self.runner
 
+    def check_written(self, report, then):
+        """Refuse (exit 3) a run file that would hold private text (private_in), as `report` cleans to it."""
+        kinds = private_in(clean_run(report)[0], account_home(), own_names(), [self.secret] if self.secret else [])
+        if kinds:
+            raise Refused("the run file would hold %s; %s" % (" and ".join(kinds), then))
+
     # -------------------------------------------------------------- before anything is sent
     def check_others(self):
-        """Refuse while another runner it knows has a model loaded (or, with --unload-other, unload Ollama's)."""
+        """Refuse while a runner it knows has a model loaded (or, with --unload-other, unload Ollama's): every one but
+        the runner under test, told by its port on this Mac, so an Ollama or an Osaurus at --ollama-base or
+        --osaurus-base is checked when the runner under test is another one of its kind at --base."""
         out = {}
         for kind in KNOWN_RUNNERS:
             addr = self.others[kind]
-            if kind == self.runner or addr.key == self.addr.key:
+            if addr.key == self.addr.key:
                 continue
             names = loaded_models(kind, addr)
             out[kind] = {"answered": names is not None, "unloaded": 0}
@@ -1169,6 +1259,17 @@ class SpeedRun(object):
                         "" if machine["low_power_mode"] is False else ", Low Power Mode unknown"))
         others = self.check_others()
         runner, model, head, settings = self.probe()
+        request = {"endpoint": CHAT_PATH, "temperature": 0, "presence_penalty": 0, "frequency_penalty": 0,
+                   "stream_usage": True, "thinking_off": self.thinking,
+                   "thinking_fields": copy.deepcopy(THINKING_OFF[self.thinking])}
+        run_settings = {"prompt_tokens": list(sizes), "prompt_tokens_from": "--prompt-tokens" if a.sizes else
+                        "the Mac's memory", "runs": a.runs, "max_tokens": a.max_tokens}
+        # what the file will hold of the Mac, the runner and the model is known now: checked before anything is
+        # measured, so a name there costs no run
+        self.check_written({"contract": CONTRACT, "version": SCRIPT_VERSION, "machine": machine, "runner": runner,
+                            "model": model, "draft_head": head, "runner_settings": settings, "other_runners": others,
+                            "request": request, "settings": run_settings, "notes": self.notes},
+                           "refused before anything was measured")
         self.tag("draft head: %s (%s)" % (head["kind"], head["source"]))
         self.tag("thinking off with: %s" % self.thinking)
         self.tag("warm-up (model load excluded from samples)...")
@@ -1217,18 +1318,13 @@ class SpeedRun(object):
         thoughts["warmup_reasoning_deltas"] = warm["reasoning_deltas"]
         thoughts["seen"] = bool(thoughts["reasoning_deltas"] or thoughts["reasoning_tokens"])
         if thoughts["seen"]:
-            self.tag("note: the model thought anyway (%d reasoning deltas): combine will call such a pair not "
-                     "comparable" % thoughts["reasoning_deltas"])
+            self.tag("note: the model thought anyway (%d reasoning deltas, %d reasoning tokens in the usage blocks): "
+                     "combine will call such a pair not comparable"
+                     % (thoughts["reasoning_deltas"], thoughts["reasoning_tokens"] or 0))
         report = {"contract": CONTRACT, "version": SCRIPT_VERSION, "date": utc_date(), "machine": machine,
                   "runner": runner, "model": model, "draft_head": head, "speculative": spec,
-                  "runner_settings": settings, "other_runners": others,
-                  "request": {"endpoint": CHAT_PATH, "temperature": 0, "presence_penalty": 0, "frequency_penalty": 0,
-                              "stream_usage": True, "thinking_off": self.thinking,
-                              "thinking_fields": copy.deepcopy(THINKING_OFF[self.thinking])},
-                  "settings": {"prompt_tokens": list(sizes),
-                               "prompt_tokens_from": "--prompt-tokens" if a.sizes else "the Mac's memory",
-                               "runs": a.runs, "max_tokens": a.max_tokens},
-                  "warmup_seconds": _r(warm_s), "thinking": thoughts, "results": results,
+                  "runner_settings": settings, "other_runners": others, "request": request,
+                  "settings": run_settings, "warmup_seconds": _r(warm_s), "thinking": thoughts, "results": results,
                   "notes": self.notes}
         if self.runner == "osaurus":
             report["runner_busy_at_start"] = self.osaurus_busy
@@ -1236,11 +1332,8 @@ class SpeedRun(object):
         if left:
             self.tag("note: %d value(s) a runner reported weren't of the kind this script writes, and were left out"
                      % left)
-        text = dump(report)
-        kinds = private_kinds(text, account_home(), own_names(), [self.secret] if self.secret else [])
-        if kinds:
-            raise Refused("the run file would hold %s; not written" % " and ".join(kinds))
-        write_new(a.out, text)
+        self.check_written(report, "not written")
+        write_new(a.out, dump(report))
         say("wrote %s" % os.path.basename(a.out))
         if failed_total:
             say("failed: %d run(s) gave no measurement; the file says which sizes" % failed_total)
@@ -1254,14 +1347,32 @@ def _why(e):
 # ------------------------------------------------------------------ the pair
 
 
+MAX_DEPTH = 32                # a run file nests 6 deep and a pair 8; a deeper file isn't one of this script's
+
+
+def _depth(doc):
+    """How deep a JSON value nests (a number or a string is 1)."""
+    most, stack = 0, [(doc, 1)]
+    while stack:
+        v, d = stack.pop()
+        most = max(most, d)
+        if isinstance(v, dict):
+            stack.extend((x, d + 1) for x in v.values())
+        elif isinstance(v, list):
+            stack.extend((x, d + 1) for x in v)
+    return most
+
+
 def load_run(path):
-    """A run file's text and its JSON, or CheckFailed."""
+    """A run or pair file's name and its JSON, or CheckFailed."""
     name = os.path.basename(str(path))
     try:
         with open(str(path), "r", encoding="utf-8") as f:
             doc = json.loads(f.read())
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, RecursionError) as e:
         raise CheckFailed("%s can't be read as JSON (%s)" % (name, type(e).__name__))
+    if _depth(doc) > MAX_DEPTH:
+        raise CheckFailed("%s nests deeper than a file of this script (%d levels at most)" % (name, MAX_DEPTH))
     return name, doc
 
 
@@ -1283,7 +1394,7 @@ def check_run(name, doc):
 
 
 def _is_int(v):
-    return v is None or (isinstance(v, int) and not isinstance(v, bool))
+    return v is None or _int(v) is not None
 
 
 def _is_num(v):
@@ -1294,8 +1405,16 @@ def _is_bool(v):
     return v is None or isinstance(v, bool)
 
 
+def _is_text(v):
+    return v is None or isinstance(v, str)
+
+
 def _one_of(*values):
-    return lambda v: v is None or (isinstance(v, str) and v in values)
+    """A field that holds one of `values`, this script's own words (FIXED_WORDS collects them)."""
+    def check(v):
+        return v is None or (isinstance(v, str) and v in values)
+    check.words = values
+    return check
 
 
 def _written(rx):
@@ -1393,6 +1512,75 @@ def _clean(value, spec):
 def clean_run(doc):
     """(the run file as `run` writes one, how many fields and values were left out)."""
     return _clean(doc, RUN_FIELDS)
+
+
+VERDICTS = ("faster", "about as fast", "slower", "not comparable", "no data", "reported, not judged")
+_SIDES = {"first": _is_num, "second": _is_num, "ratio": _is_num, "verdict": _one_of(*VERDICTS)}
+_OVERALL = {"ratio": _is_num, "sizes": _is_int, "verdict": _one_of(*VERDICTS),
+            "not_comparable_because": ("list", _one_of(*CHECKS))}
+# Each field combine writes in a pair, as RUN_FIELDS does for a run: table prints a pair cleaned through it.
+PAIR_FIELDS = {
+    "contract": _one_of(PAIR_CONTRACT), "version": _is_int, "tolerance": _is_num, "first": RUN_FIELDS,
+    "second": RUN_FIELDS,
+    "checks": ("list", {"check": _one_of(*CHECKS), "held": _is_bool, "detail": _is_text,
+                        "affects": ("list", _one_of(*MEASURES))}),
+    "warnings": ("list", _is_text), "left_out": {"first": _is_int, "second": _is_int},
+    "comparable": {m: _is_bool for m in MEASURES}, "verdict": _one_of("comparable", "not comparable"),
+    "results": {"by_size": ("list", {"target_prompt_tokens": _is_int,
+                                     "actual_prompt_tokens": {"first": _is_num, "second": _is_num},
+                                     "decode": _SIDES, "prefill": _SIDES, "ttft_ms": _SIDES,
+                                     "cached_ttft_ms": _SIDES}),
+                "overall": {m: _OVERALL for m in MEASURES}},
+    "same_weights_declared": _one_of("yes", "no"),
+}
+
+
+def clean_pair(doc):
+    """(the pair file as combine writes one, how many fields and values were left out)."""
+    return _clean(doc, PAIR_FIELDS)
+
+
+def _vocabulary(spec, keys, words):
+    """The field names and the fixed words (_one_of's) of a RUN_FIELDS-style spec, into `keys` and `words`."""
+    if isinstance(spec, dict):
+        for k, v in spec.items():
+            keys.add(k)
+            _vocabulary(v, keys, words)
+    elif isinstance(spec, tuple) and spec[0] == "map":
+        keys.update(spec[1])
+        _vocabulary(spec[2], keys, words)
+    elif isinstance(spec, tuple) and spec[0] == "list":
+        _vocabulary(spec[1], keys, words)
+    elif callable(spec):
+        words.update(getattr(spec, "words", ()))
+
+
+# What a name is never looked for in (name_text): this script's own field names, the request fields it sends for
+# thinking off, and the words it writes itself (the sources, the settings, the kinds, the checks and verdicts, and
+# the runners' own names).
+FIELD_NAMES, FIXED_WORDS = set(), set(RUNNERS)
+_vocabulary(PAIR_FIELDS, FIELD_NAMES, FIXED_WORDS)
+for _fields in THINKING_OFF.values():
+    _vocabulary(_fields, FIELD_NAMES, FIXED_WORDS)
+    FIXED_WORDS.update(_strings(_fields, []))
+FIELD_NAMES, FIXED_WORDS = frozenset(FIELD_NAMES), frozenset(FIXED_WORDS)
+
+
+def composed_strings(*parts):
+    """The texts combine composed for a pair (the checks, the warnings and the verdicts, given as `parts`): its own
+    words around the runs' values, which name_text finds in the runs themselves."""
+    return frozenset(_strings(list(parts), []))
+
+
+def pair_composed(doc):
+    """composed_strings for a pair file, made again from its two runs as combine makes them, so a text it holds
+    that combine didn't compose (an edit by hand) is looked at for names like any value."""
+    if not isinstance(doc, dict) or not isinstance(doc.get("first"), dict) or not isinstance(doc.get("second"), dict):
+        return frozenset()
+    a, b = clean_run(doc["first"])[0], clean_run(doc["second"])[0]
+    same = doc.get("same_weights_declared") if doc.get("same_weights_declared") in ("yes", "no") else None
+    checks = fairness(a, b, same)
+    return composed_strings(checks, warnings_of(a, b), verdicts(a, b, checks))
 
 
 def _get(d, *keys):
@@ -1609,7 +1797,16 @@ def judge(ratio, tolerance=None):
 
 
 def _ratio(x, y):
-    return y / x if _num(x) and _num(y) and x > 0 and y > 0 else None
+    """y over x, both rates or times above 0, or None (also for a quotient no float holds)."""
+    if not (_num(x) and _num(y) and x > 0 and y > 0):
+        return None
+    r = y / x
+    return r if _num(r) and r > 0 else None
+
+
+def _counts_median(res):
+    """The median of a size's actual_prompt_tokens, counting only the numbers in it."""
+    return med([v for v in res.get("actual_prompt_tokens") or [] if _num(v)])
 
 
 def verdicts(a, b, checks):
@@ -1623,8 +1820,7 @@ def verdicts(a, b, checks):
             continue
         rb = by_b[ra["target_prompt_tokens"]]
         row = {"target_prompt_tokens": ra["target_prompt_tokens"],
-               "actual_prompt_tokens": {"first": med(ra.get("actual_prompt_tokens") or []),
-                                        "second": med(rb.get("actual_prompt_tokens") or [])}}
+               "actual_prompt_tokens": {"first": _counts_median(ra), "second": _counts_median(rb)}}
         for m, key in (("decode", "decode_tps"), ("prefill", "prefill_tps")):
             x, y = _get(ra, "uncached", key, "median"), _get(rb, "uncached", key, "median")
             r = _ratio(x, y)
@@ -1656,7 +1852,7 @@ def combine(paths, out, same=None, refuse=(), home=None, names=None):
     runs, left = [], []
     for p in paths:
         name, doc = load_run(p)
-        kinds = private_kinds(dump(doc), home, names)
+        kinds = private_in(doc, home, names)
         if kinds:
             raise Refused("%s holds %s; not combined" % (name, " and ".join(kinds)))
         check_run(name, doc)
@@ -1671,19 +1867,21 @@ def combine(paths, out, same=None, refuse=(), home=None, names=None):
     a, b = runs
     checks = fairness(a, b, same)
     rows, overall = verdicts(a, b, checks)
+    warnings = warnings_of(a, b)
     comparable = all(c["held"] for c in checks)
     pair = {"contract": PAIR_CONTRACT, "version": SCRIPT_VERSION, "tolerance": ABOUT_AS_FAST,
-            "first": a, "second": b, "checks": checks, "warnings": warnings_of(a, b),
+            "first": a, "second": b, "checks": checks, "warnings": warnings,
             "left_out": {"first": left[0], "second": left[1]},
             "comparable": {m: not overall[m]["not_comparable_because"] for m in MEASURES},
             "verdict": "comparable" if comparable else "not comparable",
             "results": {"by_size": rows, "overall": overall},
             "same_weights_declared": same}
-    text = dump(pair)
-    kinds = private_kinds(text, home, names)
+    # the pair as it would be written, checked again: a name among the runs' values (what combine composed around
+    # them, its own words, is no name), any other kind anywhere in it
+    kinds = private_in(pair, home, names, composed=composed_strings(checks, warnings, rows, overall))
     if kinds:
         raise Refused("the pair would hold %s; not written" % " and ".join(kinds))
-    write_new(out, text)
+    write_new(out, dump(pair))
     return pair
 
 # ------------------------------------------------------------------ the table
@@ -1768,8 +1966,11 @@ def table(pair):
     lines += ["", "| Prompt (tokens) | Measure | First | Second | Second / first | Verdict |",
               "|---|---|---|---|---|---|"]
     for row in (pair.get("results") or {}).get("by_size") or []:
+        if not isinstance(row, dict):
+            continue
         act = row.get("actual_prompt_tokens") or {}
-        head = "%s (%s / %s)" % (row["target_prompt_tokens"], _count(act.get("first")), _count(act.get("second")))
+        head = "%s (%s / %s)" % (_cell(row.get("target_prompt_tokens")), _count(act.get("first")),
+                                 _count(act.get("second")))
         for i, (label, key, fmt) in enumerate((("Prefill", "prefill", _rate), ("Decode", "decode", _rate),
                                                ("First token", "ttft_ms", _secs),
                                                ("Same prompt again", "cached_ttft_ms", _secs))):
@@ -1782,24 +1983,32 @@ def table(pair):
         c = overall.get(key) or {}
         lines.append("| %s | %s | | | %s | %s |" % ("Overall" if i == 0 else "", label, _x(c.get("ratio")),
                                                     _cell(c.get("verdict"))))
-    lines += ["", "Verdict: %s. \"About as fast\" means each runner reaches at least %d%% of the other's rate; "
-              "overall is the median of the sizes' ratios." % (pair.get("verdict"),
-                                                               round(100 * (pair.get("tolerance") or 0)))]
+    lines += ["", "Verdict: %s. \"About as fast\" means each runner reaches at least %s of the other's rate; "
+              "overall is the median of the sizes' ratios." % (pair.get("verdict"), _share(pair.get("tolerance")))]
     return "\n".join(lines) + "\n"
 
 
+def _share(v):
+    """A share as a whole per cent ("90%"), or "-" for what isn't one."""
+    return "%d%%" % round(100 * v) if _num(v) and 0 <= v <= 1000 else "-"
+
+
 def show_table(path, home=None, names=None):
+    """The table of a pair file, cleaned as combine writes one (clean_pair) and checked for private text before and
+    after (a name among the values it prints, never in the table's own words)."""
     name, doc = load_run(path)
     home = home or account_home()
     names = own_names() if names is None else names
-    kinds = private_kinds(dump(doc), home, names)
+    kinds = private_in(doc, home, names, composed=pair_composed(doc))
     if kinds:
         raise Refused("%s holds %s; no table printed" % (name, " and ".join(kinds)))
-    if not isinstance(doc, dict) or doc.get("contract") != PAIR_CONTRACT or doc.get("version") != SCRIPT_VERSION \
-            or not isinstance(doc.get("first"), dict) or not isinstance(doc.get("second"), dict):
+    if not isinstance(doc, dict) or doc.get("contract") != PAIR_CONTRACT or _int(doc.get("version")) != \
+            SCRIPT_VERSION or not isinstance(doc.get("first"), dict) or not isinstance(doc.get("second"), dict):
         raise CheckFailed("%s isn't a pair file of this script (combine writes one)" % name)
-    text = table(doc)
-    kinds = private_kinds(text, home, names)
+    pair = clean_pair(doc)[0]
+    text = table(pair)
+    kinds = private_kinds(text, home, names, name_text=name_text(pair, pair_composed(pair)),
+                          address_text=table(strip_versions(pair)))
     if kinds:
         raise Refused("the table would hold %s; not printed" % " and ".join(kinds))
     return text
@@ -1876,11 +2085,11 @@ def build_parser():
                         "app that isn't in /Applications")
     p.add_argument("--ollama-base", default=DEFAULT_BASE["ollama"], metavar="URL",
                    help="where Ollama listens: the runner under test with --runner ollama (unless --base names "
-                        "another address), and checked for loaded models before any other runner's run (default "
+                        "another address), and otherwise checked for loaded models before the run (default "
                         "%(default)s)")
     p.add_argument("--osaurus-base", default=DEFAULT_BASE["osaurus"], metavar="URL",
                    help="where Osaurus listens: the runner under test with --runner osaurus (unless --base names "
-                        "another address), and checked for loaded models before any other runner's run (default "
+                        "another address), and otherwise checked for loaded models before the run (default "
                         "%(default)s)")
     p.add_argument("--unload-other", action="store_true",
                    help="unload the models another runner's Ollama has loaded (keep_alive 0) instead of refusing; "
@@ -1935,8 +2144,13 @@ def given_paths(model, name, version):
 def check_given_text(a):
     """Refuse a --model, --runner-name or --runner-version that holds private text or a path (exit 3), and take
     only the characters a model id, a name or a version is written in (exit 2), before anything is sent."""
+    # the runner's name is written only for --runner other, and its default (one of RUNNERS) is this script's word;
+    # a version is never read as a network address
+    name = a.runner_name if a.runner == "other" and a.runner_name not in RUNNERS else None
     given = "\n".join(x for x in (a.model, a.runner_name, a.runner_version) if x)
-    kinds = private_kinds(given, account_home(), own_names())
+    kinds = private_kinds(given, account_home(), own_names(),
+                          name_text="\n".join(x for x in (a.model, name, a.runner_version) if x),
+                          address_text="\n".join(x for x in (a.model, a.runner_name) if x))
     if given_paths(a.model, a.runner_name, a.runner_version) and "a path" not in kinds:
         kinds.insert(0, "a path")
     if kinds:
@@ -1968,8 +2182,10 @@ def main(argv=None):
                 ap.error("--refuse takes names of %d characters or more" % NAME_MIN)
             pair = combine(a.runs, a.out, same=a.same_weights, refuse=a.refuse)
             failed = [c["check"] for c in pair["checks"] if not c["held"]]
-            say("wrote %s: %s%s" % (os.path.basename(a.out), pair["verdict"],
-                                    " (failed: %s)" % ", ".join(failed) if failed else ""))
+            left = sum(pair["left_out"].values())
+            say("wrote %s: %s%s%s" % (os.path.basename(a.out), pair["verdict"],
+                                      " (failed: %s)" % ", ".join(failed) if failed else "",
+                                      "; %d value(s) of a kind run doesn't write left out" % left if left else ""))
             return 0 if not failed else 1
         check_run_args(ap, a)
         run = SpeedRun(a)              # the addresses: a host off this Mac is refused here, before any connection
