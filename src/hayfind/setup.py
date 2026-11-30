@@ -958,29 +958,33 @@ def installed_differs(rendered, env=None):
 # returns while launchd still lists the old job (as SIGTERMed, with its pid) until its process has exited: a server
 # with a model loaded takes about 2 s, and launchd kills a job still there once its ExitTimeOut has passed (no job of
 # hayfind's sets one; launchd.plist(5) leaves the default system-defined, long 20 s). A bootstrap of the label
-# meanwhile fails. Each wait looks at once, then every RELOAD_POLL_S seconds, and gives up after RELOAD_BUDGET_S
-# (both arguments of the functions, for tests).
+# meanwhile fails. Each wait looks at once, then every RELOAD_POLL_S seconds. All the waits for one job (the
+# bootout's, the bootstrap's tries, a direct server's leaving) share one deadline, RELOAD_BUDGET_S after the job's
+# first look (both values are arguments of the functions, for tests).
 RELOAD_BUDGET_S = 30.0
 RELOAD_POLL_S = 0.2
+NOT_LISTED = 113                     # launchctl print's exit code for a job the domain doesn't list
 BOOTSTRAP_TRIES = 4                  # bootstraps of one job, the first included, while it fails as a transient one
 # The bootstrap exit codes taken as launchd still letting go of the old job, so tried again within the budget: 5
-# (EIO, "Bootstrap failed: 5: Input/output error", what a bootstrap answers while the old job is listed as
-# SIGTERMed), 17 (EEXIST, the job still there) and 37 (EALREADY, an operation on it still under way). Any other code,
-# or one of these that lasts, is reported as it is.
-BOOTSTRAP_TRANSIENT = (5, 17, 37)
+# only (EIO, "Bootstrap failed: 5: Input/output error", what a bootstrap answered while the old job was listed as
+# SIGTERMed after a bootout; no other code has been seen there). A try that fails while launchd lists the job as
+# running or not running isn't repeated, since the job isn't going away. Any other code, or a 5 that lasts, is
+# reported as it is.
+BOOTSTRAP_TRANSIENT = (5,)
 STEADY_STATES = ("running", "not running")    # what launchd lists a loaded job as when no change is under way
 LOAD_RECORD = ("state", "launchd-load.json")  # in the state folder: what setup's last --load couldn't load, by label
 DIRECT_ROUNDS = 3                    # direct servers stop_direct_server asks to leave, one after another, at most
 
 
-def job_listing(launchctl, label):
-    """(listed, state, pid) for the job `label` in this user's gui domain: whether `launchctl print` finds it (exit
-    0), and the job's own state and pid, its first `state = ` and `pid = ` lines (the later ones are its sockets'
+def _job_look(launchctl, label):
+    """(rc, state, pid) of `launchctl print gui/<uid>/<label>`: its exit code (0 listed, NOT_LISTED not listed,
+    anything else a failure that says neither, 127 included when launchctl couldn't run or took too long), and the
+    job's own state and pid when listed, its first `state = ` and `pid = ` lines (the later ones are its sockets'
     and endpoints'); each None when it isn't there."""
     rc, out, _ = _run([launchctl, "print", "gui/%d/%s" % (os.getuid(), label)], timeout=30)
-    if rc != 0:
-        return False, None, None
     state = pid = None
+    if rc != 0:
+        return rc, None, None
     for line in (out or "").splitlines():
         s = line.strip()
         if state is None and s.startswith("state = "):
@@ -990,20 +994,38 @@ def job_listing(launchctl, label):
                 pid = int(s.split("=", 1)[1].strip())
             except ValueError:
                 pass
-    return True, state, pid
+    return rc, state, pid
 
 
-def wait_unlisted(launchctl, label, deadline, poll=RELOAD_POLL_S):
-    """None once launchd no longer lists the job `label` (looked at at once, then every `poll` seconds); else, when
-    time.monotonic() reaches `deadline` first, (state, pid) as launchd last listed it. It never sleeps while the
-    job isn't listed, so a job launchd let go of at once costs one `launchctl print`."""
+def job_listing(launchctl, label):
+    """(listed, state, pid) for the job `label` in this user's gui domain: listed True when `launchctl print` finds
+    it (exit 0), False when launchd says it doesn't list it (NOT_LISTED), None when launchctl failed otherwise, so
+    it isn't known; state and pid as _job_look reads them."""
+    rc, state, pid = _job_look(launchctl, label)
+    return (True if rc == 0 else False if rc == NOT_LISTED else None), state, pid
+
+
+def _steady(state):
+    """True for a listed job's state that isn't changing: STEADY_STATES, or no state line at all."""
+    return state is None or state in STEADY_STATES
+
+
+def wait_unlisted(launchctl, label, deadline, poll=RELOAD_POLL_S, steady=False):
+    """None once launchd says it no longer lists the job `label` (looked at at once, then every `poll` seconds);
+    else (state, pid, rc) as the last look found them, when time.monotonic() reaches `deadline` first, or at once
+    when `steady` is set and launchd lists the job in a state that isn't changing (_steady). Only launchd's own
+    answer (exit NOT_LISTED) counts as gone: a look that fails otherwise (rc then neither 0 nor NOT_LISTED) is
+    looked at again. It never sleeps once the job isn't listed, so a job launchd let go of at once costs one
+    `launchctl print`."""
     while True:
-        listed, state, pid = job_listing(launchctl, label)
-        if not listed:
+        rc, state, pid = _job_look(launchctl, label)
+        if rc == NOT_LISTED:
             return None
+        if steady and rc == 0 and _steady(state):
+            return state, pid, rc
         left = deadline - time.monotonic()
         if left <= 0:
-            return state, pid
+            return state, pid, rc
         time.sleep(min(poll, left))
 
 
@@ -1146,14 +1168,16 @@ def _lock_holder(state):
     return "direct" if direct_server(state) else "unknown"
 
 
-def stop_direct_server(state, budget=RELOAD_BUDGET_S, poll=RELOAD_POLL_S, env=None, say=print):
+def stop_direct_server(state, deadline=None, poll=RELOAD_POLL_S, env=None, say=print):
     """Asks this state folder's direct server to leave and waits until it has. None when there is none (or it has
     gone and run/server.lock is free, or held by launchd's server); else what stands in the way. A direct server is
     one a search started itself (client.spawn_direct) while the server job wasn't loaded, a bootout's gap included;
     it holds run/server.lock, and every server launchd starts meanwhile finds the lock held and leaves at once
     ("already running"), so a search through launchd fails until the direct one goes. It is asked with SIGTERM, on
-    which a server answers the search it is on, lets go of the lock and exits; each such server is waited for up to
-    `budget` seconds (looked at every `poll`), and one a search started meanwhile is asked too (DIRECT_ROUNDS).
+    which a server answers the search it is on, lets go of the lock and exits; one a search started meanwhile is
+    asked too (DIRECT_ROUNDS). Every wait here ends at `deadline` (a time.monotonic() value; by default
+    RELOAD_BUDGET_S from now), which load_agents makes the job's own, so the rounds and both of its calls for one
+    job share the budget the bootout's wait and the bootstrap's tries use; it looks every `poll` seconds.
 
     Only a process direct_server names is ever signalled: the pid this folder's run/server.json records for a
     bind-mode server of its own run/server-direct.sock, looked at again just before, alive, this user's and running
@@ -1164,6 +1188,8 @@ def stop_direct_server(state, budget=RELOAD_BUDGET_S, poll=RELOAD_POLL_S, env=No
     test hooks the account's own state folder (~/.hayfind of the account) is never looked at at all."""
     if is_fake(env) and _within(real(state), real(os.path.join(account_home(), ".hayfind"))):
         return None
+    if deadline is None:
+        deadline = time.monotonic() + RELOAD_BUDGET_S
     sock = direct_socket(state)
     for _ in range(DIRECT_ROUNDS):
         found = direct_server(state)
@@ -1178,31 +1204,64 @@ def stop_direct_server(state, budget=RELOAD_BUDGET_S, poll=RELOAD_POLL_S, env=No
             return ("a direct server (pid %d) of this state folder holds run/server.lock and can't be asked to leave "
                     "(%s): launchd's server can't start until it has gone; stop it with `kill %d`" % (pid, e, pid))
         say("  asked the direct server (pid %d) to leave: it held run/server.lock, which launchd's server needs" % pid)
-        deadline = time.monotonic() + budget
+        asked = time.monotonic()
         while True:
             there = direct_server_process(pid, sock)
             holder = None if there else _lock_holder(state)
             if not there and holder != "unknown":
                 break                                    # gone; the lock free, launchd's, or a new direct server's
-            if time.monotonic() >= deadline:
+            now = time.monotonic()
+            if now >= deadline:
                 if there:
-                    return ("the direct server (pid %d) of this state folder still holds run/server.lock %g s after "
-                            "it was asked to leave (it answers the search it is on first): until it has gone, "
-                            "launchd's server leaves at once and searches through it fail; once `hayfind doctor` "
-                            "no longer names it, all is well (or stop it with `kill %d`)" % (pid, budget, pid))
-                return ("run/server.lock is still held %g s after the direct server (pid %d) left, by a process "
-                        "run/server.json doesn't name: run `hayfind doctor`" % (budget, pid))
-            time.sleep(poll)
+                    return ("the direct server (pid %d) of this state folder still holds run/server.lock %.1f s "
+                            "after it was asked to leave, when setup's wait for this job ran out (it answers the "
+                            "search it is on first): until it has gone, launchd's server leaves at once and searches "
+                            "through it fail; once `hayfind doctor` no longer names it, all is well (or stop it with "
+                            "`kill %d`)" % (pid, now - asked, pid))
+                return ("run/server.lock is still held %.1f s after the direct server (pid %d) was asked to leave, "
+                        "by a process run/server.json doesn't name: run `hayfind doctor`" % (now - asked, pid))
+            time.sleep(max(0.0, min(poll, deadline - now)))
     if direct_server(state) is None:
         return None
     return ("searches keep starting direct servers of this state folder (%d asked to leave): run `hayfind setup "
             "--load server` again once no search is running" % DIRECT_ROUNDS)
 
 
+def boot_time():
+    """When this Mac last started, as a Unix time (sysctl kern.boottime), or None when it can't be read."""
+    import ctypes
+    import struct
+    try:
+        libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+        byname = libc.sysctlbyname
+        byname.argtypes = [ctypes.c_char_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t), ctypes.c_void_p,
+                           ctypes.c_size_t]
+        byname.restype = ctypes.c_int
+        buf = ctypes.create_string_buffer(16)                   # struct timeval: tv_sec, tv_usec
+        size = ctypes.c_size_t(len(buf))
+        if byname(b"kern.boottime", buf, ctypes.byref(size), None, 0) or size.value < 8:
+            return None
+        sec = struct.unpack_from("=q", buf.raw, 0)[0]
+    except (OSError, AttributeError, ValueError, TypeError, struct.error):
+        return None
+    return float(sec) if sec > 0 else None
+
+
+def _recorded_at(entry):
+    """An entry's "at" (note_loads' UTC stamp) as a Unix time, None when it has none that reads."""
+    import calendar
+    try:
+        return float(calendar.timegm(time.strptime(entry.get("at"), "%Y-%m-%dT%H:%M:%SZ")))
+    except (TypeError, ValueError):
+        return None
+
+
 def load_record(state):
     """{label: the problem setup's last --load had with that job} from the state folder's LOAD_RECORD; {} when
     there is none or it can't be read. setup writes a job's entry when its load fails and drops it once a load of
-    it succeeds; doctor reads it, so a job launchd lists after a failed bootstrap isn't taken as loaded anew."""
+    it succeeds or --unload has taken the job out; doctor reads it, so a job launchd lists after a failed bootstrap
+    isn't taken as loaded anew. An entry written before this Mac last started is left out: launchd has loaded
+    every installed plist at the login since, so what it holds is the plist setup wrote, not the old job."""
     try:
         with open(os.path.join(state, *LOAD_RECORD), encoding="utf-8") as f:
             d = json.loads(f.read(1 << 20))
@@ -1210,8 +1269,16 @@ def load_record(state):
         return {}
     if not isinstance(d, dict):
         return {}
-    return {k: v["problem"] for k, v in d.items()
-            if isinstance(k, str) and isinstance(v, dict) and isinstance(v.get("problem"), str)}
+    boot = boot_time()
+    out = {}
+    for k, v in d.items():
+        if not (isinstance(k, str) and isinstance(v, dict) and isinstance(v.get("problem"), str)):
+            continue
+        at = _recorded_at(v)
+        if boot is not None and at is not None and at < boot:
+            continue
+        out[k] = v["problem"]
+    return out
 
 
 def note_loads(state, outcome):
@@ -1249,8 +1316,10 @@ def note_loads(state, outcome):
 def bootstrap_job(launchctl, label, dest, deadline, poll=RELOAD_POLL_S):
     """(rc, what launchctl said) of `launchctl bootstrap gui/<uid> <dest>`, tried again while it fails with a
     BOOTSTRAP_TRANSIENT code, up to BOOTSTRAP_TRIES times in all and until time.monotonic() reaches `deadline`:
-    before each new try, until launchd no longer lists the job (wait_unlisted), then a pause of `poll` seconds
-    times the tries so far. A lasting failure comes back as the last try's answer."""
+    before each new try, until launchd says it no longer lists the job (wait_unlisted), then a pause of `poll`
+    seconds times the tries so far. A failure while launchd lists the job as running or not running (loaded, by
+    another load that came first, and not going away) is answered at once, with no wait; a lasting failure comes
+    back as the last try's answer."""
     domain = "gui/%d" % os.getuid()
     tries = 0
     while True:
@@ -1259,7 +1328,7 @@ def bootstrap_job(launchctl, label, dest, deadline, poll=RELOAD_POLL_S):
         said = (err or out or "").strip()[-200:]
         if rc == 0 or rc not in BOOTSTRAP_TRANSIENT or tries >= BOOTSTRAP_TRIES or time.monotonic() >= deadline:
             return rc, said
-        if wait_unlisted(launchctl, label, deadline, poll) is not None:
+        if wait_unlisted(launchctl, label, deadline, poll, steady=True) is not None:
             return rc, said
         time.sleep(max(0.0, min(poll * tries, deadline - time.monotonic())))
 
@@ -1268,17 +1337,19 @@ def load_agents(kinds, rendered, state, launchctl, env=None, say=print, budget=N
     """Install each job of `kinds` into ~/Library/LaunchAgents and bootstrap it. The server's socket folder exists
     before it is bootstrapped. Returns the problems.
 
-    A job launchd lists already is booted out first, and bootstrapped only once launchd no longer lists it
-    (wait_unlisted): a bootout returns while the old job's process is still exiting (a server with a model loaded
-    takes about 2 s), and a bootstrap in that gap fails (exit 5) and leaves the job unloaded. A job still listed
-    after `budget` seconds (RELOAD_BUDGET_S) is a problem naming its state and what to run. The bootstrap itself is
-    tried again on an exit code launchd gives while it still lets go of a job (bootstrap_job), within the same
-    budget; any other failure is reported as launchctl said it. For the server job, a direct server of this state
-    folder is asked to leave (stop_direct_server) just before the bootstrap and once more after it, since one a
-    search started in the gap would keep launchd's server out of run/server.lock. Nothing waits where nothing is
-    going away: a job launchd doesn't list is bootstrapped at once, one it lets go of at once costs one
-    `launchctl print`, and with no direct server only run/server.json is read. Each job's outcome goes into the
-    state folder's LOAD_RECORD (note_loads), which doctor reads. `poll` defaults to RELOAD_POLL_S."""
+    A job launchd lists already is booted out first, and bootstrapped only once launchd says it no longer lists it
+    (wait_unlisted; a `launchctl print` that fails otherwise doesn't count as gone): a bootout returns while the old
+    job's process is still exiting (a server with a model loaded takes about 2 s), and a bootstrap in that gap
+    fails (exit 5) and leaves the job unloaded. A job still listed after `budget` seconds (RELOAD_BUDGET_S) is a
+    problem naming its state and what to run. The bootstrap itself is tried again on an exit code launchd gives
+    while it still lets go of a job (bootstrap_job); any other failure is reported as launchctl said it. For the
+    server job, a direct server of this state folder is asked to leave (stop_direct_server) just before the
+    bootstrap and once more after it, since one a search started in the gap would keep launchd's server out of
+    run/server.lock. Every wait for one job (the bootout's, the bootstrap's tries, the direct servers') ends at the
+    same deadline, `budget` seconds after its first look. Nothing waits where nothing is going away: a job launchd
+    doesn't list is bootstrapped at once, one it lets go of at once costs one `launchctl print`, and with no direct
+    server only run/server.json is read. Each job's outcome goes into the state folder's LOAD_RECORD (note_loads),
+    which doctor reads. `poll` defaults to RELOAD_POLL_S."""
     budget = RELOAD_BUDGET_S if budget is None else budget
     poll = RELOAD_POLL_S if poll is None else poll
     problems = []
@@ -1300,16 +1371,20 @@ def load_agents(kinds, rendered, state, launchctl, env=None, say=print, budget=N
         if job_listing(launchctl, label)[0]:
             rc, _, _ = _run([launchctl, "bootout", "%s/%s" % (domain, label)], timeout=60)
             left = wait_unlisted(launchctl, label, deadline, poll)
-            if left is not None:
+            out_rc = " (launchctl bootout exited %d)" % rc if rc != 0 else ""
+            if left is not None and left[2] == 0:
                 why = ("%s: launchd still lists the old job as %s %g s after the bootout%s, so it isn't loaded "
                        "again: once `launchctl print %s/%s` no longer finds it (or its process has ended), run `%s`"
-                       % (label, _listed_as(*left), budget,
-                          " (launchctl bootout exited %d)" % rc if rc != 0 else "", domain, label, again))
+                       % (label, _listed_as(left[0], left[1]), budget, out_rc, domain, label, again))
+            elif left is not None:
+                why = ("%s: `launchctl print %s/%s` exited %d, not saying whether launchd still lists the old job, "
+                       "for %g s after the bootout%s, so it isn't loaded again: once it no longer finds the job, run "
+                       "`%s`" % (label, domain, label, left[2], budget, out_rc, again))
             elif time.monotonic() - t0 >= poll:
                 say("  waited %.1f s for launchd to let go of the old %s" % (time.monotonic() - t0, label))
         in_way = None
         if why is None and kind == "server":
-            in_way = stop_direct_server(state, budget, poll, env, say)
+            in_way = stop_direct_server(state, deadline, poll, env, say)
             if in_way:
                 problems.append("%s: %s" % (label, in_way))
         if why is None:
@@ -1317,7 +1392,7 @@ def load_agents(kinds, rendered, state, launchctl, env=None, say=print, budget=N
             if rc == 0:
                 say("  loaded %s" % label)
                 if kind == "server" and not in_way:            # one already named isn't asked twice
-                    in_way = stop_direct_server(state, budget, poll, env, say)
+                    in_way = stop_direct_server(state, deadline, poll, env, say)
                     if in_way:
                         problems.append("%s: %s" % (label, in_way))
             else:
@@ -1331,12 +1406,14 @@ def load_agents(kinds, rendered, state, launchctl, env=None, say=print, budget=N
 
 def unload_agents(state, launchctl, env=None, prefix=None, say=print, budget=None, poll=None):
     """Boot out the three jobs and remove their plists from ~/Library/LaunchAgents; the state folder stays. Each
-    bootout is followed until launchd no longer lists the job (wait_unlisted, `budget` seconds at most, as
+    bootout is followed until launchd says it no longer lists the job (wait_unlisted, `budget` seconds at most, as
     load_agents does), so a job said to be booted out is gone, and one launchd let go of though its bootout exited
-    non-zero counts as booted out. One still listed is a problem, and its plist stays."""
+    non-zero counts as booted out. One still listed (or one `launchctl print` can't tell about) is a problem, and
+    its plist stays. A job taken out has its entry in LOAD_RECORD dropped (note_loads): no load of it is pending."""
     budget = RELOAD_BUDGET_S if budget is None else budget
     poll = RELOAD_POLL_S if poll is None else poll
     problems = []
+    outcome = {}
     domain = "gui/%d" % os.getuid()
     for label in labels.all_labels(prefix):
         if job_listing(launchctl, label)[0]:
@@ -1345,13 +1422,17 @@ def unload_agents(state, launchctl, env=None, prefix=None, say=print, budget=Non
             if left is not None:
                 problems.append("%s: launchctl bootout exited %d" % (label, rc) if rc != 0 else
                                 "%s: launchd still lists it as %s %g s after the bootout"
-                                % (label, _listed_as(*left), budget))
+                                % (label, _listed_as(left[0], left[1]), budget) if left[2] == 0 else
+                                "%s: `launchctl print %s/%s` exited %d, not saying whether launchd still lists it, "
+                                "for %g s after the bootout" % (label, domain, label, left[2], budget))
                 continue
             say("  booted out %s" % label)
         p = os.path.join(agents_dir(env), label + ".plist")
         if os.path.lexists(p):
             os.unlink(p)
             say("  removed %s" % p)
+        outcome[label] = None
+    note_loads(state, outcome)
     return problems
 
 # ------------------------------------------------------------------ Full Disk Access

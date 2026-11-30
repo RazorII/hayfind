@@ -1,8 +1,8 @@
 """test_v_launchd_reload.py: test_s_launchd_reload's tests on the venv's Python.
 
 A package installed with pip or uv runs `hayfind setup` and `hayfind doctor` on its own Python, so the reload's
-wait, its retry, the direct server's rule and doctor's job rows are checked here too. Each class is a subclass of
-its stdlib twin, so its tests carry this module's name.
+wait, its retry, the direct server's rule (its command line's too) and doctor's job rows are checked here too.
+Each class is a subclass of its stdlib twin, so its tests carry this module's name.
 
     scripts/run-tests.sh test_v_launchd_reload
 """
@@ -23,6 +23,10 @@ class TestNoAddedWait(_reload.TestNoAddedWait):
 
 
 class TestTheDirectServer(_reload.TestTheDirectServer):
+    pass
+
+
+class TestTheCommandLineRule(_reload.TestTheCommandLineRule):
     pass
 
 

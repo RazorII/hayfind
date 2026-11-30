@@ -3,21 +3,26 @@ Python (3.9).
 
     scripts/run-tests.sh test_s_launchd_reload
 
-- a stand-in launchctl whose bootout leaves the job listed as SIGTERMed for a few looks and whose bootstrap fails
-  with 5 while it is listed: the old sequence (print, bootout, bootstrap at once) fails on it and leaves the job
-  unloaded, setup now loads it; one that never lets go is a problem naming the job, its state and what to run,
-  within the budget; a bootstrap failing with a transient code is tried again, any other failure is reported as
-  launchctl said it; --unload waits as the load does;
+- a stand-in launchctl whose bootout leaves the job listed as SIGTERMed for a few looks (or for 2 s of wall time,
+  at the default budget and look interval) and whose bootstrap fails with 5 while it is listed: the old sequence
+  (print, bootout, bootstrap at once) fails on it and leaves the job unloaded, setup now loads it; one that never
+  lets go is a problem naming the job, its state and what to run, within the budget, and so is a look that keeps
+  failing (only launchd's own "not listed" counts as gone); a bootstrap failing with 5 is tried again, any other
+  failure is reported as launchctl said it, and so is a 5 while the job is listed as running (loaded meanwhile),
+  at once; every wait for one job ends at its one deadline; --unload waits as the load does and drops the job's
+  failed-load record; a record from before the last boot is left out;
 - nothing waits where nothing goes away: a job launchd doesn't list, and one it lets go of at once, are loaded
   with no pause (the look interval set long, so a pause would show);
 - a direct server stand-in of the state folder (holding run/server.lock, recorded in run/server.json, running
   `hayfind-run server serve --bind` on the folder's socket) is asked to leave before the server job's bootstrap,
   and one that starts during the bootstrap after it; a launchd server stand-in then takes the lock. Another
   folder's direct server, a pid the record names that another program has, and launchd's own server are left
-  alone;
-- doctor: a job listed as SIGTERMed warns, a job listed after a failed last load warns, the server job loaded while
-  a direct server holds the lock fails, each with the line to run; a direct server with the job not loaded is the
-  fallback and fails nothing; doctor writes nothing, and doctor --share keeps those rows' words and names no path.
+  alone; command lines close to a direct server's are each refused by one rule of direct_server_process alone;
+- doctor: a job listed as SIGTERMed or SIGKILLed warns that it is going away, one in another state warns in
+  neutral words, a job listed after a failed last load warns, the server job listed while a direct server holds
+  the lock fails (naming the state it is listed in when that isn't a steady one), each with the line to run; a
+  direct server with the job not loaded is the fallback and fails nothing; doctor writes nothing, and doctor
+  --share keeps those rows' words and names no path.
 
 The stand-ins keep their state in their own folder; no real launchctl ever runs, and every process signalled is a
 stand-in this file started. stdlib only; runs on /usr/bin/python3 3.9 (test_v_launchd_reload runs the same tests
@@ -36,6 +41,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 from _harness import LIBEXEC, require_temp_home   # noqa: E402
 
@@ -50,17 +56,39 @@ PID = 4242                                  # the pid the stand-in launchctl lis
 SERVER = labels.label("server")
 
 # A launchctl that keeps each job's state in files beside itself: <label>.loaded (listed, with a running process),
-# <label>.going (listed as SIGTERMed for as many more looks as it holds), and conf files the test writes: polls (how
-# many looks a booted-out job stays SIGTERMed), bootout_rc, fail_first (how many bootstraps fail with fail_rc even
-# when nothing is listed), fail_rc, lock (a lock file whose state each bootstrap records). Every call is logged.
+# <label>.going (listed as SIGTERMed for as many more looks as it holds), <label>.until (listed as SIGTERMed until
+# that Unix time), and conf files the test writes: polls (how many looks a booted-out job stays SIGTERMed), going_s
+# (how many seconds of wall time it stays SIGTERMed instead), bootout_rc, fail_first (how many bootstraps fail with
+# fail_rc even when nothing is listed), fail_rc, lock (a lock file whose state each bootstrap records), taken (the
+# next bootstrap finds the job loaded by someone else first), print_fail_after_bootout (how many looks after a
+# bootout fail with print_fail_rc, saying nothing). A bootstrap of a job that is listed fails with 5. Every call is
+# logged, and a bootstrap made while the job is listed in bootstrap-while-listed.txt.
 LAUNCHCTL = r'''#!/bin/bash
 D="$(cd "$(dirname "$0")" && pwd -P)/lc"
 mkdir -p "$D"
 echo "$*" >> "$D/calls.txt"
 conf() { if [ -f "$D/$1" ]; then cat "$D/$1"; else echo "$2"; fi; }
+before() {   # true while the time in file $1 is still to come
+  /usr/bin/python3 -I -c 'import sys, time; sys.exit(0 if time.time() < float(open(sys.argv[1]).read()) else 1)' "$1"
+}
 case "$1" in
   print)
     L="${2##*/}"
+    if [ -f "$D/print_fail" ]; then
+      n="$(cat "$D/print_fail")"
+      if [ "$n" -gt 0 ]; then
+        echo $((n - 1)) > "$D/print_fail"
+        exit "$(conf print_fail_rc 1)"
+      fi
+    fi
+    if [ -f "$D/$L.until" ]; then
+      if before "$D/$L.until"; then
+        printf '%s = {\n\tstate = SIGTERMed\n\tpid = %s\n}\n' "$2" 4242
+        exit 0
+      fi
+      rm -f "$D/$L.until"
+      exit 113
+    fi
     if [ -f "$D/$L.going" ]; then
       n="$(cat "$D/$L.going")"
       if [ "$n" -gt 0 ]; then
@@ -80,8 +108,13 @@ case "$1" in
     L="${2##*/}"
     if [ -f "$D/$L.loaded" ]; then
       rm -f "$D/$L.loaded"
+      s="$(conf going_s "")"
       n="$(conf polls 0)"
-      [ "$n" -gt 0 ] && echo "$n" > "$D/$L.going"
+      if [ -n "$s" ]; then
+        /usr/bin/python3 -I -c 'import sys, time; print(time.time() + float(sys.argv[1]))' "$s" > "$D/$L.until"
+      elif [ "$n" -gt 0 ]; then echo "$n" > "$D/$L.going"; fi
+      n="$(conf print_fail_after_bootout 0)"
+      [ "$n" -gt 0 ] && echo "$n" > "$D/print_fail"
     fi
     exit "$(conf bootout_rc 0)" ;;
   bootstrap)
@@ -91,9 +124,16 @@ case "$1" in
       if /usr/bin/lockf -s -t 0 "$lock" /usr/bin/true; then echo "lock free" >> "$D/bootstrap-lock.txt"
       else echo "lock held" >> "$D/bootstrap-lock.txt"; fi
     fi
-    if [ -f "$D/$L.going" ]; then
+    if [ -f "$D/$L.until" ] && ! before "$D/$L.until"; then rm -f "$D/$L.until"; fi
+    if [ -f "$D/$L.going" ] || [ -f "$D/$L.until" ]; then
+      echo "$L" >> "$D/bootstrap-while-listed.txt"
       echo "Bootstrap failed: 5: Input/output error" >&2
       echo "Try re-running the command as root for richer errors." >&2
+      exit 5
+    fi
+    if [ -f "$D/taken" ]; then rm -f "$D/taken"; touch "$D/$L.loaded"; fi
+    if [ -f "$D/$L.loaded" ]; then
+      echo "Bootstrap failed: 5: Input/output error" >&2
       exit 5
     fi
     n="$(conf fail_first 0)"
@@ -269,6 +309,33 @@ class Box(object):
     def sock(self):
         return os.path.join(self.run, "server-direct.sock")
 
+    def listed_bootstraps(self):
+        p = os.path.join(self.lc, "bootstrap-while-listed.txt")
+        return os.path.exists(p)
+
+    def direct_during_bootstrap(self, exit_s):
+        """A search starting a direct server of this folder while launchctl bootstraps the job: the stand-in's
+        bootstrap starts one (leaving `exit_s` seconds after a SIGTERM) and returns once it is ready. Every such
+        server is killed when the test ends."""
+        q = shlex.quote
+        write_exec(os.path.join(self.lc, "during-bootstrap"),
+                   "#!/bin/bash\nSTANDIN_RUN=%s STANDIN_OUT=%s STANDIN_EXIT_S=%s %s -I -B %s server serve --bind %s "
+                   "</dev/null >/dev/null 2>&1 &\nfor i in $(seq 1 500); do ls %s/ready-* >/dev/null 2>&1 && exit 0; "
+                   "sleep 0.02; done\n" % (q(self.run), q(self.out), q(str(exit_s)), q(sys.executable),
+                                           q(self.standin), q(self.sock), q(self.out)))
+        self.case.addCleanup(self.kill_started)
+
+    def started(self):
+        return [int(n[6:]) for n in os.listdir(self.out) if n.startswith("ready-")]
+
+    def kill_started(self):
+        for pid in self.started():                               # never outlives its test
+            if not os.path.exists(os.path.join(self.out, "left-%d" % pid)):
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+
 
 class TestTheReload(unittest.TestCase):
     """A loaded job as launchd lets go of it after a bootout: listed as SIGTERMed for a few looks."""
@@ -345,18 +412,135 @@ class TestTheReload(unittest.TestCase):
         self.assertTrue(b.is_loaded(SERVER) and b.is_loaded(labels.label("freshness")))
 
     def test_a_transient_bootstrap_failure_is_tried_again(self):
+        self.assertEqual(S.BOOTSTRAP_TRANSIENT, (5,))             # the one code seen while launchd lets go
         b = Box(self)
         b.conf(fail_first=2, fail_rc=5)
         problems, _ = b.load()
         self.assertEqual(problems, [])
         self.assertTrue(b.is_loaded())
         self.assertEqual(b.calls(), ["print", "bootstrap", "print", "bootstrap", "print", "bootstrap"])
+
+    def test_codes_never_seen_in_the_gap_arent_tried_again(self):
         for rc in (17, 37):
             with self.subTest(rc=rc):
                 b = Box(self)
                 b.conf(fail_first=1, fail_rc=rc)
-                self.assertEqual(b.load()[0], [])
-                self.assertEqual(b.calls().count("bootstrap"), 2)
+                problems, took = b.load()
+                self.assertEqual(b.calls(), ["print", "bootstrap"])
+                self.assertEqual(problems, ["%s: launchctl bootstrap exited %d Bootstrap failed: %d: stand-in "
+                                            "failure" % (SERVER, rc, rc)])
+                self.assertLess(took, 2)
+
+    def test_a_job_loaded_meanwhile_is_reported_at_once(self):
+        b = Box(self)
+        b.conf(taken=1)                                          # another load comes first: listed as running
+        problems, took = b.load(budget=5.0)
+        self.assertLess(took, 2.5)                                # no wait for a job that isn't going away
+        self.assertEqual(b.calls(), ["print", "bootstrap", "print"])
+        self.assertEqual(problems, ["%s: launchctl bootstrap exited 5 Bootstrap failed: 5: Input/output error"
+                                    % SERVER])
+        self.assertTrue(b.is_loaded())
+        t0 = time.monotonic()                                     # bootstrap_job itself, a 5 that lasts
+        rc, said = S.bootstrap_job(b.launchctl, SERVER, os.path.join(b.home, SERVER + ".plist"), t0 + 5.0, 0.05)
+        self.assertEqual((rc, said), (5, "Bootstrap failed: 5: Input/output error"))
+        self.assertLess(time.monotonic() - t0, 2.5)
+
+    def test_a_failed_look_after_the_bootout_isnt_taken_as_gone(self):
+        b = Box(self)
+        b.loaded()
+        b.conf(polls=3, print_fail_after_bootout=2, print_fail_rc=127)
+        problems, _ = b.load()
+        self.assertEqual(problems, [])
+        self.assertTrue(b.is_loaded())
+        self.assertFalse(b.listed_bootstraps())                   # never bootstrapped while it was listed
+        self.assertEqual(b.calls(), ["print", "bootout"] + ["print"] * 6 + ["bootstrap"])
+
+    def test_a_look_that_keeps_failing_is_a_problem_within_the_budget(self):
+        b = Box(self)
+        b.loaded()
+        b.conf(print_fail_after_bootout=100000, print_fail_rc=1)
+        problems, took = b.load(budget=0.5)
+        self.assertLess(took, 5)
+        self.assertEqual(len(problems), 1, problems)
+        for s in (SERVER, "`launchctl print gui/%d/%s` exited 1" % (os.getuid(), SERVER), "after the bootout",
+                  "`hayfind setup --load server`"):
+            self.assertIn(s, problems[0])
+        self.assertNotIn("bootstrap", b.calls())
+        b = Box(self)                                             # --unload the same
+        b.loaded()
+        b.conf(print_fail_after_bootout=100000, print_fail_rc=1)
+        problems = S.unload_agents(b.state, b.launchctl, b.env, None, b.said.append, budget=0.5, poll=0.05)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("`launchctl print gui/%d/%s` exited 1" % (os.getuid(), SERVER), problems[0])
+
+    def test_a_job_that_goes_in_two_seconds_at_the_default_budget_and_poll(self):
+        b = Box(self)
+        b.loaded()
+        b.conf(going_s=2.0)                                       # wall time, as on a Mac whose server held a model
+        dom = "gui/%d/%s" % (os.getuid(), SERVER)
+        problems, took = b.load(budget=None, poll=None)          # RELOAD_BUDGET_S and RELOAD_POLL_S
+        self.assertEqual(problems, [])
+        self.assertTrue(b.is_loaded())
+        calls = b.calls()
+        self.assertEqual(calls[:2], ["print", "bootout"])
+        self.assertEqual(calls[-1], "bootstrap")
+        self.assertEqual(calls.count("bootstrap"), 1)
+        self.assertFalse(b.listed_bootstraps())
+        self.assertGreaterEqual(took, 1.9)
+        self.assertLess(took, 8)
+        b = Box(self)                                             # the old sequence on the same stand-in
+        b.loaded()
+        b.conf(going_s=2.0)
+        self.assertEqual(b.lc_run("bootout", dom)[0], 0)
+        rc, err = b.lc_run("bootstrap", "gui/%d" % os.getuid(), os.path.join(b.home, SERVER + ".plist"))
+        self.assertEqual(rc, 5)
+        self.assertIn("Bootstrap failed: 5: Input/output error", err)
+
+    def test_every_wait_for_one_job_shares_its_budget(self):
+        for when in ("before", "after"):
+            with self.subTest(direct_server=when):
+                b = Box(self)
+                b.loaded()
+                b.conf(going_s=2.0)                               # the bootout's wait takes about 2 s of the 3
+                if when == "before":
+                    pid = b.start(["--bind", b.sock], exit_s="60")     # slow to leave
+                else:
+                    b.direct_during_bootstrap(60)
+                problems, took = b.load(budget=3.0, poll=0.05)
+                self.assertLess(took, 4.2)                        # one budget, not 2 s plus a fresh 3 s
+                self.assertGreaterEqual(took, 2.9)
+                self.assertTrue(b.is_loaded())
+                self.assertEqual(len(problems), 1, problems)
+                pid = b.started()[0]
+                for s in (SERVER, "pid %d" % pid, "run/server.lock", "kill %d" % pid, "wait for this job ran out"):
+                    self.assertIn(s, problems[0])
+                b.kill_started()
+
+    def test_unload_drops_a_failed_loads_record(self):
+        b = Box(self)
+        b.loaded()
+        S.note_loads(b.state, {SERVER: "launchctl bootstrap exited 5 Bootstrap failed: 5: Input/output error",
+                               labels.label("index"): "launchctl bootstrap exited 5 Bootstrap failed: 5"})
+        self.assertEqual(sorted(S.load_record(b.state)), sorted([SERVER, labels.label("index")]))
+        problems = S.unload_agents(b.state, b.launchctl, b.env, None, b.said.append, budget=10, poll=0.05)
+        self.assertEqual(problems, [])
+        self.assertEqual(S.load_record(b.state), {})              # the booted-out job's and the unlisted one's
+        self.assertFalse(os.path.exists(os.path.join(b.state, *S.LOAD_RECORD)))
+        problems = S.unload_agents(b.state, b.launchctl, b.env, None, b.said.append, budget=10, poll=0.05)
+        self.assertEqual(problems, [])
+        self.assertFalse(os.path.exists(os.path.join(b.state, *S.LOAD_RECORD)))   # nothing written for nothing
+
+    def test_a_record_from_before_the_last_boot_is_left_out(self):
+        b = Box(self)
+        boot = S.boot_time()
+        self.assertIsNotNone(boot)
+        self.assertLess(boot, time.time())
+        os.makedirs(os.path.join(b.state, "state"))
+        with open(os.path.join(b.state, *S.LOAD_RECORD), "w") as f:
+            json.dump({SERVER: {"problem": "launchctl bootstrap exited 5", "at": "2000-01-01T00:00:00Z"},
+                       labels.label("index"): {"problem": "launchctl bootstrap exited 5",
+                                               "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}}, f)
+        self.assertEqual(S.load_record(b.state), {labels.label("index"): "launchctl bootstrap exited 5"})
 
     def test_a_lasting_failure_is_reported_as_launchctl_said_it(self):
         b = Box(self)
@@ -444,25 +628,12 @@ class TestTheDirectServer(unittest.TestCase):
 
     def test_one_a_search_starts_during_the_bootstrap_is_asked_after_it(self):
         b = Box(self)
-        hook = os.path.join(b.lc, "during-bootstrap")
-        q = shlex.quote
-        write_exec(hook, "#!/bin/bash\nSTANDIN_RUN=%s STANDIN_OUT=%s STANDIN_EXIT_S=0.3 %s -I -B %s server serve "
-                         "--bind %s </dev/null >/dev/null 2>&1 &\nfor i in $(seq 1 500); do ls %s/ready-* >/dev/null "
-                         "2>&1 && exit 0; sleep 0.02; done\n" % (q(b.run), q(b.out), q(sys.executable), q(b.standin),
-                                                                  q(b.sock), q(b.out)))
-        try:
-            problems, _ = b.load()
-        finally:
-            for n in os.listdir(b.out):                          # never outlives this test
-                if n.startswith("ready-") and not os.path.exists(os.path.join(b.out, "left-" + n[6:])):
-                    try:
-                        os.kill(int(n[6:]), signal.SIGKILL)
-                    except OSError:
-                        pass
+        b.direct_during_bootstrap(0.3)
+        problems, _ = b.load()
         self.assertEqual(problems, [])
-        ready = [n[6:] for n in os.listdir(b.out) if n.startswith("ready-")]
+        ready = b.started()
         self.assertEqual(len(ready), 1)
-        self.assertEqual(b.wait_left(int(ready[0])), "signal 15")
+        self.assertEqual(b.wait_left(ready[0]), "signal 15")
         self.assertTrue(S.server_lock_free(b.state))
 
     def test_one_that_takes_long_to_leave_is_a_problem_naming_it(self):
@@ -533,6 +704,123 @@ class TestTheDirectServer(unittest.TestCase):
         self.assertFalse(S.direct_server_process(pid, b.sock))
 
 
+PROBE = "import os, sys, time\nopen(os.environ['READY'], 'w').close()\ntime.sleep(30)\n"
+
+
+class TestTheCommandLineRule(unittest.TestCase):
+    """direct_server_process against command lines close to a direct server's, each refused by one rule alone:
+    the interpreter, only its flags before the program, the program's name, the subcommand, nothing after the
+    socket, an absolute socket path of this folder, the owner, and the record's pid as the kernel has it."""
+
+    def setUp(self):
+        self.b = Box(self)
+        self.n = 0
+
+    def spawn(self, argv, cwd=None, stdin=None):
+        """A process started with exactly `argv`, once it is ready; it never outlives the test."""
+        self.n += 1
+        ready = os.path.join(self.b.out, "probe-%d" % self.n)
+        p = subprocess.Popen(argv, env={"PATH": "/usr/bin:/bin", "READY": ready}, cwd=cwd,
+                             stdin=subprocess.PIPE if stdin else subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+        threading.Thread(target=p.wait, daemon=True).start()
+        self.addCleanup(Box._end, p)
+        if p.stdin is not None:
+            self.addCleanup(p.stdin.close)
+        t_end = time.monotonic() + 15
+        while not os.path.exists(ready):
+            if time.monotonic() > t_end or p.poll() is not None:
+                raise AssertionError("didn't start: %r" % (argv,))
+            time.sleep(0.02)
+        return p
+
+    def prog(self, name, text=PROBE):
+        path = os.path.join(self.b.libexec, name)
+        with open(path, "w") as f:
+            f.write(text)
+        return path
+
+    def judge(self, argv, cwd=None, stdin=False):
+        p = self.spawn(argv, cwd, stdin)
+        return S.direct_server_process(p.pid, self.b.sock)
+
+    def test_the_shape_a_search_starts_matches_with_or_without_flags(self):
+        prog = self.prog("hayfind-run")
+        self.assertTrue(self.judge([sys.executable, "-I", "-B", prog, "server", "serve", "--bind", self.b.sock]))
+        self.assertTrue(self.judge([sys.executable, prog, "server", "serve", "--bind", self.b.sock]))
+
+    def test_another_interpreter_running_a_script_of_that_name(self):
+        prog = self.prog("hayfind-run", ': > "$READY"\nread line\n')       # waits on its stdin, starts nothing
+        self.assertFalse(self.judge(["/bin/bash", prog, "server", "serve", "--bind", self.b.sock], stdin=True))
+
+    def test_code_before_the_program(self):
+        prog = self.prog("hayfind-run")
+        self.assertFalse(self.judge([sys.executable, "-c", PROBE, prog, "server", "serve", "--bind", self.b.sock]))
+
+    def test_another_program_name(self):
+        for name in ("hayfind-run-x", "hayfind-runner", "xhayfind-run"):
+            with self.subTest(name=name):
+                self.assertFalse(self.judge([sys.executable, self.prog(name), "server", "serve", "--bind",
+                                             self.b.sock]))
+
+    def test_another_subcommand(self):
+        prog = self.prog("hayfind-run")
+        for tail in (["server", "status", "--bind", self.b.sock], ["index", "serve", "--bind", self.b.sock],
+                     ["server", "serve", "--launchd"]):
+            with self.subTest(tail=tail):
+                self.assertFalse(self.judge([sys.executable, prog] + tail))
+
+    def test_an_argument_after_the_socket(self):
+        prog = self.prog("hayfind-run")
+        self.assertFalse(self.judge([sys.executable, prog, "server", "serve", "--bind", self.b.sock, "x"]))
+
+    def test_a_relative_socket_path(self):
+        prog = self.prog("hayfind-run")
+        here = os.getcwd()
+        os.chdir(self.b.state)              # so the relative path would resolve to this folder's socket here too
+        self.addCleanup(os.chdir, here)
+        self.assertFalse(self.judge([sys.executable, prog, "server", "serve", "--bind", "run/server-direct.sock"],
+                                    cwd=self.b.state))
+
+    def test_the_socket_of_a_folder_whose_name_starts_alike(self):
+        other = os.path.join(self.b.state + "2", "run")
+        os.makedirs(other)
+        self.assertFalse(self.judge([sys.executable, self.prog("hayfind-run"), "server", "serve", "--bind",
+                                     os.path.join(other, "server-direct.sock")]))
+
+    def test_another_users_process(self):
+        p = self.spawn([sys.executable, self.prog("hayfind-run"), "server", "serve", "--bind", self.b.sock])
+        uid, argv = S.process_args(p.pid)
+        self.assertEqual(uid, os.getuid())
+        self.assertTrue(S.direct_server_process(p.pid, self.b.sock))
+        with mock.patch.object(S, "process_args", return_value=(uid + 1, argv)):   # what another user's has
+            self.assertFalse(S.direct_server_process(p.pid, self.b.sock))
+        self.assertIsNone(S.process_args(1))               # launchd's own: the kernel gives nothing
+        self.assertFalse(S.direct_server_process(1, self.b.sock))
+
+    def test_odd_pids_in_the_record(self):
+        p = self.spawn([sys.executable, self.prog("hayfind-run"), "server", "serve", "--bind", self.b.sock])
+        for pid in (0, -1, 1, True, str(p.pid), None, 1.5, os.getpid(), 2 ** 40, 2 ** 32 + p.pid):
+            with self.subTest(pid=pid):
+                self.b.record(pid=pid, mode="bind", sock=self.b.sock)
+                self.assertIsNone(S.direct_server(self.b.state))
+        self.b.record(pid=p.pid, mode="bind", sock=self.b.sock)
+        self.assertEqual(S.direct_server(self.b.state)["pid"], p.pid)
+
+    def test_a_stale_record_naming_a_dead_pid(self):
+        p = self.spawn([sys.executable, self.prog("hayfind-run"), "server", "serve", "--bind", self.b.sock])
+        self.b.record(pid=p.pid, mode="bind", sock=self.b.sock)
+        self.assertIsNotNone(S.direct_server(self.b.state))
+        p.kill()
+        t_end = time.monotonic() + 10
+        while S.direct_server(self.b.state) is not None and time.monotonic() < t_end:
+            time.sleep(0.05)
+        self.assertIsNone(S.direct_server(self.b.state))
+        self.assertIsNone(S.stop_direct_server(self.b.state, time.monotonic() + 1, 0.05, self.b.env,
+                                               self.b.said.append))
+        self.assertEqual(self.b.said, [])
+
+
 class TestDoctorJobRows(unittest.TestCase):
     """doctor's job rows on a set-up home, launchd's answers from a stand-in that lists every job as STUB_STATE."""
 
@@ -572,6 +860,49 @@ esac
         self.assertIn("launchd lists it as SIGTERMed (pid %d)" % PID, row["message"])
         self.assertIn("`hayfind setup --load server`", row["hint"])
         self.assertIn("`hayfind setup --load all`", c["job.index"]["hint"])
+
+    def test_a_signalled_job_is_going_away_and_another_state_is_worded_neutrally(self):
+        for st in ("SIGTERMed", "SIGKILLed"):
+            with self.subTest(state=st):
+                rc, c, _ = self.doctor(STUB_STATE=st, STUB_PID=str(PID))
+                row = c["job.server"]
+                self.assertEqual(row["level"], "warn")
+                self.assertIn("launchd lists it as %s (pid %d)" % (st, PID), row["message"])
+                self.assertIn("going away", row["message"])
+        for st in ("spawn scheduled", "spawning"):
+            with self.subTest(state=st):
+                rc, c, _ = self.doctor(STUB_STATE=st)
+                row = c["job.server"]
+                self.assertEqual(row["level"], "warn")
+                self.assertIn("launchd lists it as %s," % st, row["message"])
+                for word in ("bootout", "going away", "stuck", "signalled"):
+                    self.assertNotIn(word, row["message"])
+                self.assertIn("run `hayfind doctor` again in a few seconds", row["hint"])
+                self.assertIn("`hayfind setup --load server`", row["hint"])
+
+    def test_a_direct_server_while_the_job_is_going_away_names_that_state(self):
+        b = Box(self)
+        pid = b.start(["--bind", os.path.join(self.w.state, "run", "server-direct.sock")],
+                      run=os.path.join(self.w.state, "run"))
+        rc, c, _ = self.doctor(STUB_STATE="SIGTERMed", STUB_PID=str(PID))
+        self.assertEqual(rc, 3)
+        row = c["job.server"]
+        self.assertEqual(row["level"], "fail")
+        self.assertIn("%s is listed by launchd as SIGTERMed (pid %d), but a direct server (pid %d)" % (SERVER, PID,
+                                                                                                         pid),
+                      row["message"])
+        self.assertNotIn("is loaded", row["message"])
+        rc, c, _ = self.doctor(STUB_STATE="running")
+        self.assertIn("%s is loaded, but a direct server (pid %d)" % (SERVER, pid), c["job.server"]["message"])
+        self.assertIsNone(b.left(pid))
+
+    def test_a_failed_load_from_before_the_last_boot_is_left_out(self):
+        os.makedirs(os.path.join(self.w.state, "state"), exist_ok=True)
+        with open(os.path.join(self.w.state, *S.LOAD_RECORD), "w") as f:
+            json.dump({SERVER: {"problem": "launchctl bootstrap exited 5", "at": "2000-01-01T00:00:00Z"}}, f)
+        rc, c, _ = self.doctor(STUB_STATE="running")
+        self.assertEqual(c["job.server"]["level"], "ok")
+        self.assertEqual(c["job.server"]["message"], "%s installed and loaded" % SERVER)
 
     def test_a_job_listed_after_a_failed_load_warns(self):
         S.note_loads(self.w.state, {SERVER: "%s: launchctl bootstrap exited 5 Bootstrap failed: 5: Input/output "
