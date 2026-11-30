@@ -306,9 +306,13 @@ class TestEveryPhase(QuietCase):
         self.assertIs(out["share"], True)
         self.assertGreater(out["left_out_lines"], 0)
         self.assertIsInstance(out["left_out_lines"], int)
-        last = t.stdout.splitlines()[-1]
-        self.assertRegex(last, "\\Aleft out: [0-9]+ line\\(s\\) printed while the checks ran \\(what a plug-in, a "
-                               "program it ran or Python about one prints is never shared\\)\\Z")
+        lines = t.stdout.splitlines()
+        verdict = [i for i, ln in enumerate(lines) if ln.startswith("doctor: ")]
+        self.assertEqual(len(verdict), 1, t.stdout)
+        self.assertRegex(lines[verdict[0] + 1], "\\Aleft out: [1-9][0-9]* line\\(s\\) printed while the checks ran "
+                                                "\\(what a plug-in, a program it ran or Python about one prints is "
+                                                "never shared\\)\\Z")  # before the alerts, so they still end it
+        self.assertTrue(lines[verdict[0] + 2].startswith("alerts: "), t.stdout)
         self.assertTrue(t.stdout.endswith("\n") and not t.stdout.endswith("\n\n"))
         self.assertTrue(t.stdout.splitlines()[0].startswith("ok   platform: "), t.stdout[:200])
         rows = {(c["id"], c["message"]) for c in out["checks"]}

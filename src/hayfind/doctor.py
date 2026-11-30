@@ -9,10 +9,10 @@
     plug-in named like one of doctor's own words); with --json, {"ok", "version", "share", "checks", "alerts",
     "kept_names", "left_out_lines"}. The exit codes stay the same. Its checks run with stdout and stderr on a
     drain (_Drain): nothing a plug-in, a program it starts or Python about one writes while they import, parse
-    and probe the plug-ins is shown, only how many lines were left out (a last text line when there were any, and
-    left_out_lines); the report is printed from doctor's own cleaned values (share_report), and stdout and stderr
-    stay closed off to the end of the process. A check that stops on an error (a plug-in's SystemExit) keeps the
-    rows before it and adds a failing `doctor` row, so the exit is 3
+    and probe the plug-ins is shown, only how many lines were left out (a line after doctor's verdict when there
+    were any, and left_out_lines); the report is printed from doctor's own cleaned values (share_report), and
+    stdout and stderr stay closed off to the end of the process. A check that stops on an error (a plug-in's
+    SystemExit) keeps the rows before it and adds a failing `doctor` row, so the exit is 3
 
 It writes nothing and opens no network connection: the event lines a reader's probe would log are kept in
 memory, and the index is read without writing its files (read_index, which names one race it leaves). Each
@@ -1091,10 +1091,11 @@ READER_HEADS = ("off in the profile", "no probe", "denied from this process", "n
                 "not probed: the deny-lists can't be put together, so collect reads nothing (see deny_lists)",
                 "ok", "evicted", "denied", "missing")
 _ROOT_LEFT_OUT = "(?:root [0-9]+ of [0-9]+|a root) \\(\\.\\.\\./[^/\\n]*\\) (?:isn't there|can't be listed)"
-_ROOTS_HEAD_RE = re.compile("\\A(?:[0-9]+ of the folders the profile lists under roots (?:is|are) missing or can't be "
-                            "listed|" + _ROOT_LEFT_OUT + "(?:; " + _ROOT_LEFT_OUT + ")*), so collect leaves (?:it|them) "
-                            "out, keeping (?:its|their) documents, and alerts \\(at most once a day\\) until it is "
-                            "fixed; it reads the other roots(?:, which answer (?:evicted|denied|missing))?\\Z")
+_ROOTS_HEAD_RE = re.compile("\\A(?:[0-9]+ of the folders the profile lists under roots (?:is|are) missing or can't "
+                            "be listed|" + _ROOT_LEFT_OUT + "(?:; " + _ROOT_LEFT_OUT + ")*), so collect leaves "
+                            "(?:it|them) out, keeping (?:its|their) documents, and alerts \\(at most once a day\\) "
+                            "until it is fixed; it reads the other roots(?:, which answer "
+                            "(?:evicted|denied|missing))?\\Z")
 
 
 def _forms(*forms):
@@ -2649,13 +2650,14 @@ def _stopped_on(e):
     return t if t in _BUILTIN_ERRORS or t in STDLIB_ERRORS else SHARE_TEXT
 
 
-def share_report(env=None, version=None, as_json=False):
-    """(the --share output, its exit code): the checks and the alert summary, cleaned (shared), as text or as JSON.
-    Every row comes from the checks through the Sharer, and the JSON is dumped from a value of doctor's own
-    (_plain), never from text a check printed. A check that stops on an error (a plug-in's SystemExit, say) keeps
-    the rows before it and adds one that fails, naming only the error's type when Python or its standard library
-    defines it; a report that can't be cleaned (a bug of doctor's) prints only a row that says so. Run it inside a
-    _Drain: it runs every plug-in doctor touches."""
+def share_report(env=None, version=None):
+    """(the --share value, whether the profile's subject prefix is empty, the exit code): the checks and the alert
+    summary, cleaned (shared), as {"ok", "version", "share", "checks", "alerts", "kept_names"}, rebuilt of Python's
+    own types (_plain), so what --share prints is made of doctor's values, never of text a check printed or an object
+    a plug-in made. A check that stops on an error (a plug-in's SystemExit, say) keeps the rows before it and adds
+    one that fails, naming only the error's type when Python or its standard library defines it; a report that can't
+    be cleaned (a bug of doctor's) is only a row that says so. Run it inside a _Drain: it runs every plug-in doctor
+    touches."""
     rep = Report()
     try:
         checks(env, rep)
@@ -2663,37 +2665,40 @@ def share_report(env=None, version=None, as_json=False):
         rep.add("fail", "doctor", SHARE_STOPPED % _stopped_on(e), SHARE_STOPPED_FIX)
     try:
         rows, alerts, sh = shared(rep, env)
-        rows = _plain(rows)
-        alerts = _plain(alerts)
-        kept, bare = _plain(list(sh.kept)), sh.bare_subjects is True
+        rows, alerts, kept, bare = _plain(rows), _plain(alerts), _plain(list(sh.kept)), sh.bare_subjects is True
     except (Exception, SystemExit) as e:                # noqa: BLE001
         rows = [{"level": "fail", "id": "doctor", "message": SHARE_UNCLEANED % _stopped_on(e),
                  "hint": SHARE_STOPPED_FIX}]
         alerts, kept, bare = {"subjects": [], "logs": 0, "unreadable": 0, "left_out": 0}, [], False
+    blocked = rep.blocked() or any(r["level"] == "fail" for r in rows)
+    return ({"ok": not blocked, "version": version, "share": True, "checks": rows, "alerts": alerts,
+             "kept_names": kept}, bare, EXIT_BLOCKED if blocked else EXIT_OK)
+
+
+def render_share(value, bare, left_out):
+    """--share as text: the cleaned rows and doctor's verdict, the lines left out (SHARE_LEFT_OUT, when there were
+    any), the alert summary, and the names kept as they are (the last line, when there are any)."""
     clean = Report()
-    clean.rows = rows
-    blocked = rep.blocked() or clean.blocked()
-    rc = EXIT_BLOCKED if blocked else EXIT_OK
-    if as_json:
-        return {"ok": not blocked, "version": version, "share": True, "checks": rows, "alerts": alerts,
-                "kept_names": kept}, rc
-    kept_line = render_kept(kept)
-    return render(clean) + "\n" + render_alerts(alerts, bare) + ("\n" + kept_line if kept_line else ""), rc
+    clean.rows = value["checks"]
+    kept = render_kept(value["kept_names"])
+    return (render(clean) + ("\n" + SHARE_LEFT_OUT % left_out if left_out else "") + "\n"
+            + render_alerts(value["alerts"], bare) + ("\n" + kept if kept else ""))
 
 
 def run_share(a, env=None, version=None, seal=True):
     """doctor --share: share_report inside a _Drain, so nothing a plug-in (or a program it runs, or Python about
-    one) writes reaches stdout or stderr; only the number of lines it printed is told (SHARE_LEFT_OUT, and
-    left_out_lines in the JSON). seal (the command line): stdout and stderr stay on /dev/null after the report, to
-    the end of the process."""
+    one) writes reaches stdout or stderr; only the number of lines printed is told (SHARE_LEFT_OUT in the text,
+    left_out_lines in the JSON). The text or the JSON is made from share_report's value once the drain has stopped,
+    and written on the copy of stdout the drain keeps. seal (the command line): stdout and stderr stay on /dev/null
+    after the report, to the end of the process."""
     with _Drain(seal=seal) as drain:
-        got, rc = share_report(env, version, as_json=bool(getattr(a, "json", False)))
+        value, bare, rc = share_report(env, version)
         n = drain.stop()
-        if isinstance(got, dict):
-            got["left_out_lines"] = n
-            out = json.dumps(got, ensure_ascii=False, indent=1)
+        if getattr(a, "json", False):
+            value["left_out_lines"] = n
+            out = json.dumps(value, ensure_ascii=False, indent=1)
         else:
-            out = got + ("\n" + SHARE_LEFT_OUT % n if n else "")
+            out = render_share(value, bare, n)
         drain.write(out + "\n")
     return rc
 
