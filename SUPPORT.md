@@ -63,17 +63,22 @@ hayfind doctor --share
 
 It's the same checks, cleaned for a report:
 
-- `~` in place of your home folder, and `<path>` in place of any other path of yours;
+- `~` in place of your home folder, and `<path>` in place of any other path of yours, or of the part of one that isn't hayfind's own (`~/.config/hayfind/<path>` for a profile you named yourself);
 - `folder` for each folder doctor names;
-- `plugin-1`, `plugin-2` for your plug-in readers' and alert backends' names (a name that is also a word doctor uses, such as `state`, stays as it is, and the last line lists it);
-- `owner` for a search log owner name of your own, and `my.prefix` for a launchd label prefix of your own;
+- `plugin-1`, `plugin-2` for your plug-in readers' and alert backends' names, wherever they appear, file names included (a name that is also a word doctor uses, such as `state`, stays as it is, and the last line lists it), and `permission-1`, `permission-2` for the permissions your plug-ins name;
+- `owner` for a search log owner name of your own, and `owner-2`, `owner-3` for older ones an old search log still lists, and `my.prefix` for a launchd label prefix of your own;
 - `<address>`, `<host>` and `<service>` for the mail addresses, mail server and Keychain service your `notify.smtp` names;
 - `$(id -u)` for your user id, so the `launchctl` line under `launchd_proof` still runs as it is;
-- your time zone as its UTC offset, in the `zone` row.
+- your time zone as its UTC offset, in the `zone` row (`<zone>` if this Mac can't read it);
+- `<url>` for a web address, with or without `https://`, except the pages doctor's own fixes link to, and `<host>` for any other server name, wherever it appears;
+- `<value>` for a value of yours that a row quotes (the `profile` and `deny_lists` rows, and an error about one of your plug-ins), and `<key>` for a part of a profile key hayfind doesn't know;
+- `<text>` for what one of your plug-ins says in its own words, and for Python's error about one (a plug-in that can't be loaded, a check or an alert backend that fails): only the error's type stays, if it is one of Python's own, and an error from the system keeps its own words, with each file or program it names cleaned as above.
 
 Paths that say nothing about you stay readable: hayfind's own folders keep the rest of their path (`~/.hayfind/run`), the folders every Mac has keep their names (`~/Documents`), and the system's, Homebrew's and Xcode's paths stay as they are (`/bin/bash`).
 
-It ends with the alerts hayfind sent or tried to send: each subject, how often, and whether it went out, with paths removed, your plug-ins' names numbered as above and your `notify.subject_prefix` replaced. An alert whose subject starts with a prefix your profile no longer sets is left out and only counted, and so, when your profile has no prefix, is any alert hayfind doesn't send itself. `hayfind doctor --share --json` is the same, as JSON. Read it through before you paste it, as with anything you post.
+A path without quotes around it that's no longer on disk may take the words after it with it, up to the end of their clause, since doctor can't tell where its name ends. Anything one of your plug-ins prints while doctor checks it is left out, and only counted, on a `left out:` line.
+
+It ends with the alerts hayfind sent or tried to send: each subject, how often, and whether it went out, with paths removed, your plug-ins' names numbered as above, what a plug-in alert backend answered as `<text>`, and your `notify.subject_prefix` replaced. An alert whose subject starts with a prefix your profile no longer sets is left out and only counted, and so, when your profile has no prefix, is any alert hayfind doesn't send itself. `hayfind doctor --share --json` is the same, as JSON. Read it through before you paste it, as with anything you post.
 
 What `hayfind setup` prints isn't cleaned for you: it names in full each folder you pass it, so replace those by hand.
 
