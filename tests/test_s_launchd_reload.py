@@ -680,6 +680,17 @@ class TestNoAddedWait(unittest.TestCase):
         self.assertEqual(b.calls(), ["print", "bootout", "print", "bootstrap"] * 3)
         self.assertFalse(any("waited" in s for s in b.said))
 
+    def test_a_look_for_a_direct_server_with_none_there_or_starting_takes_no_pause(self):
+        b = Box(self)
+        for lock in (False, True):                               # no lock file, then a free one
+            if lock:
+                open(os.path.join(b.run, "server.lock"), "w").close()
+            t0 = time.monotonic()
+            self.assertIsNone(S.stop_direct_server(b.state, time.monotonic() + 30, 5.0, b.env, b.said.append))
+            self.assertLess(time.monotonic() - t0, 1.0)
+            self.assertEqual(S.starting_direct_servers(b.state, b.env), ([], []))
+        self.assertEqual(b.said, [])
+
     def test_unload_of_a_job_let_go_of_at_once(self):
         b = Box(self)
         b.loaded()
@@ -752,7 +763,9 @@ class TestTheDirectServer(unittest.TestCase):
         self.addCleanup(Box._end, p)
         b.record(pid=p.pid, mode="bind", sock=b.sock)
         self.assertIsNone(S.direct_server(b.state))
-        self.assertEqual(b.load()[0], [])
+        problems, _ = b.load(budget=0.5)                         # the other program holds run/server.lock: named
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("neither launchd's server nor a direct server", problems[0])
         time.sleep(0.2)
         self.assertIsNone(p.poll())
         self.assertIsNone(b.left(pid))
@@ -764,7 +777,9 @@ class TestTheDirectServer(unittest.TestCase):
         self.assertEqual(b.load()[0], [])
         b.record(pid=pid, mode="bind", sock=b.sock)              # even a record calling it a direct one
         self.assertIsNone(S.direct_server(b.state))
-        self.assertEqual(b.load()[0], [])
+        problems, _ = b.load(budget=0.5)                         # the lock's holder is then no one's it names
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("run/server.lock is held by a process that is neither", problems[0])
         time.sleep(0.2)
         self.assertIsNone(b.left(pid))
 
