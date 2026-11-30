@@ -21,9 +21,10 @@ Token counts come from the server's usage block (stream_options.include_usage); 
 measured. Sampling is greedy (temperature 0, presence and frequency penalties 0, sent explicitly since a model's own
 defaults can set them). A reasoning delta (thinking text) counts as a generated token, as in `osaurus bench`, and is
 counted apart from the content deltas, so a run where thinking stayed on shows. A short warm-up request comes
-first, so loading the model isn't measured. Three runs per size by default, and the medians are what is compared.
-A sample whose answer ends well before --max-tokens (under SHORT_ANSWER_SHARE of it) is counted as short: decode
-over a handful of tokens is noisy.
+first, so loading the model isn't measured. Three runs per size by default, and the medians are what is compared:
+each median is taken over the measured values, and the run file keeps the medians and the samples rounded to 3
+decimals. A sample whose answer ends well before --max-tokens (under SHORT_ANSWER_SHARE of it) is counted as
+short: decode over a handful of tokens is noisy.
 
 Thinking off. Each runner takes its own field, and the run records which it sent: Ollama `reasoning_effort: "none"`
 (it ignores enable_thinking), Osaurus `enable_thinking: false` (Ollama's field doesn't reach it), another runner
@@ -33,20 +34,25 @@ delta.reasoning_content (Osaurus); either counts as reasoning.
 Speculative decoding. "The same model" must mean the same draft head. Some models carry one (Qwen's MTP layers) or
 come with a separate drafter (DFlash 2), which lets a runner propose several tokens and check them in one pass:
 decode gets faster, and more so on this test's repetitive filler than in real chat, so read decode with a draft as a
-ceiling. Ollama uses any draft a model ships, on every request, with no setting; the run counts the model's mtp
-tensors in /api/show (draft tensors or a dflash2 tag name mean a DFlash 2 drafter). Osaurus uses one only as its
-Speculative Decoding setting says (Server, Server Settings: Off, Default or On (Adaptive), or a DFlash 2 drafter
-folder; on Default most models, a Qwen3.8 27B among them, run without), and its /health says what the loaded model
-uses; the run counts the mtp entries in the model's weight index in the models folder Osaurus reports, and never
-writes that folder's path. For another runner, give --speculative, and --draft-head when you know it.
+ceiling. Ollama uses any draft a model ships, on every request, with no setting, and a separate drafter ahead of
+the model's own MTP head: the run reads the tensors /api/show lists, and draft tensors (or a dflash2 tag name) mean
+a DFlash 2 drafter, else mtp tensors an MTP head (a DFlash 2 tag that carries both is recorded as dflash2, with a
+note that its MTP head goes unused). Osaurus uses a draft only as its Speculative Decoding setting says (Server,
+Server Settings: Off, Default or On (Adaptive), or a DFlash 2 drafter folder; on Default most models, a Qwen3.8 27B
+among them, run without), and its /health names the loaded model's draft strategy: "none" is plain decoding, and any
+other strategy is speculative decoding with a draft (native_mtp the model's MTP head, dflash2 a DFlash 2 drafter in
+the head's place, any other, such as autoregressive, another drafter, recorded as "other" with its name). The run
+also counts the mtp entries in the model's weight index in the models folder Osaurus reports, and never writes that
+folder's path. For another runner, give --speculative, and --draft-head when you know it.
 
 What it records. The run file (contract "hayfind-bench-runner-speed", version 1) holds what the run can see about
 the Mac and the runner, and nothing that identifies the person: the Mac's model id, chip, memory in GB and macOS
-version, the power source and Low Power Mode (and the thermal state at the start and the end); the runner's name and
-version (Ollama's /api/version, Osaurus's app bundle, another runner's as --runner-version declares it); the model
-id, its quantisation and size where the runner or its model folder says; the draft head, the speculative decoding
-setting and where it came from; the thinking field sent and the reasoning seen anyway; the run's date (UTC, no time
-of day); and every sample with the medians. It prints progress on stderr and writes nothing but the --out file.
+version, the power source and Low Power Mode (and pmset's powermode and the thermal state at the start and the
+end); the runner's name and version (Ollama's /api/version, Osaurus's app bundle, another runner's as
+--runner-version declares it); the model id, its quantisation and size where the runner or its model folder says;
+the draft head, the speculative decoding setting and where it came from; the thinking field sent and the reasoning
+seen anyway; the run's date (UTC, no time of day); and every sample with the medians. It prints progress on stderr
+and writes nothing but the --out file.
 
 What it refuses, and why (exit 3):
   - Any address off this Mac. Only 127.0.0.1, ::1 and localhost are taken (localhost is reached as 127.0.0.1, so no
@@ -56,10 +62,13 @@ What it refuses, and why (exit 3):
   - A model loaded in another runner it knows (Ollama at --ollama-base, Osaurus at --osaurus-base), or another
     model loaded in the Ollama under test: two models share the Mac's memory and the measurement. The refusal
     names the command that frees it. --unload-other unloads the other Ollama's models itself (keep_alive 0) and
-    nothing else: it never unloads the runner under test, and Osaurus has no unload request (it unloads a model
-    after it has been idle for its Unload After time, 30 s by default).
+    nothing else: it never unloads the runner under test (an address on this Mac with the runner's own port is
+    that runner, whichever of the three names it uses), and Osaurus has no unload request (it unloads a model after
+    it has been idle for its Unload After time, 30 s by default).
   - An Ollama cloud model (it runs off the Mac), an --out file that is there already, and a --model,
-    --runner-name or --runner-version holding a path, the account's or this Mac's name, or a time of day.
+    --runner-name or --runner-version holding a path (a model id may hold one slash, as org/repo, or two in
+    Ollama's hf.co/org/repo form; a name or version none, and none of them may start with / ~ or .), the account's
+    or this Mac's name, a time of day or time zone, an email address or a network address.
 Osaurus, once exposed to the network (as pairing a phone does), wants an access key for /v1: the run sends
 OSAURUS_API_KEY from the environment as a bearer token, to Osaurus only, and never writes it.
 
@@ -67,9 +76,13 @@ The pair. `combine` takes two run files, the first runner's and the second's, an
 a GitHub issue (contract "hayfind-bench-runner-speed-pair", version 1). It refuses (exit 3) an input, and a result,
 holding what could be private: the account's home folder, any /Users/<name> path (the Shared folder there aside),
 the account's name, its full name or a word of it of four letters or more, this Mac's host name, computer name or
-local host name, or a name given with --refuse (each as a whole word, in any letter case), and a time of day. The
-message names the file and the kind of string, never the string. It checks that the pair is fair, and records each
-check, held or not:
+local host name, or a name given with --refuse (each as a whole word, in any letter case); a time of day (with its
+seconds, a zone, AM or PM, or after a date), a time zone (a zone name or a UTC offset), an email address or a
+network address (an IP address other than the loopback one); a date that isn't a bare day; and a model id, runner
+name or runner version holding a path. The message names the file and the kind of string, never the string. It
+copies into the pair only the fields `run` writes, each only with a value of the kind `run` writes (a note only
+in the words `run` writes notes in), and counts the rest as left out, so nothing else a file was given rides along.
+It checks that the pair is fair, and records each check, held or not:
   1. same Mac: the same model id, chip and memory;
   2. same settings: the same prompt sizes, runs and max tokens;
   3. on power: both runs on AC power with Low Power Mode off;
@@ -77,22 +90,31 @@ check, held or not:
   5. same weights: the two model ids are a matched pair of MATCHED_PAIRS (the same model and quantisation; no
      pair there is byte for byte the same), the same id on the same runner, or the same Ollama digest; else as
      --same-weights says;
-  6. same draft head: mtp, dflash2 or none, known in both runs;
+  6. same draft head: mtp, dflash2 or none, known in both runs (or the same other drafter, by its strategy);
   7. same speculative decoding: on or off, known in both runs;
   8. complete: every run of every prompt size measured in both;
-  9. every delta streamed: no run reports Osaurus grouping its deltas (generation.streamInterval above 1),
-     which delays both timings.
+  9. every delta streamed: no run's stream grouped its tokens, which delays both timings. Osaurus's settings say
+     it when they could be read (generation.streamInterval above 1 groups); otherwise the deltas are counted
+     against the tokens (fewer than STREAMED_SHARE of them, a token a sample allowed, is grouping when nothing
+     drafted, and can't be told from drafting when something did, except on Ollama, which has no such setting);
+  10. same prompt tokens: at each size the two prompts' token counts (their medians) within PROMPT_TOKENS_MARGIN of
+     each other, so a prompt a runner cut to its context size shows;
+  11. runner idle: no run's runner busy with anything else when the run began (Osaurus's /health says it);
+  12. cool: the Mac's thermal state nominal or fair at the start and the end of both runs (macOS slows a Mac down
+     from serious).
 A pair that fails a check is still combined, with the failed checks listed, the verdict "not comparable" and exit 1,
 since a report of what went wrong helps too. Checks 6 and 7 touch decode only (a draft doesn't change prefill), so
-prefill is still judged when they are the only ones that fail.
+prefill is still judged when they are the only ones that fail. Warnings say what can skew a pair without failing
+it: a thermal state that isn't known, pmset powermodes that differ, and short answers.
 
 The verdict. Per prompt size and overall, for decode and prefill apart, from the medians: the second runner's rate
 over the first's (the ratio), and "faster", "about as fast" or "slower". About as fast means each runner reaches at
 least ABOUT_AS_FAST (0.90, a proposal kept in this one constant) of the other's rate. Overall is the median of the
 sizes' ratios. The time to the first token and the repeated (cached) prompt are reported, not judged.
 
-`table` prints a pair file as a Markdown table to paste into the issue. It holds no path and no time of day, and a
-file holding private text is refused, as combine refuses it.
+`table` prints a pair file as a Markdown table to paste into the issue, with the notes that decide how to read it
+(the matched pair's caveat, each run's notes, the short answers, what was left out) and the warnings. It holds no
+path and no time of day, and a file holding private text is refused, as combine refuses it.
 
 Exit codes: 0 done; 1 a check failed (a measurement or a request the runner refused, an input combine can't read,
 or a pair that isn't comparable); 2 usage; 3 refused (an address off this Mac, a model loaded elsewhere, an out
@@ -151,7 +173,8 @@ THINKING_OFF = {"reasoning_effort": {"reasoning_effort": "none"},
 THINKING_DEFAULT = {"ollama": "reasoning_effort", "osaurus": "enable_thinking", "other": "none"}
 REASONING_KEYS = ("reasoning_content", "reasoning")      # Osaurus's and Ollama's names for thinking text
 SPECULATIVE = ("on", "off", "unknown")
-DRAFT_KINDS = ("mtp", "dflash2", "none", "unknown")
+DRAFT_KINDS = ("mtp", "dflash2", "none", "unknown")          # what --draft-head takes
+HEAD_KINDS = DRAFT_KINDS + ("other",)                         # what a run records: "other" is a drafter Osaurus names
 # The default prompt sizes by the Mac's memory: (below this many GB, the sizes). A long prompt needs memory for its
 # cache on top of the model's, and its prefill takes minutes on a small Mac.
 PROMPT_SIZES_BY_MEMORY = ((24, (1024, 4096)), (48, (1024, 8192)), (None, (1024, 8192, 32768)))
@@ -160,10 +183,27 @@ PROMPT_TOKENS_MIN, PROMPT_TOKENS_MAX = 16, 262144
 MAX_TOKENS_MIN, MAX_TOKENS_MAX = 2, 4096
 RUNS_MAX = 50
 SHORT_ANSWER_SHARE = 0.5      # a sample whose completion_tokens is under this share of --max-tokens is short
+STREAMED_SHARE = 0.75         # a stream sent each token as its own delta when it has at least this share of deltas
+PROMPT_TOKENS_MARGIN = 0.1    # the two runs' prompts at a size are the same size when within this share of each other
 OSAURUS_APP_PLISTS = ("/Applications/Osaurus.app/Contents/Info.plist",)
 OSAURUS_MTP_MODES = ("off", "family_default", "auto", "force_on")
-OSAURUS_PLAIN_STRATEGIES = ("none", "autoregressive")
+# The draft strategies Osaurus's /health names that decode plainly. Every other one drafts: autoregressive is classic
+# speculative decoding with a separate draft model, and dflash, ddtree, dflash2, native_mtp, uno and dspark each
+# draft with a drafter or head of their own.
+OSAURUS_PLAIN_STRATEGIES = ("none",)
+STRATEGY = re.compile(r"[a-z0-9_]{1,30}(?::[a-z0-9_]{1,10})?")
 MODEL_PART = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+# What a run file may hold where it holds text of its own: an id, a name, a version, a short word.
+MODEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:+-]{0,99}(?:/[A-Za-z0-9][A-Za-z0-9._:+-]{0,99})?")
+HF_TAG = re.compile(r"hf\.co/[A-Za-z0-9][A-Za-z0-9._-]{0,99}/[A-Za-z0-9][A-Za-z0-9._:+-]{0,99}")   # Ollama's form
+RUNNER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._+-]{0,39}")
+VERSION_TEXT = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._+()-]{0,39}")
+TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._:+-]{0,39}")
+MAC_MODEL = re.compile(r"[A-Za-z]{2,30}\d{1,3},\d{1,3}")
+CHIP = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ()+.,-]{0,59}")
+MACOS = re.compile(r"\d{1,3}(?:\.\d{1,3}){0,3}")
+DIGEST = re.compile(r"[0-9a-f]{12}")
+DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 # Models known to be the same model and quantisation in Ollama and in Osaurus (from the Hugging Face repos and
 # Ollama's registry, read 2026-11-30). None of them holds the same weights byte for byte: Ollama's NVFP4 builds
 # are quantised by another tool than the MLX repos, and Ollama keeps the embeddings in BF16. Ids in lower case.
@@ -188,15 +228,79 @@ MATCHED_PAIRS = {
                 "fairer number"},
 }
 # A time of day, which no file of this script holds: with the date it says roughly where on earth a run was. A date
-# with a clock time after it, a clock time with its seconds, or one with a zone.
-TIME_OF_DAY = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{1,2}:\d{2}|(?<![\d:])\d{1,2}:\d{2}:\d{2}"
-                         r"|(?<![\d:])\d{1,2}:\d{2} ?(?:UTC|GMT|[+-]\d{2}:?\d{2})(?![\d:])")
+# with a clock time or an hour after it (also in the compact form, 20261130T1405), a clock time with its seconds or
+# a zone, a 12-hour time (2:05 PM, 11 a.m.) and the 14h05 form. A bare 14:05 passes: it is a duration as often.
+TIME_OF_DAY = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{1,2}:\d{2}|\d{4}-\d{2}-\d{2}T\d{1,2}(?!\d)|(?<!\d)\d{8}T\d{2,6}"
+                         r"|(?<![\d:])\d{1,2}:\d{2}:\d{2}"
+                         r"|(?<![\d:])\d{1,2}:\d{2} ?(?:UTC|GMT|[+-]\d{2}:?\d{2})(?![\d:])"
+                         r"|(?<![\w:.])\d{1,2}(?::\d{2})? ?[AaPp]\.?[Mm]\.?(?![A-Za-z])|(?<![\w.])\d{1,2}h\d{2}(?!\w)")
+# A time zone says the same: a zone's name (Europe/..., America/...) or a UTC offset (+05:30, UTC-5).
+TIME_ZONE = re.compile(r"(?<![\w/])(?:Africa|America|Antarctica|Arctic|Asia|Atlantic|Australia|Europe|Indian"
+                       r"|Pacific|Etc)/[A-Za-z][A-Za-z0-9_+-]*"
+                       r"|(?<![\w:])(?:UTC|GMT)? ?[+-](?:0?\d|1[0-4]):[0-5]\d(?![\d:])"
+                       r"|(?<![\w:])(?:UTC|GMT)[+-]\d{1,2}(?![\d:])")
+EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+IPV4 = re.compile(r"(?<![\w.])(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?![\w.])")
+IPV6 = re.compile(r"(?<![\w:.])(?:fe[89ab][0-9a-f]|f[cd][0-9a-f]{2}|2[0-9a-f]{3}|3fff)(?::[0-9a-f]{0,4}){2,7}(?![\w:])",
+                  re.I)
 NAME_MIN = 3                  # a name shorter than this is too common a word to refuse
 NAME_PART_MIN = 4             # a word of the full name shorter than this is refused only with the rest
 CHECKS = ("same_mac", "same_settings", "on_power", "thinking_off", "same_weights", "same_draft_head",
-          "same_speculative", "complete", "every_delta")
+          "same_speculative", "complete", "every_delta", "same_prompt_tokens", "runner_idle", "cool")
 DECODE_ONLY_CHECKS = ("same_draft_head", "same_speculative")
 MEASURES = ("decode", "prefill")
+
+# Where a run says each reading came from: every text `run` writes as a source, so combine can tell them from any
+# other text (it takes no other).
+SOURCES = set()
+
+
+def _source(text):
+    SOURCES.add(text)
+    return text
+
+
+SRC_FOLDER_MISSING = _source("the model's folder in Osaurus's models folder isn't there (or Osaurus doesn't report "
+                             "its models folder)")
+SRC_FOLDER_NO_INDEX = _source("the model's folder has no weight index to read")
+SRC_FOLDER_MTP = _source("mtp entries in the model's weight index")
+SRC_FOLDER_DRAFTER = _source("a dflash2 drafter in the model's folder")
+SRC_FOLDER_NONE = _source("no mtp entries in the model's weight index")
+SRC_DECLARED_HEAD = _source("declared (--draft-head)")
+SRC_NOT_VISIBLE = _source("not visible to this script")
+SRC_OLLAMA_MTP = _source("mtp tensors in Ollama's /api/show")
+SRC_OLLAMA_DRAFT = _source("draft tensors in Ollama's /api/show")
+SRC_OLLAMA_NAME = _source("the tag's name (/api/show lists no draft tensors)")
+SRC_OLLAMA_NONE = _source("no mtp or draft tensors in Ollama's /api/show")
+SRC_OLLAMA_NO_TENSORS = _source("Ollama's /api/show listed no tensors")
+SRC_HEALTH_DFLASH2 = _source("Osaurus's /health: a DFlash 2 drafter")
+SRC_HEALTH_MTP = _source("Osaurus's /health: the model's MTP head")
+SRC_HEALTH_OTHER = _source("Osaurus's /health: a drafter of another kind, which its draft strategy names")
+SRC_SPEC_OLLAMA = _source("the draft head: Ollama uses any draft a model ships, on every request, with no setting")
+SRC_SPEC_DECLARED = _source("declared (--speculative)")
+SRC_SPEC_HEALTH = _source("Osaurus's /health (the loaded model's draft strategy)")
+SRC_SPEC_UNREPORTED = _source("Osaurus's /health didn't report it")
+SRC_MODEL_OLLAMA = _source("Ollama's /api/show and /api/tags")
+SRC_MODEL_FOLDER = _source("the model's folder")
+VERSION_SOURCES = ("api", "declared", "the app bundle")
+SIZES_FROM = ("--prompt-tokens", "the Mac's memory")
+# The notes a run writes, each in these words only (%s a kind or a setting, %d a number), so combine can tell them
+# from any other text.
+NOTE_DECLARED_HEAD = "--draft-head said %s; the run saw %s"
+NOTE_NO_THINKING_OFF = "Ollama doesn't list thinking off (false) for this model: it may think anyway"
+NOTE_BUSY = "Osaurus was busy when the run began (a chat, a request or its memory work)"
+NOTE_GROUPED = "Osaurus groups its deltas (generation.streamInterval %d): both timings are late"
+NOTE_SPEC_OLLAMA = "--speculative said %s; Ollama's rule gives %s"
+NOTE_SPEC_OSAURUS = "--speculative said %s; Osaurus reports %s"
+NOTE_UNUSED_MTP = ("the model also ships an inline MTP head (%d tensors), which Ollama leaves unused: it drafts with "
+                   "the separate DFlash 2 drafter")
+NOTE_DRAFTER_REPLACES = "the model's folder holds an MTP head, but Osaurus drafts with a DFlash 2 drafter in its place"
+NOTES = (NOTE_DECLARED_HEAD, NOTE_NO_THINKING_OFF, NOTE_BUSY, NOTE_GROUPED, NOTE_SPEC_OLLAMA, NOTE_SPEC_OSAURUS,
+         NOTE_UNUSED_MTP, NOTE_DRAFTER_REPLACES)
+_WORD = "(?:%s)" % "|".join(sorted(set(HEAD_KINDS + SPECULATIVE)))
+NOTE_PATTERNS = tuple(re.compile("".join(_WORD if p == "%s" else r"\d{1,9}" if p == "%d" else re.escape(p)
+                                         for p in re.split(r"(%s|%d)", t)))
+                      for t in NOTES)
 
 monotonic = time.monotonic    # the clock every timing reads (as osaurus bench's port does)
 
@@ -245,6 +349,16 @@ def _int(v):
 def _str(v, limit=200):
     return v[:limit] if isinstance(v, str) and v.strip() else None
 
+
+def _token(v):
+    """A short word a runner reports (a quantisation, a format, an engine), or None when it isn't one (TOKEN)."""
+    return v if isinstance(v, str) and TOKEN.fullmatch(v) else None
+
+
+def _version(v):
+    """A version as a runner reports it, or None when it isn't one (VERSION_TEXT)."""
+    return v if isinstance(v, str) and VERSION_TEXT.fullmatch(v) else None
+
 # ------------------------------------------------------------------ addresses: this Mac only
 
 
@@ -270,9 +384,13 @@ class Address(object):
             raise Usage("%s holds a user name or password; give http://HOST:PORT only" % what)
         if parts.path not in ("", "/") or parts.query or parts.fragment:
             raise Usage("%s holds a path; give http://HOST:PORT only (the script adds /v1/...)" % what)
+        if port == 0:
+            raise Usage("%s has port 0; give the port the runner listens on" % what)
         self.host = LOCAL_HOSTS[host]
-        self.port = port or 80
-        self.key = (self.host, self.port)
+        self.port = port if port is not None else 80
+        # 127.0.0.1, ::1 and localhost are all this Mac, and a server that listens on both addresses answers on
+        # either: two addresses with the same port can be one runner, so the port alone tells runners apart
+        self.key = ("this Mac", self.port)
 
 
 def open_connection(host, port, timeout):
@@ -443,10 +561,11 @@ def _r(v, n=3):
 
 
 def size_result(size, unc, cac, failed, max_tokens):
-    """One prompt size's record: speed.py's keys (the medians and their samples), and what each sample said."""
+    """One prompt size's record: speed.py's keys (the medians and their samples), and what each sample said. Each
+    median is of the measured values, as speed.py takes it; the record keeps it and the samples rounded."""
     def stat(samples, key):
-        vals = [_r(s[key]) for s in samples]
-        return {"median": _r(med(vals)), "samples": vals}
+        vals = [s[key] for s in samples]
+        return {"median": _r(med(vals)), "samples": [_r(v) for v in vals]}
     short = sum(1 for s in unc + cac if s["completion_tokens"] < SHORT_ANSWER_SHARE * max_tokens)
     rt = [s["reasoning_tokens"] for s in unc + cac if s["reasoning_tokens"] is not None]
     return {"target_prompt_tokens": size,
@@ -540,7 +659,7 @@ def read_machine():
     if low is None and modes["lowpowermode"] is not None:
         low = modes["lowpowermode"] == 1
     return {"model": _text(["/usr/sbin/sysctl", "-n", "hw.model"]).strip() or None,
-            "chip": _text(["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"]).strip() or None,
+            "chip": _text(["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"]).split(" @ ")[0].strip() or None,
             "memory_gb": round(int(mem) / 2 ** 30) if mem.isdigit() else None,
             "macos": _text(["/usr/bin/sw_vers", "-productVersion"]).strip() or None,
             "power_source": parse_pmset_batt(_text(["/usr/bin/pmset", "-g", "batt"])),
@@ -599,9 +718,20 @@ def user_folders(text):
                for m in re.findall(r"/Users/([^/\s\"'`$<>{}()\[\],;:*|\\]+)", text, re.I))
 
 
+def network_address(text):
+    """Whether `text` holds an IP address other than the loopback one (127.x, ::1) or 0.0.0.0: a Mac's address on
+    its network, or a network's own, says where it was."""
+    for m in IPV4.finditer(text):
+        parts = [int(x) for x in m.groups()]
+        if max(parts) <= 255 and parts[0] != 127 and parts != [0, 0, 0, 0]:
+            return True
+    return IPV6.search(text) is not None
+
+
 def private_kinds(text, home, names, secrets=()):
     """What kinds of private string `text` holds: "a path" (the account's home folder or any /Users/<name>), "a
-    name" (one of `names`), "a time of day" (TIME_OF_DAY), "a secret" (one of `secrets`). Never the strings."""
+    name" (one of `names`), "a time of day" (TIME_OF_DAY), "a time zone" (TIME_ZONE), "an email address", "a
+    network address" (network_address), "an access key" (one of `secrets`). Never the strings."""
     kinds = []
     homes = [h for h in {home, os.path.realpath(home)} if h and h != "/"]
     if any(h in text for h in homes) or user_folders(text):
@@ -610,9 +740,26 @@ def private_kinds(text, home, names, secrets=()):
         kinds.append("a name (the account's, this Mac's or one given with --refuse)")
     if TIME_OF_DAY.search(text):
         kinds.append("a time of day")
+    if TIME_ZONE.search(text):
+        kinds.append("a time zone")
+    if EMAIL.search(text):
+        kinds.append("an email address")
+    if network_address(text):
+        kinds.append("a network address")
     if any(s and s in text for s in secrets):
         kinds.append("an access key")
     return kinds
+
+
+def path_like(text, slashes):
+    """Whether a model id, a runner's name or a version could be a path: it starts with / ~ or ., holds a
+    backslash, an empty, . or .. part, or more than `slashes` slashes (a model id may hold one, as org/repo, or two
+    in Ollama's hf.co/org/repo form). A path names a disk or a folder, which can be personal, wherever it is."""
+    t = (text or "").strip()
+    if slashes and HF_TAG.fullmatch(t):
+        return False
+    return (t.startswith(("/", "~", ".")) or "\\" in t or t.count("/") > slashes
+            or any(p.strip() in ("", ".", "..") for p in t.split("/")[1:]))
 
 
 def dump(doc):
@@ -724,8 +871,7 @@ def osaurus_folder(root, model):
     """What the model's folder in Osaurus's models folder says: the draft head (mtp entries in its weight index, or a
     dflash2/ drafter), its quantisation, its size and whether it carries an MTP tuning file. The folder's path is
     never returned."""
-    unknown = {"kind": "unknown", "count": None, "source": "the model's folder in Osaurus's models folder isn't "
-               "there (or Osaurus doesn't report its models folder)"}
+    unknown = {"kind": "unknown", "count": None, "source": SRC_FOLDER_MISSING}
     out = {"draft_head": unknown, "quantization": None, "size_bytes": None, "mtp_tuning_file": None}
     parts = (model or "").split("/")
     if (len(parts) != 2 or not all(MODEL_PART.match(p) and p not in (".", "..") for p in parts)
@@ -753,7 +899,7 @@ def osaurus_folder(root, model):
         cfg = _read_json(os.path.join(folder, "config.json"), 4 << 20)
         q = cfg.get("quantization") if isinstance(cfg, dict) else None
         if isinstance(q, dict):
-            mode, bits, group = _str(q.get("mode"), 40), _int(q.get("bits")), _int(q.get("group_size"))
+            mode, bits, group = _token(q.get("mode")), _int(q.get("bits")), _int(q.get("group_size"))
             out["quantization"] = " ".join(x for x in (mode or ("%d-bit" % bits if bits else None),
                                                        "gs%d" % group if group else None) if x) or None
     except (OSError, ValueError, UnicodeDecodeError):
@@ -761,15 +907,15 @@ def osaurus_folder(root, model):
     out["mtp_tuning_file"] = os.path.isfile(os.path.join(folder, "vmlx_mtp_tuning.json"))
     drafter = os.path.isdir(os.path.join(folder, "dflash2"))
     if names is None and not drafter:
-        out["draft_head"] = dict(unknown, source="the model's folder has no weight index to read")
+        out["draft_head"] = dict(unknown, source=SRC_FOLDER_NO_INDEX)
         return out
     n = sum(1 for k in (names or []) if "mtp" in k)
     if n:
-        out["draft_head"] = {"kind": "mtp", "count": n, "source": "mtp entries in the model's weight index"}
+        out["draft_head"] = {"kind": "mtp", "count": n, "source": SRC_FOLDER_MTP}
     elif drafter:
-        out["draft_head"] = {"kind": "dflash2", "count": 0, "source": "a dflash2 drafter in the model's folder"}
+        out["draft_head"] = {"kind": "dflash2", "count": 0, "source": SRC_FOLDER_DRAFTER}
     else:
-        out["draft_head"] = {"kind": "none", "count": 0, "source": "no mtp entries in the model's weight index"}
+        out["draft_head"] = {"kind": "none", "count": 0, "source": SRC_FOLDER_NONE}
     return out
 
 
@@ -837,11 +983,11 @@ class SpeedRun(object):
         """The draft head seen, or the one --draft-head declares when none could be seen."""
         if seen and seen["kind"] != "unknown":
             if self.a.draft_head and self.a.draft_head != seen["kind"]:
-                self.notes.append("--draft-head said %s; the run saw %s" % (self.a.draft_head, seen["kind"]))
+                self.notes.append(NOTE_DECLARED_HEAD % (self.a.draft_head, seen["kind"]))
             return seen
         if self.a.draft_head:
-            return {"kind": self.a.draft_head, "count": None, "source": "declared (--draft-head)"}
-        return seen or {"kind": "unknown", "count": None, "source": "not visible to this script"}
+            return {"kind": self.a.draft_head, "count": None, "source": SRC_DECLARED_HEAD}
+        return seen or {"kind": "unknown", "count": None, "source": SRC_NOT_VISIBLE}
 
     def probe_ollama(self):
         addr = self.addr
@@ -849,7 +995,7 @@ class SpeedRun(object):
         if st != 200 or not isinstance(v, dict):
             raise CheckFailed("no Ollama answers at the address given (GET /api/version: %s)"
                               % ("nothing listening" if st is None else "HTTP %s" % st))
-        version = _str(v.get("version"), 40)
+        version = _version(v.get("version"))
         names = loaded_models("ollama", addr) or []
         busy = [n for n in names if not same_ollama_name(n, self.model)]
         if busy:
@@ -871,33 +1017,38 @@ class SpeedRun(object):
             tnames = [t.get("name") or "" for t in tensors if isinstance(t, dict)]
             mtp = sum(1 for n in tnames if "mtp" in n)                   # the original's rule
             draft = sum(1 for n in tnames if n.startswith("draft."))
-            if mtp:
-                head = {"kind": "mtp", "count": mtp, "source": "mtp tensors in Ollama's /api/show"}
-            elif draft:
-                head = {"kind": "dflash2", "count": draft, "source": "draft tensors in Ollama's /api/show"}
-            elif "dflash2" in self.model.lower():
-                head = {"kind": "dflash2", "count": 0, "source": "the tag's name (/api/show lists no draft tensors)"}
+            # Ollama loads a separate drafter (a DFlash 2 tag's draft.* tensors) ahead of the model's inline MTP
+            # head, which such a tag also carries: the drafter is what it decodes with
+            if draft or "dflash2" in self.model.lower():
+                head = {"kind": "dflash2", "count": draft, "source": SRC_OLLAMA_DRAFT if draft else SRC_OLLAMA_NAME}
+                if mtp:
+                    head["unused_mtp"] = mtp
+                    self.notes.append(NOTE_UNUSED_MTP % mtp)
+            elif mtp:
+                head = {"kind": "mtp", "count": mtp, "source": SRC_OLLAMA_MTP}
             else:
-                head = {"kind": "none", "count": 0, "source": "no mtp or draft tensors in Ollama's /api/show"}
+                head = {"kind": "none", "count": 0, "source": SRC_OLLAMA_NONE}
         else:
-            head = {"kind": "unknown", "count": None, "source": "Ollama's /api/show listed no tensors"}
+            head = {"kind": "unknown", "count": None, "source": SRC_OLLAMA_NO_TENSORS}
         thinking = show.get("thinking") if isinstance(show.get("thinking"), dict) else {}
         values = thinking.get("values") if isinstance(thinking.get("values"), list) else None
         if values is not None and False not in values:
-            self.notes.append("Ollama doesn't list thinking off (false) for this model: it may think anyway")
+            self.notes.append(NOTE_NO_THINKING_OFF)
         size = digest = None
         st, tags = answers(addr, "GET", "/api/tags")
         for m in (tags.get("models") if isinstance(tags, dict) and isinstance(tags.get("models"), list) else []):
             if isinstance(m, dict) and same_ollama_name(m.get("name") or m.get("model"), self.model):
                 size = _int(m.get("size"))
-                digest = (_str(m.get("digest"), 80) or "")[:12] or None
+                digest = (_str(m.get("digest"), 80) or "").lower()
+                digest = digest[7:] if digest.startswith("sha256:") else digest
+                digest = digest[:12] if DIGEST.fullmatch(digest[:12]) else None
                 break
-        model = {"id": self.model, "quantization": _str(details.get("quantization_level"), 40),
-                 "parameter_size": _str(details.get("parameter_size"), 40), "format": _str(details.get("format"), 40),
-                 "architecture": _str(info.get("general.architecture"), 60), "engine": _str(details.get("runner"), 40),
+        model = {"id": self.model, "quantization": _token(details.get("quantization_level")),
+                 "parameter_size": _token(details.get("parameter_size")), "format": _token(details.get("format")),
+                 "architecture": _token(info.get("general.architecture")), "engine": _token(details.get("runner")),
                  "size_bytes": size, "digest": digest,
-                 "thinking_values": [x for x in values if isinstance(x, (bool, str))] if values is not None else None,
-                 "source": "Ollama's /api/show and /api/tags"}
+                 "thinking_values": [x for x in values if isinstance(x, bool) or _token(x)] if values is not None
+                 else None, "source": SRC_MODEL_OLLAMA}
         source = "api" if version else None
         if not version and self.a.runner_version:
             version, source = self.a.runner_version, "declared"
@@ -916,10 +1067,10 @@ class SpeedRun(object):
         dist = h.get("distillation") if isinstance(h.get("distillation"), dict) else {}
         busy["distillation"] = bool(dist.get("active")) or bool(_int(dist.get("queued")))
         if any(busy.values()):
-            self.notes.append("Osaurus was busy when the run began (a chat, a request or its memory work)")
+            self.notes.append(NOTE_BUSY)
             self.tag("note: Osaurus is busy with something else (%s); the samples may be slower"
                      % ", ".join(k for k, v in sorted(busy.items()) if v))
-        version = read_app_version(OSAURUS_APP_PLISTS)
+        version = _version(read_app_version(OSAURUS_APP_PLISTS))
         source = "the app bundle" if version else None
         if not version and self.a.runner_version:
             version, source = self.a.runner_version, "declared"
@@ -935,13 +1086,12 @@ class SpeedRun(object):
                         "drafter_folder_set": bool(mtp.get("dflash2DrafterPath")),
                         "stream_interval": _int(gen.get("streamInterval"))}
             if (settings["stream_interval"] or 1) > 1:
-                self.notes.append("Osaurus groups its deltas (generation.streamInterval %d): both timings are late"
-                                  % settings["stream_interval"])
+                self.notes.append(NOTE_GROUPED % settings["stream_interval"])
         scan = h.get("local_model_scan") if isinstance(h.get("local_model_scan"), dict) else {}
         folder = osaurus_folder(scan.get("root"), self.model)
         model = {"id": self.model, "quantization": folder["quantization"], "size_bytes": folder["size_bytes"],
                  "mtp_tuning_file": folder["mtp_tuning_file"],
-                 "source": "the model's folder" if folder["draft_head"]["kind"] != "unknown" else None}
+                 "source": SRC_MODEL_FOLDER if folder["draft_head"]["kind"] != "unknown" else None}
         self.osaurus_busy = busy
         return {"name": "osaurus", "version": version, "version_source": source}, model, \
             self.declared_head(folder["draft_head"]), settings
@@ -959,12 +1109,11 @@ class SpeedRun(object):
                     model["engine"] = model.get("engine") or _str(m.get("runner"), 40) or _str(det.get("runner"), 40)
                     model["context_length"] = _int(m.get("context_length"))
             value = {"mtp": "on", "dflash2": "on", "none": "off"}.get(head["kind"], "unknown")
-            spec = {"value": value, "source": "the draft head: Ollama uses any draft a model ships, on every "
-                    "request, with no setting", "strategy": None, "depth": None, "declared": declared}
+            spec = {"value": value, "source": SRC_SPEC_OLLAMA, "strategy": None, "depth": None, "declared": declared}
             if value == "unknown" and declared:
-                spec.update(value=declared, source="declared (--speculative)")
+                spec.update(value=declared, source=SRC_SPEC_DECLARED)
             elif declared and declared != value:
-                self.notes.append("--speculative said %s; Ollama's rule gives %s" % (declared, value))
+                self.notes.append(NOTE_SPEC_OLLAMA % (declared, value))
             return spec, head
         if self.runner == "osaurus":
             st, h = answers(self.addr, "GET", "/health")
@@ -980,23 +1129,33 @@ class SpeedRun(object):
                     row = r
                     break
             strategy = _str(row.get("draft_strategy"), 60)
+            strategy = strategy if strategy and STRATEGY.fullmatch(strategy) else None
             depth = _int(row.get("native_mtp_depth"))
             if strategy:
                 value = "off" if strategy in OSAURUS_PLAIN_STRATEGIES else "on"
-                spec = {"value": value, "source": "Osaurus's /health (the loaded model's draft strategy)",
-                        "strategy": strategy, "depth": depth, "declared": declared}
+                spec = {"value": value, "source": SRC_SPEC_HEALTH, "strategy": strategy, "depth": depth,
+                        "declared": declared}
                 if declared and declared != value:
-                    self.notes.append("--speculative said %s; Osaurus reports %s" % (declared, value))
-                if strategy.startswith("dflash2") and head["kind"] in ("none", "unknown"):
-                    head = {"kind": "dflash2", "count": None, "source": "Osaurus's /health: a DFlash 2 drafter"}
-                elif strategy.startswith("native_mtp") and head["kind"] == "unknown":
-                    head = {"kind": "mtp", "count": None, "source": "Osaurus's /health: the model's MTP head"}
-                return spec, head
-            return ({"value": declared or "unknown", "source": "declared (--speculative)" if declared else
-                     "Osaurus's /health didn't report it", "strategy": None, "depth": None, "declared": declared},
-                    head)
-        return ({"value": declared, "source": "declared (--speculative)", "strategy": None, "depth": None,
+                    self.notes.append(NOTE_SPEC_OSAURUS % (declared, value))
+                return spec, (self.osaurus_draft(strategy, head) if value == "on" else head)
+            return ({"value": declared or "unknown", "source": SRC_SPEC_DECLARED if declared else
+                     SRC_SPEC_UNREPORTED, "strategy": None, "depth": None, "declared": declared}, head)
+        return ({"value": declared, "source": SRC_SPEC_DECLARED, "strategy": None, "depth": None,
                  "declared": declared}, head)
+
+    def osaurus_draft(self, strategy, head):
+        """The draft Osaurus decodes with, by the strategy its /health names: native_mtp the model's own MTP head,
+        dflash2 a DFlash 2 drafter (which takes the head's place), and any other another drafter, recorded as
+        "other" with its strategy. What the model's folder showed stays when it is the same kind."""
+        if strategy.startswith("native_mtp"):
+            return head if head["kind"] == "mtp" else {"kind": "mtp", "count": None, "source": SRC_HEALTH_MTP}
+        if strategy.startswith("dflash2"):
+            if head["kind"] == "dflash2":
+                return head
+            if head["kind"] == "mtp":
+                self.notes.append(NOTE_DRAFTER_REPLACES)
+            return {"kind": "dflash2", "count": None, "source": SRC_HEALTH_DFLASH2}
+        return {"kind": "other", "count": None, "source": SRC_HEALTH_OTHER, "strategy": strategy}
 
     # -------------------------------------------------------------- the run
     def go(self):
@@ -1073,6 +1232,10 @@ class SpeedRun(object):
                   "notes": self.notes}
         if self.runner == "osaurus":
             report["runner_busy_at_start"] = self.osaurus_busy
+        report, left = clean_run(report)               # what combine takes, and nothing else
+        if left:
+            self.tag("note: %d value(s) a runner reported weren't of the kind this script writes, and were left out"
+                     % left)
         text = dump(report)
         kinds = private_kinds(text, account_home(), own_names(), [self.secret] if self.secret else [])
         if kinds:
@@ -1111,6 +1274,125 @@ def check_run(name, doc):
         raise CheckFailed("%s is version %s of the run file, not %d" % (name, json.dumps(v), SCRIPT_VERSION))
     if not isinstance(doc.get("results"), list) or not isinstance(doc.get("settings"), dict):
         raise CheckFailed("%s holds no results" % name)
+
+
+# ------------------------------------------------------------------ what a run file may hold
+# Each field `run` writes, with the kind of value it writes there (None, a field it leaves empty, is taken
+# everywhere). combine copies a run into the pair through this and nothing else: a field that isn't here, or a value
+# of another kind, is left out and counted, so no text a file was given beside what `run` writes rides along.
+
+
+def _is_int(v):
+    return v is None or (isinstance(v, int) and not isinstance(v, bool))
+
+
+def _is_num(v):
+    return v is None or _num(v)
+
+
+def _is_bool(v):
+    return v is None or isinstance(v, bool)
+
+
+def _one_of(*values):
+    return lambda v: v is None or (isinstance(v, str) and v in values)
+
+
+def _written(rx):
+    return lambda v: v is None or (isinstance(v, str) and rx.fullmatch(v) is not None)
+
+
+def _model_id(v):
+    return v is None or (isinstance(v, str) and (MODEL_ID.fullmatch(v) is not None or HF_TAG.fullmatch(v) is not None))
+
+
+def _thinking_fields(v):
+    return v is None or any(v == f for f in THINKING_OFF.values())
+
+
+def _thinking_value(v):
+    return isinstance(v, bool) or _token(v) is not None
+
+
+_STAT = {"median": _is_num, "samples": ("list", _is_num)}
+_PER_REQUEST = {"uncached": ("list", _is_int), "cached": ("list", _is_int)}
+RUN_FIELDS = {
+    "contract": _one_of(CONTRACT), "version": _is_int, "date": _written(DATE),
+    "machine": {"model": _written(MAC_MODEL), "chip": _written(CHIP), "memory_gb": _is_int, "macos": _written(MACOS),
+                "power_source": _one_of("ac", "battery", "ups", "unknown"), "low_power_mode": _is_bool,
+                "pmset_powermode": _is_int, "thermal_state": _one_of(*THERMAL_STATES.values(), "unknown"),
+                "thermal_state_end": _one_of(*THERMAL_STATES.values(), "unknown")},
+    "runner": {"name": _written(RUNNER_NAME), "version": _written(VERSION_TEXT), "version_source": _one_of(
+        *VERSION_SOURCES)},
+    "model": {"id": _model_id, "quantization": _written(TOKEN), "parameter_size": _written(TOKEN),
+              "format": _written(TOKEN), "architecture": _written(TOKEN), "engine": _written(TOKEN),
+              "size_bytes": _is_int, "digest": _written(DIGEST), "thinking_values": ("list", _thinking_value),
+              "source": _one_of(*SOURCES), "context_length": _is_int, "mtp_tuning_file": _is_bool},
+    "draft_head": {"kind": _one_of(*HEAD_KINDS), "count": _is_int, "source": _one_of(*SOURCES),
+                   "unused_mtp": _is_int, "strategy": _written(STRATEGY)},
+    "speculative": {"value": _one_of(*SPECULATIVE), "source": _one_of(*SOURCES), "strategy": _written(STRATEGY),
+                    "depth": _is_int, "declared": _one_of(*SPECULATIVE)},
+    "runner_settings": {"readable": _is_bool, "mtp_mode": _one_of(*(OSAURUS_MTP_MODES + ("other",))),
+                        "drafter_folder_set": _is_bool, "stream_interval": _is_int},
+    "other_runners": ("map", KNOWN_RUNNERS, {"answered": _is_bool, "unloaded": _is_int}),
+    "request": {"endpoint": _one_of(CHAT_PATH), "temperature": _is_num, "presence_penalty": _is_num,
+                "frequency_penalty": _is_num, "stream_usage": _is_bool, "thinking_off": _one_of(*THINKING_OFF),
+                "thinking_fields": _thinking_fields},
+    "settings": {"prompt_tokens": ("list", _is_int), "prompt_tokens_from": _one_of(*SIZES_FROM), "runs": _is_int,
+                 "max_tokens": _is_int},
+    "warmup_seconds": _is_num,
+    "thinking": {"reasoning_deltas": _is_int, "reasoning_tokens": _is_int, "warmup_reasoning_deltas": _is_int,
+                 "seen": _is_bool},
+    "results": ("list", {"target_prompt_tokens": _is_int, "actual_prompt_tokens": ("list", _is_int),
+                         "uncached": {"ttft_ms": _STAT, "decode_tps": _STAT, "prefill_tps": _STAT},
+                         "cached_ttft_ms": _STAT, "completion_tokens": _PER_REQUEST, "cached_tokens": _PER_REQUEST,
+                         "content_deltas": _is_int, "reasoning_deltas": _is_int, "reasoning_tokens": _is_int,
+                         "short_answers": _is_int, "runs_done": _is_int, "runs_failed": _is_int}),
+    "notes": ("notes",),
+    "runner_busy_at_start": {"chat_active": _is_int, "http_inflight": _is_int, "inflight": _is_int,
+                             "distillation": _is_bool},
+}
+
+
+def known_note(note):
+    """Whether `note` is in the words a run writes its notes in (NOTES)."""
+    return isinstance(note, str) and any(p.fullmatch(note) for p in NOTE_PATTERNS)
+
+
+def _clean(value, spec):
+    """(value as RUN_FIELDS' `spec` takes it, how many fields and values were left out)."""
+    if callable(spec):
+        return (value, 0) if spec(value) else (None, 1)
+    if value is None:
+        return None, 0
+    if isinstance(spec, dict) or spec[0] == "map":
+        keys, inner = (spec, None) if isinstance(spec, dict) else (spec[1], spec[2])
+        if not isinstance(value, dict):
+            return None, 1
+        out, left = {}, 0
+        for k, v in value.items():
+            if k not in keys:
+                left += 1
+                continue
+            out[k], n = _clean(v, keys[k] if inner is None else inner)
+            left += n
+        return out, left
+    if not isinstance(value, list):
+        return None, 1
+    if spec[0] == "notes":
+        kept = [n for n in value if known_note(n)]
+        return kept, len(value) - len(kept)
+    out, left = [], 0
+    for v in value:
+        c, n = _clean(v, spec[1])
+        out.append(c)
+        left += n
+    return out, left
+
+
+def clean_run(doc):
+    """(the run file as `run` writes one, how many fields and values were left out)."""
+    return _clean(doc, RUN_FIELDS)
 
 
 def _get(d, *keys):
@@ -1152,13 +1434,73 @@ def _sizes(run):
     return [r.get("target_prompt_tokens") for r in run.get("results") or [] if isinstance(r, dict)]
 
 
+def _results(run):
+    return [r for r in run.get("results") or [] if isinstance(r, dict)]
+
+
+def _answers(res):
+    """Every request's completion_tokens at one size, uncached and cached."""
+    ct = res.get("completion_tokens") if isinstance(res.get("completion_tokens"), dict) else {}
+    return [t for k in ("uncached", "cached") for t in ct.get(k) or [] if _int(t) is not None]
+
+
+def stream_kind(label, run):
+    """("every", "grouped" or "unknown", how it was told) for one run's stream: did each token come as its own
+    delta? Osaurus's settings say it when they could be read; otherwise the deltas are counted against the tokens.
+    Fewer than STREAMED_SHARE of them (a token a request allowed, for the one an answer can end on) is grouping when
+    nothing drafted, and can't be told from drafting when something did, except on Ollama, which has no setting that
+    groups deltas."""
+    name = _get(run, "runner", "name")
+    rs = run.get("runner_settings") if isinstance(run.get("runner_settings"), dict) else {}
+    if name == "osaurus" and rs.get("readable") is True:
+        si = _int(rs.get("stream_interval")) or 1
+        if si > 1:
+            return "grouped", "the %s run's Osaurus groups its deltas (generation.streamInterval %d in its settings)" \
+                % (label, si)
+        return "every", "the %s run's Osaurus sends every delta (generation.streamInterval %d in its settings)" % (
+            label, si)
+    deltas = tokens = requests = 0
+    for res in _results(run):
+        answers = _answers(res)
+        tokens += sum(answers)
+        requests += len(answers)
+        deltas += (_int(res.get("content_deltas")) or 0) + (_int(res.get("reasoning_deltas")) or 0)
+    if not tokens:
+        return "unknown", "the %s run has no answers to count deltas in" % label
+    counted = "%d deltas counted for %d tokens" % (deltas, tokens)
+    if deltas >= STREAMED_SHARE * tokens - requests:
+        return "every", "the %s run: %s, a delta a token" % (label, counted)
+    spec = _get(run, "speculative", "value")
+    if spec == "off":
+        return "grouped", "the %s run: %s with no speculative decoding, so its stream grouped them" % (label, counted)
+    if name == "ollama":
+        return "every", "the %s run: %s; Ollama has no setting that groups deltas, so its draft sent several at a " \
+            "time" % (label, counted)
+    return "unknown", "the %s run: %s with speculative decoding %s, so this can't tell drafting from grouping%s" % (
+        label, counted, spec or "unknown", " (Osaurus's settings weren't readable)" if name == "osaurus" else "")
+
+
+def _same_draft(a, b):
+    """(held, detail) for check 6: the same known draft head, or the same other drafter by its strategy."""
+    ka, kb = _get(a, "draft_head", "kind"), _get(b, "draft_head", "kind")
+    known = ("mtp", "dflash2", "none")
+    if ka in known and ka == kb:
+        return True, "%s on both" % ka
+    sa, sb = _get(a, "draft_head", "strategy"), _get(b, "draft_head", "strategy")
+    if ka == kb == "other" and sa and sa == sb:
+        return True, "the same other drafter on both (%s)" % sa
+    return False, "%s against %s" % ("%s (%s)" % (ka, sa) if ka == "other" and sa else ka or "unknown",
+                                    "%s (%s)" % (kb, sb) if kb == "other" and sb else kb or "unknown")
+
+
 def fairness(a, b, declared):
-    """The nine checks of the docstring, in CHECKS order: each {"check", "held", "detail", "affects"}."""
+    """The checks of the docstring, in CHECKS order: each {"check", "held", "detail", "affects"}."""
     out = []
 
     def add(name, held, detail):
         out.append({"check": name, "held": bool(held), "detail": detail,
                     "affects": ["decode"] if name in DECODE_ONLY_CHECKS else list(MEASURES)})
+    runs = (("first", a), ("second", b))
     mac = [(k, _get(a, "machine", k), _get(b, "machine", k)) for k in ("model", "chip", "memory_gb")]
     bad = [k for k, x, y in mac if x is None or x != y]
     add("same_mac", not bad, "the same Mac model, chip and memory" if not bad else
@@ -1168,42 +1510,87 @@ def fairness(a, b, declared):
     add("same_settings", not bad, "the same prompt sizes, runs and max tokens" if not bad else
         "these differ: %s" % ", ".join(bad))
     power = []
-    for label, r in (("first", a), ("second", b)):
+    for label, r in runs:
         src, low = _get(r, "machine", "power_source"), _get(r, "machine", "low_power_mode")
         if src != "ac":
             power.append("the %s run was on %s power" % (label, src or "unknown"))
         if low is not False:
             power.append("the %s run had Low Power Mode %s" % (label, "on" if low else "unknown"))
     add("on_power", not power, "both on AC power with Low Power Mode off" if not power else "; ".join(power))
-    thought = [label for label, r in (("first", a), ("second", b))
-               if _get(r, "thinking", "seen") is not False]
+    thought = [label for label, r in runs if _get(r, "thinking", "seen") is not False]
     add("thinking_off", not thought, "no reasoning seen in either run" if not thought else
         "reasoning seen (or not recorded) in the %s run" % " and the ".join(thought))
     held, how = same_weights(a, b, declared)
     add("same_weights", held, how)
-    ka, kb = _get(a, "draft_head", "kind"), _get(b, "draft_head", "kind")
-    known = ka in ("mtp", "dflash2", "none") and kb in ("mtp", "dflash2", "none")
-    add("same_draft_head", known and ka == kb, "%s on both" % ka if known and ka == kb else
-        "%s against %s" % (ka or "unknown", kb or "unknown"))
+    held, how = _same_draft(a, b)
+    add("same_draft_head", held, how)
     sa, sb = _get(a, "speculative", "value"), _get(b, "speculative", "value")
     known = sa in ("on", "off") and sb in ("on", "off")
     add("same_speculative", known and sa == sb, "%s on both" % sa if known and sa == sb else
         "%s against %s" % (sa or "unknown", sb or "unknown"))
     gaps = []
-    for label, r in (("first", a), ("second", b)):
-        runs = _get(r, "settings", "runs")
+    for label, r in runs:
+        n = _get(r, "settings", "runs")
         for res in r.get("results") or []:
-            if not isinstance(res, dict) or res.get("runs_done") != runs:
+            if not isinstance(res, dict) or res.get("runs_done") != n:
                 gaps.append("the %s run measured %s of %s runs at %s tokens" % (
-                    label, res.get("runs_done") if isinstance(res, dict) else "?", runs,
+                    label, res.get("runs_done") if isinstance(res, dict) else "?", n,
                     res.get("target_prompt_tokens") if isinstance(res, dict) else "?"))
     if _sizes(a) != _sizes(b):
         gaps.append("the two runs measured other prompt sizes")
     add("complete", not gaps, "every run of every size measured in both" if not gaps else "; ".join(gaps))
-    grouped = [label for label, r in (("first", a), ("second", b))
-               if (_int(_get(r, "runner_settings", "stream_interval")) or 1) > 1]
-    add("every_delta", not grouped, "no run reports grouped deltas" if not grouped else
-        "the %s run's Osaurus groups its deltas (generation.streamInterval above 1)" % " and the ".join(grouped))
+    streams = [stream_kind(label, r) for label, r in runs]
+    add("every_delta", all(k == "every" for k, _how in streams), "; ".join(how for _k, how in streams))
+    cut = []
+    by_b = {r.get("target_prompt_tokens"): r for r in _results(b)}
+    for ra in _results(a):
+        rb = by_b.get(ra.get("target_prompt_tokens"))
+        x = med([v for v in ra.get("actual_prompt_tokens") or [] if _num(v)])
+        y = med([v for v in (rb or {}).get("actual_prompt_tokens") or [] if _num(v)])
+        if x is not None and y is not None and abs(x - y) > PROMPT_TOKENS_MARGIN * max(x, y):
+            cut.append("at %s tokens the first run's prompt was %d tokens and the second's %d" % (
+                ra.get("target_prompt_tokens"), round(x), round(y)))
+    add("same_prompt_tokens", not cut, "the two runs' prompts within %d%% of each other's size at every size"
+        % round(100 * PROMPT_TOKENS_MARGIN) if not cut else
+        "; ".join(cut) + " (a runner cuts a prompt longer than the context it allows)")
+    busy = []
+    for label, r in runs:
+        bz = r.get("runner_busy_at_start") if isinstance(r.get("runner_busy_at_start"), dict) else {}
+        what = [k.replace("_", " ") for k in ("chat_active", "http_inflight", "inflight", "distillation")
+                if bz.get(k)]
+        if what:
+            busy.append("the %s run's runner was busy when the run began (%s)" % (label, ", ".join(what)))
+    add("runner_idle", not busy, "no run's runner reports being busy when the run began" if not busy else
+        "; ".join(busy))
+    hot = ["the %s run's Mac was %s at the %s" % (label, _get(r, "machine", key), when) for label, r in runs
+           for when, key in (("start", "thermal_state"), ("end", "thermal_state_end"))
+           if _get(r, "machine", key) in ("serious", "critical")]
+    add("cool", not hot, "both Macs nominal or fair (or not known) at the start and the end" if not hot else
+        "; ".join(hot) + " (macOS slows a Mac down from serious)")
+    return out
+
+
+def warnings_of(a, b):
+    """What can skew a pair without failing it: a thermal state not known, pmset powermodes that differ, and short
+    answers (a size's answers that ended before SHORT_ANSWER_SHARE of --max-tokens)."""
+    out = []
+    runs = (("first", a), ("second", b))
+    for label, r in runs:
+        gone = [when for when, key in (("start", "thermal_state"), ("end", "thermal_state_end"))
+                if _get(r, "machine", key) not in ("nominal", "fair", "serious", "critical")]
+        if gone:
+            out.append("the %s run's thermal state at the %s isn't known" % (label, " and the ".join(gone)))
+    pa, pb = _int(_get(a, "machine", "pmset_powermode")), _int(_get(b, "machine", "pmset_powermode"))
+    if pa is not None and pb is not None and pa != pb:
+        out.append("pmset's powermode was %d in the first run and %d in the second (what its values mean isn't "
+                   "documented; Low Power Mode is checked apart)" % (pa, pb))
+    for label, r in runs:
+        for res in _results(r):
+            short, n = _int(res.get("short_answers")) or 0, len(_answers(res))
+            if short:
+                out.append("at %s tokens %d of %d answers in the %s run ended before %d%% of --max-tokens: decode over "
+                           "a few tokens is noisy" % (res.get("target_prompt_tokens"), short, n, label,
+                                                       round(100 * SHORT_ANSWER_SHARE)))
     return out
 
 
@@ -1266,20 +1653,28 @@ def combine(paths, out, same=None, refuse=(), home=None, names=None):
     check_out(out)
     home = home or account_home()
     names = list(own_names() if names is None else names) + list(refuse)
-    runs = []
+    runs, left = [], []
     for p in paths:
         name, doc = load_run(p)
         kinds = private_kinds(dump(doc), home, names)
         if kinds:
             raise Refused("%s holds %s; not combined" % (name, " and ".join(kinds)))
         check_run(name, doc)
+        if not isinstance(doc.get("date"), str) or not DATE.fullmatch(doc["date"]):
+            raise Refused("%s holds a date that isn't a bare day (YYYY-MM-DD, as run writes it); not combined" % name)
+        pathy = given_paths(_get(doc, "model", "id"), _get(doc, "runner", "name"), _get(doc, "runner", "version"))
+        if pathy:
+            raise Refused("%s holds a path in %s; not combined" % (name, " and ".join(pathy)))
+        doc, n = clean_run(doc)
         runs.append(doc)
+        left.append(n)
     a, b = runs
     checks = fairness(a, b, same)
     rows, overall = verdicts(a, b, checks)
     comparable = all(c["held"] for c in checks)
     pair = {"contract": PAIR_CONTRACT, "version": SCRIPT_VERSION, "tolerance": ABOUT_AS_FAST,
-            "first": a, "second": b, "checks": checks,
+            "first": a, "second": b, "checks": checks, "warnings": warnings_of(a, b),
+            "left_out": {"first": left[0], "second": left[1]},
             "comparable": {m: not overall[m]["not_comparable_because"] for m in MEASURES},
             "verdict": "comparable" if comparable else "not comparable",
             "results": {"by_size": rows, "overall": overall},
@@ -1348,14 +1743,30 @@ def table(pair):
     both("Power", lambda r: "%s, Low Power Mode %s" % (_get(r, "machine", "power_source"),
                                                        {True: "on", False: "off"}.get(
                                                            _get(r, "machine", "low_power_mode"), "unknown")))
+    both("Thermal state, start and end", lambda r: "%s, %s" % (_get(r, "machine", "thermal_state") or "unknown",
+                                                               _get(r, "machine", "thermal_state_end") or "unknown"))
+    both("Short answers", lambda r: "%d of %d" % (sum(_int(x.get("short_answers")) or 0 for x in _results(r)),
+                                                  sum(len(_answers(x)) for x in _results(r))))
     both("Date", lambda r: r.get("date"))
-    failed = [c for c in pair.get("checks") or [] if not c.get("held")]
+    checks = [c for c in pair.get("checks") or [] if isinstance(c, dict)]
+    failed = [c for c in checks if not c.get("held")]
     lines += ["", "Fairness: %d of %d checks hold.%s" % (
-        len(pair.get("checks") or []) - len(failed), len(pair.get("checks") or []),
-        (" Failed: " + "; ".join("%s (%s)" % (c["check"].replace("_", " "), c["detail"]) for c in failed))
-        if failed else ""), "",
-        "| Prompt (tokens) | Measure | First | Second | Second / first | Verdict |",
-        "|---|---|---|---|---|---|"]
+        len(checks) - len(failed), len(checks),
+        (" Failed: " + "; ".join("%s (%s)" % (str(c.get("check")).replace("_", " "), c.get("detail"))
+                                 for c in failed)) if failed else "")]
+    notes = ["same weights: %s" % c.get("detail") for c in checks if c.get("check") == "same_weights" and c.get("held")]
+    for label, r in (("first", a), ("second", b)):
+        notes += ["the %s run: %s" % (label, n) for n in r.get("notes") or [] if known_note(n)]
+        n = _int((pair.get("left_out") or {}).get(label))
+        if n:
+            notes.append("%d %s this script doesn't write %s left out of the %s run" % (
+                n, "value" if n == 1 else "values", "was" if n == 1 else "were", label))
+    for title, items in (("Notes:", notes), ("Warnings:", [w for w in pair.get("warnings") or []
+                                                           if isinstance(w, str)])):
+        if items:
+            lines += ["", title] + ["- %s" % _cell(x) for x in items]
+    lines += ["", "| Prompt (tokens) | Measure | First | Second | Second / first | Verdict |",
+              "|---|---|---|---|---|---|"]
     for row in (pair.get("results") or {}).get("by_size") or []:
         act = row.get("actual_prompt_tokens") or {}
         head = "%s (%s / %s)" % (row["target_prompt_tokens"], _count(act.get("first")), _count(act.get("second")))
@@ -1514,12 +1925,29 @@ def check_run_args(ap, a):
         ap.error("--model and --runner-name can't be empty")
 
 
+def given_paths(model, name, version):
+    """Which of a model id, a runner's name and its version could be a path (path_like)."""
+    return [label for label, v, slashes in (("the model id", model, 1), ("the runner's name", name, 0),
+                                            ("the runner's version", version, 0))
+            if isinstance(v, str) and path_like(v, slashes)]
+
+
 def check_given_text(a):
-    """Refuse a --model, --runner-name or --runner-version that holds private text, before anything is sent."""
+    """Refuse a --model, --runner-name or --runner-version that holds private text or a path (exit 3), and take
+    only the characters a model id, a name or a version is written in (exit 2), before anything is sent."""
     given = "\n".join(x for x in (a.model, a.runner_name, a.runner_version) if x)
     kinds = private_kinds(given, account_home(), own_names())
+    if given_paths(a.model, a.runner_name, a.runner_version) and "a path" not in kinds:
+        kinds.insert(0, "a path")
     if kinds:
         raise Refused("--model, --runner-name or --runner-version holds %s; nothing was sent" % " and ".join(kinds))
+    if not (MODEL_ID.fullmatch(a.model) or HF_TAG.fullmatch(a.model)):
+        raise Usage("--model takes an id such as qwen3.5:4b-nvfp4 or org/repo: letters, digits and . _ : + -, with "
+                    "one / at most (hf.co/org/repo for Ollama); nothing was sent")
+    if not RUNNER_NAME.fullmatch(a.runner_name):
+        raise Usage("--runner-name takes up to 40 letters, digits, spaces and . _ + -; nothing was sent")
+    if a.runner_version is not None and not VERSION_TEXT.fullmatch(a.runner_version):
+        raise Usage("--runner-version takes up to 40 letters, digits, spaces and . _ + ( ) -; nothing was sent")
 
 
 def main(argv=None):

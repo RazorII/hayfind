@@ -1,10 +1,13 @@
 """test_s_bench_runner_speed.py - scripts/bench_runner_speed.py, the runner speed test: its measurement against
-stand-in runners with known delays (the rates and the medians), thinking left on and seen, the draft head both ways
-(Ollama's tensors, Osaurus's model folder and its /health), the speculative setting each runner gives, the
-refusals (an address off this Mac never connects, a model loaded in another runner, the out file, a cloud model,
-private text in what it is given or would write), --unload-other on the other runner only, Osaurus's access key,
-the pair combine writes (every privacy refusal, every fairness check both ways, the verdict at, just above and just
-below the tolerance), the table it prints (no path, no time of day), its command line and its 3.9 grammar.
+stand-in runners with known delays (the rates, and the medians of the raw samples), thinking left on and seen, the
+draft head both ways (Ollama's tensors, a DFlash 2 tag's drafter ahead of its MTP head, Osaurus's model folder and
+every draft strategy its /health names), the speculative setting each runner gives, the refusals (an address off
+this Mac never connects, port 0, a model loaded in another runner, the out file, a cloud model, private text or a
+path in what it is given or would write), --unload-other on the other runner only (one port on 127.0.0.1 and ::1 is
+one runner), Osaurus's access key, the pair combine writes (every privacy refusal, the date, only the fields run
+writes, every fairness check both ways, a grouped stream told by its settings or by counting, the warnings, the
+verdict at, just above and just below the tolerance), the table it prints (its notes and warnings, no path, no time
+of day, and nothing printed when it would hold private text), its command line and its 3.9 grammar.
 
     scripts/run-tests.sh test_s_bench_runner_speed
 
@@ -116,7 +119,8 @@ class StandIn(object):
         self.chats = 0
         self.usage = True
         self.reasoning = 0              # how many of an answer's first deltas are thinking text
-        self.completion = 9             # deltas per answer (and completion_tokens), at most max_tokens
+        self.completion = 9             # tokens per answer (completion_tokens), at most max_tokens
+        self.group = 1                  # tokens per delta (Osaurus's streamInterval above 1 groups them)
         self.prompt_tokens = 1000       # usage.prompt_tokens of a test prompt; the warm-up's is 12
         self.first_s = 0.0              # before the first delta of a new prompt
         self.cached_first_s = 0.0       # before the first delta of a prompt seen before
@@ -232,9 +236,10 @@ class StandIn(object):
         chunk({"choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}}]})
         time.sleep(0 if warm else self.cached_first_s if seen else self.first_s)
         key = "reasoning_content" if self.kind == "osaurus" else "reasoning"
-        for i in range(n):
+        group = max(1, int(self.group))
+        for i in range(-(-n // group)):
             if i:
-                time.sleep(0 if warm else self.step_s)
+                time.sleep(0 if warm else self.step_s * group)
             chunk({"choices": [{"index": 0, "delta": {key: "hmm "} if i < self.reasoning else {"content": "w "}}]})
         chunk({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
         if self.kind == "osaurus":
@@ -523,10 +528,22 @@ class TestMeasure(unittest.TestCase):
         empty = B.size_result(64, [], [], 2, 128)
         self.assertEqual((empty["uncached"]["decode_tps"]["median"], empty["runs_done"]), (None, 0))
 
+    def test_medians_are_of_the_raw_samples(self):
+        # as speed.py takes them: the median of the measured values, rounded only for the record
+        raw = [1.00049, 1.00149]
+        unc = [{"ttft_ms": 1.0, "decode_tps": v, "prefill_tps": 1.0, "prompt_tokens": 1000, "completion_tokens": 128,
+                "cached_tokens": 0, "reasoning_tokens": None, "content_deltas": 128, "reasoning_deltas": 0}
+               for v in raw]
+        r = B.size_result(1024, unc, [dict(s) for s in unc], 0, 128)
+        self.assertEqual(r["uncached"]["decode_tps"]["median"], round(statistics.median(raw), 3))
+        self.assertNotEqual(round(statistics.median(raw), 3), round(statistics.median([round(v, 3) for v in raw]), 3))
+        self.assertEqual(r["uncached"]["decode_tps"]["samples"], [1.0, 1.001])          # the record, rounded
+
     def test_default_sizes_by_memory(self):
         for gb, want in ((8, (1024, 4096)), (16, (1024, 4096)), (23.9, (1024, 4096)), (24, (1024, 8192)),
                          (36, (1024, 8192)), (47, (1024, 8192)), (48, (1024, 8192, 32768)),
-                         (64, (1024, 8192, 32768)), (512, (1024, 8192, 32768)), (None, (1024, 8192)), (0, (1024, 8192))):
+                         (64, (1024, 8192, 32768)), (512, (1024, 8192, 32768)), (None, (1024, 8192)),
+                         (0, (1024, 8192))):
             self.assertEqual(B.default_sizes(gb), want, gb)
 
 
@@ -587,6 +604,40 @@ class TestThisMacOnly(Case):
                     "http://127.0.0.1:99999", "http://127.0.0.1:1?x=1", "http://127.0.0.1:1#f", "http://[::1"):
             with self.assertRaises(B.Usage, msg=url):
                 B.Address(url, "--base")
+
+    def test_port_zero_is_a_usage_error_not_port_80(self):
+        for url in ("http://127.0.0.1:0", "http://[::1]:0", "http://localhost:0/"):
+            with self.assertRaises(B.Usage, msg=url):
+                B.Address(url, "--base")
+        code, _o, err = main_of(["run", "--runner", "other", "--base", "http://127.0.0.1:0", "--speculative", "off",
+                                 "--model", "m", "--out", str(self.tmp / "run.json")])
+        self.assertEqual(code, 2, err)
+        self.assertIn("port", err)
+
+    def test_one_port_on_two_loopback_addresses_is_one_runner(self):
+        # a dual-stack server answers on 127.0.0.1 and ::1 alike: --unload-other must not take it for the other
+        # runner and unload the model about to be measured
+        st = StandIn("ollama", ps=["tiny-model:1b"])
+        made = []
+
+        def dual_stack(host, port, timeout):
+            made.append((host, port))
+            if port != 47123:
+                raise ConnectionRefusedError(61, "nothing listens there")
+            return PairConnection(st, host, port, timeout)
+        self.patch("open_connection", dual_stack)
+        code, doc, err = self.run_speed("other", "tiny-model:1b", base="http://[::1]:47123",
+                                        ollama="http://127.0.0.1:47123", osaurus="http://127.0.0.1:47124",
+                                        extra=["--prompt-tokens", "64", "--runs", "1", "--speculative", "off",
+                                               "--unload-other"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual([b for m, p, h, b in st.requests if p == "/api/generate"], [])
+        self.assertEqual(st.ps, ["tiny-model:1b"])
+        self.assertNotIn("ollama", doc["other_runners"])                 # the runner under test, not another one
+        self.assertIn(("::1", 47123), made)
+        self.assertEqual(B.Address("http://[::1]:47123", "a").key, B.Address("http://127.0.0.1:47123", "b").key)
+        self.assertEqual(B.Address("http://localhost:47123", "a").key, B.Address("http://[::1]:47123", "b").key)
+        self.assertNotEqual(B.Address("http://[::1]:47123", "a").key, B.Address("http://[::1]:47124", "b").key)
 
     def test_a_host_off_this_mac_never_gets_a_connection(self):
         st = StandIn("ollama")
@@ -763,6 +814,25 @@ class TestOllamaRun(Case):
             self.assertEqual((doc["draft_head"]["kind"], doc["draft_head"]["count"]), want, i)
             self.assertEqual(doc["speculative"]["value"], spec, i)
 
+    def test_a_dflash2_tag_drafts_with_its_drafter_not_its_mtp_head(self):
+        # a DFlash 2 tag carries the target's own MTP head and a separate drafter; Ollama loads the drafter ahead of
+        # the inline head, so the run records dflash2 with the drafter's tensors, and says the head goes unused
+        tensors = ([{"name": "mtp.fc.weight"}] + [{"name": "mtp.layers.0.w%d.weight" % i} for i in range(14)]
+                   + [{"name": "draft.fc.weight"}] + [{"name": "draft.layers.%d.weight" % i} for i in range(80)]
+                   + [{"name": "model.layers.0.mlp.down_proj.weight"}])
+        for i, (model, tensors_, want) in enumerate((
+                ("qwen3.8:27b-dflash2-nvfp4", tensors, ("dflash2", 81, 15)),
+                ("tiny-model:1b", tensors, ("dflash2", 81, 15)),                       # by its tensors alone
+                ("qwen3.8:27b-dflash2-nvfp4", [t for t in tensors if not t["name"].startswith("draft.")],
+                 ("dflash2", 0, 15)))):                                                # by its name alone
+            st = StandIn("ollama", model=model, tensors=tensors_)
+            code, doc, err = self.run_speed("ollama", model, ollama=self.net.add(st), out=self.tmp / ("d%d.json" % i))
+            self.assertEqual(code, 0, (i, err))
+            head = doc["draft_head"]
+            self.assertEqual((head["kind"], head["count"], head.get("unused_mtp")), want, i)
+            self.assertEqual(doc["speculative"]["value"], "on", i)
+            self.assertTrue(any("MTP head" in n and "unused" in n for n in doc["notes"]), (i, doc["notes"]))
+
     def test_no_usage_block_fails_at_the_warm_up(self):
         st = StandIn("ollama", usage=False)
         code, doc, err = self.run_speed("ollama", "tiny-model:1b", ollama=self.net.add(st))
@@ -846,11 +916,31 @@ class TestOsaurusRun(Case):
         code, doc, err = self.run_speed("osaurus", self.MODEL, osaurus=self.net.add(st))
         self.assertEqual(code, 0, err)
         self.assertEqual((doc["draft_head"]["kind"], doc["speculative"]["value"]), ("none", "off"))
-        st = self.osaurus(root=self.osaurus_folder(org="org-y"), strategy="autoregressive")
+        st = self.osaurus(root=self.osaurus_folder(org="org-y"), strategy=None)    # /health names no strategy
         st.models = {"org-y/Model-X-nvfp4"}
         code, doc, err = self.run_speed("osaurus", "org-y/Model-X-nvfp4", osaurus=self.net.add(st),
                                         out=self.tmp / "r2.json")
-        self.assertEqual((code, doc["speculative"]["value"]), (0, "off"), err)
+        self.assertEqual((code, doc["speculative"]["value"], doc["draft_head"]["kind"]), (0, "unknown", "none"), err)
+
+    def test_every_drafting_strategy_is_speculative_with_a_draft(self):
+        # only "none" is plain decoding: autoregressive is classic speculative decoding with a separate draft
+        # model, and the others draft with a drafter of their own, so none of them may leave the head at "none"
+        for i, (strategy, kind) in enumerate((("autoregressive", "other"), ("dspark", "other"), ("uno", "other"),
+                                              ("dflash", "other"), ("ddtree", "other"), ("dflash2", "dflash2"),
+                                              ("native_mtp:d3", "mtp"))):
+            st = self.osaurus(strategy=strategy)                  # the model's folder: no mtp entries, no drafter
+            code, doc, err = self.run_speed("osaurus", self.MODEL, osaurus=self.net.add(st),
+                                            out=self.tmp / ("s%d.json" % i))
+            self.assertEqual(code, 0, (strategy, err))
+            self.assertEqual((doc["speculative"]["value"], doc["speculative"]["strategy"]), ("on", strategy))
+            self.assertEqual(doc["draft_head"]["kind"], kind, strategy)
+            if kind == "other":
+                self.assertEqual(doc["draft_head"]["strategy"], strategy)
+        # a DFlash 2 drafter takes the place of a head the model's folder shows
+        st = self.osaurus(root=self.osaurus_folder(mtp=31), strategy="dflash2")
+        code, doc, err = self.run_speed("osaurus", self.MODEL, osaurus=self.net.add(st), out=self.tmp / "s-x.json")
+        self.assertEqual((code, doc["draft_head"]["kind"]), (0, "dflash2"), err)
+        self.assertTrue(any("in its place" in n for n in doc["notes"]), doc["notes"])
 
     def test_a_single_weights_file_is_read_by_its_header(self):
         st = self.osaurus(root=self.osaurus_folder(mtp=4, single=True))
@@ -1091,6 +1181,36 @@ class TestRefusals(Case):
             self.assertFalse(out.exists())
         self.assertEqual(st.requests, [])
 
+    def test_a_path_anywhere_in_what_is_given_is_refused(self):
+        # a model folder's path names a disk or a folder, which can be personal, wherever it is
+        st = StandIn("plain")
+        base = self.net.add(st)
+        for i, extra in enumerate((["--model", "/Volumes/Stand Disk/models/qwen.gguf"], ["--model", "~/models/q"],
+                                   ["--model", "models/sub/qwen.gguf"], ["--model", "./qwen.gguf"],
+                                   ["--model", "../qwen"], ["--model", "C:" + chr(92) + "models"],
+                                   ["--model", "/opt/models/qwen"], ["--model", "m", "--runner-name", "/opt/lm"],
+                                   ["--model", "m", "--runner-name", "lm/dev"],
+                                   ["--model", "m", "--runner-version", "1.2/beta"],
+                                   ["--model", "m", "--runner-version", "~1.2"])):
+            out = self.tmp / ("q%d.json" % i)
+            code, _o, err = main_of(["run", "--runner", "other", "--base", base, "--speculative", "off",
+                                     "--out", str(out), "--ollama-base", self.net.closed(),
+                                     "--osaurus-base", self.net.closed()] + extra)
+            self.assertEqual(code, 3, (i, err))
+            self.assertIn("a path", err)
+            self.assertIn("nothing was sent", err)
+            self.assertNotIn("Stand Disk", err)
+            self.assertFalse(out.exists())
+        self.assertEqual(st.requests, [])
+        # what isn't a path: an Ollama tag, a namespaced tag, Hugging Face's org/repo and Ollama's hf.co form
+        for model in ("qwen3.5:4b-nvfp4", "someone/model:7b", "mlx-community/Qwen3.5-4B-nvfp4",
+                      "hf.co/org-x/Model-X-GGUF:Q4_K_M"):
+            st = StandIn("plain", model=model)
+            code, doc, err = self.run_speed("other", model, base=self.net.add(st), out=self.tmp / "ok.json",
+                                            extra=["--prompt-tokens", "64", "--runs", "1", "--speculative", "off"])
+            self.assertEqual(code, 0, (model, err))
+            os.remove(str(self.tmp / "ok.json"))
+
     def test_a_run_file_that_would_hold_a_name_isnt_written(self):
         st = StandIn("ollama")
         self.mac["chip"] = "Apple M0 by Standinacct"
@@ -1137,11 +1257,14 @@ def run_doc(runner="ollama", model="qwen3.5:4b-nvfp4", decode=(50.0, 40.0), pref
                         "cached_tokens": {"uncached": [0] * runs, "cached": [size - 11] * runs},
                         "content_deltas": 256 * runs, "reasoning_deltas": 0, "reasoning_tokens": None,
                         "short_answers": 0, "runs_done": runs, "runs_failed": 0})
-    doc = {"contract": "hayfind-bench-runner-speed", "version": 1, "date": "2026-11-30", "machine": dict(MAC),
+    doc = {"contract": "hayfind-bench-runner-speed", "version": 1, "date": "2026-11-30",
+           "machine": dict(MAC, thermal_state_end="nominal"),
            "runner": {"name": runner, "version": "1.0", "version_source": "api"},
-           "model": {"id": model, "quantization": "nvfp4", "size_bytes": 3061076048, "source": "x"},
-           "draft_head": {"kind": "none", "count": 0, "source": "x"},
-           "speculative": {"value": "off", "source": "x", "strategy": None, "depth": None, "declared": None},
+           "model": {"id": model, "quantization": "nvfp4", "size_bytes": 3061076048,
+                     "source": "Ollama's /api/show and /api/tags"},
+           "draft_head": {"kind": "none", "count": 0, "source": "no mtp or draft tensors in Ollama's /api/show"},
+           "speculative": {"value": "off", "source": "the draft head: Ollama uses any draft a model ships, on every "
+                           "request, with no setting", "strategy": None, "depth": None, "declared": None},
            "runner_settings": None, "other_runners": {},
            "request": {"endpoint": "/v1/chat/completions", "thinking_off": "reasoning_effort"},
            "settings": {"prompt_tokens": list(sizes), "prompt_tokens_from": "--prompt-tokens", "runs": runs,
@@ -1209,7 +1332,15 @@ class TestCombine(CombineCase):
             "same_draft_head": [{"draft_head__kind": "mtp"}, {"draft_head__kind": "unknown"}],
             "same_speculative": [{"speculative__value": "on"}, {"speculative__value": "unknown"}],
             "complete": [{"results__0__runs_done": 2}],
-            "every_delta": [{"runner_settings": {"stream_interval": 2}}],
+            "every_delta": [{"runner_settings": {"readable": True, "mtp_mode": None, "drafter_folder_set": None,
+                                                 "stream_interval": 2}},
+                            {"results__0__content_deltas": 3 * 64}],           # 768 tokens in 192 deltas, not drafted
+            "same_prompt_tokens": [{"results__1__actual_prompt_tokens": [1000] * 3}],   # 8192 cut to 1000
+            "runner_idle": [{"runner_busy_at_start": {"chat_active": 2, "http_inflight": 1, "inflight": 0,
+                                                      "distillation": True}},
+                            {"runner_busy_at_start": {"chat_active": 0, "http_inflight": 0, "inflight": 0,
+                                                      "distillation": True}}],
+            "cool": [{"machine__thermal_state": "serious"}, {"machine__thermal_state_end": "critical"}],
         }
         self.assertEqual(sorted(cases), sorted(B.CHECKS))
         for check, variants in cases.items():
@@ -1230,7 +1361,8 @@ class TestCombine(CombineCase):
     def test_the_ways_weights_count_as_the_same(self):
         same = self.pair(b=run_doc())                              # the same id on the same runner
         self.assertIn("same model id on the same runner", same["checks"][4]["detail"])
-        dig = self.pair(a=run_doc(model="x:1", model__digest="abc"), b=run_doc(model="y:1", model__digest="abc"))
+        dig = self.pair(a=run_doc(model="x:1", model__digest="abcdef012345"),
+                        b=run_doc(model="y:1", model__digest="abcdef012345"))
         self.assertIn("digest", dig["checks"][4]["detail"])
         b = run_doc("osaurus", "org/unknown-model")
         self.assertEqual(self.failed(self.pair(b=b, same="yes")), [])
@@ -1310,6 +1442,93 @@ class TestCombine(CombineCase):
                                         "verdict": "reported, not judged"})
         self.assertEqual(r["cached_ttft_ms"]["verdict"], "reported, not judged")
         self.assertEqual(self.failed(doc), [])
+
+    def check(self, doc, name):
+        return [c for c in doc["checks"] if c["check"] == name][0]
+
+    def test_every_delta_counts_the_deltas_when_osaurus_settings_cant_be_read(self):
+        unread = {"readable": False, "mtp_mode": None, "drafter_folder_set": None, "stream_interval": None}
+        both_on = {"draft_head__kind": "mtp", "speculative__value": "on"}
+        for over, a_over, held, words in (
+                ({}, {}, True, "counted"),                                             # one delta per token
+                ({"results__0__content_deltas": 3 * 64}, {}, False, "grouped"),        # 768 tokens, 192 deltas
+                (dict(both_on, results__0__content_deltas=3 * 64), both_on, False, "can't tell"),
+                ({"runner_settings__stream_interval": 1, "runner_settings__readable": True}, {}, True, "1")):
+            b = run_doc("osaurus", OSA_MODEL, runner_settings=dict(unread), **over)
+            doc = self.pair(a=run_doc(**a_over), b=b)
+            c = self.check(doc, "every_delta")
+            self.assertEqual(c["held"], held, (over, c))
+            self.assertIn(words, c["detail"], over)
+        # Ollama has no setting that groups: fewer deltas than tokens with a draft is the draft
+        a = run_doc(results__0__content_deltas=3 * 64, **both_on)
+        doc = self.pair(a=a, b=run_doc("osaurus", OSA_MODEL, runner_settings=dict(unread), **both_on))
+        self.assertTrue(self.check(doc, "every_delta")["held"], self.check(doc, "every_delta"))
+        # and Ollama without a draft still can't hide grouping
+        doc = self.pair(a=run_doc(results__0__content_deltas=3 * 64))
+        self.assertEqual(self.failed(doc), ["every_delta"])
+
+    def test_what_can_skew_a_pair_but_doesnt_fail_it_is_a_warning(self):
+        doc = self.pair()
+        self.assertEqual(doc["warnings"], [])
+        for over, words in (({"machine__pmset_powermode": 2}, "powermode"),
+                            ({"machine__thermal_state_end": "unknown"}, "thermal state"),
+                            ({"results__0__short_answers": 4}, "4 of 6 answers")):
+            doc = self.pair(b=run_doc("osaurus", OSA_MODEL, **over))
+            self.assertEqual(self.failed(doc), [], over)
+            self.assertEqual(doc["verdict"], "comparable", over)
+            self.assertEqual(len(doc["warnings"]), 1, (over, doc["warnings"]))
+            self.assertIn(words, doc["warnings"][0], over)
+        self.assertIn("pmset", B.table(self.pair(b=run_doc("osaurus", OSA_MODEL, machine__pmset_powermode=2))))
+
+    def test_a_date_with_more_than_the_day_is_refused(self):
+        for date, kind in (("2026-11-30T14Z", "a time of day"), ("2026-11-30T14", "a time of day"),
+                           ("2026-11-30 14h", "a date"), ("30/11/2026", "a date"), ("2026-11-30Z", "a date"),
+                           (20261130, "a date"), (None, "a date")):
+            self.refused(run_doc("osaurus", OSA_MODEL, date=date), kind=kind)
+
+    def test_more_forms_of_private_text_are_refused(self):
+        for planted, kind in (("2:05 PM", "a time of day"), ("2:05pm", "a time of day"), ("11 a.m.", "a time of day"),
+                              ("14h05", "a time of day"), ("20261130T140512Z", "a time of day"),
+                              ("2026-11-30T14", "a time of day"), ("+05:30", "a time zone"),
+                              ("UTC-05:00", "a time zone"), ("Europe/Oslo", "a time zone"),
+                              ("America/Argentina/Buenos_Aires", "a time zone"),
+                              ("someone@example.com", "an email address"), ("192.168.1.20", "a network address"),
+                              ("10.0.0.7", "a network address"), ("100.101.102.103", "a network address"),
+                              ("8.8.4.4", "a network address"), ("fe80::1c2b:3d4e", "a network address")):
+            self.refused(run_doc("osaurus", OSA_MODEL, model__quantization=planted), kind=kind, planted=planted)
+        # not private: versions, a loopback address, ratios, durations, a chip, a quantisation
+        ok = run_doc("osaurus", OSA_MODEL, runner__version="0.40.19", model__quantization="nvfp4 gs16",
+                     notes=["127.0.0.1", "ratio 3:2", "in 00:18", "Q4_K_M", "Apple M4 Max", "PM2.5"])
+        self.assertEqual(self.failed(self.pair(b=ok)), [])
+
+    def test_a_path_in_a_run_files_model_or_runner_is_refused(self):
+        for over in ({"model__id": "/Volumes/Stand Disk/models/q.gguf"}, {"model__id": "models/sub/q.gguf"},
+                     {"model__id": "~/q"}, {"runner__name": "/opt/lm"}, {"runner__version": "1.0/x"}):
+            self.refused(run_doc("osaurus", OSA_MODEL, **over), kind="a path", planted="Stand Disk")
+
+    def test_only_what_run_writes_reaches_the_pair(self):
+        b = run_doc("osaurus", OSA_MODEL, notes=["a note run never writes", B.NOTE_BUSY])
+        b["serial"] = "C02XK0ABCDEF"
+        b["started"] = 1764500000
+        b["machine"]["uuid"] = "6F9619FF-8B86-D011-B42D-00C04FC964FF"
+        b["model"]["note"] = "free text"
+        b["results"][0]["started_s"] = 1764500000.5
+        b["model"]["quantization"] = "nvfp4; notes: free text"       # a value run wouldn't write
+        doc = self.pair(b=b)
+        second = doc["second"]
+        for gone in ("serial", "started"):
+            self.assertNotIn(gone, second)
+        self.assertNotIn("uuid", second["machine"])
+        self.assertNotIn("note", second["model"])
+        self.assertNotIn("started_s", second["results"][0])
+        self.assertIsNone(second["model"]["quantization"])
+        self.assertEqual(second["notes"], [B.NOTE_BUSY])
+        self.assertEqual(doc["left_out"], {"first": 0, "second": 7})
+        text = self.last_pair.read_text(encoding="utf-8")
+        for planted in ("C02XK0ABCDEF", "1764500000", "6F9619FF", "free text", "never writes"):
+            self.assertNotIn(planted, text)
+        self.assertIn("7 values this script doesn't write were left out of the second run",
+                      B.table(doc))
 
     def refused(self, b, names=(), refuse=(), kind=None, planted=None):
         out = self.tmp / "refused.json"
@@ -1421,7 +1640,7 @@ class TestTable(CombineCase):
         self.assertIn("|  | Decode | 50.0 tok/s | 60.0 tok/s | 1.20 | faster |", lines)
         self.assertIn("|  | First token | 0.50 s | 0.50 s | 1.00 | reported, not judged |", lines)
         self.assertIn("| Overall | Prefill | | | 0.79 | slower |", lines)
-        self.assertIn("Fairness: 9 of 9 checks hold.", text)
+        self.assertIn("Fairness: %d of %d checks hold." % (len(B.CHECKS), len(B.CHECKS)), text)
         self.assertIn("Verdict: comparable.", text)
         self.assertIn("at least 90% of the other's rate", text)
         unfair = self.pair(b=run_doc("osaurus", OSA_MODEL, machine__power_source="battery"))
@@ -1444,8 +1663,36 @@ class TestTable(CombineCase):
         code, out, err = main_of(["table", self.put(run_doc())])            # a run file isn't a pair
         self.assertEqual(code, 1)
         self.assertIn("isn't a pair file", err)
-        piped = self.pair(a=run_doc(model="a|b:1"), b=run_doc(model="a|b:1"))
+        piped = dict(doc, first=dict(doc["first"], model={"id": "a|b:1"}))     # combine never writes a pipe there
         self.assertIn("a/b:1", B.table(piped))
+
+    def test_the_table_carries_the_notes_that_decide_how_to_read_it(self):
+        b = run_doc("osaurus", OSA_MODEL, notes=["Osaurus was busy when the run began (a chat, a request or its memory "
+                                                 "work)"], results__0__short_answers=2)
+        doc = self.pair(a=run_doc(model="qwen3.5:4b-mlx", notes=[
+            "Ollama doesn't list thinking off (false) for this model: it may think anyway"]), b=b)
+        text = B.table(doc)
+        self.assertIn("Notes:", text)
+        self.assertIn("a matched pair, qwen3.5-4b-nvfp4", text)
+        self.assertIn("prefill is the fairer number", text)                 # the matched pair's own caveat
+        self.assertIn("the first run: Ollama doesn't list thinking off", text)
+        self.assertIn("the second run: Osaurus was busy", text)
+        self.assertIn("| Short answers | 0 of 12 | 2 of 12 |", text)                # two sizes, six answers each
+        self.assertIn("| Thermal state, start and end | nominal, nominal | nominal, nominal |", text)
+        self.assertIn("Warnings:", text)
+        # a note no run writes, put into a pair file by hand, isn't printed
+        hand = dict(doc, second=dict(doc["second"], notes=["call me on the stand-in line"]))
+        self.assertNotIn("stand-in line", B.table(hand))
+
+    def test_a_table_that_would_hold_private_text_isnt_printed(self):
+        self.pair()
+        real = B.table
+        for planted in ("in " + B.account_home() + "/x", "at 09:41:30", "by standinacct", "from 192.168.1.20"):
+            self.patch("table", lambda pair, planted=planted: real(pair) + planted + "\n")
+            code, out, err = main_of(["table", str(self.last_pair)])
+            self.assertEqual((code, out), (3, ""), planted)
+            self.assertIn("the table would hold", err)
+            self.assertNotIn(planted.split()[-1], err)
 
 # ------------------------------------------------------------------ end to end
 
@@ -1476,8 +1723,45 @@ class TestEndToEnd(Case):
         self.assertIsNone(B.TIME_OF_DAY.search(table))
         self.assertNotIn(str(self.tmp), table)
         self.assertNotIn(USERS, table)
+        self.assertEqual(doc["left_out"], {"first": 0, "second": 0})                # run writes only what combine takes
+        self.assertEqual(doc["first"], a)
+        self.assertEqual(doc["second"], b)
         self.assertEqual(sorted(n for n in os.listdir(str(self.tmp)) if not n.startswith("models-")),
                          ["Info.plist", "ollama.json", "osaurus.json", "pair.json"])
+
+    def measured_pair(self, oll, osa, ollama_model, osaurus_model, extra=("--prompt-tokens", "64", "--runs", "1")):
+        ob, sb = self.net.add(oll), self.net.add(osa)
+        first, second, pair = self.tmp / "ollama.json", self.tmp / "osaurus.json", self.tmp / "pair.json"
+        code, a, err = self.run_speed("ollama", ollama_model, ollama=ob, osaurus=sb, out=first, extra=list(extra))
+        self.assertEqual(code, 0, err)
+        oll.ps = []
+        code, b, err = self.run_speed("osaurus", osaurus_model, ollama=ob, osaurus=sb, out=second, extra=list(extra))
+        self.assertEqual(code, 0, err)
+        code, _o, err = main_of(["combine", "--out", str(pair), str(first), str(second)])
+        return code, json.loads(pair.read_text(encoding="utf-8")), err
+
+    def test_the_dflash2_matched_pair_is_comparable(self):
+        tensors = ([{"name": "mtp.fc.weight"}] + [{"name": "mtp.layers.0.w%d.weight" % i} for i in range(14)]
+                   + [{"name": "draft.fc.weight"}] + [{"name": "draft.layers.%d.weight" % i} for i in range(80)])
+        oll = StandIn("ollama", model="qwen3.8:27b-dflash2-nvfp4", tensors=tensors)
+        osa = StandIn("osaurus", model="mlx-community/Qwen3.8-27B-nvfp4", strategy="dflash2",
+                      root=self.osaurus_folder(org="mlx-community", repo="Qwen3.8-27B-nvfp4"))
+        code, doc, err = self.measured_pair(oll, osa, "qwen3.8:27b-dflash2-nvfp4", "mlx-community/Qwen3.8-27B-nvfp4")
+        self.assertEqual(code, 0, err)
+        held = {c["check"]: c for c in doc["checks"]}
+        self.assertTrue(held["same_draft_head"]["held"], held["same_draft_head"])
+        self.assertEqual(held["same_draft_head"]["detail"], "dflash2 on both")
+        self.assertIn("qwen3.8-27b-dflash2", held["same_weights"]["detail"])
+        self.assertEqual(doc["verdict"], "comparable")
+
+    def test_a_grouped_stream_fails_every_delta_though_the_settings_cant_be_read(self):
+        oll = StandIn("ollama", model="qwen3.5:4b-nvfp4", completion=21)
+        osa = StandIn("osaurus", model=OSA_MODEL, completion=21, group=3, settings=None,     # the admin route: 401
+                      root=self.osaurus_folder(org="mlx-community", repo="Qwen3.5-4B-nvfp4"))
+        code, doc, err = self.measured_pair(oll, osa, "qwen3.5:4b-nvfp4", OSA_MODEL)
+        self.assertEqual(code, 1, err)
+        self.assertEqual([c["check"] for c in doc["checks"] if not c["held"]], ["every_delta"])
+        self.assertIn("grouped", [c for c in doc["checks"] if c["check"] == "every_delta"][0]["detail"])
 
 # ------------------------------------------------------------------ the command line and the grammar
 
@@ -1516,7 +1800,8 @@ class TestCommandLine(unittest.TestCase):
         doc = B.__doc__
         for phrase in ("What it measures", "What it refuses", "exit 3", "same Mac", "on power", "thinking off",
                        "same weights", "same draft head", "same speculative decoding", "complete",
-                       "every delta streamed", "not comparable", "about as fast", "Exit codes", "Python 3.9"):
+                       "every delta streamed", "same prompt tokens", "runner idle", "cool", "Warnings",
+                       "left out", "not comparable", "about as fast", "Exit codes", "Python 3.9"):
             self.assertIn(phrase, doc)
 
     def test_the_39_grammar_and_the_standard_library_only(self):
