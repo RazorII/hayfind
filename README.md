@@ -1,6 +1,6 @@
 # <img src="https://raw.githubusercontent.com/RazorII/hayfind/main/claude-plugin/.claude-plugin/icon.png" alt="hayfind icon" width="40" height="40" align="top"> hayfind
 
-Search what is on your Mac by meaning: your files, your Claude conversations and, if you want, Apple Notes and Reminders. hayfind builds an index on your own Mac, keeps it up to date in the background while you aren't using the machine, and answers searches from the command line. Nothing it reads, and nothing you search for, leaves the Mac. An app you connect decides for itself what happens to the results it gets: see [Ways to use it](#ways-to-use-it).
+Search what is on your Mac by meaning: your files, your Claude conversations and, if you want, Apple Notes and Reminders. hayfind builds an index on your own Mac, keeps it up to date in the background while you aren't using the machine, and answers searches from the command line, from apps on your Mac such as Osaurus with a model from Ollama, and from Claude. The index and every search stay on the Mac. With a local model the answers stay there too; with Claude, what Claude reads from your results goes to Anthropic, like the rest of the conversation.
 
 It finds things the way you remember them, not the way you saved them: "the butter churn that fit the pantry shelf" finds the conversation where you chose it, even if none of those words is in the file name. Exact search (quoted phrases, file names, numbers) works on every Mac; search by meaning uses a small language model that runs on the Mac's own GPU.
 
