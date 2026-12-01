@@ -32,14 +32,15 @@ from test_s_freshness_models import Tree   # noqa: E402
 SCRIPTS = ("run_job.sh", "job_steps.sh", "freshness_check.sh", "deploy.sh")
 SYSTEM_PY = "/usr/bin/python3"
 CALL = re.compile(r'(?<![\w/$={])(?:/usr/bin/python3|"\$PY"|\$PY\b)')
+COMMENT = re.compile(r"(?:^|\s)#(?:\s.*)?$")          # a comment line, or a comment after a command
 
 
 def calls(name):
-    """(line number, the line) of every call of the system Python in a script, comment lines aside."""
+    """(line number, the line, what follows the call) of every call of the system Python in a script, comments
+    aside."""
     out = []
     for n, line in enumerate((LIBEXEC / name).read_text(encoding="utf-8").splitlines(), 1):
-        if line.lstrip().startswith("#"):
-            continue
+        line = COMMENT.sub("", line)
         for m in CALL.finditer(line):
             out.append((n, line, line[m.end():]))
     return out
@@ -47,10 +48,13 @@ def calls(name):
 
 class TestFlags(unittest.TestCase):
     def test_py_holds_the_system_python(self):
+        found = 0
         for name in SCRIPTS:
             text = (LIBEXEC / name).read_text(encoding="utf-8")
-            for value in re.findall(r"^\s*PY=(\S+)\s*$", text, re.M):
+            for value in re.findall(r"^\s*PY=(\S+)", text, re.M):
+                found += 1
                 self.assertEqual(value, SYSTEM_PY, name)
+        self.assertGreaterEqual(found, 1)
 
     def test_every_system_python_call_is_isolated(self):
         seen = 0
