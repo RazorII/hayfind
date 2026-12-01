@@ -90,6 +90,7 @@ from typing import Callable, Optional
 from hayfind import common as C
 from hayfind import redact
 from hayfind import schema
+from hayfind.cli import term_text
 
 # ------------------------------------------------------------------ the tool it runs
 
@@ -1905,7 +1906,7 @@ def _cmd(a, db, deadline, target):
     print(_summary(stats))
     if a.cmd == "refetch":
         row = _row(db, target)
-        print("%s  %s  %s" % (row["status"], row["url"], row["snapshot"] or row["reason"] or ""))
+        print(term_text("%s  %s  %s" % (row["status"], row["url"], row["snapshot"] or row["reason"] or "")))
     return 0 if ok else 1
 
 
@@ -1929,7 +1930,7 @@ def _cmd_list(a):
             if a.json:
                 print(json.dumps(d, ensure_ascii=False))
             else:
-                print("%-8s %s  %s" % (d["status"], d["url"], d["snapshot"] or d["reason"] or ""))
+                print(term_text("%-8s %s  %s" % (d["status"], d["url"], d["snapshot"] or d["reason"] or "")))
     finally:
         db.close()
     return 0

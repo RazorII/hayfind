@@ -18,22 +18,13 @@ import sys
 
 from hayfind import common as C
 from hayfind.cli import EXIT_OK, EXIT_NONE, EXIT_USAGE, EXIT_NO_INDEX, EXIT_SERVER, EXIT_REFUSED, die
+from hayfind.cli import term_text
 
 # The built-in readers' names and aliases as the command line took them before the reader registry; their
 # specs reproduce it (tests/test_s_reader_specs.py) and parse_sources() reads the registry instead.
 SOURCE_ALIASES = {"convo": "convo", "conversation": "convo", "conversations": "convo", "chat": "convo",
                   "chats": "convo", "page": "page", "pages": "page", "file": "file", "files": "file",
                   "note": "note", "notes": "note", "reminder": "reminder", "reminders": "reminder"}
-
-
-# Every C0 control but tab and newline, DEL and every C1 control: what text output leaves out.
-_CONTROLS = dict.fromkeys(list(range(0, 9)) + list(range(11, 32)) + list(range(127, 160)))
-
-
-def term_text(s):
-    """`s` as text output prints it: its control characters left out (tab and newline kept), so an escape
-    sequence in a document's text, a title or a stored query can't retitle, relink or drive the terminal."""
-    return str(s).translate(_CONTROLS)
 
 
 def asker_now(explicit=None):

@@ -19,8 +19,7 @@ from __future__ import annotations
 import json
 
 from hayfind import common as C
-from hayfind.cli import EXIT_OK, EXIT_NONE, EXIT_USAGE, EXIT_NO_INDEX, EXIT_SERVER, die
-from hayfind.cmd_search import term_text
+from hayfind.cli import EXIT_OK, EXIT_NONE, EXIT_USAGE, EXIT_NO_INDEX, EXIT_SERVER, die, term_text
 
 DEFAULT_LIMIT = 20                       # searchlog.HISTORY_DEFAULT; read here without importing the log module
 MAX_LIMIT = 1000                         # searchlog.HISTORY_MAX

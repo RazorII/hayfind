@@ -69,8 +69,19 @@ COMMAND_MODULES = (
 )
 
 
+# Every C0 control but tab and newline, DEL and every C1 control: what text output leaves out.
+_CONTROLS = dict.fromkeys(list(range(0, 9)) + list(range(11, 32)) + list(range(127, 160)))
+
+
+def term_text(s):
+    """`s` as text output prints it: its control characters left out (tab and newline kept), so an escape
+    sequence in a document's text, a title, a URL or a stored query can't retitle, relink or drive the terminal.
+    --json output and the MCP server keep their own rules and never go through it."""
+    return str(s).translate(_CONTROLS)
+
+
 def die(code, msg):
-    print("hayfind: %s" % msg, file=sys.stderr)
+    print("hayfind: %s" % term_text(msg), file=sys.stderr)
     return code
 
 
