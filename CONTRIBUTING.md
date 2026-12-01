@@ -13,7 +13,7 @@ If you work with Claude, the repo's [CLAUDE.md](CLAUDE.md) gives it the rules be
 
 ## Set up
 
-You need a Mac with Apple silicon, the system Python (`xcode-select --install`), [uv](https://docs.astral.sh/uv/) for the venv suite's Python (uv's own CPython 3.14.8, the one CI and `hayfind setup` use), and the two programs the collector runs on every document:
+You need a Mac with Apple silicon, the system Python (`xcode-select --install`), [uv](https://docs.astral.sh/uv/) 0.12.22 or later for the venv suite's Python (uv's own CPython 3.14.8, the one CI and `hayfind setup` use; an older uv can't download it), and the two programs the collector runs on every document:
 
 - **gitleaks 8.30.1**, which scans text for secrets before anything is stored (the collector refuses to store text it can't scan, and the tests pin the positions this version reports). Take the release archive, as CI does: `gitleaks_8.30.1_darwin_arm64.tar.gz` from [its releases](https://github.com/gitleaks/gitleaks/releases/tag/v8.30.1), checked against the SHA-256 in `.github/workflows/test.yml` (`GITLEAKS_SHA256`), with the `gitleaks` binary put on your PATH. `brew install gitleaks` does too while Homebrew's is 8.30.1 (`gitleaks version`).
 - **poppler**, for `pdftotext` and `pdfinfo`: `brew install poppler`.

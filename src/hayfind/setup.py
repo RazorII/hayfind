@@ -46,7 +46,8 @@ Every step is safe to repeat, in this order:
      place. A constraints file that is missing, or holds a line that isn't an exact name==version, stops setup
      (exit 1) before anything is made, and so does a uv setup can't find (uv_problem): uv is the profile's
      tools.uv, else the first on PATH, else the first of UV_PLACES that is a program, so a run with a bare PATH
-     (ssh, cron, launchd) still finds Homebrew's.
+     (ssh, cron, launchd) still finds Homebrew's; and so does a uv that lists no CPython VENV_PYTHON_VERSION,
+     installed or to download (uv_python_problem: one older than UV_MIN_VERSION), which --plan says too.
   6. With --models (or --venv): the pinned revisions of the models the profile runs (tiers.current(): the space
      searches use, one being built beside it, the challenger and the reranker; none on tier 0) are downloaded
      on the venv when their files aren't there yet, then each is proved to resolve offline: its files, as
@@ -129,6 +130,7 @@ REAL = {"tmutil": "/usr/bin/tmutil", "launchctl": "/bin/launchctl"}
 UV_PLACES = ("/opt/homebrew/bin/uv", "/usr/local/bin/uv", "~/.local/bin/uv", "~/.cargo/bin/uv")  # uv's file paths
 NOT_FOUND = "/nonexistent/not-on-path/"      # resolve_tool's answer for a tool it finds nowhere, never a program
 VENV_PYTHON_VERSION = "3.14.8"               # exact: the interpreter the constraints were resolved and tested on
+UV_MIN_VERSION = "0.12.22"                   # the first uv whose embedded downloads hold VENV_PYTHON_VERSION
 VENV_PYTHON = "cpython " + VENV_PYTHON_VERSION  # what VENV_PYTHON_PROBE prints on that interpreter
 VENV_PYTHON_PROBE = "import sys; print(sys.implementation.name, '%d.%d.%d' % sys.version_info[:3])"
 VENV_CONSTRAINTS = PKG / "venv-constraints.txt"
@@ -550,6 +552,40 @@ def uv_problem(uv, env=None):
     return ("uv isn't installed, or setup can't find it: it looked on PATH (%s) and in %s. Install it (`brew install "
             "uv`, or the installer on https://docs.astral.sh/uv/), or name it in the profile's tools.uv, then run "
             "setup again" % (env.get("PATH") or "empty", _uv_places_text()))
+
+
+def uv_python_list_argv(uv):
+    """The question uv_python_problem asks: which uv-managed CPython VENV_PYTHON_VERSION uv has or could download.
+    --offline, so uv reads only its embedded download list and its own installs, and --no-cache, so it doesn't make
+    its cache folder either: it writes nothing, in HOME or TMPDIR (uv 0.11.16 and 0.13.10, checked)."""
+    return [uv, "python", "list", VENV_PYTHON_VERSION, "--managed-python", "--output-format", "json", "--offline",
+            "--no-cache"]
+
+
+def uv_python_problem(uv):
+    """Why uv can't get the venv's Python, or None: a uv that answers the question with an empty JSON list has no
+    CPython VENV_PYTHON_VERSION installed and won't download one, because it is older than UV_MIN_VERSION or its
+    python-downloads setting (UV_PYTHON_DOWNLOADS) is manual or never (uv 0.13.10, checked), so its `uv venv` would
+    fail after setup had made the state folder and deployed. Any other answer (an error, output that isn't a JSON
+    list, a list that names one) is None, left to the venv step as before, so this never stops a uv that would
+    have worked. A uv that isn't a program is asked nothing (uv_problem says why)."""
+    if not (uv and os.path.isfile(uv) and os.access(uv, os.X_OK)):
+        return None
+    rc, out, _ = _run(uv_python_list_argv(uv), timeout=60)
+    if rc != 0:
+        return None
+    try:
+        listed = json.loads(out)
+    except ValueError:
+        return None
+    if not isinstance(listed, list) or listed:
+        return None
+    return ("uv (%s) can't get CPython %s, the Python the venv runs on: it has none installed and won't download "
+            "one. A uv older than %s doesn't know that version: update uv (`uv self update`, or `brew upgrade uv` "
+            "when Homebrew installed it). A uv whose python-downloads setting (UV_PYTHON_DOWNLOADS) is manual or "
+            "never doesn't download it on its own: install it with `uv python install %s` (never refuses that "
+            "too: set it to manual first). Then run setup again"
+            % (uv, VENV_PYTHON_VERSION, UV_MIN_VERSION, VENV_PYTHON_VERSION))
 
 
 def _uv_places_text():
@@ -2123,9 +2159,9 @@ def run(a, env=None, say=print):
     launchctl = resolve_tool("launchctl", env) if (a.load or a.unload) else None
     uv = resolve_tool("uv", env) if a.venv else None
     constraints = venv_constraints()[0] if a.venv else None  # missing or loose: stopped before anything is made
-    uv_why = uv_problem(uv, env) if a.venv else None
+    uv_why = (uv_problem(uv, env) or uv_python_problem(uv)) if a.venv else None
     if uv_why and not a.plan:
-        raise SetupError(uv_why, EXIT_FAILED)                 # no uv: stopped before anything is made (--plan says it)
+        raise SetupError(uv_why, EXIT_FAILED)  # no uv, or one too old: stopped before anything is made (--plan says it)
     models = bool(getattr(a, "models", False) or a.venv)
     if models and is_fake(env):
         resolve_tool("hub", env)                     # a stand-in it refuses is refused before anything is made
