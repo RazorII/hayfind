@@ -2,7 +2,9 @@
 
 Every mode of search, and mark and show, goes through the server (client.request, docs/contracts.md 3): the
 command line never opens the index or the search log for them. It checks only that an index exists, and the
-server decides the rest, a source name no reader answers to included.
+server decides the rest, a source name no reader answers to included. Their text output, and history's, goes
+through term_text, so a control character in a document, a page or a stored query never reaches the terminal;
+--json prints what json.dumps gives, as before.
 
 stdlib only; runs on /usr/bin/python3 3.9.
 """
@@ -16,6 +18,7 @@ import sys
 
 from hayfind import common as C
 from hayfind.cli import EXIT_OK, EXIT_NONE, EXIT_USAGE, EXIT_NO_INDEX, EXIT_SERVER, EXIT_REFUSED, die
+from hayfind.cli import term_text
 
 # The built-in readers' names and aliases as the command line took them before the reader registry; their
 # specs reproduce it (tests/test_s_reader_specs.py) and parse_sources() reads the registry instead.
@@ -212,7 +215,8 @@ def cmd_search(a):
     resp["query"] = query
     if unlogged:
         resp.setdefault("notes", []).append(unlogged)
-    print(client.format_results(resp, a.json))
+    out = client.format_results(resp, a.json)
+    print(out if a.json else term_text(out))
     return EXIT_OK if resp.get("results") else EXIT_NONE
 
 
@@ -249,7 +253,8 @@ def cmd_mark(a):
         print(json.dumps(r, ensure_ascii=False))
     else:
         bits = ", ".join("%s%s" % (d, " (#%d)" % k if k else " (not shown)") for d, k in zip(r["doc_ids"], r["ranks"]))
-        print("search %d marked %s%s" % (r["search_id"], r["outcome"].replace("_", "-"), ": " + bits if bits else ""))
+        print(term_text("search %d marked %s%s" % (r["search_id"], r["outcome"].replace("_", "-"),
+                                                    ": " + bits if bits else "")))
     return EXIT_OK
 
 
@@ -270,26 +275,30 @@ def cmd_show(a):
     if a.json:
         print(json.dumps(d, ensure_ascii=False, indent=1))
         return EXIT_OK
-    print("%s · %s · %s%s" % (d["source"], d["date"] or "-", d["title"],
-                              "   (%s)" % d["state"] if d["state"] != "live" else ""))
-    print("id: %s" % d["doc_id"])
+
+    def say(line):
+        print(term_text(line))
+
+    say("%s · %s · %s%s" % (d["source"], d["date"] or "-", d["title"],
+                            "   (%s)" % d["state"] if d["state"] != "live" else ""))
+    say("id: %s" % d["doc_id"])
     if d["path"]:
-        print("path: %s" % d["path"])
+        say("path: %s" % d["path"])
     for k, v in (d["extra"] if isinstance(d["extra"], dict) else {}).items():
         if v not in (None, ""):
-            print("%s: %s" % (k, v))
+            say("%s: %s" % (k, v))
     ws = [v for kind, v in d.get("tags") or [] if kind == "ws"]
     if ws:
-        print("folder tags: %s" % "; ".join(ws))
+        say("folder tags: %s" % "; ".join(ws))
     if d.get("flags"):
-        print("flags: %s" % ", ".join(d["flags"]))
-    print("chunks: %d" % d["n_chunks"])
+        say("flags: %s" % ", ".join(d["flags"]))
+    say("chunks: %d" % d["n_chunks"])
     for c in d.get("chunks") or []:
         s, dt_, text, n = c.get("seq"), c.get("date"), c.get("text"), c.get("redactions")
-        print("\n--- chunk %d%s%s ---" % (s, " · %s" % dt_ if dt_ else "", " · %d redacted" % n if n else ""))
-        print(text)
+        say("\n--- chunk %d%s%s ---" % (s, " · %s" % dt_ if dt_ else "", " · %d redacted" % n if n else ""))
+        say(text)
     if a.chunk is not None and not d.get("chunks"):
-        return die(EXIT_NONE, "%s has no chunk %d" % (d["doc_id"], a.chunk))
+        return die(EXIT_NONE, "%s has no chunk %d" % (term_text(d["doc_id"]), a.chunk))
     return EXIT_OK
 
 # ------------------------------------------------------------------ the subcommands

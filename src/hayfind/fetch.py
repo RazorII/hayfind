@@ -33,7 +33,9 @@ How a page is fetched:
     profile's tools.curl; curl and not urllib, because /usr/bin/python3 links LibreSSL 2.8.3, whose TLS some
     sites refuse, while curl uses the system's), redirects followed by hand (at most 5, each target through the
     skip list and the routes), every address the host resolves to checked against the LAN ranges and the
-    connection pinned to it, text and HTML only, turned into markdown with the standard library.
+    connection pinned to it, text and HTML only, turned into markdown with the standard library within
+    HTML_SECONDS (a page past it is an error that timed out). Every curl here starts with -q (no .curlrc is
+    read, so none can change redirects, logins or the proxy behind these checks) and -g (no URL globbing).
     pages.fetcher names another one (a plug-in's PAGE_FETCHER = Fetcher(...)); unset, the first one installed is
     used (by order, then name), and `plain` always is.
   * Every fetcher and route writes into this run's folder under pages/.incoming/; each finished file is then
@@ -88,6 +90,7 @@ from typing import Callable, Optional
 from hayfind import common as C
 from hayfind import redact
 from hayfind import schema
+from hayfind.cli import term_text
 
 # ------------------------------------------------------------------ the tool it runs
 
@@ -105,6 +108,7 @@ WAYBACK_BACKOFF = (3600, 86400, 7 * 86400, 30 * 86400)
 UA = "hayfind/1 (personal archive lookup)"  # the default; the profile's pages.user_agent replaces it
 PLAIN_MAX_BYTES = 5 * 1024 * 1024           # the plain fetcher reads at most this much of a page
 PLAIN_REDIRECTS = 5
+HTML_SECONDS = 10                           # a page's HTML conversion stops here; a real 2 MB page takes about 0.1 s
 PLAIN_TYPES = ("text/html", "application/xhtml+xml", "text/plain")
 PLAIN_ACCEPT = "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.1"
 PROBE_URL = "https://www.apple.com/library/test/success.html"   # Apple's own captive-portal check
@@ -266,9 +270,11 @@ class Http:
 
 
 def curl_get(url, timeout=30):
-    """One GET through curl: no redirects, https only, headers kept for Retry-After."""
-    argv = [_curl(), "-sS", "-i", "--max-time", str(timeout), "--connect-timeout", "15", "--proto", "=https",
-            "-A", settings().user_agent, "-H", "Accept: application/json", "-w", _CODE_MARK + "%{http_code}", url]
+    """One GET through curl: no redirects, https only, headers kept for Retry-After; -q first (no .curlrc) and -g
+    (no URL globbing), as for the plain fetcher."""
+    argv = [_curl(), "-q", "-g", "-sS", "-i", "--max-time", str(timeout), "--connect-timeout", "15", "--proto",
+            "=https", "-A", settings().user_agent, "-H", "Accept: application/json", "-w", _CODE_MARK + "%{http_code}",
+            url]
     rc, out, err = RUNNER.run(argv, timeout + 15)
     return parse_curl(rc, out or b"", err or b"")
 
@@ -1245,8 +1251,15 @@ class _HtmlText(HTMLParser):
         self.blocks, self.cur, self.prefix = [], [], ""
         self.skip, self.pre = 0, 0
         self.title, self.in_title, self.title_parts = None, False, []
+        self.deadline = _mono() + HTML_SECONDS
+
+    def _tick(self):
+        # The parser calls back at least once per step, so this bounds a page whatever its shape.
+        if _mono() > self.deadline:
+            raise TimeoutError("timed out after %d seconds" % HTML_SECONDS)
 
     def handle_starttag(self, tag, attrs):
+        self._tick()
         if tag == "title":
             self.in_title = True
             return
@@ -1268,10 +1281,12 @@ class _HtmlText(HTMLParser):
             self.pre += 1
 
     def handle_startendtag(self, tag, attrs):
+        self._tick()
         if tag in ("br", "hr") and not self.skip:
             self._flush()
 
     def handle_endtag(self, tag):
+        self._tick()
         if tag == "title":
             if self.in_title and self.title is None:
                 self.title = " ".join("".join(self.title_parts).split())
@@ -1288,10 +1303,23 @@ class _HtmlText(HTMLParser):
             self.pre = max(0, self.pre - 1)
 
     def handle_data(self, data):
+        self._tick()
         if self.in_title:
             self.title_parts.append(data)
         elif not self.skip:
             self.cur.append(data)
+
+    def handle_comment(self, data):
+        self._tick()
+
+    def handle_decl(self, decl):
+        self._tick()
+
+    def handle_pi(self, data):
+        self._tick()
+
+    def unknown_decl(self, data):
+        self._tick()
 
     def _flush(self):
         text = "".join(self.cur)
@@ -1309,13 +1337,17 @@ class _HtmlText(HTMLParser):
 
 
 def html_to_text(html):
-    """(title, markdown) of an HTML page."""
+    """(title, markdown) of an HTML page. Raises TimeoutError when the parse takes longer than HTML_SECONDS: the
+    standard parser takes time growing with the square of the length on some broken input on Python 3.9 (a crafted
+    page could take hours), so no page holds the run up longer."""
     p = _HtmlText()
     try:
         p.feed(html)
         p.close()
-    except (AssertionError, ValueError):       # a page too broken to parse to its end: keep what was read
-        pass
+    except TimeoutError:
+        raise
+    except Exception:                          # a page too broken to parse to its end (3.9's parser raises
+        pass                                   # NotImplementedError on some): keep what was read
     return p.result()
 
 
@@ -1365,7 +1397,7 @@ def plain_get(run, url):
             return {"status": "ERROR", "message": "refusing a private/local address (%s)" % local[0]}
         pin = "%s:%d:%s" % (host, port, "[%s]" % addrs[0] if ":" in addrs[0] else addrs[0])
         timeout, cut = run.budget(PF_TIMEOUT)
-        argv = [_curl(), "-sS", "-i", "--max-time", str(int(timeout)), "--connect-timeout", "15",
+        argv = [_curl(), "-q", "-g", "-sS", "-i", "--max-time", str(int(timeout)), "--connect-timeout", "15",
                 "--proto", "=http,https", "--max-filesize", str(PLAIN_MAX_BYTES), "--resolve", pin,
                 "-A", settings().user_agent, "-H", "Accept: " + PLAIN_ACCEPT, "-w", _CODE_MARK + "%{http_code}", cur]
         rc, out, err = RUNNER.run(argv, timeout + 15)
@@ -1405,7 +1437,10 @@ def plain_get(run, url):
         if ctype == "text/plain":
             title, body = "", text.strip()
         else:
-            title, body = html_to_text(text)
+            try:
+                title, body = html_to_text(text)
+            except TimeoutError:
+                return {"status": "ERROR", "message": "timed out"}
         if not body.strip():
             return {"status": "NO_TEXT", "message": "no text on the page", "http_status": 200}
         path, words = _plain_snapshot(run, url, cur, title, body)
@@ -1871,7 +1906,7 @@ def _cmd(a, db, deadline, target):
     print(_summary(stats))
     if a.cmd == "refetch":
         row = _row(db, target)
-        print("%s  %s  %s" % (row["status"], row["url"], row["snapshot"] or row["reason"] or ""))
+        print(term_text("%s  %s  %s" % (row["status"], row["url"], row["snapshot"] or row["reason"] or "")))
     return 0 if ok else 1
 
 
@@ -1895,7 +1930,7 @@ def _cmd_list(a):
             if a.json:
                 print(json.dumps(d, ensure_ascii=False))
             else:
-                print("%-8s %s  %s" % (d["status"], d["url"], d["snapshot"] or d["reason"] or ""))
+                print(term_text("%-8s %s  %s" % (d["status"], d["url"], d["snapshot"] or d["reason"] or "")))
     finally:
         db.close()
     return 0

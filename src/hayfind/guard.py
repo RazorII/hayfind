@@ -10,10 +10,14 @@ and one boundary: safe_open refuses any path outside common.ROOTS, the named pla
 
 Every reader opens files only through safe_open/safe_read_bytes and lists folders only through walk.
 Symlinked folders are never followed; a symlinked file is read only when its target stays inside the
-same root and passes the refusals too. Nothing inside a credential store (deny-list, password-manager or
-browser-store names) is ever listed, stat'ed or opened: _resolve() checks each path component by name
-before it lstat()s it. A browser profile, found by its marker file, is never listed or opened; following a
-symlink into one may lstat the path on the way (metadata only) before the target is refused.
+same root and passes the refusals too, and when the walk would read the target where it is: its path below the
+root goes through no skipped folder and, unless the walk reads hidden ones, no dot-folder, and isn't a dotfile.
+Nothing inside a credential store (deny-list, password-manager or browser-store names) is ever listed, stat'ed
+or opened: _resolve() checks each path component by name before it lstat()s it. The deny-list's paths are found
+however a path spells them: in any letter case, through the data volume (/System/Volumes/Data/...), and, in the
+walk, under a root reached through a link (each entry is also checked as the resolved root spells it). A browser
+profile, found by its marker file, is never listed or opened; following a symlink into one may lstat the path on
+the way (metadata only) before the target is refused.
 
 Each refusal rule is one line tagged `# RULE <name>`. test_s_foundation.py removes them one at a time
 and proves the credential test then fails, so no rule is dead weight and none can quietly go missing.
@@ -60,6 +64,7 @@ def deny_paths(home=None):
 
 CRED_PATHS = deny_paths()
 SAFARI = os.path.normpath(os.path.expanduser(S.SAFARI_DIR))
+DATA_VOLUME = "/System/Volumes/Data"                    # every path on the data volume has a second spelling here
 
 
 class Refused(Exception):
@@ -81,14 +86,28 @@ def _under(p, base):
     return p == base or p.startswith(base.rstrip("/") + "/")
 
 
+def _without_data_volume(p):
+    """`p` without a leading /System/Volumes/Data (in any letter case): the same place, as the deny-list spells it
+    (/System/Volumes/Data/Users/me/.ssh is /Users/me/.ssh)."""
+    n = len(DATA_VOLUME)
+    while p[:n].casefold() == DATA_VOLUME.casefold() and p[n:n + 1] in ("", "/"):
+        p = p[n:] or "/"
+    return p
+
+
 def refuse(path, is_dir=None):
     """A reason string if `path` must not be listed, stat'ed or opened, else None. Only names are inspected
-    (and, with is_dir None, the path's own lstat, as in the sweep: callers here always pass is_dir)."""
+    (and, with is_dir None, the path's own lstat, as in the sweep: callers here always pass is_dir). The
+    deny-list's paths and Safari's folder are compared case-folded, as a case-insensitive volume (APFS's default)
+    finds them: ~/.SSH/config is ~/.ssh/config there; and without a leading /System/Volumes/Data, the data
+    volume's own spelling of the same path."""
     p = os.path.normpath(C.nfc(str(path)))
+    q = _without_data_volume(p)
+    qf = q.casefold()
     for c in CRED_PATHS:
-        if _under(p, c): return "credential store (deny-list)"  # RULE deny-list
-    if p.startswith(SAFARI + "/"):
-        first = p[len(SAFARI) + 1:].split("/", 1)[0]
+        if _under(qf, c.casefold()): return "credential store (deny-list)"  # RULE deny-list
+    if qf.startswith(SAFARI.casefold() + "/"):
+        first = q.split("/")[SAFARI.count("/") + 1]      # casefold never adds or drops a "/"
         if first not in S.SAFARI_ALLOWED:
             return "browser profile (Safari, not one of the three allowed items)"
     name = os.path.basename(p)
@@ -344,6 +363,18 @@ def _ancestor_excluded(real, keys, marker):
 
 # ------------------------------------------------------------------ the walker
 
+def link_target_skipped(real, rroot, skip_dirs=(), hidden=False):
+    """True when a symlinked file's resolved target `real` sits where a walk of the resolved root `rroot` never
+    reads it: below a skip_dirs folder (spelled in any case, as the link may spell it) or, without `hidden`, in a
+    dot-folder or as a dotfile. Only the part below the root counts. walk() asks it for every link it meets, and a
+    reader that makes a document again outside the walk asks it too."""
+    parts = os.path.relpath(C.nfc(real), C.nfc(rroot)).split("/")
+    if not hidden and any(x.startswith(".") for x in parts):
+        return True
+    folded = {n.casefold() for n in skip_dirs}
+    return any(x.casefold() in folded for x in parts[:-1])
+
+
 def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on_refuse=None):
     """The only directory walker readers use. Its own os.scandir recursion, never os.walk (whose
     default onerror=None makes a TCC refusal look like an empty folder). Yields (path, stat) for regular
@@ -357,7 +388,10 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
     Prefixes are root-relative and NFC; "" means the whole root.
 
     Refused entries (credential stores, browser storage, profile folders, symlinked folders, symlinks that
-    leave the root or land on a refused file) are never listed or opened and count `refused`.
+    leave the root or land on a refused file) are never listed or opened and count `refused`; a root reached
+    through a link has each entry checked as listed and as the resolved root spells it. A symlinked file whose
+    target, below the root, sits in a skip_dirs folder (in any letter case) or, without `hidden`, in a
+    dot-folder or is a dotfile, is skipped as the target itself would be (link_target_skipped).
     skip_dirs: folder names never entered (SKIP_DIRS, SKIP_PROJECTS); max_depth: 1 = only the root's own
     files; hidden: also enter dot-folders and yield dotfiles; want(name) -> bool filters file names before
     any check (so files a reader would never read aren't counted); on_refuse(rel, reason) replaces the
@@ -376,6 +410,14 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
     skip = set(skip_dirs)
     ex_paths, ex_keys, marker = exclusions()
     nroot = C.nfc(rroot)
+
+    def refuse_here(p, is_dir):
+        # An entry as listed and, for a root reached through a link, as the resolved root spells it, so the
+        # deny-list finds its paths whichever way the root was spelled.
+        why = refuse(p, is_dir)
+        if why or nroot == root:
+            return why
+        return refuse(nroot + p[len(root):], is_dir)
 
     def ex_path(p, real=None):
         if not ex_paths:
@@ -427,7 +469,7 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
                 is_link = is_dir = False
             if not is_dir and want is not None and not want(name):
                 continue
-            why = refuse(p, is_dir)
+            why = refuse_here(p, is_dir)
             if why:
                 refused(p, why); continue  # RULE walk-refuse
             if ex_path(p):
@@ -454,6 +496,8 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
                                                                        marker):
                     _note_excluded(ctx, rel(p))          # its target is in an excluded place
                     continue
+                if link_target_skipped(real, nroot, skip, hidden):
+                    continue                             # its target is in a skipped or hidden place
                 if stat.S_ISREG(st.st_mode):
                     yield p, st
                 continue

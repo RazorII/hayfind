@@ -15,12 +15,14 @@ the first root is denied or no root can be read.
 
 Conversion:
   md, txt         UTF-8 (errors replaced); heading_chunks then windows (corpus.py's file_chunks)
-  html            a stdlib HTMLParser extractor that drops script and style (no network)
+  html            a stdlib HTMLParser extractor that drops script and style (no network), stopped after
+                  HTML_SECONDS: a page past it is a failed conversion
   docx doc rtf odt  /usr/bin/textutil -convert txt -stdout, on a copy in staging/tmp (60 s)
   pdf             a copy in staging/tmp (size-checked), then pdftotext and pdfinfo on the copy (120 s);
                   under 40 characters of text → a header-only chunk, counted pdf_no_text
   eml             email.parser with policy.default: From/To/Date/Subject lead lines, then the text/plain
-                  body (HTML through the extractor as the fallback); attachments are never read
+                  body (HTML through the extractor as the fallback); attachments are never read; an HTML body
+                  past HTML_SECONDS is left out, the lead lines kept, and counted and logged as a failed conversion
 
 Homebrew's poppler never touches ~/Documents: it reads only the staged copy, which is deleted at once.
 A file whose converter fails (an encrypted PDF, a timeout) is stored as a header-only document, counted
@@ -38,8 +40,10 @@ import email.policy
 import hashlib
 import os
 import re
+import stat
 import subprocess
 import tempfile
+import time
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
@@ -61,6 +65,7 @@ MAX_EML_BYTES = 25_000_000          # an email's attachments are skipped, so a b
 MAX_BINARY_BYTES = 300_000_000      # pdf and office files: copied to staging first
 MAX_CHARS = 2_000_000               # extracted text is capped here
 MIN_PDF_TEXT = 40
+HTML_SECONDS = 10                   # an HTML conversion stops here; a real 2 MB page takes about 0.1 s
 TEXTUTIL = C.tool("textutil")         # each: the profile's tools.<name>, else found on PATH (common.tool)
 PDFTOTEXT = C.tool("pdftotext")
 PDFINFO = C.tool("pdfinfo")
@@ -79,6 +84,9 @@ def claimed(rel):
 
 # ------------------------------------------------------------------ conversion
 
+_mono = time.monotonic
+
+
 class _HTMLText(HTMLParser):
     SKIP = {"script", "style"}
     BLOCK = {"p", "div", "br", "li", "tr", "td", "th", "h1", "h2", "h3", "h4", "h5", "h6", "section",
@@ -87,8 +95,15 @@ class _HTMLText(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.out, self.title, self.skip, self.in_title = [], [], 0, False
+        self.deadline = _mono() + HTML_SECONDS
+
+    def _tick(self):
+        # The parser calls back at least once per step, so this bounds a document whatever its shape.
+        if _mono() > self.deadline:
+            raise TimeoutError("timed out after %d seconds" % HTML_SECONDS)
 
     def handle_starttag(self, tag, attrs):
+        self._tick()
         if tag in self.SKIP:
             self.skip += 1
         elif tag == "title":
@@ -97,6 +112,7 @@ class _HTMLText(HTMLParser):
             self.out.append("\n")
 
     def handle_endtag(self, tag):
+        self._tick()
         if tag in self.SKIP:
             self.skip = max(0, self.skip - 1)
         elif tag == "title":
@@ -105,17 +121,34 @@ class _HTMLText(HTMLParser):
             self.out.append("\n")
 
     def handle_data(self, data):
+        self._tick()
         if self.skip:
             return
         (self.title if self.in_title else self.out).append(data)
 
+    def handle_comment(self, data):
+        self._tick()
+
+    def handle_decl(self, decl):
+        self._tick()
+
+    def handle_pi(self, data):
+        self._tick()
+
+    def unknown_decl(self, data):
+        self._tick()
+
 
 def html_text(html):
-    """(text, title) from HTML, script and style dropped, one line per block."""
+    """(text, title) from HTML, script and style dropped, one line per block. Raises TimeoutError when the parse
+    takes longer than HTML_SECONDS: the standard parser takes time growing with the square of the length on some
+    broken input on Python 3.9 (a crafted 2 MB page would take hours), so no page holds the job up longer."""
     p = _HTMLText()
     try:
         p.feed(html)
         p.close()
+    except TimeoutError:
+        raise
     except Exception:                                    # a broken page still gives what was parsed
         pass
     lines = [" ".join(l.split()) for l in "".join(p.out).split("\n")]
@@ -219,8 +252,10 @@ def current_producers():
     return out
 
 
-def eml_text(raw):
-    """(text with lead lines, {from, to, subject}) from an .eml's bytes; attachments are never read."""
+def eml_text(raw, on_timeout=None):
+    """(text with lead lines, {from, to, subject}) from an .eml's bytes; attachments are never read. An HTML body
+    whose conversion passes HTML_SECONDS raises TimeoutError, or, given on_timeout, is handed to it and left out:
+    the lead lines and the headers stay."""
     msg = email.message_from_bytes(raw, policy=email.policy.default)
 
     def hdr(name):
@@ -243,7 +278,13 @@ def eml_text(raw):
             payload = part.get_payload(decode=True) or b""
             content = payload.decode("utf-8", "replace")
         if pref == ("html",):
-            content = html_text(content)[0]
+            try:
+                content = html_text(content)[0]
+            except TimeoutError as e:
+                if on_timeout is None:
+                    raise
+                on_timeout(e)
+                content = ""
         if content.strip():
             body = content
             break
@@ -322,21 +363,29 @@ def read_doc(p, rel, st, ctx, known_hash=None):
         chash = C.sha256_bytes(raw)
         if known_hash and chash == known_hash:
             return KeyOnly(doc_id, key, date, date)
-        if kind == "eml":
-            text, meta = eml_text(raw)
-            for k in ("from", "to", "subject"):
-                if meta[k]:
-                    extra["eml_" + k] = meta[k]
-            title = sub = _one_line(meta["subject"])
-        else:
-            # Universal newlines, as corpus.py's read_text gives it: a CRLF or CR file must chunk exactly as
-            # the model benchmark measured, without \r in the stored text.
-            text = raw.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
-            if kind == "html":
-                text, t = html_text(text)
-                title = sub = _one_line(t)
+
+        def timed_out(e):                                # the HTML conversion ran out of time: counted and logged
+            ctx.stats["errors"] += 1
+            C.log_event("convert-failed", path=rel, error=str(e)[:300])
+        try:
+            if kind == "eml":
+                text, meta = eml_text(raw, on_timeout=timed_out)   # an HTML body past the limit: the headers only
+                for k in ("from", "to", "subject"):
+                    if meta[k]:
+                        extra["eml_" + k] = meta[k]
+                title = sub = _one_line(meta["subject"])
             else:
-                title = _one_line(_first_heading(text))
+                # Universal newlines, as corpus.py's read_text gives it: a CRLF or CR file must chunk exactly as
+                # the model benchmark measured, without \r in the stored text.
+                text = raw.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
+                if kind == "html":
+                    text, t = html_text(text)
+                    title = sub = _one_line(t)
+                else:
+                    title = _one_line(_first_heading(text))
+        except TimeoutError as e:                        # an HTML file past the limit: the file's header only
+            timed_out(e)
+            text, title, sub = "", "", ""
     text = text[:MAX_CHARS]
     ws = [] if os.path.isabs(rel) else C.ws_tags_for(rel)     # folder tags are the first root's folders only
     return C.Doc(doc_id=doc_id, source="file", title=title or os.path.basename(rel), date=date,
@@ -359,7 +408,8 @@ def rederive(doc_id, staging):
     now, exactly as read_doc makes it and never a KeyOnly, its producer handed over with derived.made_by (or
     derived.failed). None when the file is gone or the walk wouldn't read it any more: another kind, claimed by
     another reader, hidden or under a hidden folder, under a SKIP_DIRS folder (with the profile's exclude.dir_names),
-    excluded by guard.excluded where the guard has it, or refused by the guard; derived.Unavailable when it is there
+    a symlink whose target leaves the root or sits in such a place (guard.link_target_skipped), excluded by
+    guard.excluded where the guard has it, or refused by the guard; derived.Unavailable when it is there
     but can't be read now (a cloud placeholder, a failing read, a refused root). A later root's document (its id an
     absolute path) is made under that root, as _walk_root names it (_root_of)."""
     from hayfind import derived as D
@@ -389,6 +439,14 @@ def rederive(doc_id, staging):
         return None
     except OSError as e:
         raise D.Unavailable("%s: %s" % (type(e).__name__, e))
+    if stat.S_ISLNK(st.st_mode):                         # a link: made again only where the walk reads its target
+        try:
+            real = C.nfc(G._resolve(path))
+        except G.Refused:
+            return None
+        rroot = _resolved(root)
+        if not G._under(real, rroot) or G.link_target_skipped(real, rroot, SKIP_DIRS):
+            return None
     if C.is_dataless(st):
         raise D.Unavailable("not on disk")
     if _too_big(KIND[os.path.splitext(rel)[1].lower()], st.st_size):
