@@ -135,9 +135,9 @@ def hooks_of(mod, kind, origin=""):
 
 
 def collect(kind, plugin_paths):
-    """(the hooks of `kind` ("status", "setup" or "link") the modules in `plugin_paths` declare, in profile order and then
-    by file name; the problems, as text). A module that fails to load, a malformed hook and a name declared twice
-    are problems; the rest are kept."""
+    """(the hooks of `kind` ("status", "setup" or "link") the modules in `plugin_paths` declare, in profile order
+    and then by file name; the problems, as text). A module that fails to load, a malformed hook and a name
+    declared twice are problems; the rest are kept."""
     if kind not in KINDS:
         raise ValueError("unknown hook kind %r" % kind)
     problems, hooks, names = [], [], {}

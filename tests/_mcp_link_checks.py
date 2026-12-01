@@ -1,0 +1,916 @@
+"""_mcp_link_checks.py: the open link and the place a plug-in's link hook gives a result in `hayfind mcp`, and the
+command's one plug-in loader, which test_s_mcp_links (/usr/bin/python3) and test_v_mcp_links (the venv) both run.
+
+What they hold the code to:
+  * a hook's answer prints after the path line: `where: ` (unless it equals the path) and `open link (pass it on
+    as a markdown link): `, in a search's results and in a read's head; a path shown without an open link brings
+    the plain-path sentence, once, before a search's last line and as the last line of a read's head, and never
+    when every path shown has its link or no result has a path; with no plug-in the text is the one before link
+    hooks plus that sentence, and both tools' descriptions say what a path is;
+  * the checks on an answer: the url's length counted whole (2,048), a lowercase ASCII scheme other than file,
+    javascript, data and vbscript, and only the allowed ASCII characters; the place without file:// in any case,
+    without other control characters or half of a UTF-16 pair, on one line, NFC, cut to 2,048 with an ellipsis;
+    a refused answer gives no link and the next hook is asked; and no answer here holds file:// but that sentence;
+  * containment: a hook that raises (SystemExit too), a module that fails at import, broken declarations, a hook
+    that hangs (benched for the process, its thread left behind, the process still ending at once on EOF), a call
+    with too little time left: each costs links and never an answer;
+  * the hit: a path and a root of letters from a non-Latin block with spaces, exactly as the server and the
+    profile give them; the first root as HAYFIND_FIRST_ROOT sets it, "" with none; the source object as a copy;
+    the hooks asked in order, the first answer that isn't None counting;
+  * the one loader: a plug-in import that blocks forever (a FIFO nobody writes) leaves initialize at once,
+    tools/list within LOAD_WAIT_S plus 1.5 s saying the sources can't be listed right now, searches and a read
+    answering; a slow import that finishes is waited for, one past the wait is listed once it has loaded; a read
+    sent first beside a slow link-hook module and the search after it import the module once;
+  * the call log: ` links=N` only with a link hook installed, ` link_problem=WORD` when one arose, the line
+    before link hooks unchanged without one, and no url, place, path, id or exception text on stderr.
+Every root, path, title and scheme here is invented (the scheme is example-open:).
+
+stdlib only; runs on /usr/bin/python3 3.9 and the venv.
+"""
+from __future__ import annotations
+
+import json
+import os
+import queue
+import shutil
+import subprocess
+import sys
+import tempfile
+import textwrap
+import threading
+import time
+import types
+import unicodedata
+from pathlib import Path
+from unittest import mock
+
+import _mcp_checks as M                    # noqa: E402  (the temp home, the fake server and its answers)
+from _harness import SRC, FIRST_ROOT_VAR, patch_first_root   # noqa: E402
+from _reader_plugin import write_profile   # noqa: E402
+
+from hayfind import cmd_mcp as MCP         # noqa: E402
+from hayfind import common as C            # noqa: E402
+from hayfind import hooks as HK            # noqa: E402
+from hayfind import links as L             # noqa: E402
+from hayfind import sources as S           # noqa: E402
+
+SHED = "file:yard/shed.md"
+OPEN = "open link (pass it on as a markdown link): "
+
+
+def letters(*points):
+    """A made-up word of letters from one non-Latin block (combining marks among them), by code point."""
+    return "".join(chr(0x0E00 + p) for p in points)
+
+
+# A stand-in hook: a file under the first root opens with example-open://shelf/<its path, percent-encoded>.
+EXAMPLE = '''
+    from urllib.parse import quote
+    from hayfind.hooks import LinkHook, OpenLink
+
+    SEEN = []
+
+
+    def link(hit):
+        SEEN.append(hit)
+        if hit.source != "file" or not hit.path or not hit.root:
+            return None
+        if hit.path.startswith("/"):
+            if not hit.path.startswith(hit.root + "/"):
+                return None
+            rel = hit.path[len(hit.root) + 1:]
+        else:
+            rel = hit.path
+        return OpenLink(url="example-open://shelf/" + quote(rel, safe="/~"),
+                        where="Shelf › " + " › ".join(rel.split("/")))
+
+
+    LINK_HOOK = LinkHook("example_open", link)
+'''
+
+
+def txt(case, resp):
+    """A tools/call answer's text, checked: no file:// in it but in the plain-path sentence."""
+    t = resp["result"]["content"][0]["text"]
+    case.assertNotIn("file://", t.replace(MCP.PLAIN_PATH, ""))
+    return t
+
+
+def write_folder(path, files):
+    os.makedirs(path, exist_ok=True)
+    for name, text in files.items():
+        with open(os.path.join(path, name), "w", encoding="utf-8") as f:
+            f.write(textwrap.dedent(text))
+    return path
+
+
+class _Temp(object):
+    def setUp(self):
+        M.wipe_home()
+        for v in ("CLAUDE_CODE_SESSION_ID", "HAYFIND_ASKER", "HAYFIND_FAKE_PEER_UID"):
+            os.environ.pop(v, None)
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="hf-ml-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.n = 0
+
+    def folder(self, name, files):
+        return write_folder(os.path.join(self.tmp, name), files)
+
+    def profile(self, folders):
+        self.n += 1
+        prof = os.path.join(self.tmp, "profile-%d.json" % self.n)
+        write_profile(prof, plugin_paths=folders)
+        return prof
+
+
+class _InProcess(_Temp):
+    def plug(self, *folders):
+        """A fresh loader over a profile naming `folders` for the rest of the test, once its load is done."""
+        prof = self.profile(list(folders))
+        p = L.Plugins()
+        for cm in (mock.patch.dict(os.environ, {"HAYFIND_PROFILE": prof}), mock.patch.object(L, "_SHARED", [p])):
+            cm.start()
+            self.addCleanup(cm.stop)
+        p.start()
+        self.assertTrue(p.loaded.wait(30), "the plug-ins didn't load")
+        return p
+
+    def search(self, srv, answer, args=None, mid=1, root=None):
+        with patch_first_root(Path(root if root is not None else os.path.join(self.tmp, "root"))), \
+                M.fake_server(answer):
+            return txt(self, M.call(srv, "search", dict(args or {"query": "lantern"}), mid=mid))
+
+    def read(self, srv, answer, doc_id=SHED, mid=2, root=None):
+        with patch_first_root(Path(root if root is not None else os.path.join(self.tmp, "root"))), \
+                M.fake_server(answer):
+            return txt(self, M.call(srv, "read", {"id": doc_id}, mid=mid))
+
+
+def page(rank, url, title="The gate"):
+    return M.hit(rank, "page:" + url, title=title, source="page", path=url)
+
+# ------------------------------------------------------------------ what prints
+
+
+class PrintChecks(_InProcess):
+    def test_a_hit_with_a_link(self):
+        self.plug(self.folder("plug", {"example_open.py": EXAMPLE}))
+        later = os.path.join(self.tmp, "later", "barn.md")
+        answer = M.found(M.hit(1, SHED, title="shed.md"), M.hit(2, "file:" + later, title="barn.md", path=later),
+                         page(3, "https://example.com/gate"))
+        srv = M.new_server()
+        t = self.search(srv, answer)
+        self.assertEqual(t, "\n".join([
+            "3 results (fast search):", "",
+            "1. shed.md", "   id: file:yard/shed.md", "   source: file · date: 2026-05-10", "   path: yard/shed.md",
+            "   where: Shelf › yard › shed.md", "   " + OPEN + "example-open://shelf/yard/shed.md",
+            "   snippet: an invented snippet", "",
+            "2. barn.md", "   id: file:" + later, "   source: file · date: 2026-05-10", "   path: " + later,
+            "   snippet: an invented snippet", "",
+            "3. The gate", "   id: page:https://example.com/gate", "   source: page · date: 2026-05-10",
+            "   path: https://example.com/gate", "   snippet: an invented snippet", "",
+            MCP.PLAIN_PATH, "", "Read one in full with read and its id."]))
+        r = self.read(srv, M.doc(SHED))
+        self.assertEqual(r, "\n".join([
+            "shed.md", "id: file:yard/shed.md", "source: file · date: 2026-05-10", "path: yard/shed.md",
+            "where: Shelf › yard › shed.md", OPEN + "example-open://shelf/yard/shed.md", "",
+            "File: yard/shed.md › Plan", "The heron lantern hangs behind the violet shed."]))
+        p = M.doc("page:https://example.com/gate", chunks=["the gate text"], source="page",
+                  path="https://example.com/gate")
+        r = self.read(srv, p, doc_id="page:https://example.com/gate", mid=3)
+        head = r.split("\n\n")[0].splitlines()
+        self.assertEqual(head[-1], MCP.PLAIN_PATH)
+        self.assertNotIn(OPEN, r)
+        self.assertNotIn("where: ", r)
+
+    def test_every_path_with_its_link_or_no_path_brings_no_sentence(self):
+        self.plug(self.folder("plug", {"example_open.py": EXAMPLE}))
+        srv = M.new_server()
+        t = self.search(srv, M.found(M.hit(1, SHED), M.hit(2, "file:yard/orchard.md")))
+        self.assertEqual(t.count(OPEN), 2)
+        self.assertNotIn(MCP.PLAIN_PATH, t)
+        convo = M.hit(1, "convo:abc123", source="convo", path=None)
+        t = self.search(srv, M.found(convo), mid=2)
+        self.assertNotIn(MCP.PLAIN_PATH, t)
+        self.assertNotIn(OPEN, t)
+        self.assertNotIn(MCP.PLAIN_PATH, self.read(srv, M.doc(SHED), mid=3))
+
+    def test_a_place_equal_to_the_path_isnt_shown(self):
+        same = '''
+            from hayfind.hooks import LinkHook, OpenLink
+            LINK_HOOK = LinkHook("same_place", lambda hit: OpenLink(where=hit.path))
+        '''
+        self.plug(self.folder("plug", {"same.py": same}))
+        srv = M.new_server()
+        t = self.search(srv, M.found(M.hit(1, SHED)))
+        self.assertNotIn("where: ", t)
+        self.assertIn(MCP.PLAIN_PATH, t)                    # a place without a link: the path is still text
+        self.assertRegex(srv.err.getvalue(), r"items=1 ms=\d+ links=1\n")
+
+    def test_without_a_plug_in_it_is_the_text_before_link_hooks_plus_the_sentence(self):
+        p = self.plug()
+        self.assertEqual(p.hooks, [])
+        self.assertEqual(MCP.format_results(GOLDEN_SEARCH_ANSWER, "fast"),
+                         GOLDEN_SEARCH.replace("\n\nRead one", "\n\n" + MCP.PLAIN_PATH + "\n\nRead one"))
+        self.assertEqual(MCP.format_results(GOLDEN_NOPATH_ANSWER, "exact"), GOLDEN_NOPATH)
+        self.assertEqual(MCP.format_document(GOLDEN_DOC, 0)[0],
+                         GOLDEN_READ.replace("is\n\n", "is\n" + MCP.PLAIN_PATH + "\n\n", 1))
+        self.assertEqual(MCP.format_document(dict(GOLDEN_DOC, path=None), 1)[0], GOLDEN_READ_NOPATH)
+        srv = M.new_server()
+        t = self.search(srv, GOLDEN_SEARCH_ANSWER)
+        self.assertEqual(t, MCP.format_results(GOLDEN_SEARCH_ANSWER, "fast"))
+        self.assertNotIn("where: ", t)
+        self.assertNotIn(OPEN, t)
+
+    def test_both_descriptions_say_what_a_path_is(self):
+        self.plug()
+        search, read = MCP.tool_list()
+        self.assertIn(MCP.PLAIN_PATH, search["description"])
+        self.assertIn("pass that link on as a markdown link, exactly as given.", search["description"])
+        self.assertIn("give a path as plain text, never as a file:// link.", read["description"])
+        self.assertEqual(MCP.PLAIN_PATH,
+                         "A path is not a link: give it as plain text, and never make a file:// link from it.")
+        self.assertEqual((MCP.WHERE_LABEL, MCP.LINK_LABEL), ("where: ", OPEN))
+
+# ------------------------------------------------------------------ the checks
+
+
+class CheckChecks(_InProcess):
+    def ok(self, url="", where=""):
+        return L.check(HK.OpenLink(url=url, where=where))
+
+    def test_urls(self):
+        for url in ("example-open://shelf/a%20b.md", "https://example.com/x?y=1&z=2#top", "x:y",
+                    "example-open://~a/b-c_d.e!$&*+,;=:@"):
+            with self.subTest(url=url):
+                self.assertEqual(self.ok(url).url, url)
+        for url in ("file:///x", "FILE:///x", "File:///x", "javascript:x", "data:text/plain,x", "vbscript:x",
+                    "example-open://a b", "example-open://a(b", "example-open://a)b", 'example-open://a"b',
+                    "example-open://a'b", "example-open://a[b", "example-open://a]b", "example-open://a<b",
+                    "example-open://a\\b", "example-open://a" + chr(0xE9), "example-open://a" + chr(0x0E01),
+                    "example-open://a`b", "example-open://a{b", "example-open://a|b", "example-open://a^b",
+                    ":x", "1x:y", "x", "example-open://a\nb", "a" * 33 + ":x", 5, None):
+            with self.subTest(url=url):
+                self.assertIsNone(L.check(HK.OpenLink(url=url)))
+
+    def test_the_length_is_counted_on_the_whole_url(self):
+        scheme = "example-opens"                          # 13 characters
+        self.assertEqual(len(scheme), 13)
+        body = "x" * (2048 - len(scheme) - 1)
+        self.assertIsNotNone(self.ok(scheme + ":" + body))
+        self.assertEqual(len(scheme + ":" + body), 2048)
+        self.assertIsNone(self.ok(scheme + ":" + body + "x"))
+
+    def test_places(self):
+        self.assertEqual(self.ok(where="a\tb\nc\r\nd  e").where, "a b c d e")
+        nfd = "cafe" + chr(0x301) + " shelf"
+        self.assertEqual(self.ok(where=nfd).where, unicodedata.normalize("NFC", nfd))
+        long = "w" * 2100
+        cut = self.ok(where=long).where
+        self.assertEqual((len(cut), cut[-1], cut[:-1]), (2048, "…", "w" * 2047))
+        self.assertEqual(self.ok(where="w" * 2048).where, "w" * 2048)
+        for bad in ("see file://x", "see FILE://x", "see File://x", "a" + chr(0x07) + "b", "a" + chr(0xD800) + "b",
+                    "a" + chr(0) + "b", "a" + chr(0x7F) + "b", "a" + chr(0x9B) + "b", 5):
+            with self.subTest(where=ascii(bad)):
+                self.assertIsNone(L.check(HK.OpenLink(where=bad)))
+        self.assertEqual(L.check(HK.OpenLink()), HK.OpenLink())
+        for bad in (None, "example-open://x", ("example-open://x", ""), {"url": "example-open://x"}):
+            self.assertIsNone(L.check(bad))
+
+    def test_a_refused_answer_gives_no_link_and_the_next_hook_is_asked(self):
+        bad = '''
+            from hayfind.hooks import LinkHook, OpenLink
+            ANSWERS = {"file:a.md": OpenLink(url="file:///x"), "file:b.md": OpenLink(url="FILE:///x"),
+                       "file:c.md": OpenLink(url="javascript:x"), "file:d.md": OpenLink(url="data:text/plain,x"),
+                       "file:e.md": OpenLink(url="vbscript:x"), "file:f.md": OpenLink(where="see file://x"),
+                       "file:g.md": "not an OpenLink", "file:h.md": OpenLink(url="example-open://a b")}
+            LINK_HOOK = LinkHook("a_refused", lambda hit: ANSWERS.get(hit.doc_id))
+        '''
+        good = '''
+            from hayfind.hooks import LinkHook, OpenLink
+            LINK_HOOK = LinkHook("b_good", lambda hit: OpenLink(url="example-open://good/" + hit.path))
+        '''
+        self.plug(self.folder("plug", {"a_refused.py": bad, "b_good.py": good}))
+        srv = M.new_server()
+        hits = [M.hit(i + 1, "file:%s.md" % c) for i, c in enumerate("abcdefgh")]
+        t = self.search(srv, M.found(*hits))
+        for c in "abcdefgh":
+            self.assertIn(OPEN + "example-open://good/%s.md" % c, t)
+        self.assertNotIn("x\n", t)
+        self.assertRegex(srv.err.getvalue(), r"items=8 ms=\d+ links=8 link_problem=refused\n$")
+
+# ------------------------------------------------------------------ containment
+
+
+class ContainChecks(_InProcess):
+    def test_a_hook_that_raises(self):
+        raising = '''
+            import sys
+            from hayfind.hooks import LinkHook, OpenLink
+
+            def link(hit):
+                if hit.doc_id == "file:value.md":
+                    raise ValueError("an invented failure at /an/invented/path")
+                if hit.doc_id == "file:exit.md":
+                    sys.exit(3)
+                return OpenLink(url="example-open://r/" + hit.path)
+
+            LINK_HOOK = LinkHook("raising", link)
+        '''
+        self.plug(self.folder("plug", {"raising.py": raising}))
+        srv = M.new_server()
+        resp = None
+        with patch_first_root(Path(self.tmp)), M.fake_server(M.found(M.hit(1, "file:value.md"),
+                                                                     M.hit(2, "file:fine.md"),
+                                                                     M.hit(3, "file:exit.md"))):
+            resp = M.call(srv, "search", {"query": "lantern"})
+        self.assertFalse(resp["result"]["isError"])
+        t = txt(self, resp)
+        self.assertEqual(t.count(OPEN), 1, srv.err.getvalue())
+        self.assertIn(OPEN + "example-open://r/fine.md", t)
+        log = srv.err.getvalue()
+        self.assertRegex(log, r"items=3 ms=\d+ links=1 link_problem=failed\n$")
+        for word in ("invented", "ValueError", "SystemExit", "/an/"):
+            self.assertNotIn(word, log)
+
+    def test_a_module_that_fails_at_import_leaves_the_other_folders_working(self):
+        broken = self.folder("broken", {"broken.py": "raise RuntimeError('an invented import failure')\n"})
+        p = self.plug(broken, self.folder("plug", {"example_open.py": EXAMPLE}))
+        self.assertEqual([h.name for h in p.hooks], ["example_open"])
+        self.assertEqual(len(p.problems), 1)
+        names = MCP.source_names()
+        self.assertIn("file", names)
+        srv = M.new_server()
+        t = self.search(srv, M.found(M.hit(1, SHED)))
+        self.assertIn(OPEN, t)
+        t = self.search(srv, M.found(M.hit(1, SHED)), mid=2)
+        self.assertIn(OPEN, t)
+        got = srv.err.getvalue().splitlines()
+        self.assertRegex(got[0], r"links=1 link_problem=failed$")       # the load's problem, once
+        self.assertRegex(got[1], r"links=1$")
+        self.assertNotIn("invented", srv.err.getvalue())
+
+    def test_broken_declarations_are_refused_and_the_good_ones_kept(self):
+        f = textwrap.dedent('''
+            from hayfind.hooks import LinkHook, OpenLink
+            def none(hit):
+                return None
+            def good(hit):
+                return OpenLink(url="example-open://good/" + hit.path)
+        ''')
+        p = self.plug(self.folder("plug", {
+            "a_not_a_list.py": f + "\nLINK_HOOKS = LinkHook('not_listed', none)\n",
+            "b_not_callable.py": f + "\nLINK_HOOK = LinkHook('not_callable', 'a text')\n",
+            "c_api.py": f + "\nLINK_HOOK = LinkHook('api_two', none, api=2)\n",
+            "d_twice.py": f + "\nLINK_HOOK = LinkHook('twice', none)\n",
+            "e_twice.py": f + "\nLINK_HOOK = LinkHook('twice', good)\n",
+            "f_upper.py": f + "\nLINK_HOOK = LinkHook('Upper', good)\n",
+            "g_other_type.py": f + "\nLINK_HOOK = OpenLink(url='example-open://x')\n",
+            "h_good.py": f + "\nLINK_HOOKS = [LinkHook('good', good)]\n"}))
+        self.assertEqual([h.name for h in p.hooks], ["twice", "good"])
+        self.assertEqual(len(p.problems), 6, p.problems)
+        for name in ("a_not_a_list", "b_not_callable", "c_api", "e_twice", "f_upper", "g_other_type"):
+            self.assertEqual(sum(name in x for x in p.problems), 1, (name, p.problems))
+        srv = M.new_server()
+        self.assertIn(OPEN + "example-open://good/yard/shed.md", self.search(srv, M.found(M.hit(1, SHED))))
+        self.search(srv, M.found(M.hit(1, SHED)), mid=2)
+        got = srv.err.getvalue().splitlines()
+        self.assertRegex(got[0], r"links=1 link_problem=failed$")
+        self.assertRegex(got[1], r"links=1$")
+
+    def test_a_hook_that_runs_out_of_time_is_benched(self):
+        hang = '''
+            import threading
+            from hayfind.hooks import LinkHook, OpenLink
+            CALLS = []
+            RELEASE = threading.Event()
+
+            def link(hit):
+                CALLS.append(hit.doc_id)
+                RELEASE.wait(30)
+                return OpenLink(url="example-open://late/x")
+
+            LINK_HOOK = LinkHook("a_hangs", link)
+        '''
+        fine = '''
+            from hayfind.hooks import LinkHook, OpenLink
+            LINK_HOOK = LinkHook("b_fine", lambda hit: OpenLink(url="example-open://fine/" + hit.path))
+        '''
+        p = self.plug(self.folder("plug", {"a_hangs.py": hang, "b_fine.py": fine}))
+        mod = p.hooks[0].link.__globals__
+        self.addCleanup(mod["RELEASE"].set)
+        srv = M.new_server()
+        t0 = time.monotonic()
+        t = self.search(srv, M.found(M.hit(1, SHED), M.hit(2, "file:yard/orchard.md")))
+        self.assertLess(time.monotonic() - t0, L.LINK_BUDGET_S + 1.5)
+        self.assertNotIn(OPEN, t)
+        t0 = time.monotonic()
+        t = self.search(srv, M.found(M.hit(1, SHED), M.hit(2, "file:yard/orchard.md")), mid=2)
+        self.assertLess(time.monotonic() - t0, 0.9)
+        self.assertEqual(t.count(OPEN + "example-open://fine/"), 2)
+        self.assertEqual(mod["CALLS"], [SHED])                     # asked once, never again
+        got = srv.err.getvalue().splitlines()
+        self.assertRegex(got[0], r"links=0 link_problem=slow$")
+        self.assertRegex(got[1], r"links=2$")
+        self.assertTrue(p.benched(p.hooks[0]))
+        self.assertFalse(p.benched(p.hooks[1]))
+
+    def test_too_little_time_left_asks_no_hook(self):
+        counting = '''
+            from hayfind.hooks import LinkHook, OpenLink
+            CALLS = []
+            def link(hit):
+                CALLS.append(1)
+                return OpenLink(url="example-open://c/x")
+            LINK_HOOK = LinkHook("counting", link)
+        '''
+        p = self.plug(self.folder("plug", {"counting.py": counting}))
+        calls = p.hooks[0].link.__globals__["CALLS"]
+        srv = M.new_server()
+        kept = types.SimpleNamespace()
+        with patch_first_root(Path(self.tmp)), M.fake_server(M.found(M.hit(1, SHED))) as f:
+            t0 = time.monotonic()
+            text, items, mode = MCP.tool_search(srv, {"query": "lantern"}, time.monotonic() + 1.5, kept)
+            took = time.monotonic() - t0
+            self.assertEqual(len(f.calls), 1)
+        self.assertEqual((items, mode, calls), (1, "fast", []))
+        self.assertLess(took, 0.5)
+        self.assertNotIn(OPEN, text)
+        self.assertEqual(kept.link_log, (0, "budget"))
+        with patch_first_root(Path(self.tmp)), M.fake_server(M.found(M.hit(1, SHED))):
+            text, items, mode = MCP.tool_search(srv, {"query": "lantern"}, time.monotonic() + 30, kept)
+        self.assertEqual((calls, kept.link_log), ([1], (1, None)))
+
+    def test_the_machinery_breaking_still_answers(self):
+        self.plug(self.folder("plug", {"example_open.py": EXAMPLE}))
+        srv = M.new_server()
+        with mock.patch.object(L, "_for_answer", side_effect=RuntimeError("an invented break")):
+            resp = None
+            with patch_first_root(Path(self.tmp)), M.fake_server(M.found(M.hit(1, SHED))):
+                resp = M.call(srv, "search", {"query": "lantern"})
+        self.assertFalse(resp["result"]["isError"])
+        self.assertIn(MCP.PLAIN_PATH, txt(self, resp))
+        self.assertRegex(srv.err.getvalue(), r"items=1 ms=\d+ link_problem=failed\n$")
+
+# ------------------------------------------------------------------ the hit
+
+
+class HitChecks(_InProcess):
+    def test_a_path_and_a_root_in_a_non_latin_block_with_spaces(self):
+        root = os.path.join(self.tmp, "%s %s" % (letters(0x01, 0x34, 0x02), letters(0x05, 0x07, 0x31, 0x09)))
+        rel = "%s %s/%s %s (1)#2.md" % (letters(0x0B, 0x0D), letters(0x10, 0x36, 0x12), letters(0x15, 0x17),
+                                        letters(0x19, 0x38, 0x1B))
+        rel = unicodedata.normalize("NFC", rel)
+        p = self.plug(self.folder("plug", {"example_open.py": EXAMPLE}))
+        seen = p.hooks[0].link.__globals__["SEEN"]
+        srv = M.new_server()
+        t = self.search(srv, M.found(M.hit(1, "file:" + rel, title="invented")), root=root)
+        self.assertEqual(len(seen), 1)
+        self.assertEqual((seen[0].path.encode("utf-8"), seen[0].root.encode("utf-8")),
+                         (rel.encode("utf-8"), unicodedata.normalize("NFC", root).encode("utf-8")))
+        from urllib.parse import quote
+        self.assertIn("\n   " + OPEN + "example-open://shelf/" + quote(rel, safe="/~") + "\n", t)
+        self.assertIn("\n   where: Shelf › " + " › ".join(rel.split("/")) + "\n", t)
+        url = t.split(OPEN, 1)[1].split("\n", 1)[0]
+        self.assertTrue(all(ord(c) < 128 for c in url) and " " not in url and "(" not in url)
+
+    def test_the_first_root_and_none(self):
+        p = self.plug(self.folder("plug", {"example_open.py": EXAMPLE}))
+        seen = p.hooks[0].link.__globals__["SEEN"]
+        srv = M.new_server()
+        other = os.path.join(self.tmp, "another root")
+        self.search(srv, M.found(M.hit(1, SHED)), root=other)
+        with patch_first_root(C.NO_ROOT), M.fake_server(M.found(M.hit(1, SHED))):
+            t = txt(self, M.call(srv, "search", {"query": "lantern"}, mid=2))
+        self.assertEqual([h.root for h in seen], [other, ""])
+        self.assertNotIn(OPEN, t)
+        self.assertEqual(L.hit_for({"source": None, "doc_id": "x:1", "path": None}, None, ""),
+                         HK.LinkHit("", "x:1", "", "", None))
+
+    def test_the_hooks_in_order_and_the_source_object_as_a_copy(self):
+        reader = '''
+            from hayfind.registry import ReaderSpec
+
+            def scan(ctx):
+                return iter(())
+
+            READER = ReaderSpec(name="shelf", scan=scan, result_field="item")
+        '''
+        first = '''
+            from hayfind.hooks import LinkHook, OpenLink
+            CALLS = []
+
+            def link(hit):
+                CALLS.append((hit.doc_id, dict(hit.info) if hit.info is not None else None))
+                if hit.info is not None:
+                    hit.info["key"] = "changed by the first hook"
+                if hit.doc_id == "shelf:first":
+                    return OpenLink(url="example-open://first/1")
+                return None
+
+            LINK_HOOK = LinkHook("a_first", link)
+        '''
+        second = '''
+            from hayfind.hooks import LinkHook, OpenLink
+            CALLS = []
+
+            def link(hit):
+                CALLS.append((hit.doc_id, hit.info))
+                return OpenLink(url="example-open://second/2", where="Shelf " + hit.info["key"])
+
+            LINK_HOOK = LinkHook("b_second", link)
+        '''
+        p = self.plug(self.folder("plug", {"a_first.py": first, "b_second.py": second, "shelf.py": reader}))
+        self.assertEqual([h.name for h in p.hooks], ["a_first", "b_second"])
+        self.assertIn("shelf", MCP.source_names())
+        a, b = (h.link.__globals__["CALLS"] for h in p.hooks)
+        one = M.hit(1, "shelf:first", source="shelf", path=None, item={"key": "k1"})
+        two = M.hit(2, "shelf:second", source="shelf", path=None, item={"key": "k2"})
+        srv = M.new_server()
+        t = self.search(srv, M.found(one, two))
+        self.assertEqual(a, [("shelf:first", {"key": "k1"}), ("shelf:second", {"key": "k2"})])
+        self.assertEqual(b, [("shelf:second", {"key": "k2"})])      # a fresh copy, whatever the first did
+        self.assertIn(OPEN + "example-open://first/1", t)
+        self.assertIn("where: Shelf k2\n   " + OPEN + "example-open://second/2", t)
+        self.assertEqual(t.count(OPEN), 2)
+
+# ------------------------------------------------------------------ the call log
+
+
+class LogChecks(_InProcess):
+    def test_links_only_with_a_hook_and_no_text(self):
+        self.plug()
+        srv = M.new_server()
+        self.search(srv, M.found(M.hit(1, SHED)))
+        self.read(srv, M.doc(SHED))
+        got = srv.err.getvalue().splitlines()
+        self.assertRegex(got[0], r"^hayfind mcp: tool=search mode=fast ok=1 items=1 ms=\d+$")
+        self.assertRegex(got[1], r"^hayfind mcp: tool=read mode=- ok=1 items=1 ms=\d+$")
+        self.plug(self.folder("plug", {"example_open.py": EXAMPLE}))
+        srv = M.new_server()
+        self.search(srv, M.found(M.hit(1, SHED), page(2, "https://example.com/gate")))
+        self.read(srv, M.doc(SHED))
+        with M.fake_server({"ok": False, "error": "busy"}):
+            M.call(srv, "search", {"query": "lantern"}, mid=3)
+        got = srv.err.getvalue().splitlines()
+        self.assertRegex(got[0], r"^hayfind mcp: tool=search mode=fast ok=1 items=2 ms=\d+ links=1$")
+        self.assertRegex(got[1], r"^hayfind mcp: tool=read mode=- ok=1 items=1 ms=\d+ links=1$")
+        self.assertRegex(got[2], r"^hayfind mcp: tool=search mode=fast ok=0 items=0 ms=\d+ why=busy$")
+        log = srv.err.getvalue()
+        for word in ("example-open", "Shelf", "yard", "shed", "file:", "page:", "example.com", "gate"):
+            self.assertNotIn(word, log)
+
+# ------------------------------------------------------------------ the loader, in a process of its own
+
+LAUNCHER = '''
+import json
+import os
+import sys
+import time
+
+sys.path.insert(0, os.environ["MCPL_SRC"])
+with open(os.environ["MCPL_ANSWERS"], encoding="utf-8") as f:
+    ANSWERS = json.load(f)
+from hayfind import client
+from hayfind import links
+
+
+def fake(op, timeout_s=150, spawn=True, **fields):
+    asked = (fields.get("scope") or {}).get("sources")
+    with open(os.environ["MCPL_SEEN"], "a", encoding="utf-8") as f:
+        f.write(json.dumps({"op": op, "sources": asked, "at": time.time()}) + "\\n")
+    if op == "search":
+        known = ANSWERS["known"]
+        for s in asked or []:
+            if known is not None and s not in known:
+                return {"ok": False, "error": "bad-request",
+                        "detail": "unknown source %r (%s)" % (s, ", ".join(known))}
+        return ANSWERS["search"]
+    return {"ok": True, "doc": ANSWERS["docs"].get(fields.get("doc_id"))}
+
+
+client.request = fake
+for k, v in json.loads(os.environ.get("MCPL_PATCH") or "{}").items():
+    setattr(links, k, v)
+from hayfind import cli
+sys.exit(cli.main(["mcp", "--no-log"]))
+'''
+
+
+class Child(object):
+    """`hayfind mcp` in a process of its own on this interpreter, whose search server is a stand-in answering
+    from `answers`; its stdout read as messages and its stderr as lines."""
+
+    def __init__(self, case, tmp, profile, answers, root, env=None, patch=None):
+        self.case = case
+        self.seen_path = os.path.join(tmp, "seen.jsonl")
+        launcher = os.path.join(tmp, "launch_mcp.py")
+        with open(launcher, "w", encoding="utf-8") as f:
+            f.write(LAUNCHER)
+        ans = os.path.join(tmp, "answers.json")
+        with open(ans, "w", encoding="utf-8") as f:
+            json.dump(answers, f)
+        state = os.path.join(tmp, "state")
+        home = os.path.join(tmp, "home")
+        for d in (state, home):
+            os.makedirs(d, mode=0o700, exist_ok=True)
+        e = {"HOME": home, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8", "HAYFIND_HOME": state,
+             "HAYFIND_PROFILE": profile, "HAYFIND_NO_AUTODEPLOY": "1", "HAYFIND_FAKE_MODELS": "1",
+             "HAYFIND_NO_LAUNCHD": "1", "HAYFIND_DRY_MAIL": "1", "PYTHONDONTWRITEBYTECODE": "1",
+             FIRST_ROOT_VAR: root, "MCPL_SRC": str(SRC), "MCPL_ANSWERS": ans, "MCPL_SEEN": self.seen_path,
+             "MCPL_PATCH": json.dumps(patch or {})}
+        for var in ("HAYFIND_PROJECTS", "HAYFIND_REM_DIR", "HAYFIND_GPU_DIR", "HAYFIND_NOTES_DB", "TZ"):
+            if os.environ.get(var):
+                e[var] = os.environ[var]
+        e.update(env or {})
+        self.started = time.monotonic()
+        self.proc = subprocess.Popen([sys.executable, "-I", "-B", launcher], stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=e, cwd=tmp)
+        case.addCleanup(self.kill)
+        self.msgs = queue.Queue()
+        self.err = []
+        threading.Thread(target=self._out, daemon=True).start()
+        threading.Thread(target=self._err, daemon=True).start()
+
+    def _out(self):
+        for raw in iter(self.proc.stdout.readline, b""):
+            self.msgs.put((time.monotonic(), time.time(), json.loads(raw.decode("utf-8"))))
+
+    def _err(self):
+        for raw in iter(self.proc.stderr.readline, b""):
+            self.err.append(raw.decode("utf-8", "replace").rstrip("\n"))
+
+    def send(self, msg):
+        self.proc.stdin.write((json.dumps(msg) + "\n").encode("utf-8"))
+        self.proc.stdin.flush()
+        return time.monotonic()
+
+    def answer(self, mid, timeout=40):
+        """(the answer to request `mid`, when it came by the monotonic clock, and by the wall clock)."""
+        end = time.monotonic() + timeout
+        while True:
+            left = end - time.monotonic()
+            self.case.assertGreater(left, 0, "no answer to %r in time; stderr: %s" % (mid, self.err))
+            try:
+                mono, wall, m = self.msgs.get(timeout=left)
+            except queue.Empty:
+                continue
+            if isinstance(m, dict) and m.get("id") == mid:
+                if "result" in m and isinstance(m["result"].get("content"), list):
+                    self.case.assertNotIn("file://", m["result"]["content"][0]["text"].replace(MCP.PLAIN_PATH, ""))
+                return m, mono, wall
+
+    def call(self, mid, name, args, timeout=40):
+        t0 = self.send(M.tool_req(name, args, mid))
+        m, mono, wall = self.answer(mid, timeout)
+        return m, mono - t0, wall
+
+    def tools(self, mid):
+        t0 = self.send(M.req("tools/list", mid))
+        m, mono, _ = self.answer(mid)
+        return m["result"]["tools"][0]["description"], mono - t0
+
+    def seen(self):
+        try:
+            with open(self.seen_path, encoding="utf-8") as f:
+                return [json.loads(x) for x in f if x.strip()]
+        except FileNotFoundError:
+            return []
+
+    def end(self):
+        """Closes stdin; (exit code, seconds it took to end)."""
+        t0 = time.monotonic()
+        self.proc.stdin.close()
+        rc = self.proc.wait(timeout=20)
+        return rc, time.monotonic() - t0
+
+    def kill(self):
+        if self.proc.poll() is None:
+            self.proc.kill()
+            self.proc.wait(timeout=20)
+        for s in (self.proc.stdin, self.proc.stdout, self.proc.stderr):
+            try:
+                s.close()
+            except (OSError, ValueError):
+                pass
+
+
+SLEEPER = '''
+    import os
+    import time
+    with open(%(count)r, "a") as f:
+        f.write("imported\\n")
+    time.sleep(%(secs)s)
+'''
+
+
+class ProcessChecks(_Temp):
+    def child(self, folders, answers=None, env=None, patch=None, root=None):
+        root = root or os.path.join(self.tmp, "root")
+        os.makedirs(root, exist_ok=True)
+        a = {"known": None, "search": M.found(M.hit(1, SHED)),
+             "docs": {SHED: M.doc(SHED)["doc"]}}
+        a.update(answers or {})
+        sub = os.path.join(self.tmp, "child-%d" % self.n)
+        self.n += 1
+        os.makedirs(sub)
+        return Child(self, sub, self.profile(folders), a, root, env=env, patch=patch)
+
+    def initialize(self, ch):
+        ch.send(M.req("initialize", "init", {"protocolVersion": "2025-06-18"}))
+        m, mono, _ = ch.answer("init", timeout=20)
+        self.assertEqual(m["result"]["capabilities"], {"tools": {"listChanged": False}})
+        return mono - ch.started
+
+    def test_an_import_that_blocks_forever(self):
+        fifo = os.path.join(self.tmp, "nobody-writes")
+        os.mkfifo(fifo)
+        blocked = self.folder("blocked", {"blocked.py": "open(%r).read()\n" % fifo})
+        ch = self.child([blocked, self.folder("plug", {"example_open.py": EXAMPLE})],
+                        answers={"known": ["file", "note", "page"]})
+        self.assertLess(self.initialize(ch), 8)
+        desc, took = ch.tools("list")
+        self.assertIn("This Mac's sources: they can't be listed right now.", desc)
+        self.assertLess(took, L.LOAD_WAIT_S + 1.5)
+        m, took, _ = ch.call(1, "search", {"query": "lantern"})
+        self.assertFalse(m["result"]["isError"], m)
+        self.assertLess(took, L.LINK_BUDGET_S + 1.5)
+        self.assertNotIn(OPEN, m["result"]["content"][0]["text"])
+        m, took, _ = ch.call(2, "search", {"query": "lantern", "sources": ["Shelf", "shelf", "FILE"]})
+        self.assertTrue(m["result"]["isError"])
+        self.assertIn("unknown source 'shelf' (file, note, page)", m["result"]["content"][0]["text"])
+        self.assertLess(took, 1.5)
+        self.assertEqual([s["sources"] for s in ch.seen()], [[], ["shelf", "file"]])
+        m, took, _ = ch.call(3, "read", {"id": SHED})
+        self.assertFalse(m["result"]["isError"])
+        self.assertLess(took, L.LINK_BUDGET_S + 1.5)
+        rc, took = ch.end()
+        self.assertEqual(rc, 0)
+        self.assertLess(took, 2)
+        self.assertEqual(len(ch.err), 3, ch.err)
+        self.assertRegex(ch.err[0], r"^hayfind mcp: tool=search mode=fast ok=1 items=1 ms=\d+ link_problem=loading$")
+        self.assertRegex(ch.err[1], r"^hayfind mcp: tool=search mode=fast ok=0 items=0 ms=\d+ why=bad-request$")
+        self.assertRegex(ch.err[2], r"^hayfind mcp: tool=read mode=- ok=1 items=1 ms=\d+ link_problem=loading$")
+
+    def test_an_unlisted_source_is_said_so_when_the_names_cant_be_had(self):
+        fifo = os.path.join(self.tmp, "nobody-writes")
+        os.mkfifo(fifo)
+        blocked = self.folder("blocked", {"blocked.py": "open(%r).read()\n" % fifo})
+        many = ["plugin%02d" % i for i in range(60)]
+        ch = self.child([blocked], answers={"known": many}, patch={"LOAD_WAIT_S": 1})
+        self.initialize(ch)
+        m, took, _ = ch.call(1, "search", {"query": "lantern", "sources": ["shelf"]})
+        t = m["result"]["content"][0]["text"]
+        self.assertTrue(t.endswith(" This Mac's sources can't be listed right now."), t)
+        self.assertLess(took, 3)
+        ch.end()
+
+    def test_a_slow_import_that_ends_in_time_is_waited_for(self):
+        reader = '''
+            import time
+            from hayfind.registry import ReaderSpec
+            time.sleep(3)
+
+            def scan(ctx):
+                return iter(())
+
+            READER = ReaderSpec(name="shelf", scan=scan)
+        '''
+        ch = self.child([self.folder("plug", {"shelf.py": reader})])
+        self.initialize(ch)
+        desc, took = ch.tools("list")
+        self.assertIn("shelf", desc)
+        self.assertNotIn("can't be listed", desc)
+        self.assertLess(took, L.LOAD_WAIT_S)
+        ch.end()
+
+    def test_a_slow_import_past_the_wait_is_listed_once_it_has_loaded(self):
+        reader = '''
+            import time
+            from hayfind.registry import ReaderSpec
+            time.sleep(4)
+
+            def scan(ctx):
+                return iter(())
+
+            READER = ReaderSpec(name="shelf", scan=scan)
+        '''
+        ch = self.child([self.folder("plug", {"shelf.py": reader})], patch={"LOAD_WAIT_S": 2})
+        self.initialize(ch)
+        desc, took = ch.tools("list-1")
+        self.assertIn("they can't be listed right now", desc)
+        self.assertLess(took, 2 + 1.5)
+        end = time.monotonic() + 20
+        n = 1
+        while True:
+            n += 1
+            desc, _ = ch.tools("list-%d" % n)
+            if "shelf" in desc:
+                break
+            self.assertLess(time.monotonic(), end, desc)
+            time.sleep(0.3)
+        self.assertNotIn("can't be listed", desc)
+        ch.end()
+
+    def test_one_loader_a_read_first_and_a_slow_link_hook_module(self):
+        count = os.path.join(self.tmp, "imports.txt")
+        slow = textwrap.dedent(SLEEPER % {"count": count, "secs": 3}) + textwrap.dedent(EXAMPLE)
+        ch = self.child([self.folder("plug", {"example_open.py": slow})])
+        m, took, _ = ch.call(1, "read", {"id": SHED})
+        self.assertFalse(m["result"]["isError"])
+        self.assertLess(took, L.LINK_BUDGET_S + 2.5)
+        self.assertNotIn(OPEN, m["result"]["content"][0]["text"])
+        m, took, _ = ch.call(2, "search", {"query": "lantern"})
+        self.assertIn(OPEN + "example-open://shelf/yard/shed.md", m["result"]["content"][0]["text"])
+        m, took, _ = ch.call(3, "read", {"id": SHED})
+        self.assertIn(OPEN + "example-open://shelf/yard/shed.md", m["result"]["content"][0]["text"])
+        rc, _ = ch.end()
+        self.assertEqual(rc, 0)
+        with open(count) as f:
+            self.assertEqual(f.read(), "imported\n")                  # one import, one loader
+        self.assertTrue(ch.err[0].endswith(" link_problem=loading"), ch.err)
+        self.assertTrue(ch.err[1].endswith(" links=1") and ch.err[2].endswith(" links=1"), ch.err)
+
+    def test_a_first_search_waits_for_a_slow_load_and_has_its_links(self):
+        count = os.path.join(self.tmp, "imports.txt")
+        slow = textwrap.dedent(SLEEPER % {"count": count, "secs": 3}) + textwrap.dedent(EXAMPLE)
+        ch = self.child([self.folder("plug", {"example_open.py": slow})])
+        m, took, _ = ch.call(1, "search", {"query": "lantern"})
+        self.assertIn(OPEN + "example-open://shelf/yard/shed.md", m["result"]["content"][0]["text"])
+        self.assertLess(took, L.LOAD_WAIT_S)
+        ch.end()
+        with open(count) as f:
+            self.assertEqual(f.read(), "imported\n")
+
+    def test_a_hook_that_hangs_is_left_behind(self):
+        calls = os.path.join(self.tmp, "calls.txt")
+        hang = '''
+            import threading
+            from hayfind.hooks import LinkHook, OpenLink
+
+            def link(hit):
+                with open(%r, "a") as f:
+                    f.write(hit.doc_id + "\\n")
+                threading.Event().wait(30)
+                return None
+
+            LINK_HOOK = LinkHook("a_hangs", link)
+        ''' % calls
+        fine = '''
+            from hayfind.hooks import LinkHook, OpenLink
+            LINK_HOOK = LinkHook("b_fine", lambda hit: OpenLink(url="example-open://fine/" + hit.path))
+        '''
+        two = M.found(M.hit(1, SHED), M.hit(2, "file:yard/orchard.md"))
+        ch = self.child([self.folder("plug", {"a_hangs.py": hang, "b_fine.py": fine})], answers={"search": two})
+        m, _, wall = ch.call(1, "search", {"query": "lantern"})
+        self.assertFalse(m["result"]["isError"])
+        self.assertLess(wall - ch.seen()[-1]["at"], L.LINK_BUDGET_S + 1.5)
+        self.assertNotIn(OPEN, m["result"]["content"][0]["text"])
+        m, took, _ = ch.call(2, "search", {"query": "lantern"})
+        self.assertLess(took, 1.0)
+        self.assertEqual(m["result"]["content"][0]["text"].count(OPEN + "example-open://fine/"), 2)
+        rc, took = ch.end()
+        self.assertEqual(rc, 0)
+        self.assertLess(took, 2)                                     # the hung thread is a daemon
+        with open(calls) as f:
+            self.assertEqual(f.read(), SHED + "\n")
+        self.assertTrue(ch.err[0].endswith(" links=0 link_problem=slow"), ch.err)
+        self.assertTrue(ch.err[1].endswith(" links=2"), ch.err)
+
+    def test_the_first_root_from_its_variable(self):
+        other = os.path.join(self.tmp, "not the first of the roots")
+        ch = self.child([self.folder("plug", {"example_open.py": EXAMPLE})], root=other)
+        m, _, _ = ch.call(1, "search", {"query": "lantern"})
+        self.assertIn(OPEN + "example-open://shelf/yard/shed.md", m["result"]["content"][0]["text"])
+        ch.end()
+        self.assertNotEqual(str(C.FIRST_ROOT), other)
+
+
+# The text before link hooks for the same answers, as main's format_results and format_document printed it.
+GOLDEN_SEARCH_ANSWER = {"ok": True, "search_id": 4, "mode_used": "fast", "notes": ["an invented note"], "results": [
+    {"rank": 1, "doc_id": "file:yard/shed.md", "source": "file", "title": "shed.md", "date": "2026-05-10",
+     "path": "yard/shed.md", "snippet": "the heron lantern", "state": "live", "flags": []},
+    {"rank": 2, "doc_id": "convo:abc123", "source": "convo", "title": "An invented talk", "date": "2026-05-11",
+     "snippet": "a lantern by the shed", "state": "live", "flags": []},
+    {"rank": 3, "doc_id": "file:yard/orchard.md", "source": "file", "title": "orchard.md", "date": "2026-05-09",
+     "path": "yard/orchard.md", "snippet": "quince", "state": "evicted", "flags": []}]}
+GOLDEN_NOPATH_ANSWER = {"ok": True, "search_id": 5, "mode_used": "exact", "notes": [], "results": [
+    {"rank": 1, "doc_id": "convo:abc123", "source": "convo", "title": "An invented talk", "date": "2026-05-11",
+     "snippet": "a lantern by the shed", "state": "live", "flags": []}]}
+GOLDEN_DOC = {"doc_id": "file:yard/shed.md", "source": "file", "title": "shed.md", "date": "2026-05-10",
+              "path": "yard/shed.md", "state": "live", "extra": {"folder": "yard"}, "flags": [],
+              "chunks": [{"seq": 0, "text": "part zero"}, {"seq": 1, "text": "part one"}]}
+GOLDEN_SEARCH = (
+    "3 results (fast search):\n\n1. shed.md\n   id: file:yard/shed.md\n   source: file · date: 2026-05-10\n"
+    "   path: yard/shed.md\n   snippet: the heron lantern\n\n2. An invented talk\n   id: convo:abc123\n"
+    "   source: convo · date: 2026-05-11\n   snippet: a lantern by the shed\n\n3. orchard.md\n"
+    "   id: file:yard/orchard.md\n   source: file · date: 2026-05-09\n   path: yard/orchard.md\n"
+    "   note: the file is in iCloud, not on this Mac; its indexed text is kept\n   snippet: quince\n\n"
+    "note: an invented note\n\nRead one in full with read and its id.")
+GOLDEN_NOPATH = ("1 result (exact search):\n\n1. An invented talk\n   id: convo:abc123\n"
+                 "   source: convo · date: 2026-05-11\n   snippet: a lantern by the shed\n\n"
+                 "Read one in full with read and its id.")
+GOLDEN_READ = ("shed.md\nid: file:yard/shed.md\nsource: file · date: 2026-05-10\npath: yard/shed.md\nfolder: yard\n"
+               "parts 0 to 1 of 2, numbered from 0 as from_chunk is\n\npart zero\n\npart one")
+GOLDEN_READ_NOPATH = ("shed.md\nid: file:yard/shed.md\nsource: file · date: 2026-05-10\nfolder: yard\n"
+                      "part 1 of 2, numbered from 0 as from_chunk is\n\npart one")

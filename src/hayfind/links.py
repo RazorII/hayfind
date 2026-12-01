@@ -377,9 +377,10 @@ def _for_answer(results, deadline, plugins):
     if not results or (plugins.loaded.is_set() and not plugins.hooks):
         return {}, (0 if installed else None), told
     now = _now()
-    end = min(now + LINK_BUDGET_S, deadline - 1.0)
-    if end - now < LINK_BUDGET_S:
+    left = deadline - 1.0 - now                         # never past the call's deadline less a second
+    if left < LINK_BUDGET_S:
         return {}, (0 if installed else None), _pick({"budget", told} - {None})
+    end = now + LINK_BUDGET_S
     st = _Answer(results)
     th = threading.Thread(target=_work, args=(plugins, st, end), name="hayfind-mcp-links")
     th.daemon = True
