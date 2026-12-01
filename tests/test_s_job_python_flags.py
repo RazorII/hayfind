@@ -37,17 +37,46 @@ from test_s_freshness_models import Tree   # noqa: E402
 
 SCRIPTS = ("run_job.sh", "job_steps.sh", "freshness_check.sh", "deploy.sh")
 SYSTEM_PY = "/usr/bin/python3"
-CALL = re.compile(r'(?<![\w/$={])(?:/usr/bin/python3|"\$PY"|\$PY\b)')
 COMMENT = re.compile(r"(?:^|\s)#(?:\s.*)?$")          # a comment line, or a comment after a command
+ASSIGN = re.compile(r"""^\s*(?:(?:export|local|readonly|declare(?:\s+-\w+)*)\s+)?"""
+                    r"""([A-Za-z_]\w*)=(["']?)(\S*?)\2(?:\s|;|$)""")   # NAME=value, NAME="value", local NAME=...
+
+
+def _lines(name):
+    return [COMMENT.sub("", line) for line in (LIBEXEC / name).read_text(encoding="utf-8").splitlines()]
+
+
+def system_python_names(*names):
+    """PY and every variable these scripts (and `names`) set to the system Python or to such a variable, so a
+    script that sources another one is read with its names too."""
+    assigned = []
+    for name in SCRIPTS + names:
+        if (LIBEXEC / name).is_file():
+            assigned += [m.group(1, 3) for m in map(ASSIGN.match, _lines(name)) if m]
+    out, grew = {"PY"}, True
+    while grew:
+        grew = False
+        for var, value in assigned:
+            if var not in out and (value == SYSTEM_PY or (value.startswith("$") and value.strip("${}") in out)):
+                out.add(var)
+                grew = True
+    return out
+
+
+def call_pattern(names):
+    alt = "|".join(sorted(re.escape(v) for v in names))
+    return re.compile(r'(?<![\w/$={])(?<!=")(?:/usr/bin/python3|"\$(?:%s)"|"\$\{(?:%s)\}"|\$\{(?:%s)\}|\$(?:%s)\b)'
+                      % (alt, alt, alt, alt))
 
 
 def calls(name):
     """(line number, the line, what follows the call) of every call of the system Python in a script, comments
-    aside."""
+    aside: by its path, or through a variable that holds it (system_python_names), written $NAME, "$NAME",
+    ${NAME} or "${NAME}"; an assignment's value is not a call."""
+    call = call_pattern(system_python_names(name))
     out = []
-    for n, line in enumerate((LIBEXEC / name).read_text(encoding="utf-8").splitlines(), 1):
-        line = COMMENT.sub("", line)
-        for m in CALL.finditer(line):
+    for n, line in enumerate(_lines(name), 1):
+        for m in call.finditer(line):
             out.append((n, line, line[m.end():]))
     return out
 
