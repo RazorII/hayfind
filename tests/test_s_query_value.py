@@ -6,23 +6,24 @@ redact_rules' ls-url-credential takes a URL's query or fragment value named like
 hold, unencoded, the unreserved characters (letters, digits, - . _ ~), percent escapes, the sub-delimiters
 (! $ & ' ( ) * + , ; =), and : @ / ?; the WHATWG URL Standard, which browsers follow, also leaves [ ] { } | ^ raw in a
 query, and none of those ends a URL in prose. The value runs through every one of them but & and ;, which part one
-parameter from the next, up to a # or a blank, as redact.redact_url takes a link's whole value, a ? inside it or at
-its start included, and a [ inside it: only a value that starts with a [ is left, since redact_url's own placeholder
-([redacted]) and every redaction mark start with one, and a second scan must find neither again. " < > ` and the
-backslash end it, as they end a URL in HTML, Markdown, JSON and code, and so does a character beyond ASCII, since
-Thai text has no blank to stop at.
+parameter from the next, and the [, up to a # or a blank, as redact.redact_url takes a link's whole value, a ? inside
+it or at its start included. The [ ends it because redact_url's own placeholder ([redacted]) and every redaction mark
+start with one: a second scan must find nothing in redacted text, and a value of fewer than four characters right
+before a mark would run on into it. " < > ` and the backslash end it too, as they end a URL in HTML, Markdown, JSON
+and code, and so does a character beyond ASCII, since Thai text has no blank to stop at.
 
 TestQueryValue, without gitleaks: the value class is exactly that set; a value holding any of them, or starting with
-one but a [, is taken whole, and redact_url agrees; one starting with a [, a placeholder or a mark, is no match; each
-character kept out ends the value. TestMeasuredFromItsAnchors, without gitleaks: the rule is measured from its
+one, is taken whole, and redact_url agrees; one starting with a [, a placeholder or a mark, is no match; each
+character kept out, the [ among them, ends the value. TestMeasuredFromItsAnchors, without gitleaks: the rule is measured from its
 anchors (redact.MEASURED_RULES): on invented texts every match it can make starts at one of the stretches
 redact._url_credential_spans gives and lies inside it, the window bound holds the longest, and a blank-free line of
 numbers and punctuation with no credential name in it is no long stretch, so the key characters (redact.RUN_CHARS)
 stay the ones gitleaks' own one-line rules take. TestQueryValueScanned, with gitleaks: a password holding a ? or
 starting with one is redacted whole; a long value across a window cut leaves no part of itself in any stored chunk;
 one longer than a seam can hold withholds the chunks around it; a long blank-free line of punctuated numbers
-withholds nothing; and redact_url's placeholder or a mark after a credential's name is left as it is. The classes
-that run gitleaks skip without it, as the other gitleaks tests do. The texts are invented and the values random:
+withholds nothing; redact_url's placeholder or a mark after a credential's name is left as it is; and a value of
+three characters or fewer right before a credential the scan redacts (a signed link's expiry, say) stays, while
+nothing is withheld, in an item or a document. The classes that run gitleaks skip without it, as the other gitleaks tests do. The texts are invented and the values random:
 never a real secret.
 
 stdlib only; runs on /usr/bin/python3 3.9.
@@ -58,13 +59,15 @@ DATE = "2026-10-01"
 WORDS = ("garden", "compost", "river", "lamp", "window", "orange", "table", "kettle", "bridge", "pencil", "cloud")
 STEP = C.WINDOW - C.OVERLAP
 # RFC 3986's query characters besides letters and digits: unreserved, a percent escape's %, the sub-delimiters, and
-# : @ / ?; and those the WHATWG URL Standard leaves raw in a query besides. & and ; part one parameter from the next.
+# : @ / ?; and those the WHATWG URL Standard leaves raw in a query besides, but the [ that starts every redaction mark.
+# & and ; part one parameter from the next.
 QUERY = "-._~" + "%" + "!$&'()*+,;=" + ":@/?"
-WHATWG = "[]{}|^"
+WHATWG = "]{}|^"
 VALUE = QUERY.replace("&", "").replace(";", "") + WHATWG
-# What ends a value: what ends a URL in HTML, Markdown, JSON and code, and characters beyond ASCII (Thai, a letter
-# with an accent, a dash), besides the blank, & ; and #.
-ENDS = '"<>`' + chr(92) + chr(0xE01) + chr(0xE34) + chr(0xE9) + chr(0x2013) + chr(0x3002)
+# What ends a value: the [, what ends a URL in HTML, Markdown, JSON and code, and characters beyond ASCII (Thai, a
+# letter with an accent, a dash), besides the blank, & ; and #.
+ENDS = "[" + '"<>`' + chr(92) + chr(0xE01) + chr(0xE34) + chr(0xE9) + chr(0x2013) + chr(0x3002)
+HEX = "0123456789abcdef"
 
 
 def rnd(n, alphabet=ALNUM):
@@ -129,16 +132,13 @@ class TestQueryValue(unittest.TestCase):
     def test_its_value_class_is_the_query_characters_but_the_parameter_breaks(self):
         want = set(string.ascii_letters + string.digits + VALUE)
         self.assertEqual(class_chars(R.URL_VALUE_CHARS), want)
-        self.assertEqual(class_chars(R.URL_VALUE_FIRST), want - {"["})
-        self.assertTrue(rule()["regex"].endswith("=[" + R.URL_VALUE_FIRST + "][" + R.URL_VALUE_CHARS + "]{3,}"))
+        self.assertNotIn("[", class_chars(R.URL_VALUE_CHARS))
+        self.assertTrue(rule()["regex"].endswith("=[" + R.URL_VALUE_CHARS + "]{4,}"))
 
     def test_a_value_holding_or_starting_with_any_of_them_is_taken_whole(self):
         rx = re.compile(rule()["regex"])
         for ch in VALUE:
-            forms = ["Q" + rnd(5) + ch + rnd(6), rnd(8) + ch]
-            if ch != "[":                                   # a value starting with a [ is no match (below)
-                forms.append(ch + rnd(8))
-            for value in forms:
+            for value in ("Q" + rnd(5) + ch + rnd(6), rnd(8) + ch, ch + rnd(8)):
                 with self.subTest(value=value):
                     for sep in ("&page=2", ";v=1", "#top", " next", "\n", ""):
                         m = rx.search("https://example.com/login?password=" + value + sep)
@@ -193,7 +193,7 @@ class TestMeasuredFromItsAnchors(unittest.TestCase):
         names = ["token", "password", "x-amz-signature", "api_key", "my.session.id", "rlkey", "page", "q", "id",
                  "access_token", "X-Goog-Credential", "PASSWD", "to" + chr(0x212A) + "en", chr(0x17F) + "ecret"]
         pieces = ["?", "&", ";", "#", "=", " ", "\n", "/", ":", "@", "!", "'", "(", ")", ",", "$", "*", "+", "%2F",
-                  "-", ".", "_", "~", "a", "Z", "9", "k", chr(0x17F), chr(0x212A), chr(0xFC)] + list(WHATWG + '"<>`')
+                  "-", ".", "_", "~", "a", "Z", "9", "k", chr(0x17F), chr(0x212A), chr(0xFC)] + list("[" + WHATWG + '"<>`')
         found = 0
         for _ in range(400):
             parts = []
@@ -264,6 +264,46 @@ class TestQueryValueScanned(Staging, unittest.TestCase):
         for key, text in items:
             with self.subTest(key=key):
                 self.assertEqual(out[key], (text, 0, []))
+
+    def test_a_short_value_before_a_redacted_one_stays_and_nothing_is_withheld(self):
+        """The first pass leaves a value of three characters or fewer and redacts the credential after it, whose mark
+        then follows that short value directly: the second scan must not read the two as one value."""
+        items, short, secret = [], {}, {}
+        for n in range(4):
+            for sep in "&;#":
+                key = "%d%s" % (n, sep)
+                short[key], secret[key] = rnd(n), rnd(14)
+                items.append((key, "see https://example.com/cb?token=%s%spassword=%s ok\n" % (short[key], sep,
+                                                                                               secret[key])))
+        signed = {
+            "amz": ("get https://files.example.com/f.txt?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=" + rnd(20) +
+                    "/20261201/us-east-1/s3/aws4_request&X-Amz-Date=20261201T000000Z&X-Amz-Expires=300"
+                    "&X-Amz-SignedHeaders=host&X-Amz-Signature=" + rnd(64, HEX) + " ok\n", "&X-Amz-Expires=300"),
+            "goog": ("get https://store.example.com/b/o?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=" + rnd(20) +
+                     "&X-Goog-Date=20261201T000000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host&X-Goog-Signature=" +
+                     rnd(64, HEX) + " ok\n", "&X-Goog-Expires=900")}
+        items += [(key, text) for key, (text, _) in signed.items()]
+        out = X.scan_and_redact(items, self.staging)
+        self.assert_nothing_staged()
+        for key, text in items:
+            with self.subTest(key=key):
+                red, n, rules = out[key]
+                self.assertIsNotNone(red, "withheld")
+                self.assertIn("ls-url-credential", rules)
+                if key in signed:
+                    self.assertIn(signed[key][1] + "[redacted: ", red)
+                    self.assertNotIn(text.split("Signature=")[1].split()[0], red)
+                else:
+                    self.assertIn("?token=%s[redacted: " % short[key], red)
+                    self.assertNotIn(secret[key], red)
+        text, expiry = signed["amz"]
+        doc = file_doc(prose(3000, 10) + "\n" + text + prose(3000, 11), "signed-link")
+        kept, stats = X.redact_docs([doc], self.staging)
+        self.assertEqual(stats["chunks_withheld"], 0)
+        stored = "".join(ch.text for ch in kept[0].chunks)
+        self.assertIn(expiry + "[redacted: ", stored)
+        self.assertNotIn(text.split("Signature=")[1].split()[0], stored)
+        self.assert_nothing_staged()
 
     def test_a_long_value_across_a_cut_leaves_no_part_in_any_chunk(self):
         value = "".join(secrets.choice(ALNUM + "?!,:'()*$" + WHATWG) for _ in range(6000))

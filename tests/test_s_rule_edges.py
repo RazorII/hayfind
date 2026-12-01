@@ -18,9 +18,10 @@ closer to the words.
 
 ls-url-credential takes a URL's query or fragment value named like a credential. TestUrlCredentialValue: its value
 runs on through every character RFC 3986 lets a query value hold up to the next & ; # or blank (! * $ ' ( ) , : @ ?
-among them), and the [ ] { } | ^ the WHATWG URL Standard leaves raw in a query, as redact.redact_url takes a link's
-whole value, and the rule is measured from its anchors (MEASURED_RULES), so the window bound holds a value however it
-is punctuated; with gitleaks, a password holding any of them is redacted whole, and the parameter after it is kept.
+among them), and the ] { } | ^ the WHATWG URL Standard leaves raw in a query (its [ ends the value, since every
+redaction mark starts with one), as redact.redact_url takes a link's whole value, and the rule is measured from its
+anchors (MEASURED_RULES), so the window bound holds a value however it is punctuated; with gitleaks, a password
+holding any of them is redacted whole, and the parameter after it is kept.
 
 The classes that run gitleaks skip without it, as the other gitleaks tests do. The texts are invented and the keys
 random: never a real secret.
@@ -213,7 +214,7 @@ class TestAppPasswordNearItsWords(Staging, unittest.TestCase):
 
 
 SPECIAL = "!*$'(),:@?"              # characters RFC 3986 lets a query value hold besides letters, digits and -._~%+/=
-SPECIAL += "[]{}|^"                 # and those the WHATWG URL Standard leaves raw in a query besides
+SPECIAL += "]{}|^"                  # and those the WHATWG URL Standard leaves raw in a query besides, but the [
 
 
 def url_rule():
@@ -246,7 +247,7 @@ class TestUrlCredentialValue(unittest.TestCase):
 
     def test_its_value_is_measured_from_its_anchors(self):
         value_class = R.URL_VALUE_CHARS
-        self.assertTrue(url_rule()["regex"].endswith("[" + value_class + "]{3,}"))
+        self.assertTrue(url_rule()["regex"].endswith("=[" + value_class + "]{4,}"))
         chars = set()
         i = 0
         while i < len(value_class):
