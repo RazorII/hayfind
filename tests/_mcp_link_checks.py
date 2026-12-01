@@ -16,7 +16,8 @@ What they hold the code to:
   * containment: a hook that raises (SystemExit and KeyboardInterrupt too, nothing of it on stderr), a module that
     fails at import, broken declarations, a hook that hangs (benched for the process, its thread left behind, the
     process still ending at once on EOF), a call with too little time left, a search near its deadline while the
-    loader is held (the words as given, in time): each costs links and never an answer;
+    loader is held (the words as given, in time): each costs links and never an answer; and no answer waits for
+    the load: until the link hooks are known an answer has no links and the call log's line before link hooks;
   * the hit: a path and a root of letters from a non-Latin block with spaces, exactly as the server and the
     profile give them; the first root as HAYFIND_FIRST_ROOT sets it, "" with none; the source object as a copy;
     the hooks asked in order, the first answer that isn't None counting;
@@ -427,7 +428,7 @@ class ContainChecks(_InProcess):
         self.assertEqual((items, mode), (1, "fast"))
         self.assertEqual([c["scope"]["sources"] for c in f.calls], [["file"]])    # the words as given
         self.assertLess(took, 5 - 0.5)
-        self.assertIn(kept.link_log, ((None, "loading"), (None, "budget")))
+        self.assertEqual(kept.link_log, (None, None))
 
     def test_a_module_that_fails_at_import_leaves_the_other_folders_working(self):
         broken = self.folder("broken", {"broken.py": "raise RuntimeError('an invented import failure')\n"})
@@ -861,9 +862,9 @@ class ProcessChecks(_Children):
         self.assertEqual(rc, 0)
         self.assertLess(took, 2)
         self.assertEqual(len(ch.err), 3, ch.err)
-        self.assertRegex(ch.err[0], r"^hayfind mcp: tool=search mode=fast ok=1 items=1 ms=\d+ link_problem=loading$")
+        self.assertRegex(ch.err[0], r"^hayfind mcp: tool=search mode=fast ok=1 items=1 ms=\d+$")
         self.assertRegex(ch.err[1], r"^hayfind mcp: tool=search mode=fast ok=0 items=0 ms=\d+ why=bad-request$")
-        self.assertRegex(ch.err[2], r"^hayfind mcp: tool=read mode=- ok=1 items=1 ms=\d+ link_problem=loading$")
+        self.assertRegex(ch.err[2], r"^hayfind mcp: tool=read mode=- ok=1 items=1 ms=\d+$")
 
     def test_an_unlisted_source_is_said_so_when_the_names_cant_be_had(self):
         fifo = os.path.join(self.tmp, "nobody-writes")
@@ -982,8 +983,21 @@ class ProcessChecks(_Children):
         self.assertEqual(rc, 0)
         with open(count) as f:
             self.assertEqual(f.read(), "imported\n")                  # one import, one loader
-        self.assertTrue(ch.err[0].endswith(" link_problem=loading"), ch.err)
+        self.assertRegex(ch.err[0], r"^hayfind mcp: tool=read mode=- ok=1 items=1 ms=\d+$")
         self.assertTrue(ch.err[1].endswith(" links=1") and ch.err[2].endswith(" links=1"), ch.err)
+
+    def test_a_read_first_beside_a_slow_load_and_no_link_hook_waits_for_nothing(self):
+        count = os.path.join(self.tmp, "imports.txt")
+        ch = self.child([self.folder("slow", {"slow.py": SLEEPER % {"count": count, "secs": 3}})])
+        self.initialize(ch)
+        m, took, _ = ch.call(1, "read", {"id": SHED})
+        self.assertFalse(m["result"]["isError"], m)
+        self.assertLess(took, 0.3)
+        self.assertNotIn(OPEN, m["result"]["content"][0]["text"])
+        rc, _ = ch.end()
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(ch.err), 1, ch.err)
+        self.assertRegex(ch.err[0], r"^hayfind mcp: tool=read mode=- ok=1 items=1 ms=\d+$")
 
     def test_a_first_search_waits_for_a_slow_load_and_has_its_links(self):
         count = os.path.join(self.tmp, "imports.txt")

@@ -12,9 +12,11 @@ part 2: plug-ins), and that command's one plug-in loader.
               right now), and the loader goes on; a search waits no later than SPARE_S before its call's deadline,
               and then sends the words it was given. A caller that finds the thread held past LOAD_WAIT_S by an
               earlier call doesn't wait at all.
-  for_answer  the links of one answer: one daemon worker builds each result's LinkHit (its source object
-              looked up through the loader) and asks the hooks in order, LINK_BUDGET_S in all and never past the
-              call's deadline less a second. A hook that raises (any exception, SystemExit and KeyboardInterrupt
+  for_answer  the links of one answer: none while the loader hasn't collected the link hooks yet, so no answer
+              waits for the load and, with no link hook installed, the call log's line is the one before link
+              hooks; once it has, one daemon worker builds each result's LinkHit (its source object looked up
+              through the loader) and asks the hooks in order, LINK_BUDGET_S in all and never past the call's
+              deadline less a second. A hook that raises (any exception, SystemExit and KeyboardInterrupt
               included: no real interrupt comes to that thread), or answers anything but None or an OpenLink
               check() accepts, gives that result no link, and the next hook is asked; a hook the worker is still
               inside when the time is up is never asked again in this process (its thread is left to end on its
@@ -54,7 +56,7 @@ LINK_BUDGET_S = 1.0         # the hooks' time for one answer, in all
 SPARE_S = 2.0               # what a search keeps of its call's time for the server when it waits for the names
 URL_MOST = 2048
 WHERE_MOST = 2048
-PROBLEMS = ("slow", "failed", "refused", "budget", "loading")    # the call log's word, the first that arose here
+PROBLEMS = ("slow", "failed", "refused", "budget")    # the call log's word, the first that arose here
 _URL = re.compile(r"[a-z][a-z0-9+.-]{0,31}:[A-Za-z0-9\-._~:/?#@!$&*+,;=%]+\Z")
 _NO_SCHEMES = ("file", "javascript", "data", "vbscript")
 _SURROGATE = re.compile("[%s-%s]" % (chr(0xD800), chr(0xDFFF)))
@@ -352,7 +354,6 @@ class _Answer(object):
         self.lock = threading.Lock()
         self.over = False                   # the time is up: the worker asks no more hooks
         self.inside = None                  # the hook the worker is inside
-        self.loading = False                # the worker is waiting for the load
         self.links = {}
         self.problems = set()
         self.done = threading.Event()
@@ -360,11 +361,6 @@ class _Answer(object):
 
 def _work(plugins, st, end):
     try:
-        st.loading = True
-        if not plugins.loaded.wait(max(0.0, end - _now())):
-            st.problems.add("loading")
-            return
-        st.loading = False
         hooks = list(plugins.hooks)
         if not hooks:
             return
@@ -413,7 +409,8 @@ def _work(plugins, st, end):
 def for_answer(results, deadline, plugins=None):
     """({index in results: OpenLink}, links, problem) for one answer's results (search results, or a read's one
     document): `links` the number that got a link or a place, None when no link hook is installed (or none is
-    known yet); `problem` one of PROBLEMS, or None. Never raises (KeyboardInterrupt aside)."""
+    known yet: an answer never waits for the load); `problem` one of PROBLEMS, or None. Never raises
+    (KeyboardInterrupt aside)."""
     try:
         return _for_answer(list(results or []), deadline, plugins if plugins is not None else shared())
     except KeyboardInterrupt:
@@ -431,9 +428,11 @@ def _pick(problems):
 
 def _for_answer(results, deadline, plugins):
     plugins.start()
+    if not plugins.loaded.is_set():                     # the hooks aren't known yet: no links, and no wait
+        return {}, None, None
     told = plugins.tell_problems()
-    installed = plugins.loaded.is_set() and bool(plugins.hooks)
-    if not results or (plugins.loaded.is_set() and not plugins.hooks):
+    installed = bool(plugins.hooks)
+    if not results or not installed:
         return {}, (0 if installed else None), told
     now = _now()
     left = deadline - 1.0 - now                         # never past the call's deadline less a second
@@ -451,9 +450,8 @@ def _for_answer(results, deadline, plugins):
             plugins.bench(st.inside)
             st.problems.add("slow")
         elif not st.done.is_set():
-            st.problems.add("loading" if st.loading else "budget")
+            st.problems.add("budget")
         got = dict(st.links)
         problems = set(st.problems)
-    problems.add(told if told is not None else plugins.tell_problems())
-    installed = plugins.loaded.is_set() and bool(plugins.hooks)
-    return got, (len(got) if installed else None), _pick(problems)
+    problems.add(told)
+    return got, len(got), _pick(problems)
