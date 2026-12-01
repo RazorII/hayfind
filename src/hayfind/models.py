@@ -569,6 +569,18 @@ def _torch_dtype(name):
     return getattr(torch, name)
 
 
+def _pinned_folder(key):
+    """The absolute folder the loaders read: snapshot_dir(key), the pinned revision's own snapshot in the hub
+    cache, which weights_present checks. A repository name ("org/name") would first be looked for as a folder
+    relative to the working folder, which could hold other files at any revision; an absolute folder never is.
+    FileNotFoundError (an OSError) naming the folder when the cache doesn't hold the revision."""
+    import errno
+    snap = snapshot_dir(key)
+    if not snap.is_dir():
+        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(snap))
+    return str(snap)
+
+
 class Embedder:
     """A pinned SentenceTransformer, loaded as bench.load_model does, from its space's lock (lock_row: the
     model, revision, prompts and dtype the space was built with; bf16, or fp16 where the profile's tier says
@@ -585,7 +597,7 @@ class Embedder:
         t0 = time.time()
         self.device = _device()
         self.dtype = lk["dtype"]
-        self.model = SentenceTransformer(self.row["id"], revision=self.row["rev"], device=self.device,
+        self.model = SentenceTransformer(_pinned_folder(key), revision=self.row["rev"], device=self.device,
                                          local_files_only=True, trust_remote_code=bool(self.row.get("remote_code")),
                                          model_kwargs={"dtype": _torch_dtype(self.dtype)})
         cap = int(lk["max_tokens"])
@@ -641,8 +653,9 @@ class Reranker:
         self.key, self.row = key, RERANKERS[key]
         t0 = time.time()
         self.device = _device()
-        self.model = CrossEncoder(self.row["id"], revision=self.row["rev"], device=self.device, max_length=1024,
-                                  trust_remote_code=self.row.get("remote_code", False), local_files_only=True,
+        self.model = CrossEncoder(_pinned_folder(key), revision=self.row["rev"], device=self.device,
+                                  max_length=1024, trust_remote_code=self.row.get("remote_code", False),
+                                  local_files_only=True,
                                   model_kwargs={"dtype": _torch_dtype(DTYPE)})
         self.load_s = time.time() - t0
 
