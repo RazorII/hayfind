@@ -1006,16 +1006,16 @@ def _pinned(plans):
 
 def _timeout(staged, seams):
     """gitleaks' time limit for one run over staged [(number, text)]: TIMEOUT_S for what the items need, and as much
-    again for the seams among them (numbers in `seams`) as their share of the bytes, at most twice TIMEOUT_S. Seams
-    add to what gitleaks reads, about two thirds again in a batch of long documents; they must not take the time the
-    items had."""
+    again for the seams among them (numbers in `seams`) as their share of the bytes, at most twice TIMEOUT_S; never
+    less than TIMEOUT_S, nothing staged but the probe included. Seams add to what gitleaks reads, about as much again
+    in a batch of long documents; they must not take the time the items had."""
     seams = set(seams)
     total = mine = 0
     for i, t in staged:
         size = len(t.encode("utf-8"))
         total += size
         mine += size if i in seams else 0
-    return TIMEOUT_S * min(2.0, total / max(1, total - mine))
+    return TIMEOUT_S * min(2.0, max(1.0, total / max(1, total - mine)))
 
 
 def _stage_and_scan(work, name, items, canary, probe, spare, seams=()):
@@ -1405,9 +1405,9 @@ def scan_and_redact(items, staging_dir, runs=()):
         if unpinned:
             C.log_event("scan-bounds-unpinned", items=unpinned, gitleaks=_gitleaks_version()[:40],
                         bounds=BOUNDS_GITLEAKS)
-        seams, withheld, unpinned = _plan_seams(texts, [[index[k] for k in run] for run in runs])
-        if unpinned:
-            C.log_event("scan-bounds-unpinned", seams=unpinned, gitleaks=_gitleaks_version()[:40],
+        seams, withheld, loose = _plan_seams(texts, [[index[k] for k in run] for run in runs])
+        if loose:                                        # seams cut on bounds this gitleaks may not hold to
+            C.log_event("scan-bounds-unpinned", seams=loose, gitleaks=_gitleaks_version()[:40],
                         bounds=BOUNDS_GITLEAKS)
         n_items = len(texts)
         seam_files = range(n_items, n_items + len(seams))

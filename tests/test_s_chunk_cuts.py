@@ -626,6 +626,22 @@ class TestSecretsAcrossChunkCuts(Staging, unittest.TestCase):
                 X.redact_docs([short], self.staging)
         self.assert_nothing_staged()
 
+    def test_a_run_with_nothing_staged_but_the_probe_keeps_its_time(self):
+        """Another gitleaks withholds every item of FRAGMENT_MIN_BYTES or more, so a batch of one such item stages
+        nothing but the probe: gitleaks still gets TIMEOUT_S, and the item comes back withheld."""
+        big = prose(X.FRAGMENT_MIN_BYTES + 5000, 30)
+        real = X._gitleaks
+        given = []
+
+        def wrap(work, in_dir, *rest):
+            given.append(rest[1])
+            return real(work, in_dir, *rest)
+        with mock.patch.object(X, "_gitleaks_version", lambda: "8.31.0"), mock.patch.object(X, "_gitleaks", wrap):
+            out = X.scan_and_redact([("big", big)], self.staging)
+        self.assertEqual(out["big"], (None, 0, [X.UNSLICEABLE]))
+        self.assertEqual(given, [X.TIMEOUT_S])
+        self.assert_nothing_staged()
+
     def test_a_seam_still_holding_a_finding_withholds_only_the_chunks_holding_it(self):
         """The check pass reports a finding in a seam near its end, in the last chunk alone: that chunk is
         withheld, and the token across the first cut is still redacted in the chunks before."""
