@@ -650,11 +650,14 @@ def route_python(route):
 def run_helper(run, route, script, args, timeout):
     """A route's helper `script` on the route's own interpreter, through RUNNER (so the tests' fakes answer), within
     the run's deadline: (rc, stdout, stderr, cut). rc is None on a timeout; cut says the deadline shortened it.
-    EngineError when the interpreter or the script is missing."""
+    EngineError when the interpreter or the script is missing. The interpreter runs with -s: one outside a venv (the
+    system's, Homebrew's) would otherwise read the user site-packages of $HOME at start-up, where a .pth file runs
+    code with the job's permissions. Not -I: the helper's own folder stays on sys.path, so a module beside it
+    imports, and RUNNER's clean environment (PYTHONDONTWRITEBYTECODE among it) still holds."""
     py = route_python(route)
     _require(py, script)
     t, cut = run.budget(timeout)
-    rc, out, err = RUNNER.run([py, str(script)] + [str(a) for a in args], t)
+    rc, out, err = RUNNER.run([py, "-s", str(script)] + [str(a) for a in args], t)
     return rc, out, err, cut
 
 # ------------------------------------------------------------------ Wayback

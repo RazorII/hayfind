@@ -104,7 +104,8 @@ class FakeNet(object):
                 raise AssertionError("unexpected curl: " + url)
             resps = self.pages[keys[-1]]
             return self._http(resps[0] if len(resps) == 1 else resps.pop(0))
-        name = os.path.basename(argv[1]) if len(argv) > 1 else ""
+        script = argv[2] if argv[1:2] == ["-s"] else (argv[1] if len(argv) > 1 else "")   # a route's runs with -s
+        name = os.path.basename(script)
         if name in self.helpers:
             return self.helpers[name](argv)
         raise AssertionError("unexpected command: %r" % argv)
@@ -497,7 +498,7 @@ class TestRouteApi(Base):
         self.prof = profile(pages={"fetch": True}, plugin_paths=[str(self.plugins)])
 
     def notes_helper(self, argv):
-        return 0, json.dumps({"title": "Note %s" % argv[2], "body": "note text " * 40}).encode(), b""
+        return 0, json.dumps({"title": "Note %s" % argv[3], "body": "note text " * 40}).encode(), b""
 
     def plugin(self):
         from hayfind import registry
@@ -512,8 +513,8 @@ class TestRouteApi(Base):
         helper_calls = [c for c in self.net.calls if c[0] == str(self.python)]
         self.assertEqual(len(helper_calls), 2, "per_run caps it at 2")
         for c in helper_calls:
-            self.assertEqual(c[1], str(self.helper))
-            self.assertEqual(c[3], "--json")
+            self.assertEqual(c[1:3], ["-s", str(self.helper)])
+            self.assertEqual(c[4], "--json")
         st = collections.Counter(self.row(u)["status"] for u in notes)
         self.assertEqual(st, {"ok": 2, "pending": 1})
         done = [u for u in notes if self.row(u)["status"] == "ok"][0]

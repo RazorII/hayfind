@@ -144,14 +144,17 @@ class FakeNet:
 
     def run(self, argv, timeout):
         argv = [str(a) for a in argv]
+        route = argv[1:2] == ["-s"]              # a route's helper runs with -s (fetch.run_helper): only then is
+        if route:                                # it answered, and it is recorded and answered without the flag
+            argv = argv[:1] + argv[2:]
         self.calls.append(argv)
         if argv[0] == L.CURL:
             return self._curl(argv)
         if argv[1].endswith(PF_HELPER):
             return self._pf(argv)
-        if argv[1].endswith(YT_HELPER):
+        if route and argv[1].endswith(YT_HELPER):
             return self._yt(argv)
-        if argv[1].endswith(PROD_HELPER):
+        if route and argv[1].endswith(PROD_HELPER):
             return self._prod(argv)
         raise AssertionError("unexpected command: %r" % argv)
 
