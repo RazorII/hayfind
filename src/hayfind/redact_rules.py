@@ -70,7 +70,10 @@ def _url_param_regex():
     # The value must start with 4+ token characters, so redact.redact_url's own "[redacted]"
     # placeholder never matches again (a link's key has to stay deterministic). It runs on through every character a
     # query value can hold (! $ ' ( ) * , : @ among them) to the next & ; # or blank, as redact_url takes a link's
-    # whole value; each of them is one of redact.RUN_CHARS, so the repeat stays a run the window bound measures.
+    # whole value; each of them is one of redact.RUN_CHARS, so the repeat stays a run the window bound measures. So a
+    # ) or ' that closes a Markdown link or a quoted string right after the value, or a comma after it, is redacted
+    # with it: a lost character in the stored text, where stopping before it would leave the last character of a
+    # value that ends with one (RE2 has no lookahead to tell the two apart).
     return (r"(?i)[?&;#](?:%s|[a-z0-9_.-]*(?:%s)[a-z0-9_.-]*|%s)=[A-Za-z0-9._~%%+/=!$'()*,:@-]{4,}"
             % (names, parts, prefixes))
 
@@ -192,7 +195,8 @@ RULES = [
          keywords=["token", "key", "sig", "auth", "code", "pass", "pwd", "secret", "session", "sid", "otp",
                    "credential", "x-amz-", "x-goog-"]),
     # Its regex matches prose too, wherever the words appear in the text gitleaks reads: redact keeps a finding only
-    # near the words or alone on its line (redact.NEAR_RULES, _drop_far).
+    # within 100 characters of the words or alone on its line (redact.NEAR_RULES, _drop_far), so a real password
+    # mid-sentence further from them is stored as it is, the price of not redacting the prose around them.
     dict(id="ls-google-app-password",
          description="A Google app password: four groups of four lowercase letters, near the words 'app password'",
          regex=r"\b(?:[a-z]{4} [a-z]{4} [a-z]{4} [a-z]{4}|[a-z]{16})\b",

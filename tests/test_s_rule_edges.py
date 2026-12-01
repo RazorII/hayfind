@@ -232,6 +232,17 @@ class TestUrlCredentialValue(unittest.TestCase):
                 self.assertEqual(X.redact_url("https://example.com/login?password=" + value + "&page=2"),
                                  ("https://example.com/login?password=[redacted]&page=2", True))
 
+    def test_a_closing_parenthesis_or_quote_after_the_value_goes_with_it(self):
+        """The value class holds ) and ', so the one that closes a Markdown link or a quoted string right after the
+        value is taken with it: a lost character in the stored text, never a part of the value left in it."""
+        rx = re.compile(url_rule()["regex"])
+        value = "Q" + rnd(11)
+        for text, closing in (("see [the link](https://example.com/cb?token=%s) and more" % value, ")"),
+                              ("url = 'https://example.com/cb?token=%s'\n" % value, "'"),
+                              ("open https://example.com/cb?token=%s, then sign in" % value, ",")):
+            with self.subTest(closing=closing):
+                self.assertEqual(rx.search(text).group(), "?token=" + value + closing)
+
     def test_its_characters_are_run_characters(self):
         value_class = url_rule()["regex"].rsplit("=[", 1)[1].split("]", 1)[0]
         chars = set()
