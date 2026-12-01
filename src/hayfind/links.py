@@ -19,10 +19,10 @@ part 2: plug-ins), and that command's one plug-in loader.
               deadline less a second. A hook that raises (any exception, SystemExit and KeyboardInterrupt
               included: no real interrupt comes to that thread), or answers anything but None or an OpenLink
               check() accepts, gives that result no link, and the next hook is asked; a hook the worker is still
-              inside when the time is up is never asked again in this process (its thread is left to end on its
-              own); results the worker didn't reach get none. Whatever goes wrong, the answer goes out without
-              links. What it reports for the call log is a count and one word (PROBLEMS), never a url, a place, a
-              path, an id or an exception's text.
+              inside, or whose answer it is still checking, when the time is up is never asked again in this
+              process (its thread is left to end on its own); results the worker didn't reach get none.
+              Whatever goes wrong, the answer goes out without links. What it reports for the call log is a count
+              and one word (PROBLEMS), never a url, a place, a path, an id or an exception's text.
   use_deploy  where `hayfind mcp` reads the plug-ins from: the deploy's copies when the state folder's deploy copied
               the profile's plug-in folders (its code link resolved once, config.use_state_deploy), else the
               profile's folders; while it reads a deploy's copies it marks that code folder in use, as the server
@@ -32,9 +32,11 @@ part 2: plug-ins), and that command's one plug-in loader.
               are str (no subclass either), each read once; the url at most 2,048 characters in all, a lowercase
               ASCII scheme other than file, javascript, data and vbscript, and only ASCII letters, digits and
               -._~:/?#@!$&*+,;= and %; the place in one line (white space folded to one space), without other
-              control characters or half of a UTF-16 pair, NFC, cut to 2,048 characters with an ellipsis; and in
-              neither field a file: link (_FILE_LINK, in any case, looked for once format characters are taken
-              out and compatibility forms folded, so a zero-width character or a look-alike hides none).
+              control characters or half of a UTF-16 pair, NFC, cut to 2,048 characters with an ellipsis; a url
+              past its 2,048 characters, or a place past READ_MOST times its 2,048, is refused before anything
+              reads it; and in neither field a file: link (_FILE_LINK, in any case, looked for once format
+              characters are taken out and compatibility forms folded, so a zero-width character or a look-alike
+              hides none).
 
 stdlib only; runs on /usr/bin/python3 3.9. Importing it does no I/O.
 """
@@ -56,6 +58,7 @@ LINK_BUDGET_S = 1.0         # the hooks' time for one answer, in all
 SPARE_S = 2.0               # what a search keeps of its call's time for the server when it waits for the names
 URL_MOST = 2048
 WHERE_MOST = 2048
+READ_MOST = 4               # a place longer than this many times WHERE_MOST is refused unread (a url past URL_MOST is)
 PROBLEMS = ("slow", "failed", "refused", "budget")    # the call log's word, the first that arose here
 _URL = re.compile(r"[a-z][a-z0-9+.-]{0,31}:[A-Za-z0-9\-._~:/?#@!$&*+,;=%]+\Z")
 _NO_SCHEMES = ("file", "javascript", "data", "vbscript")
@@ -299,6 +302,8 @@ def _where(where):
     """The place as a front end shows it, or None when it is refused."""
     if where == "":
         return ""
+    if len(where) > READ_MOST * WHERE_MOST:            # far too much: nothing of it is read
+        return None
     if _SURROGATE.search(where):
         return None
     if any(unicodedata.category(ch) == "Cc" and not ch.isspace() for ch in where):
@@ -381,8 +386,9 @@ def _work(plugins, st, end):
                 failed = False
                 try:
                     got = h.link(hit_for(r, fields.get(r.get("source")), root))
+                    ok = None if got is None else check(got)    # checking its answer is the hook's time too
                 except BaseException:                   # noqa: BLE001  (SystemExit and KeyboardInterrupt too: no
-                    got, failed = None, True            # real interrupt comes to this thread; never its text)
+                    got, ok, failed = None, None, True  # real interrupt comes to this thread; never its text)
                 with st.lock:
                     st.inside = None
                     if st.over:
@@ -392,7 +398,6 @@ def _work(plugins, st, end):
                     continue
                 if got is None:
                     continue
-                ok = check(got)
                 if ok is None:
                     st.problems.add("refused")
                     continue

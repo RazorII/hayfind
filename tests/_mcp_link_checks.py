@@ -9,14 +9,16 @@ What they hold the code to:
     hooks plus that sentence, and both tools' descriptions say what a path is;
   * the checks on an answer: the url's length counted whole (2,048), a lowercase ASCII scheme other than file,
     javascript, data and vbscript, and only the allowed ASCII characters; the place without other control
-    characters or half of a UTF-16 pair, on one line, NFC, cut to 2,048 with an ellipsis; in neither field a
-    file: link, however it is written (any case, a zero-width character inside, a look-alike letter or slash);
+    characters or half of a UTF-16 pair, on one line, NFC, cut to 2,048 with an ellipsis, and refused unread past
+    four times that (fast, and the next hook asked); in neither field a file: link, however it is written (any
+    case, a zero-width character inside, a look-alike letter or slash);
     only an OpenLink itself whose fields are plain str; a refused answer gives no link and the next hook is asked;
     and no answer here holds file:// but that sentence;
   * containment: a hook that raises (SystemExit and KeyboardInterrupt too, nothing of it on stderr), a module that
-    fails at import, broken declarations, a hook that hangs (benched for the process, its thread left behind, the
-    process still ending at once on EOF), a call with too little time left, a search near its deadline while the
-    loader is held (the words as given, in time): each costs links and never an answer; and no answer waits for
+    fails at import, broken declarations, a hook that hangs or whose answer takes past the budget to check
+    (benched for the process, its thread left behind, the process still ending at once on EOF), a call with too
+    little time left, a search near its deadline while the loader is held (the words as given, in time): each
+    costs links and never an answer; and no answer waits for
     the load: until the link hooks are known an answer has no links and the call log's line before link hooks;
   * the hit: a path and a root of letters from a non-Latin block with spaces, exactly as the server and the
     profile give them; the first root as HAYFIND_FIRST_ROOT sets it, "" with none; the source object as a copy;
@@ -306,6 +308,18 @@ class CheckChecks(_InProcess):
         for bad in (None, "example-open://x", ("example-open://x", ""), {"url": "example-open://x"}):
             self.assertIsNone(L.check(bad))
 
+    def test_a_place_far_too_long_is_refused_unread(self):
+        most = L.READ_MOST * L.WHERE_MOST
+        self.assertEqual(most, 8192)
+        cut = self.ok(where="w" * most).where
+        self.assertEqual((len(cut), cut[-1]), (2048, "…"))
+        self.assertIsNone(self.ok(where="w" * (most + 1)))
+        self.assertIsNone(self.ok(where=" " * (most + 1)))
+        big = "w " * 5000000
+        t0 = time.monotonic()
+        self.assertIsNone(L.check(HK.OpenLink(url="example-open://x", where=big)))
+        self.assertLess(time.monotonic() - t0, L.LINK_BUDGET_S / 10)
+
     def test_only_an_openlink_of_plain_text_is_taken(self):
         class Duck(object):
             url, where = "example-open://x", ""
@@ -511,6 +525,69 @@ class ContainChecks(_InProcess):
         self.assertRegex(got[1], r"links=2$")
         self.assertTrue(p.benched(p.hooks[0]))
         self.assertFalse(p.benched(p.hooks[1]))
+
+    def test_a_hook_whose_answer_is_checked_past_the_budget_is_benched(self):
+        slow = '''
+            from hayfind.hooks import LinkHook, OpenLink
+            CALLS = []
+
+            def link(hit):
+                CALLS.append(hit.doc_id)
+                return OpenLink(url="example-open://slow/x")
+
+            LINK_HOOK = LinkHook("a_slow_answer", link)
+        '''
+        fine = '''
+            from hayfind.hooks import LinkHook, OpenLink
+            LINK_HOOK = LinkHook("b_fine", lambda hit: OpenLink(url="example-open://fine/" + hit.path))
+        '''
+        p = self.plug(self.folder("plug", {"a_slow_answer.py": slow, "b_fine.py": fine}))
+        mod = p.hooks[0].link.__globals__
+        real, release = L.check, threading.Event()
+        self.addCleanup(release.set)
+
+        def check(answer):                      # the first hook's answer takes past the budget to check
+            if answer.url.startswith("example-open://slow/"):
+                release.wait(L.LINK_BUDGET_S + 2)
+            return real(answer)
+        srv = M.new_server()
+        two = M.found(M.hit(1, SHED), M.hit(2, "file:yard/orchard.md"))
+        with mock.patch.object(L, "check", check):
+            t0 = time.monotonic()
+            t = self.search(srv, two)
+            self.assertLess(time.monotonic() - t0, L.LINK_BUDGET_S + 1.5)
+            self.assertNotIn(OPEN, t)
+            t0 = time.monotonic()
+            t = self.search(srv, two, mid=2)
+            self.assertLess(time.monotonic() - t0, 0.9)
+        self.assertEqual(t.count(OPEN + "example-open://fine/"), 2)
+        self.assertEqual(mod["CALLS"], [SHED])                     # asked once, never again
+        got = srv.err.getvalue().splitlines()
+        self.assertRegex(got[0], r"links=0 link_problem=slow$")
+        self.assertRegex(got[1], r"links=2$")
+        self.assertTrue(p.benched(p.hooks[0]))
+        self.assertFalse(p.benched(p.hooks[1]))
+
+    def test_a_hook_that_answers_far_too_much_is_refused_at_once(self):
+        big = '''
+            from hayfind.hooks import LinkHook, OpenLink
+            BIG = "w " * 5000000
+            LINK_HOOK = LinkHook("a_big", lambda hit: OpenLink(url="example-open://big/x", where=BIG))
+        '''
+        fine = '''
+            from hayfind.hooks import LinkHook, OpenLink
+            LINK_HOOK = LinkHook("b_fine", lambda hit: OpenLink(url="example-open://fine/" + hit.path))
+        '''
+        self.plug(self.folder("plug", {"a_big.py": big, "b_fine.py": fine}))
+        srv = M.new_server()
+        for mid in (1, 2):
+            t0 = time.monotonic()
+            t = self.search(srv, M.found(M.hit(1, SHED), M.hit(2, "file:yard/orchard.md")), mid=mid)
+            self.assertLess(time.monotonic() - t0, L.LINK_BUDGET_S / 2)
+            self.assertEqual(t.count(OPEN + "example-open://fine/"), 2)
+            self.assertNotIn("example-open://big", t)
+        for line in srv.err.getvalue().splitlines():
+            self.assertRegex(line, r"links=2 link_problem=refused$")
 
     def test_too_little_time_left_asks_no_hook(self):
         counting = '''
