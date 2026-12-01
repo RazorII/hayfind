@@ -351,15 +351,18 @@ LONGEST_BOUNDED_MATCH = 1213
 ONE_LINE_REST = 2560
 ONE_LINE_RULES = ("1password-service-account-token", "facebook-page-access-token", "flyio-access-token",
                   "generic-api-key", "jwt", "microsoft-teams-webhook", "slack-app-token", "slack-bot-token",
-                  "slack-legacy-token", "yandex-access-token", "ls-url-credential")
+                  "slack-legacy-token", "yandex-access-token")
 MEASURED_RULES = ("curl-auth-header", "curl-auth-user", "jwt-base64", "private-key", "ls-curl-user", "ls-otpauth",
-                  "ls-pem-body", "ls-private-key-begin", "ls-private-key-end")
+                  "ls-pem-body", "ls-private-key-begin", "ls-private-key-end", "ls-url-credential")
 PATH_RULES = ("freemius-secret-key", "hashicorp-tf-password", "kubernetes-secret-yaml", "nuget-config-password",
               "pkcs12-file")
-# The characters of every repeat without a bound in ONE_LINE_RULES (ls-url-credential's value takes ! $ ' ( ) * , :
-# too), and of the base64 and hex segments gitleaks decodes whole. Go's (?i) also folds U+017F into s and U+212A into k
-# (Python's adds U+0130 and U+0131 into i): _window_bound reads those four as letters of the same UTF-8 length.
-RUN_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=_.~%@\\-!$'()*,:"
+# The characters of every repeat without a bound in ONE_LINE_RULES, and of the base64 and hex segments gitleaks decodes
+# whole: the key characters. ls-url-credential's value takes more (redact_rules.URL_VALUE_CHARS: ! $ ' ( ) * , : ?),
+# and a line of data punctuated with them, numbers and commas say, would be one long run of them; so that rule is
+# measured from its anchors instead (MEASURED_RULES, _url_credential_spans), and these stay the key characters.
+# Go's (?i) also folds U+017F into s and U+212A into k (Python's adds U+0130 and U+0131 into i): _window_bound reads
+# those four as letters of the same UTF-8 length.
+RUN_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=_.~%@\\-"
 _FOLD_AS_RUN = {0x17F: "ss", 0x212A: "kkk", 0x130: "ii", 0x131: "ii"}
 _RUN = re.compile(("[%s]+" % re.escape(RUN_CHARS)).encode("ascii"))
 _CURL = re.compile(r"(?<![0-9A-Za-z_])curl(?![0-9A-Za-z_])")
@@ -374,6 +377,10 @@ _OTPAUTH_RUN = re.compile(r"[^\t\n\f\r \"'<>()\[\]]*")
 _JWT_B64 = re.compile(r"(?<![0-9A-Za-z_])ZXlK")
 _JWT_B64_RUN = re.compile(r"[A-Za-z0-9/\\_+\r\n=-]*")
 _PEM_LINE_BREAK = re.compile(br"(\r?\n|\\r\\n ?|\\n ?)")    # redact_rules' line break: a real one, or written as \n
+_URL_ANCHOR = re.compile(r"[?&;#]")
+_URL_NAME_RUN = re.compile(r"[A-Za-z0-9_.-]*")                 # the characters a credential's name takes (folded)
+_URL_NAME = re.compile(R.URL_PARAM_NAME, re.I)
+_URL_VALUE_RUN = re.compile("[%s]*" % R.URL_VALUE_CHARS)
 _PEM_LINE = re.compile(b"[A-Za-z0-9+/]+")
 _PEM_ANY = re.compile(r"-----(?:begin|end)", re.I)
 _PEM_BEGIN = re.compile(r"-----begin", re.I)
@@ -540,6 +547,35 @@ def _otpauth_spans(t):
 def _jwt_base64_bound(t):
     return max((e - s for s, e in _jwt_base64_spans(t)), default=0)
 
+def _url_credential_bound(t):
+    return max(_byte_lengths(t, _url_credential_spans(t)), default=0)
+
+
+def _url_credential_spans(t):
+    """ls-url-credential: from each ? & ; or # that a credential's name (redact_rules.URL_PARAM_NAME, in any case) and
+    an = follow, to the end of the run of value characters after the = (redact_rules.URL_VALUE_CHARS). A match
+    starting there ends no further: a name holds no =, so the first = after it ends the name, and the value is one
+    repeat of those characters. Read with Go's case folds made plain (_FOLD_AS_ONE, one character for one, so the
+    places stay). A value shorter than the rule's four characters is no match. An anchor inside the run measured before
+    it is skipped, as for otpauth: a ? is a value character, and the name and value characters are too, so its match
+    ends where that run does. Returns the [(start, end)] of each, in characters of t (_url_credential_bound: the
+    longest in bytes)."""
+    f = t.translate(_FOLD_AS_ONE)
+    spans, end = [], -1
+    for m in _URL_ANCHOR.finditer(f):
+        p = m.start()
+        if p < end:
+            continue
+        q = _URL_NAME_RUN.match(f, p + 1).end()
+        if not f.startswith("=", q) or not _URL_NAME.fullmatch(f, p + 1, q):
+            continue
+        e = _URL_VALUE_RUN.match(f, q + 1).end()
+        if e - q - 1 >= 4:
+            spans.append((p, e))
+            end = e
+    return spans
+
+
 
 def _jwt_base64_spans(t):
     """jwt-base64: from `ZXlK` through the run of its characters, line breaks among them, and two `=` (ASCII: its
@@ -646,7 +682,7 @@ def _window_bound(t):
     g = t.translate(_FOLD_AS_RUN).encode("utf-8")
     run = max(map(len, _RUN.findall(g)), default=0)
     return max(3 * LONGEST_BOUNDED_MATCH, ONE_LINE_REST + run, _curl_bound(t), _user_flag_bound(t),
-               _otpauth_bound(t), _jwt_base64_bound(t), _pem_body_bound(g), _pem_bound(t))
+               _otpauth_bound(t), _url_credential_bound(t), _jwt_base64_bound(t), _pem_body_bound(g), _pem_bound(t))
 
 
 def _far_keywords():
@@ -1111,7 +1147,8 @@ def _byte_offsets(t, positions):
 def _measured_spans(t):
     """[(start, end)] in characters of t: every stretch _window_bound measures for MEASURED_RULES, each from the anchor
     its rule's matches start at, so a match of one of those rules lies inside one of them."""
-    spans = _curl_spans(t) + _user_flag_spans(t) + _otpauth_spans(t) + _jwt_base64_spans(t) + _pem_spans(t)
+    spans = (_curl_spans(t) + _user_flag_spans(t) + _otpauth_spans(t) + _url_credential_spans(t)
+             + _jwt_base64_spans(t) + _pem_spans(t))
     body = _pem_body_spans(t.translate(_FOLD_AS_RUN).encode("utf-8"))       # in bytes: _FOLD_AS_RUN keeps them
     if body:
         b = t.encode("utf-8")
