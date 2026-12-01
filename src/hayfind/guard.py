@@ -363,6 +363,18 @@ def _ancestor_excluded(real, keys, marker):
 
 # ------------------------------------------------------------------ the walker
 
+def link_target_skipped(real, rroot, skip_dirs=(), hidden=False):
+    """True when a symlinked file's resolved target `real` sits where a walk of the resolved root `rroot` never
+    reads it: below a skip_dirs folder (spelled in any case, as the link may spell it) or, without `hidden`, in a
+    dot-folder or as a dotfile. Only the part below the root counts. walk() asks it for every link it meets, and a
+    reader that makes a document again outside the walk asks it too."""
+    parts = os.path.relpath(C.nfc(real), C.nfc(rroot)).split("/")
+    if not hidden and any(x.startswith(".") for x in parts):
+        return True
+    folded = {n.casefold() for n in skip_dirs}
+    return any(x.casefold() in folded for x in parts[:-1])
+
+
 def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on_refuse=None):
     """The only directory walker readers use. Its own os.scandir recursion, never os.walk (whose
     default onerror=None makes a TCC refusal look like an empty folder). Yields (path, stat) for regular
@@ -379,7 +391,7 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
     leave the root or land on a refused file) are never listed or opened and count `refused`; a root reached
     through a link has each entry checked as listed and as the resolved root spells it. A symlinked file whose
     target, below the root, sits in a skip_dirs folder (in any letter case) or, without `hidden`, in a
-    dot-folder or is a dotfile, is skipped as the target itself would be.
+    dot-folder or is a dotfile, is skipped as the target itself would be (link_target_skipped).
     skip_dirs: folder names never entered (SKIP_DIRS, SKIP_PROJECTS); max_depth: 1 = only the root's own
     files; hidden: also enter dot-folders and yield dotfiles; want(name) -> bool filters file names before
     any check (so files a reader would never read aren't counted); on_refuse(rel, reason) replaces the
@@ -396,17 +408,8 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
     check_root(root)
     rroot = _resolve(root)
     skip = set(skip_dirs)
-    skip_folded = {n.casefold() for n in skip}
     ex_paths, ex_keys, marker = exclusions()
     nroot = C.nfc(rroot)
-
-    def skipped_target(real):
-        # A link's target where the walk would never read it: below a skipped folder (spelled in any case, as the
-        # link may spell it) or, without `hidden`, a dot-folder or dotfile; only the part below the root counts.
-        parts = os.path.relpath(C.nfc(real), nroot).split("/")
-        if not hidden and any(x.startswith(".") for x in parts):
-            return True
-        return any(x.casefold() in skip_folded for x in parts[:-1])
 
     def refuse_here(p, is_dir):
         # An entry as listed and, for a root reached through a link, as the resolved root spells it, so the
@@ -493,7 +496,7 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
                                                                        marker):
                     _note_excluded(ctx, rel(p))          # its target is in an excluded place
                     continue
-                if skipped_target(real):
+                if link_target_skipped(real, nroot, skip, hidden):
                     continue                             # its target is in a skipped or hidden place
                 if stat.S_ISREG(st.st_mode):
                     yield p, st

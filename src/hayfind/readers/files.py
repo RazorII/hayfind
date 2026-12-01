@@ -40,6 +40,7 @@ import email.policy
 import hashlib
 import os
 import re
+import stat
 import subprocess
 import tempfile
 import time
@@ -407,7 +408,8 @@ def rederive(doc_id, staging):
     now, exactly as read_doc makes it and never a KeyOnly, its producer handed over with derived.made_by (or
     derived.failed). None when the file is gone or the walk wouldn't read it any more: another kind, claimed by
     another reader, hidden or under a hidden folder, under a SKIP_DIRS folder (with the profile's exclude.dir_names),
-    excluded by guard.excluded where the guard has it, or refused by the guard; derived.Unavailable when it is there
+    a symlink whose target leaves the root or sits in such a place (guard.link_target_skipped), excluded by
+    guard.excluded where the guard has it, or refused by the guard; derived.Unavailable when it is there
     but can't be read now (a cloud placeholder, a failing read, a refused root). A later root's document (its id an
     absolute path) is made under that root, as _walk_root names it (_root_of)."""
     from hayfind import derived as D
@@ -437,6 +439,14 @@ def rederive(doc_id, staging):
         return None
     except OSError as e:
         raise D.Unavailable("%s: %s" % (type(e).__name__, e))
+    if stat.S_ISLNK(st.st_mode):                         # a link: made again only where the walk reads its target
+        try:
+            real = C.nfc(G._resolve(path))
+        except G.Refused:
+            return None
+        rroot = _resolved(root)
+        if not G._under(real, rroot) or G.link_target_skipped(real, rroot, SKIP_DIRS):
+            return None
     if C.is_dataless(st):
         raise D.Unavailable("not on disk")
     if _too_big(KIND[os.path.splitext(rel)[1].lower()], st.st_size):
