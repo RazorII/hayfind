@@ -83,12 +83,15 @@ def _under(p, base):
 
 def refuse(path, is_dir=None):
     """A reason string if `path` must not be listed, stat'ed or opened, else None. Only names are inspected
-    (and, with is_dir None, the path's own lstat, as in the sweep: callers here always pass is_dir)."""
+    (and, with is_dir None, the path's own lstat, as in the sweep: callers here always pass is_dir). The
+    deny-list's paths and Safari's folder are compared case-folded, as a case-insensitive volume (APFS's default)
+    finds them: ~/.SSH/config is ~/.ssh/config there."""
     p = os.path.normpath(C.nfc(str(path)))
+    pf = p.casefold()
     for c in CRED_PATHS:
-        if _under(p, c): return "credential store (deny-list)"  # RULE deny-list
-    if p.startswith(SAFARI + "/"):
-        first = p[len(SAFARI) + 1:].split("/", 1)[0]
+        if _under(pf, c.casefold()): return "credential store (deny-list)"  # RULE deny-list
+    if pf.startswith(SAFARI.casefold() + "/"):
+        first = p.split("/")[SAFARI.count("/") + 1]      # casefold never adds or drops a "/"
         if first not in S.SAFARI_ALLOWED:
             return "browser profile (Safari, not one of the three allowed items)"
     name = os.path.basename(p)
