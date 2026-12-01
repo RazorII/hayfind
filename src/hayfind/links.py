@@ -9,21 +9,24 @@ part 2: plug-ins), and that command's one plug-in loader.
               second loader beside it would take that half-run module and miss its hooks for good. A caller waits
               for an answer until LOAD_WAIT_S after the first load began, or LOAD_WAIT_S after it asked once that
               load is done; past that it goes on without one (the tool list then says the sources can't be listed
-              right now), and the loader goes on. A caller that finds the thread held past LOAD_WAIT_S by an
+              right now), and the loader goes on; a search waits no later than SPARE_S before its call's deadline,
+              and then sends the words it was given. A caller that finds the thread held past LOAD_WAIT_S by an
               earlier call doesn't wait at all.
   for_answer  the links of one answer: one daemon worker builds each result's LinkHit (its source object
               looked up through the loader) and asks the hooks in order, LINK_BUDGET_S in all and never past the
-              call's deadline less a second. A hook that raises (any exception but KeyboardInterrupt), or answers
-              anything but None or an OpenLink check() accepts, gives that result no link, and the next hook is
-              asked; a hook the worker is still inside when the time is up is never asked again in this process
+              call's deadline less a second. A hook that raises (any exception, SystemExit and KeyboardInterrupt
+              included: no real interrupt comes to that thread), or answers anything but None or an OpenLink
+              check() accepts, gives that result no link, and the next hook is asked; a hook the worker is still inside when the time is up is never asked again in this process
               (its thread is left to end on its own); results the worker didn't reach get none. Whatever goes
               wrong, the answer goes out without links. What it reports for the call log is a count and one word
               (PROBLEMS), never a url, a place, a path, an id or an exception's text.
-  check       an OpenLink as a front end may show it, or None: the url at most 2,048 characters in all, a
-              lowercase ASCII scheme other than file, javascript, data and vbscript, and only ASCII letters, digits
-              and -._~:/?#@!$&*+,;= and %; the place in one line (white space folded to one space), without
-              file:// in any case, without other control characters or half of a UTF-16 pair, NFC, cut to 2,048
-              characters with an ellipsis.
+  check       an OpenLink as a front end may show it, or None: an OpenLink itself (no subclass) whose two fields
+              are str (no subclass either), each read once; the url at most 2,048 characters in all, a lowercase
+              ASCII scheme other than file, javascript, data and vbscript, and only ASCII letters, digits and
+              -._~:/?#@!$&*+,;= and %; the place in one line (white space folded to one space), without other
+              control characters or half of a UTF-16 pair, NFC, cut to 2,048 characters with an ellipsis; and in
+              neither field a file: link (_FILE_LINK, in any case, looked for once format characters are taken
+              out and compatibility forms folded, so a zero-width character or a look-alike hides none).
 
 stdlib only; runs on /usr/bin/python3 3.9. Importing it does no I/O.
 """
@@ -40,12 +43,16 @@ from hayfind.hooks import LinkHit, OpenLink
 
 LOAD_WAIT_S = 12            # how long a call waits for the plug-ins, counted from when their load began
 LINK_BUDGET_S = 1.0         # the hooks' time for one answer, in all
+SPARE_S = 2.0               # what a search keeps of its call's time for the server when it waits for the names
 URL_MOST = 2048
 WHERE_MOST = 2048
 PROBLEMS = ("slow", "failed", "refused", "budget", "loading")    # the call log's word, the first that arose here
 _URL = re.compile(r"[a-z][a-z0-9+.-]{0,31}:[A-Za-z0-9\-._~:/?#@!$&*+,;=%]+\Z")
 _NO_SCHEMES = ("file", "javascript", "data", "vbscript")
 _SURROGATE = re.compile("[%s-%s]" % (chr(0xD800), chr(0xDFFF)))
+# A file: link in a field's _view: file: and two slashes anywhere, or file: starting a word and then a slash, a
+# backslash or one of them percent-encoded (white space between them counts for nothing).
+_FILE_LINK = re.compile(r"file:\s*[/\\]{2}|(?<![a-z0-9])file:\s*(?:[/\\]|%2f|%5c)")
 
 
 def _now():
@@ -155,6 +162,8 @@ class Plugins(object):
         if not job.done.wait(max(0.0, limit - _now())):
             raise NotNow()
         if job.error is not None:
+            if isinstance(job.error, KeyboardInterrupt):    # a plug-in's own: a real one comes to the main thread
+                raise NotNow()
             raise job.error
         return job.value
 
@@ -168,15 +177,17 @@ class Plugins(object):
         except BaseException:                           # noqa: BLE001  (NotNow, a broken plug-in, a bad profile)
             return None
 
-    def sources(self, words):
+    def sources(self, words, deadline=None):
         """cmd_search.parse_sources(words) for a search's source words (each word no installed reader answers to
         goes to the server as given, which checks it): the readers' names in the order given, each once, or every
-        installed source when none is given; None when not in time. Its RegistryError and ValueError are raised
-        here as it raises them."""
+        installed source when none is given; None when not in time, and with the call's `deadline` given, never
+        later than SPARE_S before it, so the search still has its time with the server. Its RegistryError and
+        ValueError are raised here as it raises them."""
         from hayfind import cmd_search as CS
         given = list(words)
+        wait = None if deadline is None else max(0.0, deadline - SPARE_S - _now())
         try:
-            return self.ask(("sources",) + tuple(given), lambda: CS.parse_sources(given, known=lambda: given))
+            return self.ask(("sources",) + tuple(given), lambda: CS.parse_sources(given, known=lambda: given), wait)
         except NotNow:
             return None
 
@@ -202,9 +213,10 @@ class Plugins(object):
             return id(hook) in self._benched
 
     def tell_problems(self):
-        """"failed" once, on the first answer after a load that had problems; None after that and otherwise."""
+        """"failed" once, on the first answer after a load that had problems and found a link hook; None after
+        that and otherwise, so with no link hook installed the call log's line stays as it was."""
         with self._cv:
-            if self.loaded.is_set() and self.problems and not self._told:
+            if self.loaded.is_set() and self.problems and self.hooks and not self._told:
                 self._told = True
                 return "failed"
         return None
@@ -224,40 +236,50 @@ def shared():
 # ------------------------------------------------------------------ the checks
 
 
+def _view(text):
+    """`text` as _FILE_LINK is looked for in it: without format characters (a zero-width space, a joiner, a
+    direction mark), compatibility forms folded (NFKC: a full-width letter, a ligature) and in lower case."""
+    return unicodedata.normalize("NFKC", "".join(ch for ch in text if unicodedata.category(ch) != "Cf")).lower()
+
+
 def _url_ok(url):
     if url == "":
         return True
-    if not isinstance(url, str) or len(url) > URL_MOST or not _URL.match(url):
+    if len(url) > URL_MOST or not _URL.match(url):
         return False
-    return url.split(":", 1)[0] not in _NO_SCHEMES
+    return url.split(":", 1)[0] not in _NO_SCHEMES and not _FILE_LINK.search(url.lower())
 
 
 def _where(where):
     """The place as a front end shows it, or None when it is refused."""
     if where == "":
         return ""
-    if not isinstance(where, str) or _SURROGATE.search(where) or "file://" in where.lower():
+    if _SURROGATE.search(where):
         return None
     if any(unicodedata.category(ch) == "Cc" and not ch.isspace() for ch in where):
         return None
     text = unicodedata.normalize("NFC", " ".join(where.split()))
-    if "file://" in text.lower():
+    if _FILE_LINK.search(_view(text)):
         return None
     return text if len(text) <= WHERE_MOST else text[:WHERE_MOST - 1].rstrip() + "…"
 
 
 def check(answer):
     """The OpenLink a front end shows for a hook's answer (its place folded, NFC and cut), or None when the answer
-    is refused: anything but an OpenLink, or a field the module doc's rules refuse. An answer with neither field
-    comes back as it is (the caller takes it as None)."""
-    if not isinstance(answer, OpenLink):
+    is refused: anything but an OpenLink itself, a field that isn't a str itself, or a field the module doc's rules
+    refuse. Each field is read once, so what is checked is what prints. An answer with neither field comes back as
+    it is (the caller takes it as None)."""
+    if type(answer) is not OpenLink:
         return None
-    if not _url_ok(answer.url):
+    url, where = answer.url, answer.where
+    if type(url) is not str or type(where) is not str:
         return None
-    where = _where(answer.where)
+    if not _url_ok(url):
+        return None
+    where = _where(where)
     if where is None:
         return None
-    return OpenLink(url=answer.url, where=where)
+    return OpenLink(url=url, where=where)
 
 # ------------------------------------------------------------------ one answer's links
 
@@ -306,8 +328,6 @@ def _work(plugins, st, end):
         names = sorted({r.get("source") for r in st.results if isinstance(r.get("source"), str)})
         try:
             fields = plugins.result_fields(names, max(0.0, end - _now()))
-        except KeyboardInterrupt:
-            raise
         except BaseException:                           # noqa: BLE001  (no source object then)
             fields = {}
         root = _root()
@@ -322,10 +342,8 @@ def _work(plugins, st, end):
                 failed = False
                 try:
                     got = h.link(hit_for(r, fields.get(r.get("source")), root))
-                except KeyboardInterrupt:
-                    raise
-                except BaseException:                   # noqa: BLE001  (a SystemExit too; never its text)
-                    got, failed = None, True
+                except BaseException:                   # noqa: BLE001  (SystemExit and KeyboardInterrupt too: no
+                    got, failed = None, True            # real interrupt comes to this thread; never its text)
                 with st.lock:
                     st.inside = None
                     if st.over:
@@ -343,9 +361,7 @@ def _work(plugins, st, end):
                     continue
                 st.links[i] = ok
                 break
-    except KeyboardInterrupt:
-        raise
-    except BaseException:                               # noqa: BLE001
+    except BaseException:                               # noqa: BLE001  (nothing of it reaches stderr)
         st.problems.add("failed")
     finally:
         st.done.set()

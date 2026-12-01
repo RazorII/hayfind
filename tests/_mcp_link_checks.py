@@ -241,7 +241,7 @@ class CheckChecks(_InProcess):
 
     def test_urls(self):
         for url in ("example-open://shelf/a%20b.md", "https://example.com/x?y=1&z=2#top", "x:y",
-                    "example-open://~a/b-c_d.e!$&*+,;=:@"):
+                    "example-open://~a/b-c_d.e!$&*+,;=:@", "https://example.com/profile:/x", "x:file"):
             with self.subTest(url=url):
                 self.assertEqual(self.ok(url).url, url)
         for url in ("file:///x", "FILE:///x", "File:///x", "javascript:x", "data:text/plain,x", "vbscript:x",
@@ -249,7 +249,9 @@ class CheckChecks(_InProcess):
                     "example-open://a'b", "example-open://a[b", "example-open://a]b", "example-open://a<b",
                     "example-open://a\\b", "example-open://a" + chr(0xE9), "example-open://a" + chr(0x0E01),
                     "example-open://a`b", "example-open://a{b", "example-open://a|b", "example-open://a^b",
-                    ":x", "1x:y", "x", "example-open://a\nb", "a" * 33 + ":x", 5, None):
+                    ":x", "1x:y", "x", "example-open://a\nb", "a" * 33 + ":x", 5, None,
+                    "https://example.com/?u=file:///x", "example-open:file:///x", "example-open://a?u=FILE:/x",
+                    "example-open://a?u=file:%2F%2Fx", "example-open://a/x-file:/y"):
             with self.subTest(url=url):
                 self.assertIsNone(L.check(HK.OpenLink(url=url)))
 
@@ -270,12 +272,53 @@ class CheckChecks(_InProcess):
         self.assertEqual((len(cut), cut[-1], cut[:-1]), (2048, "…", "w" * 2047))
         self.assertEqual(self.ok(where="w" * 2048).where, "w" * 2048)
         for bad in ("see file://x", "see FILE://x", "see File://x", "a" + chr(0x07) + "b", "a" + chr(0xD800) + "b",
-                    "a" + chr(0) + "b", "a" + chr(0x7F) + "b", "a" + chr(0x9B) + "b", 5):
+                    "a" + chr(0) + "b", "a" + chr(0x7F) + "b", "a" + chr(0x9B) + "b", 5,
+                    "file:/an/invented/a.md", "FILE:/x", "see file:" + chr(0x200B) + "//x", "see file:\t//x",
+                    "see file: //x", "see " + chr(0xFB01) + "le://x", "see file:" + chr(0xFF0F) * 2 + "x",
+                    "see " + "".join(chr(0xFF00 + ord(c) - 0x20) for c in "file") + "://x",
+                    "[an invented note](file:/an/invented/a.md)", "see file:%2Fx", "see file:" + chr(0x2060) + "\\x"):
             with self.subTest(where=ascii(bad)):
                 self.assertIsNone(L.check(HK.OpenLink(where=bad)))
         self.assertEqual(L.check(HK.OpenLink()), HK.OpenLink())
+        joined = "Shelf " + chr(0x1F9D1) + chr(0x200D) + chr(0x1F33E) + " invented"
+        for kept in ("Profile: an invented shelf", "an invented file: its notes", joined):
+            with self.subTest(where=ascii(kept)):
+                self.assertEqual(self.ok(where=kept).where, kept)
         for bad in (None, "example-open://x", ("example-open://x", ""), {"url": "example-open://x"}):
             self.assertIsNone(L.check(bad))
+
+    def test_only_an_openlink_of_plain_text_is_taken(self):
+        class Duck(object):
+            url, where = "example-open://x", ""
+
+        class Sub(HK.OpenLink):
+            pass
+
+        class Text(str):
+            def split(self, *a, **k):
+                return ["example-open", "x"]
+
+            def lower(self):
+                return "example-open://x"
+
+        class Flip(HK.OpenLink):
+            reads = []
+
+            @property
+            def url(self):
+                self.reads.append(1)
+                return "example-open://ok" if len(self.reads) == 1 else "file:///x"
+
+            @url.setter
+            def url(self, v):
+                pass
+
+        for bad in (Duck(), Sub(url="example-open://x"), HK.OpenLink(url=Text("file:///x")),
+                    HK.OpenLink(where=Text("an invented place")), Flip()):
+            with self.subTest(answer=type(bad).__name__):
+                self.assertIsNone(L.check(bad))
+        good = L.check(HK.OpenLink(url="example-open://x", where="an invented place"))
+        self.assertEqual((type(good), type(good.url), type(good.where)), (HK.OpenLink, str, str))
 
     def test_a_refused_answer_gives_no_link_and_the_next_hook_is_asked(self):
         bad = '''
@@ -313,25 +356,60 @@ class ContainChecks(_InProcess):
                     raise ValueError("an invented failure at /an/invented/path")
                 if hit.doc_id == "file:exit.md":
                     sys.exit(3)
+                if hit.doc_id == "file:interrupt.md":
+                    raise KeyboardInterrupt("an invented interrupt at /an/invented/path")
                 return OpenLink(url="example-open://r/" + hit.path)
 
             LINK_HOOK = LinkHook("raising", link)
         '''
-        self.plug(self.folder("plug", {"raising.py": raising}))
+        p = self.plug(self.folder("plug", {"raising.py": raising}))
         srv = M.new_server()
         resp = None
+        printed = []
         with patch_first_root(Path(self.tmp)), M.fake_server(M.found(M.hit(1, "file:value.md"),
                                                                      M.hit(2, "file:fine.md"),
-                                                                     M.hit(3, "file:exit.md"))):
+                                                                     M.hit(3, "file:exit.md"),
+                                                                     M.hit(4, "file:interrupt.md"),
+                                                                     M.hit(5, "file:later.md"))), \
+                mock.patch.object(threading, "excepthook", printed.append):
             resp = M.call(srv, "search", {"query": "lantern"})
+            time.sleep(0.2)
+        self.assertEqual(printed, [])                  # no thread ended on an exception, so nothing went to stderr
         self.assertFalse(resp["result"]["isError"])
         t = txt(self, resp)
-        self.assertEqual(t.count(OPEN), 1, srv.err.getvalue())
+        self.assertEqual(t.count(OPEN), 2, srv.err.getvalue())
         self.assertIn(OPEN + "example-open://r/fine.md", t)
+        self.assertIn(OPEN + "example-open://r/later.md", t)
+        self.assertFalse(p.benched(p.hooks[0]))
         log = srv.err.getvalue()
-        self.assertRegex(log, r"items=3 ms=\d+ links=1 link_problem=failed\n$")
-        for word in ("invented", "ValueError", "SystemExit", "/an/"):
+        self.assertRegex(log, r"items=5 ms=\d+ links=2 link_problem=failed\n$")
+        for word in ("invented", "ValueError", "SystemExit", "KeyboardInterrupt", "/an/"):
             self.assertNotIn(word, log)
+
+    def test_a_search_near_its_deadline_doesnt_wait_past_it_for_the_names(self):
+        p = L.Plugins()
+        release = threading.Event()
+        p._load = lambda: release.wait(30)              # a load that holds the loader's thread
+
+        def let_go():                                   # what waits behind it never runs
+            with p._cv:
+                del p._queue[:]
+            release.set()
+        self.addCleanup(let_go)
+        for cm in (mock.patch.dict(os.environ, {"HAYFIND_PROFILE": self.profile([])}),
+                   mock.patch.object(L, "_SHARED", [p])):
+            cm.start()
+            self.addCleanup(cm.stop)
+        srv = M.new_server()
+        kept = types.SimpleNamespace()
+        with patch_first_root(Path(self.tmp)), M.fake_server(M.found(M.hit(1, SHED))) as f:
+            t0 = time.monotonic()
+            text, items, mode = MCP.tool_search(srv, {"query": "lantern", "sources": ["File"]}, t0 + 5, kept)
+            took = time.monotonic() - t0
+        self.assertEqual((items, mode), (1, "fast"))
+        self.assertEqual([c["scope"]["sources"] for c in f.calls], [["file"]])    # the words as given
+        self.assertLess(took, 5 - 0.5)
+        self.assertIn(kept.link_log, ((None, "loading"), (None, "budget")))
 
     def test_a_module_that_fails_at_import_leaves_the_other_folders_working(self):
         broken = self.folder("broken", {"broken.py": "raise RuntimeError('an invented import failure')\n"})
@@ -560,6 +638,16 @@ class LogChecks(_InProcess):
         for word in ("example-open", "Shelf", "yard", "shed", "file:", "page:", "example.com", "gate"):
             self.assertNotIn(word, log)
 
+    def test_a_plug_in_that_fails_to_load_and_no_link_hook_leave_the_line_as_before(self):
+        p = self.plug(self.folder("broken", {"broken.py": "raise RuntimeError('an invented import failure')\n"}))
+        self.assertEqual((p.hooks, len(p.problems)), ([], 1))
+        srv = M.new_server()
+        self.search(srv, M.found(M.hit(1, SHED)))
+        self.read(srv, M.doc(SHED))
+        got = srv.err.getvalue().splitlines()
+        self.assertRegex(got[0], r"^hayfind mcp: tool=search mode=fast ok=1 items=1 ms=\d+$")
+        self.assertRegex(got[1], r"^hayfind mcp: tool=read mode=- ok=1 items=1 ms=\d+$")
+
 # ------------------------------------------------------------------ the loader, in a process of its own
 
 LAUNCHER = '''
@@ -752,7 +840,7 @@ class ProcessChecks(_Temp):
         self.assertRegex(ch.err[1], r"^hayfind mcp: tool=search mode=fast ok=0 items=0 ms=\d+ why=bad-request$")
         self.assertRegex(ch.err[2], r"^hayfind mcp: tool=read mode=- ok=1 items=1 ms=\d+ link_problem=loading$")
 
-    def test_an_unlisted_source_is_said_so_when_the_names_cant_be_had(self):
+    def test_an_unlisted_source_is_refused_at_once_when_the_names_cant_be_had(self):
         fifo = os.path.join(self.tmp, "nobody-writes")
         os.mkfifo(fifo)
         blocked = self.folder("blocked", {"blocked.py": "open(%r).read()\n" % fifo})
@@ -761,9 +849,50 @@ class ProcessChecks(_Temp):
         self.initialize(ch)
         m, took, _ = ch.call(1, "search", {"query": "lantern", "sources": ["shelf"]})
         t = m["result"]["content"][0]["text"]
-        self.assertTrue(t.endswith(" This Mac's sources can't be listed right now."), t)
+        self.assertTrue(m["result"]["isError"])
+        self.assertIn("unknown source 'shelf'", t)
+        self.assertNotIn("This Mac's sources", t)
         self.assertLess(took, 3)
         ch.end()
+
+    def test_a_rebuild_that_blocks_holds_the_loader_and_nothing_else(self):
+        fifo = os.path.join(self.tmp, "nobody-writes")
+        os.mkfifo(fifo)
+        readers = self.folder("readers", {"shelf.py": '''
+            from hayfind.registry import ReaderSpec
+
+            def scan(ctx):
+                return iter(())
+
+            READER = ReaderSpec(name="shelf", scan=scan)
+        '''})
+        ch = self.child([readers, self.folder("plug", {"example_open.py": EXAMPLE})], patch={"LOAD_WAIT_S": 3})
+        self.initialize(ch)
+        desc, _ = ch.tools("list-1")
+        self.assertIn("shelf", desc)
+        time.sleep(1.1)                                  # a later modification time for the folder
+        with open(os.path.join(readers, "zz_blocked.py"), "w") as f:
+            f.write("open(%r).read()\n" % fifo)
+        desc, took = ch.tools("list-2")                  # the rebuild blocks: waited for, within the wait
+        self.assertIn("This Mac's sources: they can't be listed right now.", desc)
+        self.assertGreater(took, 3 - 0.5)
+        self.assertLess(took, 3 + 1.5)
+        for mid, name, args in ((1, "search", {"query": "lantern"}), (2, "read", {"id": SHED}),
+                                (3, "search", {"query": "lantern", "sources": ["file"]})):
+            m, took, _ = ch.call(mid, name, args)       # the thread held past the wait: not waited for again
+            self.assertFalse(m["result"]["isError"], m)
+            self.assertLess(took, 1.5, name)
+            self.assertIn(OPEN + "example-open://shelf/yard/shed.md", m["result"]["content"][0]["text"])
+        desc, took = ch.tools("list-3")
+        self.assertIn("they can't be listed right now", desc)
+        self.assertLess(took, 1.5)
+        rc, took = ch.end()
+        self.assertEqual(rc, 0)
+        self.assertLess(took, 2)
+        self.assertEqual([s["sources"] for s in ch.seen() if s["op"] == "search"], [[], ["file"]])
+        self.assertEqual(len(ch.err), 3, ch.err)
+        for line in ch.err:
+            self.assertRegex(line, r" ok=1 items=1 ms=\d+ links=1$")
 
     def test_a_slow_import_that_ends_in_time_is_waited_for(self):
         reader = '''

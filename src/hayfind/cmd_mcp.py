@@ -444,7 +444,7 @@ def tool_search(srv, args, deadline, call=None):
     from hayfind import cmd_search as CS
     from hayfind import registry as R
     try:
-        srcs = L.shared().sources(words)                 # an unknown word goes to the server, which checks it
+        srcs = L.shared().sources(words, deadline)       # an unknown word goes to the server, which checks it
     except (R.RegistryError, ValueError):
         raise ToolError("server", "hayfind's readers can't be loaded on this Mac right now; `hayfind doctor` in "
                                   "Terminal says why.")
@@ -461,9 +461,7 @@ def tool_search(srv, args, deadline, call=None):
         shown = _one_line(resp.get("detail") or "", NOTE_WIDTH)
         if err.kind == "bad-request" and words and not _NAMES_GIVEN.search(shown):
             names = source_names()
-            if names is None:
-                err.text += " This Mac's sources can't be listed right now."
-            elif names:
+            if names:
                 err.text += " This Mac's sources: %s." % ", ".join(names)
         raise err
     res = resp.get("results") or []
