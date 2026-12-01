@@ -9,7 +9,12 @@ What they hold the code to:
     folder: for an embedder, one whose repository code runs at load (remote code), a space recorded under an
     older repository name, and the reranker;
   * a revision the cache doesn't hold stops the load with an OSError naming the folder, before the library is
-    asked, whatever folder of that name the working folder holds.
+    asked, whatever folder of that name the working folder holds;
+  * a pinned folder whose configuration names code in another repository ("org/name--module.Class", which the
+    library would look for as a folder relative to the working folder) stops the load with a ValueError naming
+    the file, before the library is asked, for every loader: an auto_map in the model's, the tokenizer's or a
+    module folder's configuration, or a module type in modules.json or a module's own configuration;
+  * code in the pinned repository itself (a reference without "--") and look-alike values elsewhere still load.
 
 The library and torch are stand-ins put in sys.modules for each case: the stand-in resolves a name the way the
 library does (a folder of that name first, a relative one against the working folder; else the cache's snapshot
@@ -208,3 +213,81 @@ class ModelFolderChecks(object):
             M.Reranker(rkey)
         self.assertIn(str(M.snapshot_dir(rkey)), str(cm.exception))
         self.assertEqual(self.calls, [])
+
+    # ---------------------------------------------------------------- code in another repository
+
+    XREF = "invented/helper--helper_mod.Thing"
+
+    # (file in the pinned folder, its content): each names code in another repository
+    XREF_FILES = (
+        ("config.json", {"model_type": "qwen3", "auto_map": {"AutoModel": XREF}}),
+        ("tokenizer_config.json", {"tokenizer_class": "Qwen2Tokenizer",
+                                   "auto_map": {"AutoTokenizer": [XREF, None]}}),
+        ("tokenizer_config.json", {"auto_map": [None, XREF]}),
+        ("processor_config.json", {"auto_map": {"AutoProcessor": XREF}}),
+        ("modules.json", [{"idx": 0, "name": "0", "path": "", "type": "sentence_transformers.models.Transformer"},
+                          {"idx": 1, "name": "1", "path": "1_Pooling", "type": XREF}]),
+        ("1_Pooling/config.json", {"auto_map": {"AutoConfig": XREF}}),
+        ("0_Router/router_config.json", {"types": {"query_0_Transformer": XREF}}),
+        ("0_WordEmbeddings/wordembedding_config.json", {"tokenizer_class": XREF}),
+    )
+
+    def write(self, snap, rel, obj):
+        path = os.path.join(snap, *rel.split("/"))
+        if not os.path.isdir(os.path.dirname(path)):
+            os.makedirs(os.path.dirname(path))
+        with open(path, "w") as f:
+            if isinstance(obj, str):
+                f.write(obj)
+            else:
+                json.dump(obj, f)
+        return path
+
+    def loaders(self):
+        """(name, key, row, load) for an embedder with repository code, one without, and the reranker."""
+        rc = next(k for k, r in sorted(M.MODELS.items()) if r.get("remote_code"))
+        plain = "f2llm-v2-0.6b"
+        rr = sorted(M.RERANKERS)[0]
+        return (("remote-code embedder", rc, M.MODELS[rc], M.Embedder),
+                ("embedder", plain, M.MODELS[plain], M.Embedder),
+                ("reranker", rr, M.RERANKERS[rr], M.Reranker))
+
+    def test_a_folder_naming_code_in_another_repository_is_refused_before_the_library_is_asked(self):
+        for what, key, row, load in self.loaders():
+            for rel, obj in self.XREF_FILES:
+                with self.subTest(loader=what, file=rel):
+                    shutil.rmtree(self.hub)
+                    os.makedirs(self.hub)
+                    shutil.rmtree(os.path.join(self.here, "invented"), True)
+                    snap = self.snapshot(row["id"], row["rev"])
+                    self.write(snap, "config.json", {"model_type": "qwen3"})
+                    path = self.write(snap, rel, obj)
+                    self.plant("invented/helper")
+                    del self.calls[:]
+                    with self.assertRaises(ValueError) as cm:
+                        load(key)
+                    self.assertIn(path, str(cm.exception))
+                    self.assertIn(repr(self.XREF), str(cm.exception))
+                    self.assertEqual(self.calls, [])
+
+    def test_code_in_the_pinned_repository_and_look_alikes_still_load(self):
+        for what, key, row, load in self.loaders():
+            with self.subTest(loader=what):
+                shutil.rmtree(self.hub)
+                os.makedirs(self.hub)
+                snap = self.snapshot(row["id"], row["rev"])
+                self.write(snap, "config.json", {
+                    "model_type": "qwen3", "auto_map": {"AutoModel": "modeling_tiny.TinyModel",
+                                                        "AutoConfig": "configuration_tiny.TinyConfig"},
+                    "_name_or_path": "/data/hub/models--invented--tiny/snapshots/x--y.z",
+                    "rope_scaling": {"type": "yarn"}})
+                self.write(snap, "tokenizer_config.json", {
+                    "tokenizer_class": "Qwen2Tokenizer", "auto_map": {"AutoTokenizer": ["tok_tiny.TinyTok", None]},
+                    "chat_template": "{{ role }} -- {{ message.content }}"})
+                self.write(snap, "tokenizer.json", {"model": {"type": "WordLevel", "vocab": {"a--b.c": 0}}})
+                self.write(snap, "README.md", "invented--card.md")
+                self.write(snap, "generation_config.json", "{ not json")
+                del self.calls[:]
+                load(key)
+                kind = "reranker" if load is M.Reranker else "embedder"
+                self.assertEqual(self.only_call(kind)[3], snap)
