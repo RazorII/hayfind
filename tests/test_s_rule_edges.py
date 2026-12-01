@@ -245,7 +245,8 @@ class TestUrlCredentialValue(unittest.TestCase):
                 self.assertEqual(rx.search(text).group(), "?token=" + value + closing)
 
     def test_its_value_is_measured_from_its_anchors(self):
-        value_class = url_rule()["regex"].rsplit("=[", 1)[1].rsplit("]{4,}", 1)[0]
+        value_class = R.URL_VALUE_CHARS
+        self.assertTrue(url_rule()["regex"].endswith("[" + value_class + "]{3,}"))
         chars = set()
         i = 0
         while i < len(value_class):

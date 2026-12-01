@@ -7,19 +7,23 @@ hold, unencoded, the unreserved characters (letters, digits, - . _ ~), percent e
 (! $ & ' ( ) * + , ; =), and : @ / ?; the WHATWG URL Standard, which browsers follow, also leaves [ ] { } | ^ raw in a
 query, and none of those ends a URL in prose. The value runs through every one of them but & and ;, which part one
 parameter from the next, up to a # or a blank, as redact.redact_url takes a link's whole value, a ? inside it or at
-its start included. " < > ` and the backslash end it, as they end a URL in HTML, Markdown, JSON and code, and so does
-a character beyond ASCII, since Thai text has no blank to stop at.
+its start included, and a [ inside it: only a value that starts with a [ is left, since redact_url's own placeholder
+([redacted]) and every redaction mark start with one, and a second scan must find neither again. " < > ` and the
+backslash end it, as they end a URL in HTML, Markdown, JSON and code, and so does a character beyond ASCII, since
+Thai text has no blank to stop at.
 
 TestQueryValue, without gitleaks: the value class is exactly that set; a value holding any of them, or starting with
-one, is taken whole, and redact_url agrees; each character kept out ends the value. TestMeasuredFromItsAnchors,
-without gitleaks: the rule is measured from its anchors (redact.MEASURED_RULES): on invented texts every match it can
-make starts at one of the stretches redact._url_credential_spans gives and lies inside it, the window bound holds the
-longest, and a blank-free line of numbers and punctuation with no credential name in it is no long stretch, so the
-key characters (redact.RUN_CHARS) stay the ones gitleaks' own one-line rules take. TestQueryValueScanned, with
-gitleaks: a password holding a ? or starting with one is redacted whole; a long value across a window cut leaves no
-part of itself in any stored chunk; one longer than a seam can hold withholds the chunks around it; and a long
-blank-free line of punctuated numbers withholds nothing. The classes that run gitleaks skip without it, as the other
-gitleaks tests do. The texts are invented and the values random: never a real secret.
+one but a [, is taken whole, and redact_url agrees; one starting with a [, a placeholder or a mark, is no match; each
+character kept out ends the value. TestMeasuredFromItsAnchors, without gitleaks: the rule is measured from its
+anchors (redact.MEASURED_RULES): on invented texts every match it can make starts at one of the stretches
+redact._url_credential_spans gives and lies inside it, the window bound holds the longest, and a blank-free line of
+numbers and punctuation with no credential name in it is no long stretch, so the key characters (redact.RUN_CHARS)
+stay the ones gitleaks' own one-line rules take. TestQueryValueScanned, with gitleaks: a password holding a ? or
+starting with one is redacted whole; a long value across a window cut leaves no part of itself in any stored chunk;
+one longer than a seam can hold withholds the chunks around it; a long blank-free line of punctuated numbers
+withholds nothing; and redact_url's placeholder or a mark after a credential's name is left as it is. The classes
+that run gitleaks skip without it, as the other gitleaks tests do. The texts are invented and the values random:
+never a real secret.
 
 stdlib only; runs on /usr/bin/python3 3.9.
 """
@@ -125,18 +129,31 @@ class TestQueryValue(unittest.TestCase):
     def test_its_value_class_is_the_query_characters_but_the_parameter_breaks(self):
         want = set(string.ascii_letters + string.digits + VALUE)
         self.assertEqual(class_chars(R.URL_VALUE_CHARS), want)
-        self.assertIn("=[" + R.URL_VALUE_CHARS + "]{4,}", rule()["regex"])
+        self.assertEqual(class_chars(R.URL_VALUE_FIRST), want - {"["})
+        self.assertTrue(rule()["regex"].endswith("=[" + R.URL_VALUE_FIRST + "][" + R.URL_VALUE_CHARS + "]{3,}"))
 
     def test_a_value_holding_or_starting_with_any_of_them_is_taken_whole(self):
         rx = re.compile(rule()["regex"])
         for ch in VALUE:
-            for value in ("Q" + rnd(5) + ch + rnd(6), ch + rnd(8), rnd(8) + ch):
+            forms = ["Q" + rnd(5) + ch + rnd(6), rnd(8) + ch]
+            if ch != "[":                                   # a value starting with a [ is no match (below)
+                forms.append(ch + rnd(8))
+            for value in forms:
                 with self.subTest(value=value):
                     for sep in ("&page=2", ";v=1", "#top", " next", "\n", ""):
                         m = rx.search("https://example.com/login?password=" + value + sep)
                         self.assertEqual(m.group(), "?password=" + value)
                     self.assertEqual(X.redact_url("https://example.com/login?password=" + value + "&page=2"),
                                      ("https://example.com/login?password=[redacted]&page=2", True))
+
+    def test_a_value_starting_with_a_bracket_is_no_match(self):
+        """redact_url's placeholder and a redaction mark after a credential's name stay as they are, so a link's key
+        stays the same and a second scan finds nothing in redacted text."""
+        rx = re.compile(rule()["regex"])
+        for value in ("[redacted]", "[redacted: github-pat]", "[redacted: card-number]", "[" + rnd(12)):
+            with self.subTest(value=value):
+                self.assertIsNone(rx.search("https://example.com/cb?token=%s&x=1 ok" % value))
+                self.assertEqual(X._url_credential_spans("https://example.com/cb?token=%s&x=1 ok" % value), [])
 
     def test_each_character_kept_out_ends_the_value(self):
         rx = re.compile(rule()["regex"])
@@ -238,6 +255,15 @@ class TestQueryValueScanned(Staging, unittest.TestCase):
                 red, n, rules = out[key]
                 self.assertEqual(red, text.replace("?password=" + values[key], "[redacted: ls-url-credential]"))
                 self.assertEqual(rules, ["ls-url-credential"])
+
+    def test_a_placeholder_or_a_mark_after_a_name_is_left_as_it_is(self):
+        items = [("link", "link https://example.com/cb?token=[redacted]&x=1 ok\n"),
+                 ("mark", "see https://example.com/cb?token=[redacted: github-pat]&x=1 ok\n")]
+        out = X.scan_and_redact(items, self.staging)
+        self.assert_nothing_staged()
+        for key, text in items:
+            with self.subTest(key=key):
+                self.assertEqual(out[key], (text, 0, []))
 
     def test_a_long_value_across_a_cut_leaves_no_part_in_any_chunk(self):
         value = "".join(secrets.choice(ALNUM + "?!,:'()*$" + WHATWG) for _ in range(6000))
