@@ -15,7 +15,10 @@ root goes through no skipped folder and, unless the walk reads hidden ones, no d
 Nothing inside a credential store (deny-list, password-manager or browser-store names) is ever listed, stat'ed
 or opened: _resolve() checks each path component by name before it lstat()s it. The deny-list's paths are found
 however a path spells them: in any letter case, through the data volume (/System/Volumes/Data/...), and, in the
-walk, under a root reached through a link (each entry is also checked as the resolved root spells it). A browser
+walk, under a root reached through a link (each entry is also checked as the resolved root spells it); so are its
+names (store folders, manager and keychain names, credential file names) and the store copies' folder, all
+compared case-folded as a case-insensitive volume finds a name (a long s is an s, a sharp s is "ss"), since a
+link may spell any of them another way. A browser
 profile, found by its marker file, is never listed or opened; following a symlink into one may lstat the path on
 the way (metadata only) before the target is refused.
 
@@ -50,6 +53,13 @@ for _a in denylist.NAMES:
 HOME_DIR = os.path.expanduser("~")
 LOCAL_DENY = ["~/.claude/sessions"]                     # *.key files
 _SAFE_EXT = set(S.DOC_EXT) | set(S.IMAGE_EXT) | set(S.AV_EXT) | set(S.CODE_EXT)
+# The name lists as refuse() compares them: case-folded (casefold, not lower: APFS's default, case-insensitive
+# volume takes a long s for an s and a sharp s for "ss", so 'LOCAL STORAGE', 'webkit' or a manager's name spelled
+# with long s's open the folders they name there), against the name folded the same way.
+_FOLD_NAME_PARTS = tuple(x.casefold() for x in S.CREDENTIAL_NAME_PARTS)
+_FOLD_STORE_DIRS = frozenset(x.casefold() for x in S.BROWSER_STORE_DIRS)
+_FOLD_FILES = frozenset(x.casefold() for x in S.CREDENTIAL_FILES)
+_FOLD_FILE_PARTS = tuple(x.casefold() for x in list(S.CREDENTIAL_FILE_PARTS) + list(S.CREDENTIAL_NAME_PARTS))
 
 
 def deny_paths(home=None):
@@ -100,7 +110,8 @@ def refuse(path, is_dir=None):
     (and, with is_dir None, the path's own lstat, as in the sweep: callers here always pass is_dir). The
     deny-list's paths and Safari's folder are compared case-folded, as a case-insensitive volume (APFS's default)
     finds them: ~/.SSH/config is ~/.ssh/config there; and without a leading /System/Volumes/Data, the data
-    volume's own spelling of the same path."""
+    volume's own spelling of the same path. The name rules compare case-folded too, since a link can spell a store
+    'local storage' or 'webkit' and still reach it on such a volume."""
     p = os.path.normpath(C.nfc(str(path)))
     q = _without_data_volume(p)
     qf = q.casefold()
@@ -111,24 +122,25 @@ def refuse(path, is_dir=None):
         if first not in S.SAFARI_ALLOWED:
             return "browser profile (Safari, not one of the three allowed items)"
     name = os.path.basename(p)
-    low = name.lower()
+    low = name.casefold()
     for comp in p.split("/")[:-1]:                      # every parent folder
-        if any(part in comp.lower() for part in S.CREDENTIAL_NAME_PARTS): return "credential store (password manager / keychain name)"  # RULE parent-manager
-        if comp in S.BROWSER_STORE_DIRS: return "browser storage (%s)" % comp  # RULE parent-browser-store
+        fold = comp.casefold()
+        if any(part in fold for part in _FOLD_NAME_PARTS): return "credential store (password manager / keychain name)"  # RULE parent-manager
+        if fold in _FOLD_STORE_DIRS: return "browser storage (%s)" % comp  # RULE parent-browser-store
     if is_dir is None:
         try:
             is_dir = stat.S_ISDIR(os.lstat(p).st_mode)
         except OSError:
             is_dir = False
     if is_dir:
-        if any(part in low for part in S.CREDENTIAL_NAME_PARTS): return "credential store (password manager / keychain name)"  # RULE dir-manager
-        if name in S.BROWSER_STORE_DIRS: return "browser storage (%s)" % name  # RULE dir-browser-store
+        if any(part in low for part in _FOLD_NAME_PARTS): return "credential store (password manager / keychain name)"  # RULE dir-manager
+        if low in _FOLD_STORE_DIRS: return "browser storage (%s)" % name  # RULE dir-browser-store
         return None
-    if low in S.CREDENTIAL_FILES: return "credential-like file name"  # RULE file-exact
+    if low in _FOLD_FILES: return "credential-like file name"  # RULE file-exact
     ext = os.path.splitext(low)[1][1:]
     if ext in _SAFE_EXT:
         return None                                     # a document, picture or script, whatever its name says
-    if any(part in low for part in list(S.CREDENTIAL_FILE_PARTS) + list(S.CREDENTIAL_NAME_PARTS)): return "credential-like file name"  # RULE file-parts
+    if any(part in low for part in _FOLD_FILE_PARTS): return "credential-like file name"  # RULE file-parts
     return None
 
 
@@ -184,8 +196,15 @@ def refuse_deep(path, _owner_check=True):
         m = _profile_marker(d)
         if m: return "inside a browser profile (%s has %s)" % (d, m)  # RULE profile-marker
         d = os.path.dirname(d)
-    if _owner_check and _under(p, os.path.normpath(C.nfc(str(C.P.stores)))) and not _called_by(_store_owners(p)): return "a store copy of hayfind's (the apple reader only)"  # RULE stores-owner
+    if _owner_check and _in_stores(p) and not _called_by(_store_owners(p)): return "a store copy of hayfind's (the apple reader only)"  # RULE stores-owner
     return None
+
+
+def _in_stores(p):
+    """True when `p` is in the store copies' folder however it spells it: in any letter case, or through the data
+    volume, as refuse() finds the deny-list's paths."""
+    stores = os.path.normpath(C.nfc(str(C.P.stores)))
+    return _under(_without_data_volume(p).casefold(), _without_data_volume(stores).casefold())
 
 
 def check_root(path):
