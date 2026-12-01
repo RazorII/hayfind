@@ -521,8 +521,8 @@ class TestTheVenvIsCompiled(unittest.TestCase):
         r = w.setup("--no-deploy", "--venv")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         calls = w.uv_calls()
-        self.assertEqual([c[:2] for c in calls], [["pip", "install"]])
-        self.assertIn("--compile-bytecode", calls[0])
+        self.assertEqual([c[:2] for c in calls], [["python", "list"], ["pip", "install"]])
+        self.assertIn("--compile-bytecode", calls[1])
         self.assertIn("-I -B -m compileall -q -j 0 %s" % os.path.join(venv, "lib"), w.lines("venv-python.txt"))
         self.assertIn("compiled to bytecode)", r.stdout)
         write_exec(os.path.join(venv, "bin", "python"),

@@ -8,7 +8,7 @@ It finds things the way you remember them, not the way you saved them: "the butt
 
 - A Mac with Apple silicon (the model tiers are measured on it; `hayfind doctor` warns on any other Mac).
 - The Command Line Tools (`xcode-select --install`), which bring the system Python, `/usr/bin/python3`. The parts of hayfind that read your files run on it, with the standard library only.
-- [uv](https://docs.astral.sh/uv/), which installs hayfind and, for search by meaning, makes the separate Python environment the model runs in.
+- [uv](https://docs.astral.sh/uv/) 0.12.22 or later, which installs hayfind and, for search by meaning, makes the separate Python environment the model runs in. An older uv can't download the Python 3.14.8 that environment runs on, and `hayfind setup --venv` stops and says so: `uv self update` (or `brew upgrade uv`, when Homebrew installed it) brings it up to date. A uv set not to download Python on its own (`python-downloads`) needs `uv python install 3.14.8` first.
 - [Homebrew](https://brew.sh), with [gitleaks](https://github.com/gitleaks/gitleaks) and poppler installed and linked (`brew install gitleaks poppler` does both). gitleaks scans every document for secrets before it is stored, and `pdftotext` from poppler reads PDFs. hayfind looks for them on your PATH, then in Homebrew's folder.
 - Disk space: a few MB for hayfind itself, and about 80 MB more when uv downloads its own Python 3.14. Search by meaning takes about 2 to 34 GB more, by tier (see [Tiers](#tiers)), and runs on uv's own Python 3.14.8, which `--venv` downloads if uv doesn't have it yet, even when Homebrew's Python 3.14 is installed. The index comes on top and grows with what you index.
 

@@ -156,7 +156,7 @@ class TestTheModelsStep(unittest.TestCase):
         write_exec(uv, '#!/bin/bash\necho "uv $*" >> "$CALLS_DIR/uv.txt"\nexit 0\n')
         r = w.setup("--no-deploy", "--venv", HAYFIND_FAKE_MEMSIZE_GB="16", _HAYFIND_UV=uv)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual([l.split()[1] for l in w.lines("uv.txt")], ["venv", "pip"])
+        self.assertEqual([l.split()[1] for l in w.lines("uv.txt")], ["python", "venv", "pip"])
         self.assertEqual(w.hub_calls(), self.expect([SMALL]))
         self.assertLess(r.stdout.index("5. venv"), r.stdout.index("6. models"))
 
