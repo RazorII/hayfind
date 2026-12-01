@@ -47,7 +47,8 @@ Every step is safe to repeat, in this order:
      (exit 1) before anything is made, and so does a uv setup can't find (uv_problem): uv is the profile's
      tools.uv, else the first on PATH, else the first of UV_PLACES that is a program, so a run with a bare PATH
      (ssh, cron, launchd) still finds Homebrew's; and so does a uv that lists no CPython VENV_PYTHON_VERSION,
-     installed or to download (uv_python_problem: one older than UV_MIN_VERSION), which --plan says too.
+     installed or to download (uv_python_problem: one older than UV_MIN_VERSION, or one whose python-downloads
+     setting, UV_PYTHON_DOWNLOADS, is manual or never), which --plan says too.
   6. With --models (or --venv): the pinned revisions of the models the profile runs (tiers.current(): the space
      searches use, one being built beside it, the challenger and the reranker; none on tier 0) are downloaded
      on the venv when their files aren't there yet, then each is proved to resolve offline: its files, as
