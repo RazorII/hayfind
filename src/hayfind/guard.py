@@ -10,10 +10,12 @@ and one boundary: safe_open refuses any path outside common.ROOTS, the named pla
 
 Every reader opens files only through safe_open/safe_read_bytes and lists folders only through walk.
 Symlinked folders are never followed; a symlinked file is read only when its target stays inside the
-same root and passes the refusals too. Nothing inside a credential store (deny-list, password-manager or
-browser-store names) is ever listed, stat'ed or opened: _resolve() checks each path component by name
-before it lstat()s it. A browser profile, found by its marker file, is never listed or opened; following a
-symlink into one may lstat the path on the way (metadata only) before the target is refused.
+same root and passes the refusals too, and when the walk would read the target where it is: its path below the
+root goes through no skipped folder and, unless the walk reads hidden ones, no dot-folder, and isn't a dotfile.
+Nothing inside a credential store (deny-list, password-manager or browser-store names) is ever listed, stat'ed
+or opened: _resolve() checks each path component by name before it lstat()s it. A browser profile, found by
+its marker file, is never listed or opened; following a symlink into one may lstat the path on the way
+(metadata only) before the target is refused.
 
 Each refusal rule is one line tagged `# RULE <name>`. test_s_foundation.py removes them one at a time
 and proves the credential test then fails, so no rule is dead weight and none can quietly go missing.
@@ -360,7 +362,9 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
     Prefixes are root-relative and NFC; "" means the whole root.
 
     Refused entries (credential stores, browser storage, profile folders, symlinked folders, symlinks that
-    leave the root or land on a refused file) are never listed or opened and count `refused`.
+    leave the root or land on a refused file) are never listed or opened and count `refused`. A symlinked file
+    whose target, below the root, sits in a skip_dirs folder (in any letter case) or, without `hidden`, in a
+    dot-folder or is a dotfile, is skipped as the target itself would be.
     skip_dirs: folder names never entered (SKIP_DIRS, SKIP_PROJECTS); max_depth: 1 = only the root's own
     files; hidden: also enter dot-folders and yield dotfiles; want(name) -> bool filters file names before
     any check (so files a reader would never read aren't counted); on_refuse(rel, reason) replaces the
@@ -377,8 +381,17 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
     check_root(root)
     rroot = _resolve(root)
     skip = set(skip_dirs)
+    skip_folded = {n.casefold() for n in skip}
     ex_paths, ex_keys, marker = exclusions()
     nroot = C.nfc(rroot)
+
+    def skipped_target(real):
+        # A link's target where the walk would never read it: below a skipped folder (spelled in any case, as the
+        # link may spell it) or, without `hidden`, a dot-folder or dotfile; only the part below the root counts.
+        parts = os.path.relpath(C.nfc(real), nroot).split("/")
+        if not hidden and any(x.startswith(".") for x in parts):
+            return True
+        return any(x.casefold() in skip_folded for x in parts[:-1])
 
     def ex_path(p, real=None):
         if not ex_paths:
@@ -457,6 +470,8 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
                                                                        marker):
                     _note_excluded(ctx, rel(p))          # its target is in an excluded place
                     continue
+                if skipped_target(real):
+                    continue                             # its target is in a skipped or hidden place
                 if stat.S_ISREG(st.st_mode):
                     yield p, st
                 continue
