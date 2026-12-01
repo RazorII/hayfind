@@ -207,14 +207,23 @@ class TestCallCheck(unittest.TestCase):
                 '"$HERE/hayfind-run" notify a b', '/x/code/hayfind/libexec/hayfind wait-ac',
                 'cd x && hayfind search q', 'if true; then "$CLI" status; fi', 'x=$("$CLI" jobmeta get d)',
                 'run collect "$CLI" collect', 'A=1 B="2" "$TOOL" x', 'f || "$MODRUN" notify job s b',
-                'x=`hayfind status`')
+                'x=`hayfind status`', 'if "$CLI" status; then :; fi', 'elif "$CLI" x; then', 'while "$CLI" x; do',
+                'until "$CLI" x', '{ "$CLI" gc; }', 'f() { "$CLI" gc; }', 'nohup "$CLI" gc &', 'command "$CLI" gc',
+                'env "$CLI" gc', '/usr/bin/env "$CLI" gc', 'timeout 5 "$CLI" gc', 'nohup env A=1 "$MODRUN" x',
+                'if ! "$CLI" x; then')
     NOT_LAUNCHED = ('CLI="$LIBEXEC/hayfind"', 'MODRUN="$LIBEXEC/hayfind-run"', 'TOOL=/x/libexec/hayfind',
                     '"$PY" -I -B "$CLI" collect', '/usr/bin/python3 -I -B "$H/code/hayfind/libexec/hayfind-run" x',
                     'run collect "$PY" -I -B "$CLI" a', 'run embed venv "$MODRUN" embed run',
                     'run_heavy replay "$MODRUN" replay run', '"$VENV" "$CODE/hayfind/libexec/hayfind-run" embed run',
                     'for f in "$HERE/hayfind-run" "$PKG/x.py"; do', '[ -f "$H/code/hayfind/notify.py" ]',
                     'echo "see hayfind setup"', 'echo done  # "$CLI" in a comment',
-                    'echo "run \\`hayfind setup --venv\\`" >&2')
+                    'echo "run \\`hayfind setup --venv\\`" >&2', 'x=$("$PY" "$CLI" jobmeta get d)',
+                    'x=$("$PY" -I -B "$CLI" jobmeta get d)', 'if "$PY" -I -B "$CLI" status; then',
+                    'while read -r line; do echo "$line"; done', 'nohup "$PY" -I -B "$CLI" gc &',
+                    'env -i PATH=/usr/bin "$PY" -I -B "$CLI" x', 'timeout 5 "$PY" -I -B "$CLI" gc',
+                    '{ echo "$CLI"; }', 'A=`date` "$PY" -I -B "$CLI" x')
+    # A launcher handed to the system Python without -I -B is the call check's, not this one's.
+    UNISOLATED_CALL = 'x=$("$PY" "$CLI" jobmeta get d)'
 
     def test_a_launcher_run_as_a_command_is_found(self):
         lines = ['CLI="$LIBEXEC/hayfind"', 'MODRUN="$LIBEXEC/hayfind-run"', 'TOOL=/x/libexec/hayfind']
@@ -222,6 +231,8 @@ class TestCallCheck(unittest.TestCase):
         self.assertEqual(launcher_names(name), {"CLI", "MODRUN", "TOOL"})
         found = [line for n, line in launcher_runs(name)]
         self.assertEqual([line.strip() for line in found], list(self.LAUNCHED))
+        unisolated = [line for n, line, rest in calls(name) if not re.match(r"^\s+-I\s+-B(\s|$)", rest)]
+        self.assertIn(self.UNISOLATED_CALL, unisolated)
 
 
 class TestUserSite(unittest.TestCase):
