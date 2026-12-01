@@ -21,7 +21,8 @@ Conversion:
   pdf             a copy in staging/tmp (size-checked), then pdftotext and pdfinfo on the copy (120 s);
                   under 40 characters of text → a header-only chunk, counted pdf_no_text
   eml             email.parser with policy.default: From/To/Date/Subject lead lines, then the text/plain
-                  body (HTML through the extractor as the fallback); attachments are never read
+                  body (HTML through the extractor as the fallback); attachments are never read; an HTML body
+                  past HTML_SECONDS is left out, the lead lines kept, and counted and logged as a failed conversion
 
 Homebrew's poppler never touches ~/Documents: it reads only the staged copy, which is deleted at once.
 A file whose converter fails (an encrypted PDF, a timeout) is stored as a header-only document, counted
@@ -250,8 +251,10 @@ def current_producers():
     return out
 
 
-def eml_text(raw):
-    """(text with lead lines, {from, to, subject}) from an .eml's bytes; attachments are never read."""
+def eml_text(raw, on_timeout=None):
+    """(text with lead lines, {from, to, subject}) from an .eml's bytes; attachments are never read. An HTML body
+    whose conversion passes HTML_SECONDS raises TimeoutError, or, given on_timeout, is handed to it and left out:
+    the lead lines and the headers stay."""
     msg = email.message_from_bytes(raw, policy=email.policy.default)
 
     def hdr(name):
@@ -274,7 +277,13 @@ def eml_text(raw):
             payload = part.get_payload(decode=True) or b""
             content = payload.decode("utf-8", "replace")
         if pref == ("html",):
-            content = html_text(content)[0]
+            try:
+                content = html_text(content)[0]
+            except TimeoutError as e:
+                if on_timeout is None:
+                    raise
+                on_timeout(e)
+                content = ""
         if content.strip():
             body = content
             break
@@ -353,9 +362,13 @@ def read_doc(p, rel, st, ctx, known_hash=None):
         chash = C.sha256_bytes(raw)
         if known_hash and chash == known_hash:
             return KeyOnly(doc_id, key, date, date)
+
+        def timed_out(e):                                # the HTML conversion ran out of time: counted and logged
+            ctx.stats["errors"] += 1
+            C.log_event("convert-failed", path=rel, error=str(e)[:300])
         try:
             if kind == "eml":
-                text, meta = eml_text(raw)
+                text, meta = eml_text(raw, on_timeout=timed_out)   # an HTML body past the limit: the headers only
                 for k in ("from", "to", "subject"):
                     if meta[k]:
                         extra["eml_" + k] = meta[k]
@@ -369,9 +382,8 @@ def read_doc(p, rel, st, ctx, known_hash=None):
                     title = sub = _one_line(t)
                 else:
                     title = _one_line(_first_heading(text))
-        except TimeoutError as e:                        # the HTML conversion ran out of time: header only
-            ctx.stats["errors"] += 1
-            C.log_event("convert-failed", path=rel, error=str(e)[:300])
+        except TimeoutError as e:                        # an HTML file past the limit: the file's header only
+            timed_out(e)
             text, title, sub = "", "", ""
     text = text[:MAX_CHARS]
     ws = [] if os.path.isabs(rel) else C.ws_tags_for(rel)     # folder tags are the first root's folders only
