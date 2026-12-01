@@ -12,15 +12,17 @@ part 2: plug-ins), and that command's one plug-in loader.
               right now), and the loader goes on; a search waits no later than SPARE_S before its call's deadline,
               and then sends the words it was given. A caller that finds the thread held past LOAD_WAIT_S by an
               earlier call doesn't wait at all.
-  for_answer  the links of one answer: one daemon worker builds each result's LinkHit (its source object
-              looked up through the loader) and asks the hooks in order, LINK_BUDGET_S in all and never past the
-              call's deadline less a second. A hook that raises (any exception, SystemExit and KeyboardInterrupt
+  for_answer  the links of one answer: none while the loader hasn't collected the link hooks yet, so no answer
+              waits for the load and, with no link hook installed, the call log's line is the one before link
+              hooks; once it has, one daemon worker builds each result's LinkHit (its source object looked up
+              through the loader) and asks the hooks in order, LINK_BUDGET_S in all and never past the call's
+              deadline less a second. A hook that raises (any exception, SystemExit and KeyboardInterrupt
               included: no real interrupt comes to that thread), or answers anything but None or an OpenLink
               check() accepts, gives that result no link, and the next hook is asked; a hook the worker is still
-              inside when the time is up is never asked again in this process (its thread is left to end on its
-              own); results the worker didn't reach get none. Whatever goes wrong, the answer goes out without
-              links. What it reports for the call log is a count and one word (PROBLEMS), never a url, a place, a
-              path, an id or an exception's text.
+              inside, or whose answer it is still checking, when the time is up is never asked again in this
+              process (its thread is left to end on its own); results the worker didn't reach get none.
+              Whatever goes wrong, the answer goes out without links. What it reports for the call log is a count
+              and one word (PROBLEMS), never a url, a place, a path, an id or an exception's text.
   use_deploy  where `hayfind mcp` reads the plug-ins from: the deploy's copies when the state folder's deploy copied
               the profile's plug-in folders (its code link resolved once, config.use_state_deploy), else the
               profile's folders; while it reads a deploy's copies it marks that code folder in use, as the server
@@ -29,10 +31,16 @@ part 2: plug-ins), and that command's one plug-in loader.
   check       an OpenLink as a front end may show it, or None: an OpenLink itself (no subclass) whose two fields
               are str (no subclass either), each read once; the url at most 2,048 characters in all, a lowercase
               ASCII scheme other than file, javascript, data and vbscript, and only ASCII letters, digits and
-              -._~:/?#@!$&*+,;= and %; the place in one line (white space folded to one space), without other
-              control characters or half of a UTF-16 pair, NFC, cut to 2,048 characters with an ellipsis; and in
-              neither field a file: link (_FILE_LINK, in any case, looked for once format characters are taken
-              out and compatibility forms folded, so a zero-width character or a look-alike hides none).
+              -._~:/?#@!$&*+,;= and %, so never a format character; the place in one line (white space folded
+              to one space), without other control characters, without format characters (a direction mark or
+              override, a zero-width space, a tag) but the two joiners an emoji's parts and some scripts' letters
+              need (_JOINERS), without half of a UTF-16 pair, NFC, cut to 2,048 characters with an ellipsis; a
+              url past its 2,048 characters, or a place past READ_MOST times its 2,048, is refused before
+              anything reads it; and in neither field a file: link (_FILE_LINK: file: and two slashes, or file:
+              starting a word and then a slash, a backslash or a drive letter; in the place also file: starting a
+              word and then anything but white space, _FILE_WORD; in the place looked for once percent escapes and
+              character references are decoded, format characters taken out, compatibility forms and look-alike
+              slashes and colons folded, and case ignored, so no spelling hides one).
 
 stdlib only; runs on /usr/bin/python3 3.9. Importing it does no I/O.
 """
@@ -40,11 +48,13 @@ from __future__ import annotations
 
 import atexit
 import copy
+import html
 import os
 import re
 import threading
 import time
 import unicodedata
+from urllib.parse import unquote
 
 from hayfind import common as C
 from hayfind.hooks import LinkHit, OpenLink
@@ -54,13 +64,21 @@ LINK_BUDGET_S = 1.0         # the hooks' time for one answer, in all
 SPARE_S = 2.0               # what a search keeps of its call's time for the server when it waits for the names
 URL_MOST = 2048
 WHERE_MOST = 2048
-PROBLEMS = ("slow", "failed", "refused", "budget", "loading")    # the call log's word, the first that arose here
+READ_MOST = 4               # a place longer than this many times WHERE_MOST is refused unread (a url past URL_MOST is)
+PROBLEMS = ("slow", "failed", "refused", "budget")    # the call log's word, the first that arose here
 _URL = re.compile(r"[a-z][a-z0-9+.-]{0,31}:[A-Za-z0-9\-._~:/?#@!$&*+,;=%]+\Z")
 _NO_SCHEMES = ("file", "javascript", "data", "vbscript")
 _SURROGATE = re.compile("[%s-%s]" % (chr(0xD800), chr(0xDFFF)))
+_JOINERS = frozenset((chr(0x200C), chr(0x200D)))      # the format characters a place may hold
 # A file: link in a field's _view: file: and two slashes anywhere, or file: starting a word and then a slash, a
-# backslash or one of them percent-encoded (white space between them counts for nothing).
-_FILE_LINK = re.compile(r"file:\s*[/\\]{2}|(?<![a-z0-9])file:\s*(?:[/\\]|%2f|%5c)")
+# backslash, one of them percent-encoded, or a drive letter and its colon (white space between counts for nothing).
+_FILE_LINK = re.compile(r"file:\s*[/\\]{2}|(?<![a-z0-9])file:\s*(?:[/\\]|%2f|%5c|[a-z]:)")
+# In a place also file: starting a word and then anything but white space (file:x, file:~/x, file:..): a URL parser
+# reads each as a file link. A place has no other use for it; "file: x" stays words.
+_FILE_WORD = re.compile(r"(?<![a-z0-9])file:\S")
+# Slashes and colons that NFKC leaves as they are, as the character they look like.
+_LOOK_ALIKES = {0x2215: "/", 0x2044: "/", 0x29F8: "/", 0x2571: "/", 0x2216: "\\", 0x29F5: "\\", 0x29F9: "\\",
+                0x2572: "\\", 0x2236: ":", 0xA789: ":"}
 
 
 def _now():
@@ -280,9 +298,16 @@ def unmark(marker):
 
 
 def _view(text):
-    """`text` as _FILE_LINK is looked for in it: without format characters (a zero-width space, a joiner, a
-    direction mark), compatibility forms folded (NFKC: a full-width letter, a ligature) and in lower case."""
-    return unicodedata.normalize("NFKC", "".join(ch for ch in text if unicodedata.category(ch) != "Cf")).lower()
+    """`text` as _FILE_LINK is looked for in it: percent escapes and character references decoded (up to three
+    layers deep), without format characters (a zero-width space, a joiner, a direction mark), compatibility forms
+    folded (NFKC: a full-width letter, a ligature), look-alike slashes and colons as theirs, in lower case."""
+    for _ in range(3):
+        plain = html.unescape(unquote(text))
+        if plain == text:
+            break
+        text = plain
+    text = "".join(ch for ch in text if unicodedata.category(ch) != "Cf")
+    return unicodedata.normalize("NFKC", text).lower().translate(_LOOK_ALIKES)
 
 
 def _url_ok(url):
@@ -297,12 +322,17 @@ def _where(where):
     """The place as a front end shows it, or None when it is refused."""
     if where == "":
         return ""
+    if len(where) > READ_MOST * WHERE_MOST:            # far too much: nothing of it is read
+        return None
     if _SURROGATE.search(where):
         return None
-    if any(unicodedata.category(ch) == "Cc" and not ch.isspace() for ch in where):
-        return None
+    for ch in where:
+        cat = unicodedata.category(ch)
+        if (cat == "Cc" and not ch.isspace()) or (cat == "Cf" and ch not in _JOINERS):
+            return None
     text = unicodedata.normalize("NFC", " ".join(where.split()))
-    if _FILE_LINK.search(_view(text)):
+    view = _view(text)
+    if _FILE_LINK.search(view) or _FILE_WORD.search(view):
         return None
     return text if len(text) <= WHERE_MOST else text[:WHERE_MOST - 1].rstrip() + "…"
 
@@ -352,7 +382,6 @@ class _Answer(object):
         self.lock = threading.Lock()
         self.over = False                   # the time is up: the worker asks no more hooks
         self.inside = None                  # the hook the worker is inside
-        self.loading = False                # the worker is waiting for the load
         self.links = {}
         self.problems = set()
         self.done = threading.Event()
@@ -360,11 +389,6 @@ class _Answer(object):
 
 def _work(plugins, st, end):
     try:
-        st.loading = True
-        if not plugins.loaded.wait(max(0.0, end - _now())):
-            st.problems.add("loading")
-            return
-        st.loading = False
         hooks = list(plugins.hooks)
         if not hooks:
             return
@@ -385,8 +409,9 @@ def _work(plugins, st, end):
                 failed = False
                 try:
                     got = h.link(hit_for(r, fields.get(r.get("source")), root))
+                    ok = None if got is None else check(got)    # checking its answer is the hook's time too
                 except BaseException:                   # noqa: BLE001  (SystemExit and KeyboardInterrupt too: no
-                    got, failed = None, True            # real interrupt comes to this thread; never its text)
+                    got, ok, failed = None, None, True  # real interrupt comes to this thread; never its text)
                 with st.lock:
                     st.inside = None
                     if st.over:
@@ -396,7 +421,6 @@ def _work(plugins, st, end):
                     continue
                 if got is None:
                     continue
-                ok = check(got)
                 if ok is None:
                     st.problems.add("refused")
                     continue
@@ -413,7 +437,8 @@ def _work(plugins, st, end):
 def for_answer(results, deadline, plugins=None):
     """({index in results: OpenLink}, links, problem) for one answer's results (search results, or a read's one
     document): `links` the number that got a link or a place, None when no link hook is installed (or none is
-    known yet); `problem` one of PROBLEMS, or None. Never raises (KeyboardInterrupt aside)."""
+    known yet: an answer never waits for the load); `problem` one of PROBLEMS, or None. Never raises
+    (KeyboardInterrupt aside)."""
     try:
         return _for_answer(list(results or []), deadline, plugins if plugins is not None else shared())
     except KeyboardInterrupt:
@@ -431,9 +456,11 @@ def _pick(problems):
 
 def _for_answer(results, deadline, plugins):
     plugins.start()
+    if not plugins.loaded.is_set():                     # the hooks aren't known yet: no links, and no wait
+        return {}, None, None
     told = plugins.tell_problems()
-    installed = plugins.loaded.is_set() and bool(plugins.hooks)
-    if not results or (plugins.loaded.is_set() and not plugins.hooks):
+    installed = bool(plugins.hooks)
+    if not results or not installed:
         return {}, (0 if installed else None), told
     now = _now()
     left = deadline - 1.0 - now                         # never past the call's deadline less a second
@@ -451,9 +478,8 @@ def _for_answer(results, deadline, plugins):
             plugins.bench(st.inside)
             st.problems.add("slow")
         elif not st.done.is_set():
-            st.problems.add("loading" if st.loading else "budget")
+            st.problems.add("budget")
         got = dict(st.links)
         problems = set(st.problems)
-    problems.add(told if told is not None else plugins.tell_problems())
-    installed = plugins.loaded.is_set() and bool(plugins.hooks)
-    return got, (len(got) if installed else None), _pick(problems)
+    problems.add(told)
+    return got, len(got), _pick(problems)

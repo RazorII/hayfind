@@ -9,14 +9,19 @@ What they hold the code to:
     hooks plus that sentence, and both tools' descriptions say what a path is;
   * the checks on an answer: the url's length counted whole (2,048), a lowercase ASCII scheme other than file,
     javascript, data and vbscript, and only the allowed ASCII characters; the place without other control
-    characters or half of a UTF-16 pair, on one line, NFC, cut to 2,048 with an ellipsis; in neither field a
-    file: link, however it is written (any case, a zero-width character inside, a look-alike letter or slash);
-    only an OpenLink itself whose fields are plain str; a refused answer gives no link and the next hook is asked;
-    and no answer here holds file:// but that sentence;
+    characters or half of a UTF-16 pair, on one line, NFC, cut to 2,048 with an ellipsis, and refused unread past
+    four times that (fast, and the next hook asked), and without format characters (a direction override among
+    them) but the joiners an emoji needs; in neither field a file: link, however it is written (any case, a
+    zero-width character inside, a look-alike letter, slash or colon, percent escapes or character references,
+    a drive letter, and in the place file: starting a word and then anything but white space); only an OpenLink
+    itself whose fields are plain str; a refused answer gives no link and the next hook is asked; and no answer
+    here holds file:// but that sentence;
   * containment: a hook that raises (SystemExit and KeyboardInterrupt too, nothing of it on stderr), a module that
-    fails at import, broken declarations, a hook that hangs (benched for the process, its thread left behind, the
-    process still ending at once on EOF), a call with too little time left, a search near its deadline while the
-    loader is held (the words as given, in time): each costs links and never an answer;
+    fails at import, broken declarations, a hook that hangs or whose answer takes past the budget to check
+    (benched for the process, its thread left behind, the process still ending at once on EOF), a call with too
+    little time left, a search near its deadline while the loader is held (the words as given, in time): each
+    costs links and never an answer; and no answer waits for the load: until the link hooks are known an answer
+    has no links and the call log's line before link hooks;
   * the hit: a path and a root of letters from a non-Latin block with spaces, exactly as the server and the
     profile give them; the first root as HAYFIND_FIRST_ROOT sets it, "" with none; the source object as a copy;
     the hooks asked in order, the first answer that isn't None counting;
@@ -56,7 +61,7 @@ from pathlib import Path
 from unittest import mock
 
 import _mcp_checks as M                    # noqa: E402  (the temp home, the fake server and its answers)
-from _harness import PKG, SRC, FIRST_ROOT_VAR, patch_first_root   # noqa: E402
+from _harness import PKG, ROOT, SRC, FIRST_ROOT_VAR, patch_first_root   # noqa: E402
 from _reader_plugin import write_profile   # noqa: E402
 
 from hayfind import cmd_mcp as MCP         # noqa: E402
@@ -243,6 +248,13 @@ class PrintChecks(_InProcess):
                          "A path is not a link: give it as plain text, and never make a file:// link from it.")
         self.assertEqual((MCP.WHERE_LABEL, MCP.LINK_LABEL), ("where: ", OPEN))
 
+    def test_the_contract_says_when_a_plug_in_edit_reaches_it(self):
+        text = (ROOT / "docs" / "contracts.md").read_text(encoding="utf-8")
+        self.assertIn("It reads the plug-ins from the deploy's copies when the deploy copied their folders (4.2), so a "
+                      "plug-in edit reaches it once the next deploy has run and the app has started it again, and it "
+                      "never deploys itself", text)
+        self.assertNotIn("reaches it with the next deploy", text)
+
 # ------------------------------------------------------------------ the checks
 
 
@@ -262,7 +274,7 @@ class CheckChecks(_InProcess):
                     "example-open://a`b", "example-open://a{b", "example-open://a|b", "example-open://a^b",
                     ":x", "1x:y", "x", "example-open://a\nb", "a" * 33 + ":x", 5, None,
                     "https://example.com/?u=file:///x", "example-open:file:///x", "example-open://a?u=FILE:/x",
-                    "example-open://a?u=file:%2F%2Fx", "example-open://a/x-file:/y"):
+                    "example-open://a?u=file:%2F%2Fx", "example-open://a/x-file:/y", "example-open://a?u=file:c:/y"):
             with self.subTest(url=url):
                 self.assertIsNone(L.check(HK.OpenLink(url=url)))
 
@@ -297,6 +309,48 @@ class CheckChecks(_InProcess):
                 self.assertEqual(self.ok(where=kept).where, kept)
         for bad in (None, "example-open://x", ("example-open://x", ""), {"url": "example-open://x"}):
             self.assertIsNone(L.check(bad))
+
+    def test_format_characters_are_refused_but_the_joiners(self):
+        for cp in (0x202E, 0x202D, 0x202A, 0x202B, 0x202C, 0x200E, 0x200F, 0x2066, 0x2067, 0x2068, 0x2069, 0x061C,
+                   0x200B, 0x2060, 0xFEFF, 0x00AD, 0xE0041):
+            with self.subTest(cp=hex(cp)):
+                self.assertEqual(unicodedata.category(chr(cp)), "Cf")
+                self.assertIsNone(self.ok(where="Shelf " + chr(cp) + "invented"))
+                self.assertIsNone(self.ok(url="example-open://a" + chr(cp) + "b"))
+        for kept in ("Shelf " + chr(0x1F9D1) + chr(0x200D) + chr(0x1F33E) + " invented",
+                     "an invented" + chr(0x200C) + "shelf"):
+            with self.subTest(where=ascii(kept)):
+                self.assertEqual(self.ok(where=kept).where, kept)
+
+    def test_a_file_link_in_the_place_however_it_is_spelled(self):
+        b = chr(92)
+        for bad in ("see FILE://x", "see File:/x", "file:/x", "see file:%2Fx", "see file%3a//x", "see file%3A%2F%2Fx",
+                    "see %66ile://x", "see fi%6Ce:/x", "see file:%252Fx", "see file:%25252F%25252Fx",
+                    "see file:%2525252F%2525252Fx", "see file&#58;//x", "see file&colon;//x",
+                    "see file&#x3a;&#x2f;x", "see file:c:/x", "see file:C:" + b + "x",
+                    "see file:" + chr(0x2215) + "x", "see file:" + chr(0x2044) + "x",
+                    "see file:" + chr(0x2571) * 2 + "x", "see file:" + chr(0x29F5) + "x",
+                    "see file" + chr(0x2236) + "//x", "see file" + chr(0xA789) + "//x", "see file:x",
+                    "see file:~/x", "see file:./x", "see file:c|/x", "see file:..", "see file:?x", "see file:#x",
+                    "see file:%00/x", "an invented file:its notes", "see FILE:x", "see file:" + chr(0x200D) + "x"):
+            with self.subTest(where=ascii(bad)):
+                self.assertIsNone(self.ok(where=bad))
+        for kept in ("an invented file: its notes", "an invented profile:x", "Profile: an invented shelf",
+                     "a 100% invented shelf", "an invented %41 shelf", "Shelf & yard", "Shelf &amp; yard"):
+            with self.subTest(where=ascii(kept)):
+                self.assertEqual(self.ok(where=kept).where, kept)
+
+    def test_a_place_far_too_long_is_refused_unread(self):
+        most = L.READ_MOST * L.WHERE_MOST
+        self.assertEqual(most, 8192)
+        cut = self.ok(where="w" * most).where
+        self.assertEqual((len(cut), cut[-1]), (2048, "…"))
+        self.assertIsNone(self.ok(where="w" * (most + 1)))
+        self.assertIsNone(self.ok(where=" " * (most + 1)))
+        big = "w " * 5000000
+        t0 = time.monotonic()
+        self.assertIsNone(L.check(HK.OpenLink(url="example-open://x", where=big)))
+        self.assertLess(time.monotonic() - t0, L.LINK_BUDGET_S / 10)
 
     def test_only_an_openlink_of_plain_text_is_taken(self):
         class Duck(object):
@@ -420,7 +474,7 @@ class ContainChecks(_InProcess):
         self.assertEqual((items, mode), (1, "fast"))
         self.assertEqual([c["scope"]["sources"] for c in f.calls], [["file"]])    # the words as given
         self.assertLess(took, 5 - 0.5)
-        self.assertIn(kept.link_log, ((None, "loading"), (None, "budget")))
+        self.assertEqual(kept.link_log, (None, None))
 
     def test_a_module_that_fails_at_import_leaves_the_other_folders_working(self):
         broken = self.folder("broken", {"broken.py": "raise RuntimeError('an invented import failure')\n"})
@@ -503,6 +557,69 @@ class ContainChecks(_InProcess):
         self.assertRegex(got[1], r"links=2$")
         self.assertTrue(p.benched(p.hooks[0]))
         self.assertFalse(p.benched(p.hooks[1]))
+
+    def test_a_hook_whose_answer_is_checked_past_the_budget_is_benched(self):
+        slow = '''
+            from hayfind.hooks import LinkHook, OpenLink
+            CALLS = []
+
+            def link(hit):
+                CALLS.append(hit.doc_id)
+                return OpenLink(url="example-open://slow/x")
+
+            LINK_HOOK = LinkHook("a_slow_answer", link)
+        '''
+        fine = '''
+            from hayfind.hooks import LinkHook, OpenLink
+            LINK_HOOK = LinkHook("b_fine", lambda hit: OpenLink(url="example-open://fine/" + hit.path))
+        '''
+        p = self.plug(self.folder("plug", {"a_slow_answer.py": slow, "b_fine.py": fine}))
+        mod = p.hooks[0].link.__globals__
+        real, release = L.check, threading.Event()
+        self.addCleanup(release.set)
+
+        def check(answer):                      # the first hook's answer takes past the budget to check
+            if answer.url.startswith("example-open://slow/"):
+                release.wait(L.LINK_BUDGET_S + 2)
+            return real(answer)
+        srv = M.new_server()
+        two = M.found(M.hit(1, SHED), M.hit(2, "file:yard/orchard.md"))
+        with mock.patch.object(L, "check", check):
+            t0 = time.monotonic()
+            t = self.search(srv, two)
+            self.assertLess(time.monotonic() - t0, L.LINK_BUDGET_S + 1.5)
+            self.assertNotIn(OPEN, t)
+            t0 = time.monotonic()
+            t = self.search(srv, two, mid=2)
+            self.assertLess(time.monotonic() - t0, 0.9)
+        self.assertEqual(t.count(OPEN + "example-open://fine/"), 2)
+        self.assertEqual(mod["CALLS"], [SHED])                     # asked once, never again
+        got = srv.err.getvalue().splitlines()
+        self.assertRegex(got[0], r"links=0 link_problem=slow$")
+        self.assertRegex(got[1], r"links=2$")
+        self.assertTrue(p.benched(p.hooks[0]))
+        self.assertFalse(p.benched(p.hooks[1]))
+
+    def test_a_hook_that_answers_far_too_much_is_refused_at_once(self):
+        big = '''
+            from hayfind.hooks import LinkHook, OpenLink
+            BIG = "w " * 5000000
+            LINK_HOOK = LinkHook("a_big", lambda hit: OpenLink(url="example-open://big/x", where=BIG))
+        '''
+        fine = '''
+            from hayfind.hooks import LinkHook, OpenLink
+            LINK_HOOK = LinkHook("b_fine", lambda hit: OpenLink(url="example-open://fine/" + hit.path))
+        '''
+        self.plug(self.folder("plug", {"a_big.py": big, "b_fine.py": fine}))
+        srv = M.new_server()
+        for mid in (1, 2):
+            t0 = time.monotonic()
+            t = self.search(srv, M.found(M.hit(1, SHED), M.hit(2, "file:yard/orchard.md")), mid=mid)
+            self.assertLess(time.monotonic() - t0, L.LINK_BUDGET_S * 0.8)
+            self.assertEqual(t.count(OPEN + "example-open://fine/"), 2)
+            self.assertNotIn("example-open://big", t)
+        for line in srv.err.getvalue().splitlines():
+            self.assertRegex(line, r"links=2 link_problem=refused$")
 
     def test_too_little_time_left_asks_no_hook(self):
         counting = '''
@@ -658,6 +775,11 @@ class LogChecks(_InProcess):
         got = srv.err.getvalue().splitlines()
         self.assertRegex(got[0], r"^hayfind mcp: tool=search mode=fast ok=1 items=1 ms=\d+$")
         self.assertRegex(got[1], r"^hayfind mcp: tool=read mode=- ok=1 items=1 ms=\d+$")
+
+    def test_the_command_says_what_its_call_log_holds(self):
+        doc = " ".join(MCP.__doc__.split())
+        self.assertIn("and with a link hook installed how many results got a link and a word for what went wrong "
+                      "with the links (links.PROBLEMS), never the question, an id, a link, a path or any text.", doc)
 
 # ------------------------------------------------------------------ the loader, in a process of its own
 
@@ -849,11 +971,11 @@ class ProcessChecks(_Children):
         self.assertEqual(rc, 0)
         self.assertLess(took, 2)
         self.assertEqual(len(ch.err), 3, ch.err)
-        self.assertRegex(ch.err[0], r"^hayfind mcp: tool=search mode=fast ok=1 items=1 ms=\d+ link_problem=loading$")
+        self.assertRegex(ch.err[0], r"^hayfind mcp: tool=search mode=fast ok=1 items=1 ms=\d+$")
         self.assertRegex(ch.err[1], r"^hayfind mcp: tool=search mode=fast ok=0 items=0 ms=\d+ why=bad-request$")
-        self.assertRegex(ch.err[2], r"^hayfind mcp: tool=read mode=- ok=1 items=1 ms=\d+ link_problem=loading$")
+        self.assertRegex(ch.err[2], r"^hayfind mcp: tool=read mode=- ok=1 items=1 ms=\d+$")
 
-    def test_an_unlisted_source_is_refused_at_once_when_the_names_cant_be_had(self):
+    def test_an_unlisted_source_is_said_so_when_the_names_cant_be_had(self):
         fifo = os.path.join(self.tmp, "nobody-writes")
         os.mkfifo(fifo)
         blocked = self.folder("blocked", {"blocked.py": "open(%r).read()\n" % fifo})
@@ -864,7 +986,7 @@ class ProcessChecks(_Children):
         t = m["result"]["content"][0]["text"]
         self.assertTrue(m["result"]["isError"])
         self.assertIn("unknown source 'shelf'", t)
-        self.assertNotIn("This Mac's sources", t)
+        self.assertTrue(t.endswith(" This Mac's sources can't be listed right now."), t)
         self.assertLess(took, 3)
         ch.end()
 
@@ -970,8 +1092,21 @@ class ProcessChecks(_Children):
         self.assertEqual(rc, 0)
         with open(count) as f:
             self.assertEqual(f.read(), "imported\n")                  # one import, one loader
-        self.assertTrue(ch.err[0].endswith(" link_problem=loading"), ch.err)
+        self.assertRegex(ch.err[0], r"^hayfind mcp: tool=read mode=- ok=1 items=1 ms=\d+$")
         self.assertTrue(ch.err[1].endswith(" links=1") and ch.err[2].endswith(" links=1"), ch.err)
+
+    def test_a_read_first_beside_a_slow_load_and_no_link_hook_waits_for_nothing(self):
+        count = os.path.join(self.tmp, "imports.txt")
+        ch = self.child([self.folder("slow", {"slow.py": SLEEPER % {"count": count, "secs": 3}})])
+        self.initialize(ch)
+        m, took, _ = ch.call(1, "read", {"id": SHED})
+        self.assertFalse(m["result"]["isError"], m)
+        self.assertLess(took, 1.5)
+        self.assertNotIn(OPEN, m["result"]["content"][0]["text"])
+        rc, _ = ch.end()
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(ch.err), 1, ch.err)
+        self.assertRegex(ch.err[0], r"^hayfind mcp: tool=read mode=- ok=1 items=1 ms=\d+$")
 
     def test_a_first_search_waits_for_a_slow_load_and_has_its_links(self):
         count = os.path.join(self.tmp, "imports.txt")
