@@ -25,6 +25,10 @@ the secret itself out of the report) and replaced with `[redacted: <RuleID>]`. T
     stretch (a decoded one, reported as its whole encoded segment) meets a cut uncovered, or the gitleaks run
     isn't BOUNDS_GITLEAKS. A document whose meta item is withheld so is kept with its meta withheld when its
     path line, which redact_docs scans alone too, comes back clean.
+  * a reader's windows (common.windows) can cut a secret so that no chunk holds all of it: one document's chunks
+    that are windows of one text are joined back and scanned again in seams around their cuts, and a finding that
+    crosses a chunk's edge is redacted in every chunk that holds a part of it ("windows cut from one text", below);
+    where no seam can show a run's cuts were read whole, its chunks are withheld (ls-unsliceable).
 
 Fail closed: a missing binary, a crash, a timeout or an unreadable report raises SecretScanError, and the
 collector stores nothing from that batch. The staged files are deleted in a finally block.
@@ -908,8 +912,241 @@ def _stage_and_scan(work, name, items, canary, probe, spare):
     _check_canaries(found, dict(staged), canary)
     return units, _drop_decoded_copies(found)
 
+# ------------------------------------------------------------------ windows cut from one text
+#
+# The files, notes, pages and conversations readers cut a long text into windows (common.windows: WINDOW characters,
+# each starting OVERLAP characters before the one before it ends), each chunk its header line and then its window, and
+# every chunk is scanned on its own. A secret longer than the overlap that crosses a cut is then whole in no chunk, so
+# no chunk reports it, while the chunks beside the cut hold all of it between them; and a secret whole in one chunk
+# can leave its first or last part in the overlap of the chunk beside it. So scan_and_redact, told which items are
+# one document's chunks in order (redact_docs tells it), finds the chunks that are windows of one text, joins their
+# windows back into that text, and scans it too, cut into seams: the whole text when it fits in one, else stretches
+# around each cut, each reaching more than the item's window bound (_window_bound) past the cut's two edges (the
+# window's end and the next window's start). A finding of a seam that crosses a chunk's edge is redacted in every
+# chunk that holds a part of it, the same span in each; one inside a single chunk is that chunk's own scan's. The
+# seams are checked again after redacting, like every item. Where no seam can show that a run's cuts were read whole
+# (a seam would be over SLICE_BYTES, or the run is longer than one seam and the gitleaks run isn't BOUNDS_GITLEAKS),
+# the run's chunks are withheld (UNSLICEABLE); where a seam's canary is missing, or one of its findings can't be
+# placed, or one longer than the bound meets the seam's own edge across one of its cuts, the chunks it covers are.
 
-def scan_and_redact(items, staging_dir):
+_Seam = collections.namedtuple("_Seam", "text pre g0 g1 n bounds own members")
+# text: the staged text, `pre` characters of prefix lines (_slice_prefix of the run's whole text) and then the run's
+# text from character g0 to g1 (of n); bounds: every chunk edge in [g0, g1] (a window's start or end, never the run's
+# ends); own: the edges of the cuts this seam is for; members: (item index, the window's start in the run's text, its
+# length, its chunk's header length) for every chunk whose window meets [g0, g1).
+
+
+def _cut_runs(texts, idxs):
+    """[(run, h)] for idxs, one document's chunks in order (indexes into texts): each run two or more chunks in a row
+    that are windows of one text as common.windows cuts it. Every chunk of a run is h characters of header, ending in
+    a line break, and then its window; each one but the last is WINDOW characters of window long; and each later one
+    has the same header and a window starting with the last OVERLAP characters of the one before."""
+    w, o = C.WINDOW, C.OVERLAP
+    out, k = [], 0
+    while k < len(idxs) - 1:
+        a = texts[idxs[k]]
+        h, j = len(a) - w, k
+        if h >= 1 and a[h - 1] == "\n":
+            head = a[:h]
+            while j + 1 < len(idxs):
+                prev, b = texts[idxs[j]], texts[idxs[j + 1]]
+                if len(prev) != h + w or len(b) <= h + o or not b.startswith(head) or b[h:h + o] != prev[-o:]:
+                    break
+                j += 1
+        if j > k:
+            out.append(([idxs[m] for m in range(k, j + 1)], h))
+            k = j + 1
+        else:
+            k += 1
+    return out
+
+
+def _byte_offsets(t, positions):
+    """{position: the UTF-8 length of t[:position]} for character positions, from one pass over t."""
+    at, off, last = {}, 0, 0
+    for i in sorted(set(positions)):
+        off += len(t[last:i].encode("utf-8"))
+        at[i], last = off, i
+    return at
+
+
+def _run_seams(texts, run, h):
+    """The seams of one run (_cut_runs), or UNSLICEABLE when none can show its cuts were read whole."""
+    w, o = C.WINDOW, C.OVERLAP
+    head = texts[run[0]][:h]
+    body = texts[run[0]][h:] + "".join(texts[i][h + o:] for i in run[1:])
+    n = len(body)
+    starts = [m * (w - o) for m in range(len(run))]
+    lens = [len(texts[i]) - h for i in run]
+    bounds = sorted(set(x for m in range(1, len(run)) for x in (starts[m], starts[m] + o)))
+    prefix = _slice_prefix(head + body)
+
+    def seam(g0, g1, cuts):
+        return _Seam(prefix + body[g0:g1], len(prefix), g0, g1, n, tuple(x for x in bounds if g0 <= x <= g1),
+                     tuple(sorted(x for m in cuts for x in (starts[m], starts[m] + o))),
+                     tuple((run[m], starts[m], lens[m], h) for m in range(len(run))
+                           if starts[m] < g1 and starts[m] + lens[m] > g0))
+
+    if len(body.encode("utf-8")) <= SLICE_BYTES:
+        return [seam(0, n, range(1, len(run)))]
+    if _gitleaks_version() != BOUNDS_GITLEAKS:
+        return UNSLICEABLE                               # the bound holds for that gitleaks only (_pinned)
+    r = _window_bound(head + body)
+    spans = [(max(0, starts[m] - r - 1), min(n, starts[m] + o + r + 1)) for m in range(1, len(run))]
+    at = _byte_offsets(body, [x for span in spans for x in span])
+    out, m = [], 1
+    while m < len(run):
+        lo, hi = spans[m - 1]
+        if at[hi] - at[lo] > SLICE_BYTES:
+            return UNSLICEABLE
+        last = m
+        while last + 1 < len(run) and at[spans[last][1]] - at[lo] <= SLICE_BYTES:
+            last += 1
+        out.append(seam(lo, spans[last - 1][1], range(m, last + 1)))
+        m = last + 1
+    return out
+
+
+def _plan_seams(texts, runs):
+    """(seams, withheld) for runs, each one document's chunks in order (indexes into texts): every run's seams, and
+    {item index: [UNSLICEABLE]} for the chunks of a run no seam can cover (_run_seams)."""
+    seams, withheld = [], {}
+    for idxs in runs:
+        for run, h in _cut_runs(texts, idxs):
+            got = _run_seams(texts, run, h)
+            if got is UNSLICEABLE:
+                withheld.update((i, [UNSLICEABLE]) for i in run)
+            else:
+                seams += got
+    return seams, withheld
+
+
+def _char_spans(t, fs):
+    """[(start, end, rule)] in characters of t for t's findings fs (in its lines and columns), each as _spans places
+    it alone. Raises _Unmappable."""
+    b = t.encode("utf-8")
+    starts = _line_starts(b)
+    out = []
+    for f in fs:
+        s, e = _finding_span(b, starts, f)
+        out.append((len(b[:s].decode("utf-8")), len(b[:e].decode("utf-8")), f["rule"]))
+    return out
+
+
+def _crossing(seam, spans):
+    """Of a seam's findings [(start, end, rule)] in characters of its text, those that cross a chunk's edge, as
+    [(start, end, rule)] in characters of the run's text. One in the prefix lines is the scan's own. One at the seam's
+    edge (not the run's) is a stretch the seam may not hold whole: another seam holds it, unless it crosses one of
+    this seam's own cuts, which is longer than the bound and raises _LongAtEdge (nothing shows all of it was seen)."""
+    kept = []
+    for s, e, rule in spans:
+        if s < seam.pre:
+            if not (s == seam.pre - 1 and seam.g0 == 0 and e > seam.pre):
+                continue
+            s = seam.pre                                 # a context character before the text: the "#" line's break
+        bs, be = seam.g0 + s - seam.pre, seam.g0 + e - seam.pre
+        if (bs == seam.g0 and seam.g0 > 0) or (be >= seam.g1 and seam.g1 < seam.n):
+            if any(bs < x < be for x in seam.own):
+                raise _LongAtEdge([rule])
+            continue
+        if any(bs < x < be for x in seam.bounds):
+            kept.append((bs, be, rule))
+    return kept
+
+
+def _onto_chunks(seam, kept):
+    """{item index: [(start, end, rule)]}: each crossing finding (in the run's text) on every chunk holding a part of
+    it, in characters of that chunk's text."""
+    out = {}
+    for bs, be, rule in kept:
+        for i, a, length, h in seam.members:
+            lo, hi = max(bs, a), min(be, a + length)
+            if lo < hi:
+                out.setdefault(i, []).append((h + lo - a, h + hi - a, rule))
+    return out
+
+
+def _mark(text, spans):
+    """(text with the character spans [(start, end, rule)] replaced as _apply replaces its, the marks' places): the
+    places [(start in the result, end in it, start in text, end in text)] for each mark, in order."""
+    merged = []
+    for s, e, rule in sorted(spans):
+        if merged and s <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], e)
+            if rule not in merged[-1][2]:
+                merged[-1][2].append(rule)
+        else:
+            merged.append([s, e, [rule]])
+    out, places, pos, at = [], [], 0, 0
+    for s, e, rules in merged:
+        out.append(text[pos:s])
+        at += s - pos
+        mark = "[redacted: %s]" % "+".join(rules)
+        out.append(mark)
+        places.append((at, at + len(mark), s, e))
+        at += len(mark)
+        pos = e
+    out.append(text[pos:])
+    return "".join(out), places
+
+
+def _unmark(places, s, e):
+    """The span [s, e) of a marked text (_mark) in the text before marking; a span meeting a mark takes in all that
+    the mark stands for."""
+    def back(p, end):
+        shift = 0
+        for ms, me, os_, oe in places:
+            if p < ms or (end and p == ms):
+                break
+            if p < me or (end and p == me):
+                return oe if end else os_
+            shift = oe - me
+        return p + shift
+    return back(s, False), back(e, True)
+
+
+def _more_spans(text, findings, more):
+    """[(start byte, end byte, rule)] of the spans `more` ([(start, end, rule)] in characters of text) that the
+    findings' own spans (_spans) don't already cover, each once."""
+    if not more:
+        return []
+    b = text.encode("utf-8")
+    have = [(s, e) for s, e, _r in _spans(b, findings)] if findings else []
+    at = _byte_offsets(text, [x for s, e, _r in more for x in (s, e)])
+    out = []
+    for s, e, rule in sorted(more):
+        bs, be = at[s], at[e]
+        if any(a <= bs and be <= z for a, z in have):
+            continue
+        out.append((bs, be, rule))
+        have.append((bs, be))
+    return out
+
+
+def _apply_more(text, findings, more):
+    """(redacted text, n, rules): text with its own findings and the spans `more` adds (_more_spans) replaced, the
+    rules one per finding and one per added span. Raises _Unmappable as _apply does."""
+    b = text.encode("utf-8")
+    added = _more_spans(text, findings, more)
+    spans = (_spans(b, findings) if findings else []) + [[s, e, [r]] for s, e, r in added]
+    spans.sort()
+    merged = []
+    for s, e, rules in spans:
+        if merged and s <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], e)
+            merged[-1][2] += [r for r in rules if r not in merged[-1][2]]
+        else:
+            merged.append([s, e, list(rules)])
+    out, pos = [], 0
+    for s, e, rules in merged:
+        out.append(b[pos:s])
+        out.append(("[redacted: %s]" % "+".join(rules)).encode("utf-8"))
+        pos = e
+    out.append(b[pos:])
+    return b"".join(out).decode("utf-8"), len(merged), [f["rule"] for f in findings] + [r for _s, _e, r in added]
+
+
+def scan_and_redact(items, staging_dir, runs=()):
     """items = [(key, text)] → {key: (redacted_text, n_redactions, rule_ids)}.
 
     redacted_text is None when the item had a finding that couldn't be located, or still had one after
@@ -928,13 +1165,22 @@ def scan_and_redact(items, staging_dir):
     withheld (ls-unscanned). Its second pass slices the redacted text afresh. It comes back None with the rule id
     ls-unsliceable, since no slicing is shown safe for it, when its slices would need more overlap than half a slice,
     when a finding longer than its window bound meets a cut and no other slice's finding covers it (_item_findings),
-    or when the gitleaks run isn't BOUNDS_GITLEAKS (_pinned)."""
+    or when the gitleaks run isn't BOUNDS_GITLEAKS (_pinned).
+
+    runs: lists of item keys, each one document's chunks in order (redact_docs passes them). The chunks among them
+    that are windows of one text are scanned joined as well, in seams staged beside the items in both passes, and a
+    seam's finding that crosses a chunk's edge is redacted in every chunk holding a part of it, one rule id more for
+    each chunk it adds a span to (the section "windows cut from one text"). Such a chunk comes back None with
+    ls-unsliceable when no seam can cover its run's cuts, or a seam's finding longer than the bound meets the seam's
+    edge across one of its cuts; with ls-unscanned when a seam's canary is missing; and with the seam's rules when a
+    seam's finding can't be placed, or the seam, redacted, still has a finding that crosses a chunk's edge."""
     keys = [k for k, _ in items]
     if len(set(keys)) != len(keys):
         raise ValueError("scan_and_redact: duplicate item keys")
     texts = [_clean(t) for _, t in items]
     if not texts:
         return {}
+    index = {k: i for i, k in enumerate(keys)}
     staging_dir = Path(staging_dir)
     staging_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     work = tempfile.mkdtemp(prefix="scan-", dir=str(staging_dir))
@@ -944,12 +1190,45 @@ def scan_and_redact(items, staging_dir):
         if unpinned:
             C.log_event("scan-bounds-unpinned", items=unpinned, gitleaks=_gitleaks_version()[:40],
                         bounds=BOUNDS_GITLEAKS)
-        units, found = _stage_and_scan(work, "chunks", list(zip(range(len(texts)), texts, plans)), canary,
-                                       len(texts), len(texts) + 1)
+        seams, withheld = _plan_seams(texts, [[index[k] for k in run] for run in runs])
+        n_items = len(texts)
+        staged = list(zip(range(n_items), texts, plans)) + [(n_items + j, s.text, None) for j, s in enumerate(seams)]
+        units, found = _stage_and_scan(work, "chunks", staged, canary, len(staged), len(staged) + 1)
+
+        def withhold(seam, rules):
+            for i, _a, _n, _h in seam.members:
+                withheld.setdefault(i, [])
+                withheld[i] += [r for r in rules if r not in withheld[i]]
+
+        more, marked = {}, []
+        for j, s in enumerate(seams):
+            fs, seen = _item_findings(s.text, None, units[n_items + j], found)
+            fs = _drop_twins(s.text, fs)
+            rules = [f["rule"] for f in fs]
+            if not seen:                                 # gitleaks never read the seam: its chunks are withheld
+                withhold(s, rules + [UNSCANNED])
+                continue
+            try:
+                kept = _crossing(s, _char_spans(s.text, fs))
+            except _LongAtEdge as e:
+                withhold(s, list(e.args[0]) + [UNSLICEABLE])
+                continue
+            except _Unmappable:
+                withhold(s, rules)
+                continue
+            if kept:
+                for i, spans in _onto_chunks(s, kept).items():
+                    more.setdefault(i, []).extend(spans)
+                marked.append((j, s, kept))
         out = {}
         redone = []
         skipped = unsliceable = 0
         for i, (k, t) in enumerate(zip(keys, texts)):
+            if i in withheld:
+                out[k] = (None, 0, list(withheld[i]))
+                unsliceable += UNSLICEABLE in withheld[i]
+                skipped += UNSCANNED in withheld[i]
+                continue
             if plans[i] is UNSLICEABLE:
                 out[k] = (None, 0, [UNSLICEABLE])
                 unsliceable += 1
@@ -968,24 +1247,30 @@ def scan_and_redact(items, staging_dir):
                 out[k] = (None, len(fs), [f["rule"] for f in fs] + [UNSCANNED])
                 skipped += 1
                 continue
-            if not fs:
+            if not fs and not more.get(i):
                 out[k] = (t, 0, [])
                 continue
             rules = [f["rule"] for f in fs]
             try:
-                red, n = _apply(t, fs)
+                if more.get(i):
+                    red, n, rules = _apply_more(t, fs, more[i])
+                else:
+                    red, n = _apply(t, fs)
             except _Unmappable:
                 out[k] = (None, len(fs), rules)
                 continue
             out[k] = (red, n, rules)
             redone.append(i)
-        if redone:                                       # the second pass: nothing may be left
+        if redone or marked:                             # the second pass: nothing may be left
             reds = [out[keys[i]][0] for i in redone]
             # an item staged whole the first time is staged whole again, as it always was, even when redacting it
             # made it longer than FRAGMENT_MIN_BYTES
             plans2, _n = _pinned([None if plans[i] is None else _slice_plan(r) for i, r in zip(redone, reds)])
-            units2, again = _stage_and_scan(work, "check", list(zip(redone, reds, plans2)), canary, None,
-                                            len(texts))
+            checks = [_mark(s.text, [(s.pre + a - s.g0, s.pre + z - s.g0, r) for a, z, r in kept])
+                      for _j, s, kept in marked]
+            units2, again = _stage_and_scan(work, "check", list(zip(redone, reds, plans2))
+                                            + [(n_items + j, c[0], None) for (j, _s, _k), c in zip(marked, checks)],
+                                            canary, None, len(staged))
             for j, i in enumerate(redone):
                 k = keys[i]
                 red, n, rules = out[k]
@@ -1003,6 +1288,26 @@ def scan_and_redact(items, staging_dir):
                 if fs or not seen:
                     out[k] = (None, n, rules + [f["rule"] for f in fs] + ([] if seen else [UNSCANNED]))
                     skipped += 0 if seen else 1
+            for c, ((_j, s, _kept), (text, places)) in enumerate(zip(marked, checks)):
+                fs, seen = _item_findings(text, None, units2[len(redone) + c], again)
+                fs = _drop_twins(text, fs)
+                bad = [] if seen else [UNSCANNED]
+                try:
+                    bad += [r for _a, _z, r in _crossing(s, [_unmark(places, a, z) + (r,)
+                                                               for a, z, r in _char_spans(text, fs)])]
+                except _LongAtEdge as e:
+                    bad += list(e.args[0]) + [UNSLICEABLE]
+                except _Unmappable:
+                    bad += [f["rule"] for f in fs]
+                if not bad:
+                    continue
+                for i, _a, _n, _h in s.members:          # its chunks are withheld: the seam isn't shown clean
+                    k = keys[i]
+                    if out[k][0] is None:
+                        continue
+                    out[k] = (None, out[k][1], out[k][2] + bad)
+                    unsliceable += UNSLICEABLE in bad
+                    skipped += UNSCANNED in bad
         if skipped:
             C.log_event("scan-skipped", items=skipped)   # gitleaks didn't read them: withheld or refused
         if unsliceable:
@@ -1277,7 +1582,10 @@ def redact_docs(docs, staging_dir):
     A meta item of FRAGMENT_MIN_BYTES or more has its path line scanned alone as well, where the scan slices big
     items: when no slicing is safe for the meta item (it comes back withheld, rule UNSLICEABLE) and that line
     comes back clean, the document is kept with its meta withheld, as when a finding in it can't be placed; a
-    finding in the path, or a path line the scan didn't read, still refuses it."""
+    finding in the path, or a path line the scan didn't read, still refuses it.
+
+    Each document's chunks go to the scan as one run, in order: a secret its reader's windows cut is redacted in every
+    chunk that holds a part of it (scan_and_redact, "windows cut from one text")."""
     unsliceable = globals().get("UNSLICEABLE")          # the slicing's rule id; None on a tree that doesn't slice
     stats = collections.Counter()
     items = []
@@ -1288,7 +1596,9 @@ def redact_docs(docs, staging_dir):
         items.append(("m%d" % di, meta))
         if unsliceable and len(meta.encode("utf-8")) >= FRAGMENT_MIN_BYTES:   # should no slicing be safe for it
             items.append(("p%d" % di, _meta_lines(d)[0][2] + "\n"))           # its path line alone
-    res = scan_and_redact(items, staging_dir)
+    res = scan_and_redact(items, staging_dir,
+                          runs=[["c%d.%d" % (di, ci) for ci in range(len(d.chunks))]
+                                for di, d in enumerate(docs)])
     kept = []
     for di, d in enumerate(docs):
         spec = _spec(d.source)
