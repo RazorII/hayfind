@@ -1188,12 +1188,14 @@ def cmd_mcp(a):
         pass
     saved = sys.stdout
     sys.stdout = io.TextIOWrapper(open(os.devnull, "wb"), encoding="utf-8")   # stdout carries only the protocol
+    marker = L.use_deploy()                    # the deploy's copies of the plug-ins when it made them, kept in use
     L.shared().start()                         # the plug-ins load on their own thread while initialize is answered
     try:
         return srv.serve(inp, out)
     except KeyboardInterrupt:
         return EXIT_OK
     finally:
+        L.unmark(marker)
         try:
             sys.stdout.close()
         finally:

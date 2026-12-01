@@ -19,6 +19,11 @@ part 2: plug-ins), and that command's one plug-in loader.
               (its thread is left to end on its own); results the worker didn't reach get none. Whatever goes
               wrong, the answer goes out without links. What it reports for the call log is a count and one word
               (PROBLEMS), never a url, a place, a path, an id or an exception's text.
+  use_deploy  where `hayfind mcp` reads the plug-ins from: the deploy's copies when the state folder's deploy copied
+              the profile's plug-in folders (its code link resolved once, config.use_state_deploy), else the
+              profile's folders; while it reads a deploy's copies it marks that code folder in use, as the server
+              and the jobs do (run/code-inuse/<folder>.<pid>), so a deploy meanwhile doesn't prune it, and the
+              marker goes at exit (unmark).
   check       an OpenLink as a front end may show it, or None: the url at most 2,048 characters in all, a
               lowercase ASCII scheme other than file, javascript, data and vbscript, and only ASCII letters, digits
               and -._~:/?#@!$&*+,;= and %; the place in one line (white space folded to one space), without
@@ -29,7 +34,9 @@ stdlib only; runs on /usr/bin/python3 3.9. Importing it does no I/O.
 """
 from __future__ import annotations
 
+import atexit
 import copy
+import os
 import re
 import threading
 import time
@@ -220,6 +227,37 @@ def shared():
         if not _SHARED:
             _SHARED.append(Plugins())
         return _SHARED[0]
+
+# ------------------------------------------------------------------ the deploy's copies
+
+
+def use_deploy():
+    """Points this process's plug-in folders at the deploy's copies (the module doc), before anything loads one.
+    The marker's path while it reads a deploy's copies, else None (the profile's own folders are read)."""
+    from hayfind import config
+    switch = getattr(config, "use_state_deploy", None)
+    if switch is None:
+        return None
+    try:
+        code = switch(str(C.HOME))
+        if not code or not config.deployed_plugins():
+            return None
+        marker = os.path.join(str(C.P.run), "code-inuse", "%s.%d" % (os.path.basename(code), os.getpid()))
+        os.makedirs(os.path.dirname(marker), mode=0o700, exist_ok=True)
+        os.close(os.open(marker, os.O_WRONLY | os.O_CREAT, 0o600))
+    except Exception:                                   # noqa: BLE001  (the profile's folders, as before)
+        return None
+    atexit.register(unmark, marker)
+    return marker
+
+
+def unmark(marker):
+    """Takes the in-use marker away (again is harmless)."""
+    if marker:
+        try:
+            os.unlink(marker)
+        except OSError:
+            pass
 
 # ------------------------------------------------------------------ the checks
 
