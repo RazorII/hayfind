@@ -14,17 +14,6 @@ part 2: plug-ins), and that command's one plug-in loader.
               earlier call doesn't wait at all.
   for_answer  the links of one answer: one daemon worker builds each result's LinkHit (its source object
               looked up through the loader) and asks the hooks in order, LINK_BUDGET_S in all and never past the
-              call's deadline less a second. A hook that raises (any exception but KeyboardInterrupt), or answers
-              anything but None or an OpenLink check() accepts, gives that result no link, and the next hook is
-              asked; a hook the worker is still inside when the time is up is never asked again in this process
-              (its thread is left to end on its own); results the worker didn't reach get none. Whatever goes
-              wrong, the answer goes out without links. What it reports for the call log is a count and one word
-              (PROBLEMS), never a url, a place, a path, an id or an exception's text.
-  use_deploy  where `hayfind mcp` reads the plug-ins from: the deploy's copies when the state folder's deploy copied
-              the profile's plug-in folders (its code link resolved once, config.use_state_deploy), else the
-              profile's folders; while it reads a deploy's copies it marks that code folder in use, as the server
-              and the jobs do (run/code-inuse/<folder>.<pid>), so a deploy meanwhile doesn't prune it, and the
-              marker goes at exit (unmark). When the marker can't be written the copies are read all the same.
               call's deadline less a second. A hook that raises (any exception, SystemExit and KeyboardInterrupt
               included: no real interrupt comes to that thread), or answers anything but None or an OpenLink
               check() accepts, gives that result no link, and the next hook is asked; a hook the worker is still
@@ -32,6 +21,11 @@ part 2: plug-ins), and that command's one plug-in loader.
               own); results the worker didn't reach get none. Whatever goes wrong, the answer goes out without
               links. What it reports for the call log is a count and one word (PROBLEMS), never a url, a place, a
               path, an id or an exception's text.
+  use_deploy  where `hayfind mcp` reads the plug-ins from: the deploy's copies when the state folder's deploy copied
+              the profile's plug-in folders (its code link resolved once, config.use_state_deploy), else the
+              profile's folders; while it reads a deploy's copies it marks that code folder in use, as the server
+              and the jobs do (run/code-inuse/<folder>.<pid>), so a deploy meanwhile doesn't prune it, and the
+              marker goes at exit (unmark). When the marker can't be written the copies are read all the same.
   check       an OpenLink as a front end may show it, or None: an OpenLink itself (no subclass) whose two fields
               are str (no subclass either), each read once; the url at most 2,048 characters in all, a lowercase
               ASCII scheme other than file, javascript, data and vbscript, and only ASCII letters, digits and
