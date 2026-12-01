@@ -37,9 +37,10 @@ part 2: plug-ins), and that command's one plug-in loader.
               need (_JOINERS), without half of a UTF-16 pair, NFC, cut to 2,048 characters with an ellipsis; a
               url past its 2,048 characters, or a place past READ_MOST times its 2,048, is refused before
               anything reads it; and in neither field a file: link (_FILE_LINK: file: and two slashes, or file:
-              starting a word and then a slash, a backslash or a drive letter; in the place looked for once
-              percent escapes and character references are decoded, format characters taken out, compatibility
-              forms and look-alike slashes and colons folded, and case ignored, so no spelling hides one).
+              starting a word and then a slash, a backslash or a drive letter; in the place also file: starting a
+              word and then anything but white space, _FILE_WORD; in the place looked for once percent escapes and
+              character references are decoded, format characters taken out, compatibility forms and look-alike
+              slashes and colons folded, and case ignored, so no spelling hides one).
 
 stdlib only; runs on /usr/bin/python3 3.9. Importing it does no I/O.
 """
@@ -72,6 +73,9 @@ _JOINERS = frozenset((chr(0x200C), chr(0x200D)))      # the format characters a 
 # A file: link in a field's _view: file: and two slashes anywhere, or file: starting a word and then a slash, a
 # backslash, one of them percent-encoded, or a drive letter and its colon (white space between counts for nothing).
 _FILE_LINK = re.compile(r"file:\s*[/\\]{2}|(?<![a-z0-9])file:\s*(?:[/\\]|%2f|%5c|[a-z]:)")
+# In a place also file: starting a word and then anything but white space (file:x, file:~/x, file:..): a URL parser
+# reads each as a file link. A place has no other use for it; "file: x" stays words.
+_FILE_WORD = re.compile(r"(?<![a-z0-9])file:\S")
 # Slashes and colons that NFKC leaves as they are, as the character they look like.
 _LOOK_ALIKES = {0x2215: "/", 0x2044: "/", 0x29F8: "/", 0x2571: "/", 0x2216: "\\", 0x29F5: "\\", 0x29F9: "\\",
                 0x2572: "\\", 0x2236: ":", 0xA789: ":"}
@@ -327,7 +331,8 @@ def _where(where):
         if (cat == "Cc" and not ch.isspace()) or (cat == "Cf" and ch not in _JOINERS):
             return None
     text = unicodedata.normalize("NFC", " ".join(where.split()))
-    if _FILE_LINK.search(_view(text)):
+    view = _view(text)
+    if _FILE_LINK.search(view) or _FILE_WORD.search(view):
         return None
     return text if len(text) <= WHERE_MOST else text[:WHERE_MOST - 1].rstrip() + "…"
 

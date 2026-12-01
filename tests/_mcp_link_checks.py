@@ -13,8 +13,9 @@ What they hold the code to:
     four times that (fast, and the next hook asked), and without format characters (a direction override among
     them) but the joiners an emoji needs; in neither field a file: link, however it is written (any case, a
     zero-width character inside, a look-alike letter, slash or colon, percent escapes or character references,
-    a drive letter); only an OpenLink itself whose fields are plain str; a refused answer gives no link and the
-    next hook is asked; and no answer here holds file:// but that sentence;
+    a drive letter, and in the place file: starting a word and then anything but white space); only an OpenLink
+    itself whose fields are plain str; a refused answer gives no link and the next hook is asked; and no answer
+    here holds file:// but that sentence;
   * containment: a hook that raises (SystemExit and KeyboardInterrupt too, nothing of it on stderr), a module that
     fails at import, broken declarations, a hook that hangs or whose answer takes past the budget to check
     (benched for the process, its thread left behind, the process still ending at once on EOF), a call with too
@@ -329,10 +330,12 @@ class CheckChecks(_InProcess):
                     "see file&#x3a;&#x2f;x", "see file:c:/x", "see file:C:" + b + "x",
                     "see file:" + chr(0x2215) + "x", "see file:" + chr(0x2044) + "x",
                     "see file:" + chr(0x2571) * 2 + "x", "see file:" + chr(0x29F5) + "x",
-                    "see file" + chr(0x2236) + "//x", "see file" + chr(0xA789) + "//x"):
+                    "see file" + chr(0x2236) + "//x", "see file" + chr(0xA789) + "//x", "see file:x",
+                    "see file:~/x", "see file:./x", "see file:c|/x", "see file:..", "see file:?x", "see file:#x",
+                    "see file:%00/x", "an invented file:its notes", "see FILE:x", "see file:" + chr(0x200D) + "x"):
             with self.subTest(where=ascii(bad)):
                 self.assertIsNone(self.ok(where=bad))
-        for kept in ("an invented file: its notes", "an invented file:its notes", "Profile: an invented shelf",
+        for kept in ("an invented file: its notes", "an invented profile:x", "Profile: an invented shelf",
                      "a 100% invented shelf", "an invented %41 shelf", "Shelf & yard", "Shelf &amp; yard"):
             with self.subTest(where=ascii(kept)):
                 self.assertEqual(self.ok(where=kept).where, kept)
