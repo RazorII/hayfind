@@ -361,7 +361,7 @@ PATH_RULES = ("freemius-secret-key", "hashicorp-tf-password", "kubernetes-secret
               "pkcs12-file")
 # The characters of every repeat without a bound in ONE_LINE_RULES, and of the base64 and hex segments gitleaks decodes
 # whole: the key characters. ls-url-credential's value takes more (redact_rules.URL_VALUE_CHARS:
-# ! $ ' ( ) * , : ? [ ] { } | ^), and a line of data punctuated with them, numbers and commas say, would be one long run
+# ! $ ' ( ) * , : ? ] { } | ^), and a line of data punctuated with them, numbers and commas say, would be one long run
 # of them; so that rule is measured from its anchors instead (MEASURED_RULES, _url_credential_spans), and these stay the
 # key characters.
 # Go's (?i) also folds U+017F into s and U+212A into k (Python's adds U+0130 and U+0131 into i): _window_bound reads
@@ -382,7 +382,6 @@ _URL_ANCHOR = re.compile(r"[?&;#]")
 _URL_NAME_RUN = re.compile(r"[A-Za-z0-9_.-]*")                 # the characters a credential's name takes (folded)
 _URL_NAME = re.compile(R.URL_PARAM_NAME, re.I)
 _URL_VALUE_RUN = re.compile("[%s]*" % R.URL_VALUE_CHARS)
-_URL_VALUE_HEAD = re.compile("[%s]" % R.URL_VALUE_FIRST)        # a value's first character: any but the [
 _JWT_B64 = re.compile(r"(?<![0-9A-Za-z_])ZXlK")
 _JWT_B64_RUN = re.compile(r"[A-Za-z0-9/\\_+\r\n=-]*")
 _PEM_LINE_BREAK = re.compile(br"(\r?\n|\\r\\n ?|\\n ?)")    # redact_rules' line break: a real one, or written as \n
@@ -560,9 +559,8 @@ def _url_credential_spans(t):
     repeat of those characters. Read with Go's case folds made plain (_FOLD_AS_ONE, one character for one, so the
     places stay). A value shorter than the rule's four characters is no match. An anchor inside the run measured before
     it is skipped, as for otpauth: a ? is a value character, and the name and value characters are too, so its match
-    ends where that run does. A value that starts with a [ is no match (redact_rules.URL_VALUE_FIRST) and is
-    measured as none. Returns the [(start, end)] of each, in characters of t (_url_credential_bound: the longest
-    in bytes)."""
+    ends where that run does. Returns the [(start, end)] of each, in characters of t (_url_credential_bound: the
+    longest in bytes)."""
     f = t.translate(_FOLD_AS_ONE)
     spans, end = [], -1
     for m in _URL_ANCHOR.finditer(f):
@@ -573,7 +571,7 @@ def _url_credential_spans(t):
         if not f.startswith("=", q) or not _URL_NAME.fullmatch(f, p + 1, q):
             continue
         e = _URL_VALUE_RUN.match(f, q + 1).end()
-        if e - q - 1 >= 4 and _URL_VALUE_HEAD.match(f, q + 1):
+        if e - q - 1 >= 4:
             spans.append((p, e))
             end = e
     return spans
