@@ -371,7 +371,7 @@ _OTPAUTH = re.compile(r"otpauth://", re.I)
 _OTPAUTH_RUN = re.compile(r"[^\t\n\f\r \"'<>()\[\]]*")
 _JWT_B64 = re.compile(r"(?<![0-9A-Za-z_])ZXlK")
 _JWT_B64_RUN = re.compile(r"[A-Za-z0-9/\\_+\r\n=-]*")
-_PEM_LINE_BREAK = re.compile(br"(\r?\n|\\r\\n|\\n)")    # redact_rules' line break: a real one, or written as \n
+_PEM_LINE_BREAK = re.compile(br"(\r?\n|\\r\\n ?|\\n ?)")    # redact_rules' line break: a real one, or written as \n
 _PEM_LINE = re.compile(b"[A-Za-z0-9+/]+")
 _PEM_ANY = re.compile(r"-----(?:begin|end)", re.I)
 _PEM_BEGIN = re.compile(r"-----begin", re.I)
@@ -534,8 +534,8 @@ def _jwt_base64_bound(t):
 
 def _pem_body_bound(b):
     """ls-pem-body: four or more lines of exactly 64 or 70 base64 characters, each with its line break, the first
-    of them possibly the last 64 or 70 characters of a longer line: at most 74 bytes and the longest run of whole
-    such lines after them (0 when no run is three lines long)."""
+    of them possibly the last 64 or 70 characters of a longer line: at most 75 bytes (70 and an escaped \\r\\n with
+    its space) and the longest run of whole such lines after them (0 when no run is three lines long)."""
     parts = _PEM_LINE_BREAK.split(b)
     best = run = 0
     for i in range(2, len(parts), 2):
@@ -545,7 +545,7 @@ def _pem_body_bound(b):
             best = max(best, run if run >= 3 * 65 else 0)
         else:
             run = 0
-    return best + 74 if best else 0
+    return best + 75 if best else 0
 
 
 def _rule_regex(rid):
@@ -1448,16 +1448,23 @@ def redact_url(url):
 # ------------------------------------------------------------------ the meta item
 
 def _esc(s):
-    return s.replace("\\", "\\\\").replace("\r", "\\r").replace("\n", "\\n")
+    """s on one line: a backslash doubled, a line break written as \\n, a carriage return as \\r (both as \\r\\n), and
+    a space after each such escape, so a rule that wants a word boundary or a blank before a key still sees one
+    after a line break (the escape's letter would hide it). _unesc reads it back."""
+    return (s.replace("\\", "\\\\").replace("\r\n", "\\r\\n ").replace("\r", "\\r ")
+            .replace("\n", "\\n "))
 
 
 def _unesc(s):
+    """_esc read back: each escape, and the space after a line break's (when a redaction didn't take it)."""
     out, i = [], 0
     while i < len(s):
         c = s[i]
         if c == "\\" and i + 1 < len(s) and s[i + 1] in "\\nr":
             out.append({"\\": "\\", "n": "\n", "r": "\r"}[s[i + 1]])
             i += 2
+            if s[i - 1] in "nr" and s[i:i + 1] == " ":
+                i += 1
             continue
         out.append(c)
         i += 1

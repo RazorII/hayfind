@@ -46,8 +46,9 @@ from __future__ import annotations
 
 import re
 
-# A line break as text holds it: a real one, or the two characters "\n" inside a JSON or code string.
-_NL = r"(?:\r?\n|\\r\\n|\\n)"
+# A line break as text holds it: a real one, or the two characters "\n" inside a JSON or code string, which may have a
+# space after it (redact's meta item writes one after every line break it escapes).
+_NL = r"(?:\r?\n|\\r\\n ?|\\n ?)"
 _PEM_KIND = r"[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----"
 
 # The names a credential-carrying URL parameter goes by. redact.redact_url uses the same lists,
