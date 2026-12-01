@@ -17,10 +17,10 @@ is still redacted; and a word the first pass left is left again by the second, e
 closer to the words.
 
 ls-url-credential takes a URL's query or fragment value named like a credential. TestUrlCredentialValue: its value
-runs on through every character a query value can hold up to the next & ; # or blank (! * $ ' ( ) , : @ among them),
-as redact.redact_url takes a link's whole value, and each of those characters is one of RUN_CHARS, so the rule's
-repeat without a bound stays a run the window bound measures; with gitleaks, a password holding any of them is
-redacted whole, and the parameter after it is kept.
+runs on through every character RFC 3986 lets a query value hold up to the next & ; # or blank (! * $ ' ( ) , : @ ?
+among them), as redact.redact_url takes a link's whole value, and the rule is measured from its anchors
+(MEASURED_RULES), so the window bound holds a value however it is punctuated; with gitleaks, a password holding any
+of them is redacted whole, and the parameter after it is kept.
 
 The classes that run gitleaks skip without it, as the other gitleaks tests do. The texts are invented and the keys
 random: never a real secret.
@@ -212,7 +212,7 @@ class TestAppPasswordNearItsWords(Staging, unittest.TestCase):
         self.assertEqual(self.scan([("big", body)])["big"], (body, 0, []))
 
 
-SPECIAL = "!*$'(),:@"                          # characters a query value can hold besides letters, digits and -._~%+/=
+SPECIAL = "!*$'(),:@?"              # characters RFC 3986 lets a query value hold besides letters, digits and -._~%+/=
 
 
 def url_rule():
@@ -243,7 +243,7 @@ class TestUrlCredentialValue(unittest.TestCase):
             with self.subTest(closing=closing):
                 self.assertEqual(rx.search(text).group(), "?token=" + value + closing)
 
-    def test_its_characters_are_run_characters(self):
+    def test_its_value_is_measured_from_its_anchors(self):
         value_class = url_rule()["regex"].rsplit("=[", 1)[1].split("]", 1)[0]
         chars = set()
         i = 0
@@ -255,7 +255,12 @@ class TestUrlCredentialValue(unittest.TestCase):
                 chars.add(value_class[i])
                 i += 1
         self.assertTrue(set(SPECIAL) <= chars)
-        self.assertEqual(sorted(chars - set(X.RUN_CHARS)), [])
+        self.assertIn("ls-url-credential", X.MEASURED_RULES)
+        for ch in SPECIAL:
+            with self.subTest(ch=ch):
+                value = "Q" + rnd(5) + ch * 3000 + rnd(6)
+                text = "see https://example.com/login?password=%s&page=2 ok" % value
+                self.assertGreaterEqual(X._window_bound(text), len("?password=" + value))
 
 
 @unittest.skipUnless(HAVE_GITLEAKS, "the secret scan needs gitleaks")
