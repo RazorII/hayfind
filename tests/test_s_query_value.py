@@ -161,8 +161,8 @@ class TestQueryValue(unittest.TestCase):
         for ch in ENDS:
             with self.subTest(ch="U+%04X" % ord(ch)):
                 value = "Q" + rnd(9)
-                m = rx.search("https://example.com/login?password=" + value + ch + rnd(6) + " next")
-                self.assertEqual(m.group(), "?password=" + value)
+                m = rx.search("https://example.com/cb?token=%s%s%s next" % (value, ch, rnd(6)))
+                self.assertEqual(m.group(), "?token=" + value)
 
     def test_a_question_mark_inside_a_value_is_not_a_new_query(self):
         rx = re.compile(rule()["regex"])
