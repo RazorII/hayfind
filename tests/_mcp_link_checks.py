@@ -28,7 +28,12 @@ What they hold the code to:
     search after it import the module once;
   * the call log: ` links=N` only with a link hook installed, ` link_problem=WORD` when one arose, the line
     before link hooks unchanged without one (a plug-in that fails to load included), and no url, place, path, id
-    or exception text on stderr.
+    or exception text on stderr;
+  * the deploy's copies: with the profile's plug-in folder unreadable once deploy.sh has copied it, the tool list
+    still lists its reader's source and a search gets its hook's link; without a copy the answer comes without
+    links; the code folder it read stays in use (run/code-inuse/<folder>.<pid>) through three deploys and is
+    pruned once the process has gone, and a marker whose process was killed is dropped by the next deploy; when
+    no marker can be written, the copies are read all the same.
 Every root, path, title and scheme here is invented (the scheme is example-open:).
 
 stdlib only; runs on /usr/bin/python3 3.9 and the venv.
@@ -51,7 +56,7 @@ from pathlib import Path
 from unittest import mock
 
 import _mcp_checks as M                    # noqa: E402  (the temp home, the fake server and its answers)
-from _harness import SRC, FIRST_ROOT_VAR, patch_first_root   # noqa: E402
+from _harness import PKG, SRC, FIRST_ROOT_VAR, patch_first_root   # noqa: E402
 from _reader_plugin import write_profile   # noqa: E402
 
 from hayfind import cmd_mcp as MCP         # noqa: E402
@@ -798,8 +803,8 @@ SLEEPER = '''
 '''
 
 
-class ProcessChecks(_Temp):
-    def child(self, folders, answers=None, env=None, patch=None, root=None):
+class _Children(_Temp):
+    def child(self, folders, answers=None, env=None, patch=None, root=None, profile=None):
         root = root or os.path.join(self.tmp, "root")
         os.makedirs(root, exist_ok=True)
         a = {"known": None, "search": M.found(M.hit(1, SHED)),
@@ -808,7 +813,7 @@ class ProcessChecks(_Temp):
         sub = os.path.join(self.tmp, "child-%d" % self.n)
         self.n += 1
         os.makedirs(sub)
-        return Child(self, sub, self.profile(folders), a, root, env=env, patch=patch)
+        return Child(self, sub, profile or self.profile(folders), a, root, env=env, patch=patch)
 
     def initialize(self, ch):
         ch.send(M.req("initialize", "init", {"protocolVersion": "2025-06-18"}))
@@ -816,6 +821,8 @@ class ProcessChecks(_Temp):
         self.assertEqual(m["result"]["capabilities"], {"tools": {"listChanged": False}})
         return mono - ch.started
 
+
+class ProcessChecks(_Children):
     def test_an_import_that_blocks_forever(self):
         fifo = os.path.join(self.tmp, "nobody-writes")
         os.mkfifo(fifo)
@@ -1019,6 +1026,141 @@ class ProcessChecks(_Temp):
         self.assertIn(OPEN + "example-open://shelf/yard/shed.md", m["result"]["content"][0]["text"])
         ch.end()
         self.assertNotEqual(str(C.FIRST_ROOT), other)
+
+
+SHELF_READER = '''
+    from hayfind.registry import ReaderSpec
+
+    def scan(ctx):
+        return iter(())
+
+    READER = ReaderSpec(name="shelf", scan=scan)
+'''
+
+
+class Deploys(object):
+    """deploy.sh of a copy of the package, into a state folder of its own, with the given profile."""
+
+    def __init__(self, case, tmp, profile):
+        self.case = case
+        self.pkg = os.path.join(tmp, "pkg", "src", "hayfind")
+        shutil.copytree(str(PKG), self.pkg, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store"))
+        self.state = os.path.join(tmp, "deployed-state")
+        self.home = os.path.join(tmp, "deploy-home")
+        for d in (self.state, self.home):
+            os.makedirs(d, mode=0o700)
+        self.profile = profile
+
+    def run(self):
+        env = {"HOME": self.home, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8",
+               "HAYFIND_HOME": self.state, "HAYFIND_PROFILE": self.profile, "HAYFIND_FAKE_MODELS": "1",
+               "_HAYFIND_SELFHEAL_TRIES": "1", "PYTHONDONTWRITEBYTECODE": "1"}
+        r = subprocess.run(["/bin/bash", os.path.join(self.pkg, "libexec", "deploy.sh")], env=env,
+                           capture_output=True, text=True, timeout=300, stdin=subprocess.DEVNULL)
+        self.case.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return self.code()
+
+    def code(self):
+        return os.path.realpath(os.path.join(self.state, "code"))
+
+    def marker(self, code, pid):
+        return os.path.join(self.state, "run", "code-inuse", "%s.%d" % (os.path.basename(code), pid))
+
+
+class DeployCopyChecks(_Children):
+    def test_the_plug_ins_come_from_the_deploys_copies(self):
+        plug = self.folder("plug", {"example_open.py": EXAMPLE, "shelf.py": SHELF_READER})
+        prof = self.profile([plug])
+        d = Deploys(self, self.tmp, prof)
+        code = d.run()
+        with open(os.path.join(code, "DEPLOYED.json"), encoding="utf-8") as f:
+            self.assertIn(plug, json.load(f)["plugins"])
+        os.chmod(plug, 0)
+        self.addCleanup(os.chmod, plug, 0o700)
+        ch = self.child([], profile=prof, env={"HAYFIND_HOME": d.state})
+        self.initialize(ch)
+        desc, _ = ch.tools("list")
+        self.assertIn("shelf", desc)
+        m, _, _ = ch.call(1, "search", {"query": "lantern"})
+        self.assertIn(OPEN + "example-open://shelf/yard/shed.md", m["result"]["content"][0]["text"])
+        marker = d.marker(code, ch.proc.pid)
+        self.assertTrue(os.path.exists(marker))
+        rc, _ = ch.end()
+        self.assertEqual(rc, 0)
+        self.assertFalse(os.path.exists(marker))
+        self.assertEqual(ch.err[-1].split(" ms=")[1].split(" ", 1)[1], "links=1")
+
+        ch = self.child([], profile=prof)                         # no deploy: the folder is read where it is
+        self.initialize(ch)
+        desc, _ = ch.tools("list")
+        self.assertNotIn("shelf", desc)
+        self.assertNotIn("can't be listed", desc)
+        m, _, _ = ch.call(1, "search", {"query": "lantern"})
+        self.assertFalse(m["result"]["isError"])
+        self.assertNotIn(OPEN, m["result"]["content"][0]["text"])
+        ch.end()
+
+    def test_the_copies_are_read_when_the_marker_cant_be_written(self):
+        plug = self.folder("plug", {"example_open.py": EXAMPLE, "shelf.py": SHELF_READER})
+        prof = self.profile([plug])
+        d = Deploys(self, self.tmp, prof)
+        d.run()
+        inuse = os.path.join(d.state, "run", "code-inuse")
+        shutil.rmtree(inuse, ignore_errors=True)
+        os.makedirs(os.path.dirname(inuse), exist_ok=True)
+        with open(inuse, "w") as f:                       # a file where the markers' folder goes
+            f.write("")
+        os.chmod(plug, 0)
+        self.addCleanup(os.chmod, plug, 0o700)
+        ch = self.child([], profile=prof, env={"HAYFIND_HOME": d.state})
+        self.initialize(ch)
+        desc, _ = ch.tools("list")
+        self.assertIn("shelf", desc)                              # the copies all the same
+        m, _, _ = ch.call(1, "search", {"query": "lantern"})
+        self.assertIn(OPEN + "example-open://shelf/yard/shed.md", m["result"]["content"][0]["text"])
+        rc, _ = ch.end()
+        self.assertEqual(rc, 0)
+        self.assertTrue(os.path.isfile(inuse))
+
+    def test_the_copy_it_reads_is_kept_through_three_deploys(self):
+        plug = self.folder("plug", {"example_open.py": EXAMPLE, "version.txt": "1\n"})
+        prof = self.profile([plug])
+        d = Deploys(self, self.tmp, prof)
+
+        def deploy_again(n):
+            time.sleep(1.05)                                     # newest first by modification time
+            with open(os.path.join(plug, "version.txt"), "w") as f:
+                f.write("%d\n" % n)
+            return d.run()
+
+        first = d.run()
+        ch = self.child([], profile=prof, env={"HAYFIND_HOME": d.state})
+        m, _, _ = ch.call(1, "search", {"query": "lantern"})
+        self.assertIn(OPEN, m["result"]["content"][0]["text"])
+        later = [deploy_again(n) for n in (2, 3, 4)]
+        self.assertEqual(len(set(later + [first])), 4)
+        self.assertTrue(os.path.isdir(first))                     # beyond the two kept, but in use
+        self.assertTrue(os.path.exists(d.marker(first, ch.proc.pid)))
+        m, _, _ = ch.call(2, "search", {"query": "lantern"})
+        self.assertIn(OPEN, m["result"]["content"][0]["text"])
+        rc, _ = ch.end()
+        self.assertEqual(rc, 0)
+        self.assertFalse(os.path.exists(d.marker(first, ch.proc.pid)))
+        deploy_again(5)
+        self.assertFalse(os.path.exists(first))                   # no longer in use: pruned
+
+        current = d.code()
+        ch = self.child([], profile=prof, env={"HAYFIND_HOME": d.state})
+        self.initialize(ch)
+        killed = d.marker(current, ch.proc.pid)
+        self.assertTrue(os.path.exists(killed))
+        ch.proc.kill()
+        ch.proc.wait(timeout=20)
+        self.assertTrue(os.path.exists(killed))                   # no exit handler ran
+        for n in (6, 7, 8):
+            deploy_again(n)
+        self.assertFalse(os.path.exists(killed))                  # its process is gone: dropped
+        self.assertFalse(os.path.exists(current))
 
 
 # The text before link hooks for the same answers, as main's format_results and format_document printed it.

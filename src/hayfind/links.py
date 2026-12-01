@@ -14,6 +14,17 @@ part 2: plug-ins), and that command's one plug-in loader.
               earlier call doesn't wait at all.
   for_answer  the links of one answer: one daemon worker builds each result's LinkHit (its source object
               looked up through the loader) and asks the hooks in order, LINK_BUDGET_S in all and never past the
+              call's deadline less a second. A hook that raises (any exception but KeyboardInterrupt), or answers
+              anything but None or an OpenLink check() accepts, gives that result no link, and the next hook is
+              asked; a hook the worker is still inside when the time is up is never asked again in this process
+              (its thread is left to end on its own); results the worker didn't reach get none. Whatever goes
+              wrong, the answer goes out without links. What it reports for the call log is a count and one word
+              (PROBLEMS), never a url, a place, a path, an id or an exception's text.
+  use_deploy  where `hayfind mcp` reads the plug-ins from: the deploy's copies when the state folder's deploy copied
+              the profile's plug-in folders (its code link resolved once, config.use_state_deploy), else the
+              profile's folders; while it reads a deploy's copies it marks that code folder in use, as the server
+              and the jobs do (run/code-inuse/<folder>.<pid>), so a deploy meanwhile doesn't prune it, and the
+              marker goes at exit (unmark). When the marker can't be written the copies are read all the same.
               call's deadline less a second. A hook that raises (any exception, SystemExit and KeyboardInterrupt
               included: no real interrupt comes to that thread), or answers anything but None or an OpenLink
               check() accepts, gives that result no link, and the next hook is asked; a hook the worker is still
@@ -33,7 +44,9 @@ stdlib only; runs on /usr/bin/python3 3.9. Importing it does no I/O.
 """
 from __future__ import annotations
 
+import atexit
 import copy
+import os
 import re
 import threading
 import time
@@ -233,6 +246,41 @@ def shared():
         if not _SHARED:
             _SHARED.append(Plugins())
         return _SHARED[0]
+
+# ------------------------------------------------------------------ the deploy's copies
+
+
+def use_deploy():
+    """Points this process's plug-in folders at the deploy's copies (the module doc), before anything loads one.
+    The marker's path while it reads a deploy's copies, else None: the state folder's deploy copied none of the
+    profile's plug-in folders (they are read where they are then), or the marker couldn't be written. In that case
+    the copies are read all the same, since the profile's folders are what this switch keeps the app from reading;
+    a deploy may then prune that code folder once three newer ones exist, which costs only the plug-in readers of
+    a later rebuild (the link hooks, and the readers already loaded, keep working)."""
+    from hayfind import config
+    switch = getattr(config, "use_state_deploy", None)
+    if switch is None:
+        return None
+    try:
+        code = switch(str(C.HOME))
+        if not code or not config.deployed_plugins():
+            return None
+        marker = os.path.join(str(C.P.run), "code-inuse", "%s.%d" % (os.path.basename(code), os.getpid()))
+        os.makedirs(os.path.dirname(marker), mode=0o700, exist_ok=True)
+        os.close(os.open(marker, os.O_WRONLY | os.O_CREAT, 0o600))
+    except Exception:                                   # noqa: BLE001  (no marker; the switch stays as it is)
+        return None
+    atexit.register(unmark, marker)
+    return marker
+
+
+def unmark(marker):
+    """Takes the in-use marker away (again is harmless)."""
+    if marker:
+        try:
+            os.unlink(marker)
+        except OSError:
+            pass
 
 # ------------------------------------------------------------------ the checks
 
