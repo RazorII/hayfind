@@ -569,15 +569,69 @@ def _torch_dtype(name):
     return getattr(torch, name)
 
 
+# The configuration keys whose values the libraries resolve as classes: transformers' auto_map (in the model's,
+# the tokenizer's and the processors' configurations) and custom_pipelines; sentence-transformers' module "type"
+# (modules.json), a router module's "types" and a word-embedding module's "tokenizer_class".
+CLASS_REF_KEYS = frozenset(("auto_map", "custom_pipelines", "type", "types", "tokenizer_class"))
+
+
+def _strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for v in value.values():
+            yield from _strings(v)
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            yield from _strings(v)
+
+
+def _class_refs(doc):
+    """Every string under a CLASS_REF_KEYS key, at any depth of a parsed JSON document."""
+    if isinstance(doc, dict):
+        for k, v in doc.items():
+            if k in CLASS_REF_KEYS:
+                yield from _strings(v)
+            yield from _class_refs(v)
+    elif isinstance(doc, list):
+        for v in doc:
+            yield from _class_refs(v)
+
+
+def _refuse_other_repositories(snap):
+    """ValueError naming the file when a configuration in the pinned folder names code in another repository: a
+    class reference "org/name--module.Class", whose repository the libraries look for as a folder relative to the
+    working folder first, then in the cache at no pinned revision. Read: modules.json and every *.json with
+    "config" in its name, at any depth (dot folders aside); a file that doesn't parse is left to the library."""
+    for dirpath, dirnames, filenames in os.walk(str(snap)):
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+        for f in sorted(filenames):
+            if not f.endswith(".json") or not (f == "modules.json" or "config" in f):
+                continue
+            path = os.path.join(dirpath, f)
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    doc = json.load(fh)
+            except (OSError, ValueError):
+                continue
+            for ref in _class_refs(doc):
+                if "--" in ref:
+                    raise ValueError("%s names code in another repository (%r); only the pinned repository's "
+                                     "own code loads" % (path, ref))
+
+
 def _pinned_folder(key):
     """The absolute folder the loaders read: snapshot_dir(key), the pinned revision's own snapshot in the hub
     cache, which weights_present checks. A repository name ("org/name") would first be looked for as a folder
     relative to the working folder, which could hold other files at any revision; an absolute folder never is.
-    FileNotFoundError (an OSError) naming the folder when the cache doesn't hold the revision."""
+    FileNotFoundError (an OSError) naming the folder when the cache doesn't hold the revision; ValueError naming
+    the file when the folder's configuration names code in another repository (_refuse_other_repositories),
+    which would be looked for the same way."""
     import errno
     snap = snapshot_dir(key)
     if not snap.is_dir():
         raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(snap))
+    _refuse_other_repositories(snap)
     return str(snap)
 
 
