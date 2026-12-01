@@ -31,12 +31,15 @@ part 2: plug-ins), and that command's one plug-in loader.
   check       an OpenLink as a front end may show it, or None: an OpenLink itself (no subclass) whose two fields
               are str (no subclass either), each read once; the url at most 2,048 characters in all, a lowercase
               ASCII scheme other than file, javascript, data and vbscript, and only ASCII letters, digits and
-              -._~:/?#@!$&*+,;= and %; the place in one line (white space folded to one space), without other
-              control characters or half of a UTF-16 pair, NFC, cut to 2,048 characters with an ellipsis; a url
-              past its 2,048 characters, or a place past READ_MOST times its 2,048, is refused before anything
-              reads it; and in neither field a file: link (_FILE_LINK, in any case, looked for once format
-              characters are taken out and compatibility forms folded, so a zero-width character or a look-alike
-              hides none).
+              -._~:/?#@!$&*+,;= and %, so never a format character; the place in one line (white space folded
+              to one space), without other control characters, without format characters (a direction mark or
+              override, a zero-width space, a tag) but the two joiners an emoji's parts and some scripts' letters
+              need (_JOINERS), without half of a UTF-16 pair, NFC, cut to 2,048 characters with an ellipsis; a
+              url past its 2,048 characters, or a place past READ_MOST times its 2,048, is refused before
+              anything reads it; and in neither field a file: link (_FILE_LINK: file: and two slashes, or file:
+              starting a word and then a slash, a backslash or a drive letter; in the place looked for once
+              percent escapes and character references are decoded, format characters taken out, compatibility
+              forms and look-alike slashes and colons folded, and case ignored, so no spelling hides one).
 
 stdlib only; runs on /usr/bin/python3 3.9. Importing it does no I/O.
 """
@@ -44,11 +47,13 @@ from __future__ import annotations
 
 import atexit
 import copy
+import html
 import os
 import re
 import threading
 import time
 import unicodedata
+from urllib.parse import unquote
 
 from hayfind import common as C
 from hayfind.hooks import LinkHit, OpenLink
@@ -63,9 +68,13 @@ PROBLEMS = ("slow", "failed", "refused", "budget")    # the call log's word, the
 _URL = re.compile(r"[a-z][a-z0-9+.-]{0,31}:[A-Za-z0-9\-._~:/?#@!$&*+,;=%]+\Z")
 _NO_SCHEMES = ("file", "javascript", "data", "vbscript")
 _SURROGATE = re.compile("[%s-%s]" % (chr(0xD800), chr(0xDFFF)))
+_JOINERS = frozenset((chr(0x200C), chr(0x200D)))      # the format characters a place may hold
 # A file: link in a field's _view: file: and two slashes anywhere, or file: starting a word and then a slash, a
-# backslash or one of them percent-encoded (white space between them counts for nothing).
-_FILE_LINK = re.compile(r"file:\s*[/\\]{2}|(?<![a-z0-9])file:\s*(?:[/\\]|%2f|%5c)")
+# backslash, one of them percent-encoded, or a drive letter and its colon (white space between counts for nothing).
+_FILE_LINK = re.compile(r"file:\s*[/\\]{2}|(?<![a-z0-9])file:\s*(?:[/\\]|%2f|%5c|[a-z]:)")
+# Slashes and colons that NFKC leaves as they are, as the character they look like.
+_LOOK_ALIKES = {0x2215: "/", 0x2044: "/", 0x29F8: "/", 0x2571: "/", 0x2216: "\\", 0x29F5: "\\", 0x29F9: "\\",
+                0x2572: "\\", 0x2236: ":", 0xA789: ":"}
 
 
 def _now():
@@ -285,9 +294,16 @@ def unmark(marker):
 
 
 def _view(text):
-    """`text` as _FILE_LINK is looked for in it: without format characters (a zero-width space, a joiner, a
-    direction mark), compatibility forms folded (NFKC: a full-width letter, a ligature) and in lower case."""
-    return unicodedata.normalize("NFKC", "".join(ch for ch in text if unicodedata.category(ch) != "Cf")).lower()
+    """`text` as _FILE_LINK is looked for in it: percent escapes and character references decoded (up to three
+    layers deep), without format characters (a zero-width space, a joiner, a direction mark), compatibility forms
+    folded (NFKC: a full-width letter, a ligature), look-alike slashes and colons as theirs, in lower case."""
+    for _ in range(3):
+        plain = html.unescape(unquote(text))
+        if plain == text:
+            break
+        text = plain
+    text = "".join(ch for ch in text if unicodedata.category(ch) != "Cf")
+    return unicodedata.normalize("NFKC", text).lower().translate(_LOOK_ALIKES)
 
 
 def _url_ok(url):
@@ -306,8 +322,10 @@ def _where(where):
         return None
     if _SURROGATE.search(where):
         return None
-    if any(unicodedata.category(ch) == "Cc" and not ch.isspace() for ch in where):
-        return None
+    for ch in where:
+        cat = unicodedata.category(ch)
+        if (cat == "Cc" and not ch.isspace()) or (cat == "Cf" and ch not in _JOINERS):
+            return None
     text = unicodedata.normalize("NFC", " ".join(where.split()))
     if _FILE_LINK.search(_view(text)):
         return None

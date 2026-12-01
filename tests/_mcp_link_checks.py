@@ -10,16 +10,17 @@ What they hold the code to:
   * the checks on an answer: the url's length counted whole (2,048), a lowercase ASCII scheme other than file,
     javascript, data and vbscript, and only the allowed ASCII characters; the place without other control
     characters or half of a UTF-16 pair, on one line, NFC, cut to 2,048 with an ellipsis, and refused unread past
-    four times that (fast, and the next hook asked); in neither field a file: link, however it is written (any
-    case, a zero-width character inside, a look-alike letter or slash);
-    only an OpenLink itself whose fields are plain str; a refused answer gives no link and the next hook is asked;
-    and no answer here holds file:// but that sentence;
+    four times that (fast, and the next hook asked), and without format characters (a direction override among
+    them) but the joiners an emoji needs; in neither field a file: link, however it is written (any case, a
+    zero-width character inside, a look-alike letter, slash or colon, percent escapes or character references,
+    a drive letter); only an OpenLink itself whose fields are plain str; a refused answer gives no link and the
+    next hook is asked; and no answer here holds file:// but that sentence;
   * containment: a hook that raises (SystemExit and KeyboardInterrupt too, nothing of it on stderr), a module that
     fails at import, broken declarations, a hook that hangs or whose answer takes past the budget to check
     (benched for the process, its thread left behind, the process still ending at once on EOF), a call with too
     little time left, a search near its deadline while the loader is held (the words as given, in time): each
-    costs links and never an answer; and no answer waits for
-    the load: until the link hooks are known an answer has no links and the call log's line before link hooks;
+    costs links and never an answer; and no answer waits for the load: until the link hooks are known an answer
+    has no links and the call log's line before link hooks;
   * the hit: a path and a root of letters from a non-Latin block with spaces, exactly as the server and the
     profile give them; the first root as HAYFIND_FIRST_ROOT sets it, "" with none; the source object as a copy;
     the hooks asked in order, the first answer that isn't None counting;
@@ -272,7 +273,7 @@ class CheckChecks(_InProcess):
                     "example-open://a`b", "example-open://a{b", "example-open://a|b", "example-open://a^b",
                     ":x", "1x:y", "x", "example-open://a\nb", "a" * 33 + ":x", 5, None,
                     "https://example.com/?u=file:///x", "example-open:file:///x", "example-open://a?u=FILE:/x",
-                    "example-open://a?u=file:%2F%2Fx", "example-open://a/x-file:/y"):
+                    "example-open://a?u=file:%2F%2Fx", "example-open://a/x-file:/y", "example-open://a?u=file:c:/y"):
             with self.subTest(url=url):
                 self.assertIsNone(L.check(HK.OpenLink(url=url)))
 
@@ -307,6 +308,34 @@ class CheckChecks(_InProcess):
                 self.assertEqual(self.ok(where=kept).where, kept)
         for bad in (None, "example-open://x", ("example-open://x", ""), {"url": "example-open://x"}):
             self.assertIsNone(L.check(bad))
+
+    def test_format_characters_are_refused_but_the_joiners(self):
+        for cp in (0x202E, 0x202D, 0x202A, 0x202B, 0x202C, 0x200E, 0x200F, 0x2066, 0x2067, 0x2068, 0x2069, 0x061C,
+                   0x200B, 0x2060, 0xFEFF, 0x00AD, 0xE0041):
+            with self.subTest(cp=hex(cp)):
+                self.assertEqual(unicodedata.category(chr(cp)), "Cf")
+                self.assertIsNone(self.ok(where="Shelf " + chr(cp) + "invented"))
+                self.assertIsNone(self.ok(url="example-open://a" + chr(cp) + "b"))
+        for kept in ("Shelf " + chr(0x1F9D1) + chr(0x200D) + chr(0x1F33E) + " invented",
+                     "an invented" + chr(0x200C) + "shelf"):
+            with self.subTest(where=ascii(kept)):
+                self.assertEqual(self.ok(where=kept).where, kept)
+
+    def test_a_file_link_in_the_place_however_it_is_spelled(self):
+        b = chr(92)
+        for bad in ("see FILE://x", "see File:/x", "file:/x", "see file:%2Fx", "see file%3a//x", "see file%3A%2F%2Fx",
+                    "see %66ile://x", "see fi%6Ce:/x", "see file:%252Fx", "see file:%25252F%25252Fx",
+                    "see file:%2525252F%2525252Fx", "see file&#58;//x", "see file&colon;//x",
+                    "see file&#x3a;&#x2f;x", "see file:c:/x", "see file:C:" + b + "x",
+                    "see file:" + chr(0x2215) + "x", "see file:" + chr(0x2044) + "x",
+                    "see file:" + chr(0x2571) * 2 + "x", "see file:" + chr(0x29F5) + "x",
+                    "see file" + chr(0x2236) + "//x", "see file" + chr(0xA789) + "//x"):
+            with self.subTest(where=ascii(bad)):
+                self.assertIsNone(self.ok(where=bad))
+        for kept in ("an invented file: its notes", "an invented file:its notes", "Profile: an invented shelf",
+                     "a 100% invented shelf", "an invented %41 shelf", "Shelf & yard", "Shelf &amp; yard"):
+            with self.subTest(where=ascii(kept)):
+                self.assertEqual(self.ok(where=kept).where, kept)
 
     def test_a_place_far_too_long_is_refused_unread(self):
         most = L.READ_MOST * L.WHERE_MOST
