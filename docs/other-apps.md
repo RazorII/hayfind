@@ -95,7 +95,7 @@ These searches are logged as `unknown`, not as yours, unless the app's asker (`c
 | A cloud Orchestrator gets your results | An Orchestrator on a cloud model that hands work to the hayfind agent gets its answers, and sends them to its provider | `connect` creates the agent outside the Orchestrator's subagents; Osaurus applies that only when it creates the agent, not to a `hayfind` agent you already have. Don't add it under Settings, Agents, Delegation |
 | Osaurus's iPhone page says there's no cloud relay | That page says the phone talks to the Mac directly; Osaurus's Devices docs say Anywhere (Beta) goes through Osaurus's servers, end-to-end encrypted | This page follows the Devices docs |
 | A step looks different on the phone | The iPhone app is a beta, and TestFlight replaces its builds | Check the versions this page was tested on, at the top, against your build |
-| Claude Desktop's own logs | Claude Desktop keeps MCP logs in `~/Library/Logs/Claude`, and they can hold what passed between Claude and hayfind | Never paste them whole into an issue. [SUPPORT.md](../SUPPORT.md) says what a report needs |
+| Claude Desktop's own logs | Claude Desktop keeps MCP logs in `~/Library/Logs/Claude`. On 7.37095.0 they held neither the question nor the results, but another version can log more | Never paste them whole into an issue. [SUPPORT.md](../SUPPORT.md) says what a report needs |
 
 ## Whose problem is it
 
