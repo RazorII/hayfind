@@ -14,22 +14,26 @@ word, was never seen whole.
 
 redact.scan_and_redact therefore puts every finding one chunk keeps (gitleaks' and the card rule's) on every other
 chunk of the same text that holds a part of it, and runs the card rule on the text the windows were cut from as well,
-its findings put on every chunk holding a part of them.
+its findings put on every chunk holding a part of them. redact_docs' card pass after the scan, for a number a
+redaction brought within 40 characters of its word, reads each stored chunk alone.
 
-TestSpread, without gitleaks: a finding in a chunk's window goes onto the chunks beside it that hold a part of it, at
-that part, and one in the header onto every chunk's header; the card rule's findings in the joined text go onto the
-chunks holding them. TestCardNumbersAcrossCuts, with gitleaks: for each of the four readers' layouts, a card number
-whole in an overlap with its card word only in the chunk before, across a window's start or end, in groups of four
-and with hyphens, and a card word only in the header, leaves no digit of itself in any stored chunk; a number that
-fails the card checks is stored as it is. TestWindowEdges, with gitleaks: an app password whose words are only in the
-header, mid-sentence just after a window's start, and an access key that only a window's start or end sets apart,
-are redacted in both chunks holding them. The classes that run gitleaks skip without it, as the other gitleaks tests
-do. The texts are invented and the numbers and keys random: never a real secret.
+TestSpread, without gitleaks: a finding in a chunk's window goes onto the chunks beside it that hold a part of it,
+at that part, and one in the header onto every chunk's header; the card rule's findings in the joined text go onto
+the chunks holding them. TestCardNumbersAcrossCuts, with gitleaks: for each of the four readers' layouts, a card
+number whole in an overlap with its card word only in the chunk before, across a window's start or end, in groups of
+four and with hyphens, and a card word only in the header, leaves no digit of itself in any stored chunk; a number
+the card rule on the text as written doesn't take, but which a redaction brings near its word in one chunk, is
+redacted in that chunk only; a number that fails the card checks is stored as it is. TestWindowEdges, with gitleaks:
+an app password whose words are only in the header, mid-sentence just after a window's start, and an access key that
+only a window's start or end sets apart, are redacted in both chunks holding them. The classes that run gitleaks
+skip without it, as the other gitleaks tests do. The texts are invented and the numbers and keys random: never a
+real secret.
 
 stdlib only; runs on /usr/bin/python3 3.9.
 """
 from __future__ import annotations
 
+import base64
 import os
 import random
 import re
@@ -299,6 +303,30 @@ class TestCardNumbersAcrossCuts(Staging, unittest.TestCase):
         self.assertEqual(X.redact_cards(doc.chunks[1].text, ())[1], 1)
         self.assertEqual(X.redact_cards(doc.chunks[0].text, ())[1], 0)
         self.check([("header", doc, number)])
+
+    def test_the_card_pass_after_the_scan_reads_each_stored_chunk_alone(self):
+        """A number whose card word is about 90 characters before it, a token between them: the card rule on the
+        text as written finds no card, so the scan puts nothing on any chunk for it. redact_docs then runs the rule
+        again over each redacted chunk alone, for a number a redaction brought within 40 characters of its word: the
+        first chunk, which holds the word and the whole token, redacts it there, and the chunk beside it, whose
+        window starts inside the token, has no word near it and stores it as written."""
+        number = card_number()
+        header = base64.urlsafe_b64encode(b'{"alg":"RS256","typ":"JWT"}').decode("ascii").rstrip("=")
+        token = header + ".ey" + rnd(24, string.ascii_letters) + "." + rnd(24, string.ascii_letters)
+        doc = placed(note_doc, "token-then-number", "paid by card " + token + " ", number, STEP + 85)
+        body = window_body(doc)
+        self.assertEqual(X.redact_cards(body, ())[1], 0)
+        self.assertGreater(body.index(number) - body.index(" card ") - len(" card "), 40)
+        self.assertLess(body.index(token), STEP)
+        self.assertEqual([ch.seq for ch in doc.chunks if number in ch.text], [0, 1])
+        kept, stats = X.redact_docs([doc], self.staging)
+        got = kept[0].chunks
+        self.assertEqual([token[-20:] in ch.text for ch in got], [False] * len(got))
+        self.assertNotIn(number, got[0].text)
+        self.assertIn("[redacted: %s]" % X.CARD_RULE, got[0].text)
+        self.assertIn(number, got[1].text)
+        self.assertEqual(stats["chunks_withheld"], 0)
+        self.assert_nothing_staged()
 
     def test_a_number_that_fails_the_card_checks_is_stored_as_it_is(self):
         docs = [placed(make, "%s-plain" % reader, "paid by card ", card_number(luhn=False), STEP - 1)

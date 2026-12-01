@@ -82,9 +82,11 @@ URL_PARAM_NAME = _url_param_name()
 
 def _url_param_regex():
     # The value must start with 4+ token characters, so redact.redact_url's own "[redacted]"
-    # placeholder never matches again (a link's key has to stay deterministic). It runs on through every character a
-    # query value can hold (URL_VALUE_CHARS: ! $ ' ( ) * , : @ / ? among them) to the next & ; # or blank, as
-    # redact_url takes a link's whole value. So a ) or ' that closes a Markdown link or a quoted string right after
+    # placeholder never matches again (a link's key has to stay deterministic). It runs on through every character
+    # RFC 3986 lets a query value hold (URL_VALUE_CHARS: ! $ ' ( ) * , : @ / ? among them) to the next & ; # or blank,
+    # as redact_url takes a link's whole value. A character RFC 3986 keeps out of a query ([ ] { } | ^ ` " < > \ or a
+    # letter beyond ASCII), which a URL in text can still hold raw, ends the value here, though redact_url, which
+    # parses a link, takes it too. So a ) or ' that closes a Markdown link or a quoted string right after
     # the value, or a comma after it, is redacted with it: a lost character in the stored text, where stopping before
     # it would leave the last character of a value that ends with one (RE2 has no lookahead to tell the two apart).
     return r"(?i)[?&;#]%s=[%s]{4,}" % (URL_PARAM_NAME, URL_VALUE_CHARS)

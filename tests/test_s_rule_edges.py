@@ -17,10 +17,10 @@ is still redacted; and a word the first pass left is left again by the second, e
 closer to the words.
 
 ls-url-credential takes a URL's query or fragment value named like a credential. TestUrlCredentialValue: its value
-runs on through every character a query value can hold up to the next & ; # or blank (! * $ ' ( ) , : @ ? among
-them), as redact.redact_url takes a link's whole value, and the rule is measured from its anchors (MEASURED_RULES), so
-the window bound holds a value however it is punctuated; with gitleaks, a password holding any of them is redacted
-whole, and the parameter after it is kept.
+runs on through every character RFC 3986 lets a query value hold up to the next & ; # or blank (! * $ ' ( ) , : @ ?
+among them), as redact.redact_url takes a link's whole value, and the rule is measured from its anchors
+(MEASURED_RULES), so the window bound holds a value however it is punctuated; with gitleaks, a password holding any
+of them is redacted whole, and the parameter after it is kept.
 
 The classes that run gitleaks skip without it, as the other gitleaks tests do. The texts are invented and the keys
 random: never a real secret.
@@ -212,7 +212,7 @@ class TestAppPasswordNearItsWords(Staging, unittest.TestCase):
         self.assertEqual(self.scan([("big", body)])["big"], (body, 0, []))
 
 
-SPECIAL = "!*$'(),:@?"                         # characters a query value can hold besides letters, digits and -._~%+/=
+SPECIAL = "!*$'(),:@?"              # characters RFC 3986 lets a query value hold besides letters, digits and -._~%+/=
 
 
 def url_rule():

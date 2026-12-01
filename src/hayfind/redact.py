@@ -1113,10 +1113,12 @@ def _stage_and_scan(work, name, items, canary, probe, spare, seams=()):
 # ls-google-app-password reads them, the card rule's card word, a card word or the app password's words in the
 # header) can find a match in one chunk and none in the chunk beside it, which holds the same characters. Every
 # finding a chunk keeps is therefore put on every other chunk of its run holding a part of it (_spread): what any
-# view redacts is redacted in every chunk holding it. The card rule runs outside gitleaks, so it runs here too
+# view finds is redacted in every chunk holding it. The card rule runs outside gitleaks, so it runs here too
 # (scan_and_redact's cards): over each chunk, and over the text the windows were cut from, its findings put on every
 # chunk holding a part of them; its reach (a number of at most 31 characters and 40 on each side) is far under the
-# overlap, so that text holds every number a cut splits or keeps from its word.
+# overlap, so that text holds every number a cut splits or keeps from its word. redact_docs' card pass after the scan,
+# for a number a redaction brought within 40 characters of its word (no card by the rule on the text as written),
+# reads each redacted chunk alone and isn't spread.
 
 _Seam = collections.namedtuple("_Seam", "text pre g0 g1 n own members")
 # text: the staged text, `pre` characters of prefix lines (_slice_prefix of the run's whole text) and then the run's
@@ -1972,7 +1974,9 @@ def redact_docs(docs, staging_dir):
 
     Each document's chunks go to the scan as one run, in order, with its reader's card-exempt keys: a secret its
     reader's windows cut, a card number among them, is redacted in every chunk that holds a part of it, and so is what
-    one chunk's view of a window's edge finds (scan_and_redact, "windows cut from one text")."""
+    one chunk's view of a window's edge finds (scan_and_redact, "windows cut from one text"). The card rule then runs
+    again over each kept chunk's redacted text alone, for a number a redaction brought within 40 characters of its
+    word; what it finds there is redacted in that chunk only."""
     unsliceable = globals().get("UNSLICEABLE")          # the slicing's rule id; None on a tree that doesn't slice
     stats = collections.Counter()
     specs = [_spec(d.source) for d in docs]
@@ -2010,8 +2014,8 @@ def redact_docs(docs, staging_dir):
             if t is None:
                 t = withheld_line(d)
                 stats["chunks_withheld"] += 1
-            else:                                        # the card rule ran in the scan; again here for a number a
-                t, nc = redact_cards(t, exempt)          # redaction brought within its words
+            else:                                        # the card rule ran in the scan; again here, on this chunk
+                t, nc = redact_cards(t, exempt)          # alone, for a number a redaction brought within its words
                 n += nc
                 rules = rules + [CARD_RULE] * nc
             stats["redactions"] += n
