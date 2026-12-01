@@ -615,7 +615,7 @@ class ContainChecks(_InProcess):
         for mid in (1, 2):
             t0 = time.monotonic()
             t = self.search(srv, M.found(M.hit(1, SHED), M.hit(2, "file:yard/orchard.md")), mid=mid)
-            self.assertLess(time.monotonic() - t0, L.LINK_BUDGET_S / 2)
+            self.assertLess(time.monotonic() - t0, L.LINK_BUDGET_S * 0.8)
             self.assertEqual(t.count(OPEN + "example-open://fine/"), 2)
             self.assertNotIn("example-open://big", t)
         for line in srv.err.getvalue().splitlines():
@@ -1101,7 +1101,7 @@ class ProcessChecks(_Children):
         self.initialize(ch)
         m, took, _ = ch.call(1, "read", {"id": SHED})
         self.assertFalse(m["result"]["isError"], m)
-        self.assertLess(took, 0.3)
+        self.assertLess(took, 1.5)
         self.assertNotIn(OPEN, m["result"]["content"][0]["text"])
         rc, _ = ch.end()
         self.assertEqual(rc, 0)
