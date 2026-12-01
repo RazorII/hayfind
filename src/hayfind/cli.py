@@ -73,11 +73,22 @@ COMMAND_MODULES = (
 _CONTROLS = dict.fromkeys(list(range(0, 9)) + list(range(11, 32)) + list(range(127, 160)))
 
 
+# DEL and every C1 control written as JSON escapes, as json.dumps writes C0 (with ensure_ascii off it leaves these raw).
+_JSON_CONTROLS = {c: chr(92) + "u%04x" % c for c in range(127, 160)}
+
+
 def term_text(s):
     """`s` as text output prints it: its control characters left out (tab and newline kept), so an escape
     sequence in a document's text, a title, a URL or a stored query can't retitle, relink or drive the terminal.
-    --json output and the MCP server keep their own rules and never go through it."""
+    --json output goes through json_text instead; the MCP server keeps its own rules."""
     return str(s).translate(_CONTROLS)
+
+
+def json_text(s):
+    """json.dumps's text `s` as --json output prints it: DEL and the C1 controls written as escapes too, so the
+    answer loads back exactly as it was while none of its control characters reaches a terminal raw. Such a
+    character can only stand inside a JSON string, where an escape means the same."""
+    return str(s).translate(_JSON_CONTROLS)
 
 
 def die(code, msg):

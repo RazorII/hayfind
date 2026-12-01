@@ -1,6 +1,7 @@
-"""test_s_name_and_output.py: how a name is spelled never decides what the guard and the walk let through, on
-/usr/bin/python3: the guard's name rules and the store copies' folder match in any spelling, and a skipped folder's
-name matches in either Unicode form.
+"""test_s_name_and_output.py: how a name is spelled never decides what the guard and the walk let through, and
+what the command line prints never carries a terminal control character, on /usr/bin/python3: the guard's name rules
+and the store copies' folder match in any spelling, a skipped folder's name matches in either Unicode form, an
+engine error of pages prints no control character, and --json writes DEL and the C1 controls as escapes.
 
     scripts/run-tests.sh test_s_name_and_output
 
@@ -19,6 +20,14 @@ class TestNameRuleSpelling(K.NameRuleSpellingChecks, unittest.TestCase):
 
 
 class TestFolderNameForm(K.FolderNameFormChecks, unittest.TestCase):
+    pass
+
+
+class TestEngineErrorText(K.EngineErrorTextChecks, unittest.TestCase):
+    pass
+
+
+class TestJsonOutput(K.JsonOutputChecks, unittest.TestCase):
     pass
 
 

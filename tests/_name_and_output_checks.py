@@ -1,6 +1,6 @@
-"""_name_and_output_checks.py: how a name is spelled never decides what the guard and the walk let through;
-test_s_name_and_output (/usr/bin/python3) and test_v_name_and_output (the venv) both run them, each on its own
-interpreter.
+"""_name_and_output_checks.py: how a name is spelled never decides what the guard and the walk let through, and
+what the command line prints never carries a terminal control character; test_s_name_and_output
+(/usr/bin/python3) and test_v_name_and_output (the venv) both run them, each on its own interpreter.
 
 What they hold the code to:
   * every name rule of the guard matches a name however it is spelled, as a case-insensitive volume (APFS's
@@ -9,7 +9,10 @@ What they hold the code to:
     are the folders and files they name there), and so is the store copies' folder; a link inside a root that
     spells such a place another way reaches nothing in it, through the walk or safe_open;
   * a folder name the walk skips (skip_dirs, the profile's exclude.dir_names) matches the folder in either Unicode
-    form, NFC or NFD, directly, through a link and when rederive makes a document again.
+    form, NFC or NFD, directly, through a link and when rederive makes a document again;
+  * an engine error of `pages` (which can name a page's URL) reaches stderr without control characters;
+  * --json output keeps every character of the answer (json.loads gives it back exactly) and writes DEL and the C1
+    controls as JSON escapes, as json.dumps does for C0, so none of them reaches a terminal raw.
 Every document, path, page and query here is invented.
 
 stdlib only; runs on /usr/bin/python3 3.9 and the venv.
@@ -224,3 +227,111 @@ class FolderNameFormChecks(object):
                     self.assertIsNone(F.rederive("file:" + C.nfc(on_disk) + "/x.md", staging))
                     self.assertIsNone(F.rederive("file:docs/linked.md", staging))
                     self.assertIsNotNone(F.rederive("file:docs/plain.md", staging))
+
+# ====================================================================== pages' engine errors
+
+class EngineErrorTextChecks(object):
+    def test_an_engine_error_reaches_stderr_without_control_characters(self):
+        url = "https://example.org/a" + OSC_TITLE + DEL_AND_C1 + "?b=1"
+        run = SimpleNamespace(engine_errors=0, stats=collections.Counter(), run_id="pages-test")
+        logged = []
+        err = io.StringIO()
+        with mock.patch.object(C, "log_event", lambda kind, **f: logged.append((kind, f))), \
+                contextlib.redirect_stderr(err):
+            L.Run.engine_error(run, "wayback %s: %s" % (url, ValueError("an invented failure")))
+        no_controls(self, err.getvalue())
+        self.assertIn("pages: wayback https://example.org/a", err.getvalue())
+        self.assertIn("an invented failure", err.getvalue())
+        self.assertEqual((run.engine_errors, run.stats["errors"]), (1, 1))
+        self.assertEqual([k for k, _ in logged], ["pages-engine-error"])
+
+# ====================================================================== --json output
+
+class JsonOutputChecks(object):
+    def setUp(self):
+        idx = C.P.index_db
+        if not idx.exists():
+            idx.parent.mkdir(parents=True, exist_ok=True)
+            idx.write_bytes(b"")                     # the commands only check that an index exists
+            self.addCleanup(lambda: idx.unlink() if idx.exists() else None)
+
+    def cli(self, answer, *args):
+        handlers = {}
+        a = cli.parser(handlers).parse_args(list(args))
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(client, "request", lambda op, **kw: answer), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            rc = handlers[args[0]](a)
+        return rc, out.getvalue(), err.getvalue()
+
+    def lossless(self, out, value):
+        no_controls(self, out, JSON_RAW_NEVER)
+        self.assertEqual(json.loads(out), value)
+
+    TEXT = "a title " + OSC_TITLE + DEL_AND_C1 + " " + chr(0xe6) + chr(0x1f600) + chr(9) + "end"
+
+    def test_json_text_escapes_del_and_c1_and_nothing_else(self):
+        s = json.dumps({"t": self.TEXT, "n": [1, 2.5, None, True]}, ensure_ascii=False)
+        got = cli.json_text(s)
+        self.assertEqual(json.loads(got), json.loads(s))
+        no_controls(self, got, JSON_RAW_NEVER)
+        for c in (127, 0x85, 0x9b, 0x9d, 0x9f):
+            self.assertIn(chr(92) + "u%04x" % c, got)
+        self.assertEqual(got.replace(chr(92) + "u007f", chr(127)).replace(chr(92) + "u0085", chr(0x85))
+                         .replace(chr(92) + "u009b", chr(0x9b)).replace(chr(92) + "u009d", chr(0x9d))
+                         .replace(chr(92) + "u009f", chr(0x9f)), s)
+        self.assertEqual(cli.json_text('{"a": "' + chr(0xe6) + chr(0x1f600) + '"}'),
+                         '{"a": "' + chr(0xe6) + chr(0x1f600) + '"}')
+
+    def test_search_json_keeps_every_character_and_prints_none_raw(self):
+        answer = {"ok": True, "search_id": 7, "mode_used": "exact", "notes": [], "timings": {"total_ms": 12},
+                  "results": [{"rank": 1, "source": "file", "date": "2026-11-02", "doc_id": "file:notes/a.md",
+                               "path": "notes/a.md", "title": self.TEXT, "snippet": "s " + DEL_AND_C1}]}
+        rc, out, _ = self.cli(answer, "search", "tea", "--exact", "--json")
+        self.assertEqual(rc, 0)
+        want = dict(answer, query="tea")
+        self.lossless(out, want)
+
+    def test_show_mark_history_and_forget_json_keep_every_character_and_print_none_raw(self):
+        doc = {"source": "file", "date": "2026-11-02", "title": self.TEXT, "state": "live",
+               "doc_id": "file:notes/a" + DEL_AND_C1 + ".md", "path": "notes/a.md", "extra": {}, "tags": [],
+               "flags": [], "n_chunks": 1, "chunks": [{"seq": 0, "date": None, "text": self.TEXT, "redactions": 0}]}
+        rc, out, _ = self.cli({"ok": True, "doc": doc}, "show", "file:notes/a.md", "--json")
+        self.assertEqual(rc, 0)
+        self.lossless(out, doc)
+        mark = {"ok": True, "search_id": 4, "outcome": "used", "doc_ids": ["file:notes/a" + DEL_AND_C1 + ".md"],
+                "ranks": [1]}
+        rc, out, _ = self.cli(mark, "mark", "4", "used", "1", "--json")
+        self.assertEqual(rc, 0)
+        self.lossless(out, {k: v for k, v in mark.items() if k != "ok"})
+        searches = [{"search_id": 4, "ts": "2026-11-02T09:00:00+00:00", "mode": "fast", "mode_used": "fast",
+                     "initiator": "claude", "asker": "a tool", "outcomes": [], "query": "kettle " + self.TEXT}]
+        rc, out, _ = self.cli({"ok": True, "owner_initiator": "owner", "searches": searches}, "history", "--json")
+        self.assertEqual(rc, 0)
+        self.lossless(out, {"owner_initiator": "owner", "searches": searches})
+        forget = {"ok": True, "doc_id": "file:notes/a" + DEL_AND_C1 + ".md", "source": "file",
+                  "path": "notes/a.md", "skipped_by": "path", "chunks_deleted": 2}
+        rc, out, _ = self.cli(forget, "forget", "file:notes/a.md", "--json")
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out)["doc_id"], forget["doc_id"])
+        no_controls(self, out, JSON_RAW_NEVER)
+
+    def test_pages_list_json_keeps_every_character_and_prints_none_raw(self):
+        url = "https://example.org/a" + OSC_TITLE + DEL_AND_C1 + "?b=1"
+        reason = "HTTP 500 " + DEL_AND_C1
+        rows = [("https://example.org/a?b=1", url, "error", reason, None, None, "convo", None, 500, 1, None,
+                 "2026-11-02T09:00:00+00:00")]
+
+        def open_index(readonly=False):
+            db = sqlite3.connect(":memory:")
+            db.execute("CREATE TABLE pages(%s)" % ", ".join(L.COLS))
+            db.executemany("INSERT INTO pages VALUES (%s)" % ",".join("?" * len(L.COLS)), rows)
+            return db
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(C, "open_index", open_index), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            rc = L.main(["list", "--json"])
+        self.assertEqual(rc, 0, err.getvalue())
+        no_controls(self, out.getvalue(), JSON_RAW_NEVER)
+        d = json.loads(out.getvalue())
+        self.assertEqual((d["url"], d["reason"]), (url, reason))
