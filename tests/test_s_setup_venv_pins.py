@@ -14,7 +14,7 @@ exact version, on the system Python (3.9).
   problem instead of making a venv;
 - a uv that lists no CPython 3.14.8, installed or to download (uv older than 0.12.22, or one whose
   python-downloads is manual or never), stops setup --venv (exit 1) before anything is made, naming the fix for
-  each, and --plan says so; uv is asked offline, and any
+  each (a uv set to `never` named by its value), and --plan says so; uv is asked offline, and any
   answer but a JSON list (an error, other output) is left to the venv step;
 - a venv that is there is kept only when its own interpreter answers CPython 3.14.8; one on another version or
   implementation, or whose Python can't be run, is made again with `uv venv --clear` (pyvenv.cfg isn't trusted),
@@ -364,6 +364,13 @@ class TestAUvThatCantGetThePython(unittest.TestCase):
     def test_the_function_asks_nothing_of_a_uv_that_isnt_a_program(self):
         with mock.patch.object(S, "_run", side_effect=AssertionError("ran a program")):
             self.assertIsNone(S.uv_python_problem(S.NOT_FOUND + "uv"))
+
+    def test_the_message_names_each_setting_by_its_value(self):
+        w = self.world(LISTS_NONE)
+        r = w.setup("--no-deploy", "--venv")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("install it with `uv python install 3.14.8` (a uv set to `never` refuses that too: set it to "
+                      "`manual` first). Then run setup again", r.stderr)
 
 
 if __name__ == "__main__":

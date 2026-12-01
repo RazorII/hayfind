@@ -583,8 +583,8 @@ def uv_python_problem(uv):
     return ("uv (%s) can't get CPython %s, the Python the venv runs on: it has none installed and won't download "
             "one. A uv older than %s doesn't know that version: update uv (`uv self update`, or `brew upgrade uv` "
             "when Homebrew installed it). A uv whose python-downloads setting (UV_PYTHON_DOWNLOADS) is manual or "
-            "never doesn't download it on its own: install it with `uv python install %s` (never refuses that "
-            "too: set it to manual first). Then run setup again"
+            "never doesn't download it on its own: install it with `uv python install %s` (a uv set to `never` "
+            "refuses that too: set it to `manual` first). Then run setup again"
             % (uv, VENV_PYTHON_VERSION, UV_MIN_VERSION, VENV_PYTHON_VERSION))
 
 
