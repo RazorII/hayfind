@@ -148,6 +148,8 @@ The model weights stay in the Hugging Face cache (`~/.cache/huggingface/hub`) un
 
 ## What's planned
 
+Smaller things you can run into today, with what to do meanwhile, are in SUPPORT.md's [Known and planned](SUPPORT.md#known-and-planned).
+
 Nothing here has a date yet.
 
 - hayfind on PyPI, so it installs by name. The upload is the same wheel the GitHub release ships.

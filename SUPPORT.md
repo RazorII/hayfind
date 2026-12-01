@@ -15,7 +15,7 @@ Everything in an issue is public, and an edit doesn't take it back: the old text
 | Report a security or privacy problem, such as your own text turning up in a log, an alert or an error message | privately, as [SECURITY.md](SECURITY.md) says, never in an issue |
 | Change the code | [CONTRIBUTING.md](CONTRIBUTING.md) |
 
-Look through the open issues first. If yours is there, a comment with your Mac, your macOS version and your hayfind version helps as much as a new issue.
+Look through [Known and planned](#known-and-planned) and the open issues first. If yours is in an open issue, a comment with your Mac, your macOS version and your hayfind version helps as much as a new issue.
 
 ## What never goes in an issue
 
@@ -193,3 +193,14 @@ Two tests need no files of yours at all. The SciFact benchmark ([docs/benchmarks
 - hayfind reads `.md`, `.markdown`, `.txt`, `.html`, `.htm`, `.docx`, `.doc`, `.rtf`, `.odt`, `.pdf` and `.eml` files. Other types, such as Pages, Numbers and Keynote files, spreadsheets, presentations and source code, aren't read; spreadsheets and presentations are planned. Hidden files and folders aren't read, nor are folders such as `node_modules`, `.git` and `venv`, nor text files over 2 MB.
 - `collect held N deletes` means more than 20 of a source's documents, and more than 5% of them, looked gone at once, as after moving or renaming a big folder. Check, then run `hayfind collect --source <the source it names> --allow-deletes` once.
 - After a macOS update, hayfind reads Word, RTF and ODT files again (macOS's own converter reads them), so the index job is busier for a while.
+
+## Known and planned
+
+We know about these already, so they need no new issue unless one behaves differently from what's written here. Each says what to do meanwhile and, once a release is set to hold the fix, which one. New file types, sources and the other bigger additions are in the README's [What's planned](README.md#whats-planned).
+
+- `hayfind setup` doesn't check for the Command Line Tools. The jobs run on `/usr/bin/python3`, which asks to install them when they're missing. Meanwhile, install them before setup, as [What you need](README.md#what-you-need) says (`xcode-select --install`); `hayfind doctor` warns when they're missing. Planned: setup checks for them first.
+- `hayfind search` by meaning, before the first embed has run, answers only `no-vectors`, without saying what to do next. Any search by meaning, from an app too, starts the search server, which keeps the GPU until 10 minutes after the last search, so a `hayfind embed run --full` started in that time waits and prints nothing. Meanwhile, search with `--exact` until the first embed is done, and run `hayfind server stop` before you start `hayfind embed run --full` by hand, with the Mac on power. Planned for 0.1.3: a search before the first embed leaves the GPU free, and its answer names the next step.
+- A folder in `roots` that has gone, such as one on a drive that isn't plugged in, gets two alerts from the index job's third run on: that collect couldn't reach it, and that collect can't list it. Nothing under it is updated or deleted while it's gone. Plug the drive back in, or take the folder out of `roots` in your profile, which drops its documents at the next run. If that's more than 20 of them and more than 5%, collect holds them until you run `hayfind collect --source file --allow-deletes` once, as *Expected, not a bug* says. Planned: one alert per folder.
+- With 0.1.1, a result that reaches an app through `hayfind mcp` carries its path but no link that opens it, and a model can make a `file://` link of the path, which a phone can't open. 0.1.2 fixes that part, so upgrade: its tools tell the model to give a path as plain text. A link that opens the file needs a plug-in with a link hook ([docs/contracts.md](docs/contracts.md) 4.2).
+- The Osaurus route is set up by hand, in steps 5 to 8 of [docs/other-apps.md](docs/other-apps.md). Follow them in order. Planned: one command that sets up the model and hayfind's settings in Osaurus for you.
+- Nothing in hayfind tells you when the Osaurus agent with hayfind's tools runs on a cloud model or on Osaurus's Claude Code runtime, where what it reads leaves the Mac. One click in the chat's model picker can make that change, and picking a model on the phone changes the agent's model too. `hayfind history` still says `via osaurus`. Meanwhile, leave the agent's model as step 8 set it ([docs/other-apps.md](docs/other-apps.md) step 15). Planned: `hayfind doctor` warns about it where it can read Osaurus's settings.

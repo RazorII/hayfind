@@ -9,6 +9,8 @@ body:
         Thanks for reporting. This issue is public, and an edit doesn't take anything back, so read [what never goes in an issue](https://github.com/RazorII/hayfind/blob/main/SUPPORT.md#what-never-goes-in-an-issue) before you paste: no text from your files, no real search questions, no file or folder names, no paths in your home folder, no screenshots of results. Describe a file by its kind instead ("a scanned PDF of about 40 pages"). The title is public too.
 
         A security or privacy problem, such as your own text turning up in a log, an alert or an error message, goes [privately](https://github.com/RazorII/hayfind/security/advisories/new), not here.
+
+        Before you write, check SUPPORT.md's [Known and planned](https://github.com/RazorII/hayfind/blob/main/SUPPORT.md#known-and-planned) and the README's [What's planned](https://github.com/RazorII/hayfind/blob/main/README.md#whats-planned): what's there is already on our list, so it needs no new issue unless it behaves differently from what's written there.
   - type: input
     id: version
     attributes:

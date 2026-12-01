@@ -18,6 +18,8 @@ body:
         The full list is in [What we'd like tested](https://github.com/RazorII/hayfind/blob/main/SUPPORT.md#what-wed-like-tested). Something broken gets a [bug report](https://github.com/RazorII/hayfind/issues/new?template=1-bug.yml) of its own, and a search that missed a [search result report](https://github.com/RazorII/hayfind/issues/new?template=2-search-result.yml).
 
         This issue is public. Never paste text from your files, search results, real search questions, or file and folder names.
+
+        If you hit something listed in SUPPORT.md's [Known and planned](https://github.com/RazorII/hayfind/blob/main/SUPPORT.md#known-and-planned), say so in your report.
   - type: input
     id: version
     attributes:
