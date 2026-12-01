@@ -79,8 +79,8 @@ def path_line(doc):
 def stand_in(meta_answer, path_answer=None, seen=None):
     """A scan_and_redact that gives meta_answer for a meta item, path_answer for a path line scanned alone, and
     every other item back as it came, with no finding; each item it got goes into `seen`. The documents'
-    runs redact_docs passes are left unread."""
-    def scan(items, staging_dir, runs=()):
+    runs and card-exempt keys redact_docs passes are left unread."""
+    def scan(items, staging_dir, runs=(), cards=None):
         out = {}
         for key, text in items:
             if seen is not None:
@@ -179,7 +179,7 @@ class TestTheRule(Staging, unittest.TestCase):
         keyed = convo("-p/%s/%s.jsonl" % (rnd(8), DOC_UUID), many_links())
         small = convo("-p/small.jsonl", many_links(2))
 
-        def scan(items, staging_dir, runs=()):
+        def scan(items, staging_dir, runs=(), cards=None):
             out = {}
             for key, text in items:
                 if text == path_line(keyed):

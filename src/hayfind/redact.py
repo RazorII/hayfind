@@ -14,9 +14,10 @@ the secret itself out of the report) and replaced with `[redacted: <RuleID>]`. T
     read, so it is withheld like an unplaceable one (rule `ls-unscanned`);
   * a document's non-chunk text (title, path, extra strings, links, session-file paths) is scanned as one
     "meta item" of tagged lines; a finding in `path:` refuses the document (the path is also its id);
-  * redact_cards() then runs over chunk text (and titles and extra strings), for the one rule a TOML
-    can't express: a card number that passes Luhn, has a card prefix and length, and a card word nearby;
-    in a chunk, a line that starts with one of its reader's card_exempt_keys is left alone.
+  * the card rule, the one rule a TOML can't express (a card number that passes Luhn, has a card prefix and
+    length, and a card word nearby; in a chunk, a line that starts with one of its reader's card_exempt_keys is
+    left alone), runs in the scan over each chunk and over the text a reader's windows were cut from (below), and
+    redact_cards() runs again over the redacted chunk text, titles and extra strings.
   * an item of FRAGMENT_MIN_BYTES or more is staged as overlapping slices, since gitleaks reads a file that
     big in fragments and never reports a secret across a cut: each slice is under that size with its prefix
     lines and canary tail, slices overlap by more than twice the longest stretch any rule needs to see whole
@@ -29,7 +30,9 @@ the secret itself out of the report) and replaced with `[redacted: <RuleID>]`. T
     words its rule needs: one document's chunks that are windows of one text are joined back and scanned again in
     seams around their cuts, and every finding of a seam is redacted in every chunk that holds a part of it, as
     for the one text ("windows cut from one text", below); the two chunks beside a cut no seam can hold with all
-    it needs around it are withheld (ls-unsliceable).
+    it needs around it are withheld (ls-unsliceable). A chunk sees its window's edges another way than the text
+    does (its header before the window, nothing after it), so every finding one chunk keeps is redacted in every
+    other chunk of that text holding a part of it too, and the card rule reads the joined text as well.
 
 Fail closed: a missing binary, a crash, a timeout or an unreadable report raises SecretScanError, and the
 collector stores nothing from that batch. The staged files are deleted in a finally block.
@@ -351,15 +354,18 @@ LONGEST_BOUNDED_MATCH = 1213
 ONE_LINE_REST = 2560
 ONE_LINE_RULES = ("1password-service-account-token", "facebook-page-access-token", "flyio-access-token",
                   "generic-api-key", "jwt", "microsoft-teams-webhook", "slack-app-token", "slack-bot-token",
-                  "slack-legacy-token", "yandex-access-token", "ls-url-credential")
+                  "slack-legacy-token", "yandex-access-token")
 MEASURED_RULES = ("curl-auth-header", "curl-auth-user", "jwt-base64", "private-key", "ls-curl-user", "ls-otpauth",
-                  "ls-pem-body", "ls-private-key-begin", "ls-private-key-end")
+                  "ls-pem-body", "ls-private-key-begin", "ls-private-key-end", "ls-url-credential")
 PATH_RULES = ("freemius-secret-key", "hashicorp-tf-password", "kubernetes-secret-yaml", "nuget-config-password",
               "pkcs12-file")
-# The characters of every repeat without a bound in ONE_LINE_RULES (ls-url-credential's value takes ! $ ' ( ) * , :
-# too), and of the base64 and hex segments gitleaks decodes whole. Go's (?i) also folds U+017F into s and U+212A into k
-# (Python's adds U+0130 and U+0131 into i): _window_bound reads those four as letters of the same UTF-8 length.
-RUN_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=_.~%@\\-!$'()*,:"
+# The characters of every repeat without a bound in ONE_LINE_RULES, and of the base64 and hex segments gitleaks decodes
+# whole: the key characters. ls-url-credential's value takes more (redact_rules.URL_VALUE_CHARS: ! $ ' ( ) * , : ?),
+# and a line of data punctuated with them, numbers and commas say, would be one long run of them; so that rule is
+# measured from its anchors instead (MEASURED_RULES, _url_credential_spans), and these stay the key characters.
+# Go's (?i) also folds U+017F into s and U+212A into k (Python's adds U+0130 and U+0131 into i): _window_bound reads
+# those four as letters of the same UTF-8 length.
+RUN_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=_.~%@\\-"
 _FOLD_AS_RUN = {0x17F: "ss", 0x212A: "kkk", 0x130: "ii", 0x131: "ii"}
 _RUN = re.compile(("[%s]+" % re.escape(RUN_CHARS)).encode("ascii"))
 _CURL = re.compile(r"(?<![0-9A-Za-z_])curl(?![0-9A-Za-z_])")
@@ -371,6 +377,10 @@ _FLAG_USER_RUN = re.compile(r"[^\t\n\f\r '\"`:]*")           # its bare user and
 _FLAG_PASS_RUN = re.compile(r"[^\t\n\f\r '\"`]*")
 _OTPAUTH = re.compile(r"otpauth://", re.I)
 _OTPAUTH_RUN = re.compile(r"[^\t\n\f\r \"'<>()\[\]]*")
+_URL_ANCHOR = re.compile(r"[?&;#]")
+_URL_NAME_RUN = re.compile(r"[A-Za-z0-9_.-]*")                 # the characters a credential's name takes (folded)
+_URL_NAME = re.compile(R.URL_PARAM_NAME, re.I)
+_URL_VALUE_RUN = re.compile("[%s]*" % R.URL_VALUE_CHARS)
 _JWT_B64 = re.compile(r"(?<![0-9A-Za-z_])ZXlK")
 _JWT_B64_RUN = re.compile(r"[A-Za-z0-9/\\_+\r\n=-]*")
 _PEM_LINE_BREAK = re.compile(br"(\r?\n|\\r\\n ?|\\n ?)")    # redact_rules' line break: a real one, or written as \n
@@ -537,6 +547,35 @@ def _otpauth_spans(t):
     return spans
 
 
+def _url_credential_bound(t):
+    return max(_byte_lengths(t, _url_credential_spans(t)), default=0)
+
+
+def _url_credential_spans(t):
+    """ls-url-credential: from each ? & ; or # that a credential's name (redact_rules.URL_PARAM_NAME, in any case) and
+    an = follow, to the end of the run of value characters after the = (redact_rules.URL_VALUE_CHARS). A match
+    starting there ends no further: a name holds no =, so the first = after it ends the name, and the value is one
+    repeat of those characters. Read with Go's case folds made plain (_FOLD_AS_ONE, one character for one, so the
+    places stay). A value shorter than the rule's four characters is no match. An anchor inside the run measured before
+    it is skipped, as for otpauth: a ? is a value character, and the name and value characters are too, so its match
+    ends where that run does. Returns the [(start, end)] of each, in characters of t (_url_credential_bound: the
+    longest in bytes)."""
+    f = t.translate(_FOLD_AS_ONE)
+    spans, end = [], -1
+    for m in _URL_ANCHOR.finditer(f):
+        p = m.start()
+        if p < end:
+            continue
+        q = _URL_NAME_RUN.match(f, p + 1).end()
+        if not f.startswith("=", q) or not _URL_NAME.fullmatch(f, p + 1, q):
+            continue
+        e = _URL_VALUE_RUN.match(f, q + 1).end()
+        if e - q - 1 >= 4:
+            spans.append((p, e))
+            end = e
+    return spans
+
+
 def _jwt_base64_bound(t):
     return max((e - s for s, e in _jwt_base64_spans(t)), default=0)
 
@@ -646,7 +685,7 @@ def _window_bound(t):
     g = t.translate(_FOLD_AS_RUN).encode("utf-8")
     run = max(map(len, _RUN.findall(g)), default=0)
     return max(3 * LONGEST_BOUNDED_MATCH, ONE_LINE_REST + run, _curl_bound(t), _user_flag_bound(t),
-               _otpauth_bound(t), _jwt_base64_bound(t), _pem_body_bound(g), _pem_bound(t))
+               _otpauth_bound(t), _url_credential_bound(t), _jwt_base64_bound(t), _pem_body_bound(g), _pem_bound(t))
 
 
 def _far_keywords():
@@ -1067,6 +1106,19 @@ def _stage_and_scan(work, name, items, canary, probe, spare, seams=()):
 # gets the bounded rules' reach instead, and the scan logs it. Where a seam's canary is missing, or one of its
 # findings can't be placed, or one longer than the bound meets the seam's own edge across one of its cuts, the chunks
 # it covers are withheld.
+#
+# Each view reads a window's edges its own way: a chunk has its header line before its window and nothing after it,
+# where the text has the window before and the next one after, and a seam starts and ends mid-text. So a rule that
+# reads what lies around its match (a word boundary or a line's start at an edge, words near the match, as
+# ls-google-app-password reads them, the card rule's card word, a card word or the app password's words in the
+# header) can find a match in one chunk and none in the chunk beside it, which holds the same characters. Every
+# finding a chunk keeps is therefore put on every other chunk of its run holding a part of it (_spread): what any
+# view finds is redacted in every chunk holding it. The card rule runs outside gitleaks, so it runs here too
+# (scan_and_redact's cards): over each chunk, and over the text the windows were cut from, its findings put on every
+# chunk holding a part of them; its reach (a number of at most 31 characters and 40 on each side) is far under the
+# overlap, so that text holds every number a cut splits or keeps from its word. redact_docs' card pass after the scan,
+# for a number a redaction brought within 40 characters of its word (no card by the rule on the text as written),
+# reads each redacted chunk alone and isn't spread.
 
 _Seam = collections.namedtuple("_Seam", "text pre g0 g1 n own members")
 # text: the staged text, `pre` characters of prefix lines (_slice_prefix of the run's whole text) and then the run's
@@ -1111,7 +1163,8 @@ def _byte_offsets(t, positions):
 def _measured_spans(t):
     """[(start, end)] in characters of t: every stretch _window_bound measures for MEASURED_RULES, each from the anchor
     its rule's matches start at, so a match of one of those rules lies inside one of them."""
-    spans = _curl_spans(t) + _user_flag_spans(t) + _otpauth_spans(t) + _jwt_base64_spans(t) + _pem_spans(t)
+    spans = (_curl_spans(t) + _user_flag_spans(t) + _otpauth_spans(t) + _url_credential_spans(t)
+             + _jwt_base64_spans(t) + _pem_spans(t))
     body = _pem_body_spans(t.translate(_FOLD_AS_RUN).encode("utf-8"))       # in bytes: _FOLD_AS_RUN keeps them
     if body:
         b = t.encode("utf-8")
@@ -1279,6 +1332,43 @@ def _onto_chunks(seam, kept):
     return out
 
 
+def _windows_of(texts, run, h):
+    """(the text a run's windows were cut from, its members: (item index, the window's start in that text, its
+    length, its chunk's header length) for each chunk in order, as _Seam.members holds them)."""
+    w, o = C.WINDOW, C.OVERLAP
+    body = texts[run[0]][h:] + "".join(texts[i][h + o:] for i in run[1:])
+    return body, tuple((i, m * (w - o), len(texts[i]) - h, h) for m, i in enumerate(run))
+
+
+def _spread(members, spans):
+    """{item index: [(start, end, rule)]}: each of one run's chunks' own findings (spans: {item index: [(start, end,
+    rule)]}, in characters of that chunk's text; members: _windows_of's) put on every other chunk of the run holding a
+    part of it, at the part it holds, in characters of that chunk's text: a part in a window on the chunks whose
+    windows hold it (the one before and the one after, in their overlaps; no other window meets this one), and a part
+    in the header, which every chunk of the run starts with, on every other chunk's header."""
+    out = {}
+    at = {m[0]: k for k, m in enumerate(members)}
+    for i, got in spans.items():
+        k = at.get(i)
+        if k is None:
+            continue
+        _i, a, n, h = members[k]
+        for s, e, rule in got:
+            if s < h:
+                for j, _a, _n, _h in members:
+                    if j != i:
+                        out.setdefault(j, []).append((s, min(e, h), rule))
+            lo, hi = max(s, h), min(e, h + n)
+            if lo >= hi:
+                continue
+            bs, be = a + lo - h, a + hi - h
+            for j, a2, n2, h2 in members[max(0, k - 1):k + 2]:
+                x, y = max(bs, a2), min(be, a2 + n2)
+                if j != i and x < y:
+                    out.setdefault(j, []).append((h2 + x - a2, h2 + y - a2, rule))
+    return out
+
+
 def _mark(text, spans):
     """(text with the character spans [(start, end, rule)] replaced as _apply replaces its, the marks' places): the
     places [(start in the result, end in it, start in text, end in text)] for each mark, in order."""
@@ -1359,7 +1449,7 @@ def _apply_more(text, findings, more):
     return b"".join(out).decode("utf-8"), len(merged), [f["rule"] for f in findings] + [r for _s, _e, r in added]
 
 
-def scan_and_redact(items, staging_dir, runs=()):
+def scan_and_redact(items, staging_dir, runs=(), cards=None):
     """items = [(key, text)] → {key: (redacted_text, n_redactions, rule_ids)}.
 
     redacted_text is None when the item had a finding that couldn't be located, or still had one after
@@ -1388,10 +1478,18 @@ def scan_and_redact(items, staging_dir, runs=()):
     than the bound meets the seam's edge across one of its cuts; with ls-unscanned when a seam's canary is missing;
     with the seam's rules when a seam's finding can't be placed; and with the rules of what is left when the seam,
     redacted, still has a finding in the chunk. Seams cut without the bounds (another gitleaks) are logged as
-    scan-bounds-unpinned."""
+    scan-bounds-unpinned. Every finding a chunk among them keeps is also redacted in every other chunk of its run
+    holding a part of it (_spread), one rule id more for each chunk it adds a span to, as for a seam's.
+
+    cards: None, or one tuple of card-exempt keys for each of runs (its document's reader's): the card rule
+    (redact_cards) then runs on every chunk of runs and on the text each run of windows was cut from (_card_findings),
+    and its findings are redacted like the scan's, rule id card-number, one per span added; a chunk with nothing
+    else to redact then goes through the second pass too."""
     keys = [k for k, _ in items]
     if len(set(keys)) != len(keys):
         raise ValueError("scan_and_redact: duplicate item keys")
+    if cards is not None and len(cards) != len(runs):
+        raise ValueError("scan_and_redact: cards needs one entry for each run")
     texts = [_clean(t) for _, t in items]
     if not texts:
         return {}
@@ -1405,7 +1503,8 @@ def scan_and_redact(items, staging_dir, runs=()):
         if unpinned:
             C.log_event("scan-bounds-unpinned", items=unpinned, gitleaks=_gitleaks_version()[:40],
                         bounds=BOUNDS_GITLEAKS)
-        seams, withheld, loose = _plan_seams(texts, [[index[k] for k in run] for run in runs])
+        run_idx = [[index[k] for k in run] for run in runs]
+        seams, withheld, loose = _plan_seams(texts, run_idx)
         if loose:                                        # seams cut on bounds this gitleaks may not hold to
             C.log_event("scan-bounds-unpinned", seams=loose, gitleaks=_gitleaks_version()[:40],
                         bounds=BOUNDS_GITLEAKS)
@@ -1439,6 +1538,34 @@ def scan_and_redact(items, staging_dir, runs=()):
                 for i, spans in _onto_chunks(s, kept).items():
                     more.setdefault(i, []).extend(spans)
                 marked.append((j, s, kept))
+        own = {}                                         # item index -> (its findings, read?), or what it raised
+        for i, t in enumerate(texts):
+            if i in withheld or plans[i] is UNSLICEABLE:
+                continue
+            try:
+                fs, seen = _item_findings(t, plans[i], units[i], found)
+            except (_LongAtEdge, _Unmappable) as e:
+                own[i] = e
+                continue
+            own[i] = (_drop_far(t, _drop_twins(t, fs)), seen)
+        found_cards = _card_findings(texts, run_idx, cards) if cards is not None else {}
+        for i, spans in found_cards.items():
+            more.setdefault(i, []).extend(spans)
+        for idxs in run_idx:                             # what one chunk keeps goes onto the chunks holding it too
+            for run, h in _cut_runs(texts, idxs):
+                _body, members = _windows_of(texts, run, h)
+                kept = {}
+                for i, _a, _n, _h in members:
+                    got, spans = own.get(i), list(found_cards.get(i, ()))
+                    if isinstance(got, tuple) and got[0] and got[1]:
+                        try:
+                            spans += _char_spans(texts[i], got[0])
+                        except _Unmappable:
+                            pass                         # that chunk is withheld below (_apply)
+                    if spans:
+                        kept[i] = spans
+                for i, spans in _spread(members, kept).items():
+                    more.setdefault(i, []).extend(spans)
         out = {}
         redone = []
         skipped = unsliceable = 0
@@ -1452,16 +1579,15 @@ def scan_and_redact(items, staging_dir, runs=()):
                 out[k] = (None, 0, [UNSLICEABLE])
                 unsliceable += 1
                 continue
-            try:
-                fs, seen = _item_findings(t, plans[i], units[i], found)
-            except _LongAtEdge as e:
-                out[k] = (None, len(e.args[0]), list(e.args[0]) + [UNSLICEABLE])
+            got = own[i]
+            if isinstance(got, _LongAtEdge):
+                out[k] = (None, len(got.args[0]), list(got.args[0]) + [UNSLICEABLE])
                 unsliceable += 1
                 continue
-            except _Unmappable as e:
-                out[k] = (None, len(e.args[0]), list(e.args[0]))
+            if isinstance(got, _Unmappable):
+                out[k] = (None, len(got.args[0]), list(got.args[0]))
                 continue
-            fs = _drop_far(t, _drop_twins(t, fs))
+            fs, seen = got
             if not seen:                                 # gitleaks never read it: store none of it
                 out[k] = (None, len(fs), [f["rule"] for f in fs] + [UNSCANNED])
                 skipped += 1
@@ -1591,7 +1717,15 @@ def redact_cards(text, exempt=()):
     for the numbers redacted."""
     if not text:
         return text, 0
-    exempt_line = _exempt_line(exempt)
+    hits = _card_hits(text, _exempt_line(exempt))
+    for s, e in reversed(hits):
+        text = text[:s] + "[redacted: %s]" % CARD_RULE + text[e:]
+    return text, len(hits)
+
+
+def _card_hits(text, exempt_line):
+    """[(start, end)] in characters of text: each number redact_cards redacts there, in order (exempt_line: the
+    pattern _exempt_line built, or None)."""
     hits = []
     for m in _CARD.finditer(text):
         s, e = m.span(1)
@@ -1609,9 +1743,33 @@ def redact_cards(text, exempt=()):
             if exempt_line.match(text, ls):
                 continue
         hits.append((s, e))
-    for s, e in reversed(hits):
-        text = text[:s] + "[redacted: %s]" % CARD_RULE + text[e:]
-    return text, len(hits)
+    return hits
+
+
+def _card_findings(texts, runs, exempts):
+    """{item index: [(start, end, CARD_RULE)]} in characters of each item's text: the card rule (redact_cards) over
+    every chunk of runs (lists of item indexes into texts, each one document's chunks in order), with that document's
+    exempt keys (exempts: one tuple per run), and over the text each run of windows among them was cut from
+    (_cut_runs), every number found there put on each chunk holding a part of it, the part it holds. A number a cut
+    splits is whole only there, and a card word the cut left in the chunk before is near it only there."""
+    out = {}
+
+    def add(i, span):
+        if span not in out.setdefault(i, []):
+            out[i].append(span)
+    for idxs, keys in zip(runs, exempts):
+        line = _exempt_line(keys)
+        for i in idxs:
+            for s, e in _card_hits(texts[i], line):
+                add(i, (s, e, CARD_RULE))
+        for run, h in _cut_runs(texts, idxs):
+            body, members = _windows_of(texts, run, h)
+            for s, e in _card_hits(body, line):
+                for i, a, n, hh in members:
+                    lo, hi = max(s, a), min(e, a + n)
+                    if lo < hi:
+                        add(i, (hh + lo - a, hh + hi - a, CARD_RULE))
+    return {i: spans for i, spans in out.items() if spans}
 
 # ------------------------------------------------------------------ URLs
 
@@ -1814,10 +1972,15 @@ def redact_docs(docs, staging_dir):
     comes back clean, the document is kept with its meta withheld, as when a finding in it can't be placed; a
     finding in the path, or a path line the scan didn't read, still refuses it.
 
-    Each document's chunks go to the scan as one run, in order: a secret its reader's windows cut is redacted in every
-    chunk that holds a part of it (scan_and_redact, "windows cut from one text")."""
+    Each document's chunks go to the scan as one run, in order, with its reader's card-exempt keys: a secret its
+    reader's windows cut, a card number among them, is redacted in every chunk that holds a part of it, and so is what
+    one chunk's view of a window's edge finds (scan_and_redact, "windows cut from one text"). The card rule then runs
+    again over each kept chunk's redacted text alone, for a number a redaction brought within 40 characters of its
+    word; what it finds there is redacted in that chunk only."""
     unsliceable = globals().get("UNSLICEABLE")          # the slicing's rule id; None on a tree that doesn't slice
     stats = collections.Counter()
+    specs = [_spec(d.source) for d in docs]
+    exempts = [spec.card_exempt_keys if spec is not None else () for spec in specs]
     items = []
     for di, d in enumerate(docs):
         for ci, ch in enumerate(d.chunks):
@@ -1828,11 +1991,10 @@ def redact_docs(docs, staging_dir):
             items.append(("p%d" % di, _meta_lines(d)[0][2] + "\n"))           # its path line alone
     res = scan_and_redact(items, staging_dir,
                           runs=[["c%d.%d" % (di, ci) for ci in range(len(d.chunks))]
-                                for di, d in enumerate(docs)])
+                                for di, d in enumerate(docs)], cards=exempts)
     kept = []
     for di, d in enumerate(docs):
-        spec = _spec(d.source)
-        exempt = spec.card_exempt_keys if spec is not None else ()
+        exempt = exempts[di]
         red, mn, mrules = res["m%d" % di]
         nd, withheld = _apply_meta(d, red)
         if nd is None and unsliceable and unsliceable in mrules \
@@ -1852,8 +2014,8 @@ def redact_docs(docs, staging_dir):
             if t is None:
                 t = withheld_line(d)
                 stats["chunks_withheld"] += 1
-            else:
-                t, nc = redact_cards(t, exempt)
+            else:                                        # the card rule ran in the scan; again here, on this chunk
+                t, nc = redact_cards(t, exempt)          # alone, for a number a redaction brought within its words
                 n += nc
                 rules = rules + [CARD_RULE] * nc
             stats["redactions"] += n
