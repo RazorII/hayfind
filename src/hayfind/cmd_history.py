@@ -20,6 +20,7 @@ import json
 
 from hayfind import common as C
 from hayfind.cli import EXIT_OK, EXIT_NONE, EXIT_USAGE, EXIT_NO_INDEX, EXIT_SERVER, die
+from hayfind.cmd_search import term_text
 
 DEFAULT_LIMIT = 20                       # searchlog.HISTORY_DEFAULT; read here without importing the log module
 MAX_LIMIT = 1000                         # searchlog.HISTORY_MAX
@@ -92,7 +93,7 @@ def cmd_history(a):
         print(json.dumps({"owner_initiator": resp.get("owner_initiator"), "searches": searches}, ensure_ascii=False,
                          indent=1))
     elif searches:
-        print(format_history(searches))
+        print(term_text(format_history(searches)))      # a stored query's control characters stay out
     else:
         print("no searches in the log yet")
     return EXIT_OK if searches else EXIT_NONE
