@@ -14,17 +14,17 @@ and code, and so does a character beyond ASCII, since Thai text has no blank to 
 
 TestQueryValue, without gitleaks: the value class is exactly that set; a value holding any of them, or starting with
 one, is taken whole, and redact_url agrees; one starting with a [, a placeholder or a mark, is no match; each
-character kept out, the [ among them, ends the value. TestMeasuredFromItsAnchors, without gitleaks: the rule is measured from its
-anchors (redact.MEASURED_RULES): on invented texts every match it can make starts at one of the stretches
-redact._url_credential_spans gives and lies inside it, the window bound holds the longest, and a blank-free line of
-numbers and punctuation with no credential name in it is no long stretch, so the key characters (redact.RUN_CHARS)
-stay the ones gitleaks' own one-line rules take. TestQueryValueScanned, with gitleaks: a password holding a ? or
-starting with one is redacted whole; a long value across a window cut leaves no part of itself in any stored chunk;
-one longer than a seam can hold withholds the chunks around it; a long blank-free line of punctuated numbers
-withholds nothing; redact_url's placeholder or a mark after a credential's name is left as it is; and a value of
-three characters or fewer right before a credential the scan redacts (a signed link's expiry, say) stays, while
-nothing is withheld, in an item or a document. The classes that run gitleaks skip without it, as the other gitleaks tests do. The texts are invented and the values random:
-never a real secret.
+character kept out, the [ among them, ends the value. TestMeasuredFromItsAnchors, without gitleaks: the rule is
+measured from its anchors (redact.MEASURED_RULES): on invented texts every match it can make starts at one of the
+stretches redact._url_credential_spans gives and lies inside it, the window bound holds the longest, and a blank-free
+line of numbers and punctuation with no credential name in it is no long stretch, so the key characters
+(redact.RUN_CHARS) stay the ones gitleaks' own one-line rules take. TestQueryValueScanned, with gitleaks: a password
+holding a ? or starting with one is redacted whole; a long value across a window cut leaves no part of itself in any
+stored chunk; one longer than a seam can hold withholds the chunks around it; a long blank-free line of punctuated
+numbers withholds nothing; redact_url's placeholder or a mark after a credential's name is left as it is; and a value
+of three characters or fewer right before a credential the scan redacts (a signed link's expiry, say) stays, while
+nothing is withheld, in an item or a document. The classes that run gitleaks skip without it, as the other gitleaks
+tests do. The texts are invented and the values random: never a real secret.
 
 stdlib only; runs on /usr/bin/python3 3.9.
 """
@@ -193,7 +193,8 @@ class TestMeasuredFromItsAnchors(unittest.TestCase):
         names = ["token", "password", "x-amz-signature", "api_key", "my.session.id", "rlkey", "page", "q", "id",
                  "access_token", "X-Goog-Credential", "PASSWD", "to" + chr(0x212A) + "en", chr(0x17F) + "ecret"]
         pieces = ["?", "&", ";", "#", "=", " ", "\n", "/", ":", "@", "!", "'", "(", ")", ",", "$", "*", "+", "%2F",
-                  "-", ".", "_", "~", "a", "Z", "9", "k", chr(0x17F), chr(0x212A), chr(0xFC)] + list("[" + WHATWG + '"<>`')
+                  "-", ".", "_", "~", "a", "Z", "9", "k", chr(0x17F), chr(0x212A), chr(0xFC)]
+        pieces += list("[" + WHATWG + '"<>`')
         found = 0
         for _ in range(400):
             parts = []
@@ -279,9 +280,9 @@ class TestQueryValueScanned(Staging, unittest.TestCase):
             "amz": ("get https://files.example.com/f.txt?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=" + rnd(20) +
                     "/20261201/us-east-1/s3/aws4_request&X-Amz-Date=20261201T000000Z&X-Amz-Expires=300"
                     "&X-Amz-SignedHeaders=host&X-Amz-Signature=" + rnd(64, HEX) + " ok\n", "&X-Amz-Expires=300"),
-            "goog": ("get https://store.example.com/b/o?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=" + rnd(20) +
-                     "&X-Goog-Date=20261201T000000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host&X-Goog-Signature=" +
-                     rnd(64, HEX) + " ok\n", "&X-Goog-Expires=900")}
+            "goog": ("get https://store.example.com/b/o?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=" +
+                     rnd(20) + "&X-Goog-Date=20261201T000000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host"
+                     "&X-Goog-Signature=" + rnd(64, HEX) + " ok\n", "&X-Goog-Expires=900")}
         items += [(key, text) for key, (text, _) in signed.items()]
         out = X.scan_and_redact(items, self.staging)
         self.assert_nothing_staged()
