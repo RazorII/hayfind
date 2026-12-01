@@ -134,7 +134,7 @@ def maybe_autodeploy(cmd):
 
     The excluded commands and HAYFIND_NO_AUTODEPLOY=1 deploy nothing from anywhere, without reading a file, and
     a state folder with no deployed code deploys nothing."""
-    if cmd in ("deploy", "selftest", "calibrate-reword", "migrate", "setup", "doctor", "mcp"):
+    if cmd in ("deploy", "selftest", "calibrate-reword", "migrate", "setup", "doctor"):
         return
     if os.environ.get("HAYFIND_NO_AUTODEPLOY") == "1":
         return

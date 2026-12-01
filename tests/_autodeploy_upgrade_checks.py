@@ -14,7 +14,7 @@ test_v_autodeploy_after_upgrade (the venv's Python, the one a uv tool runs on) b
   one that can't be read don't hold a try back; a try that can't be written down isn't made; a work tree neither
   reads nor writes the record and redeploys before every command as before; the deployed copy, the switch, the
   excluded commands and a deployed copy at this version write none;
-- mcp never deploys, from an installed wheel (where it reads no file either) or from a work tree;
+- mcp from an installed wheel never deploys and reads no file, while a work tree's mcp still redeploys;
 - end to end, with copies of the package whose deploy.sh is a stand-in that records its run and sleeps 2 s (one
   that then fails, for a failed deploy): after an upgrade whose deploy failed, the first command waits for the
   stand-in and the next ones return in well under a second without running it, the installed command itself
@@ -231,10 +231,8 @@ class TheMcpServerStartsAtOnce(InProcess):
         self.assertFalse(self.stamp.exists())
         self.assertEqual(self.deploys(["search"]), 1)              # the control: another command deploys
 
-    def test_mcp_from_a_work_tree_never_deploys_either(self):
-        here = A.make_tree(self.root / "wt")
-        self.assertEqual(self.deploys(["mcp"] * 3, here=here), 0)
-        self.assertEqual(self.deploys(["search"], here=here), 1)    # the control: another command deploys
+    def test_mcp_from_a_work_tree_still_redeploys(self):
+        self.assertEqual(self.deploys(["mcp"], here=A.make_tree(self.root / "wt")), 1)
 
 
 class EndToEnd(object):

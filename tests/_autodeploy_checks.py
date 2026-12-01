@@ -51,8 +51,8 @@ from hayfind import common as C         # noqa: E402
 
 # The commands that never deploy first, and some that do from a work tree (what a stranger runs at the prompt,
 # what an app starts, what a job runs).
-EXCLUDED = ("deploy", "selftest", "calibrate-reword", "migrate", "setup", "doctor", "mcp")
-EVERYDAY = ("search", "show", "mark", "history", "status", "collect", "pages", "report", "gc", "jobmeta")
+EXCLUDED = ("deploy", "selftest", "calibrate-reword", "migrate", "setup", "doctor")
+EVERYDAY = ("search", "show", "mark", "history", "status", "mcp", "collect", "pages", "report", "gc", "jobmeta")
 PYPROJECT = '[project]\nname = "hayfind"\ndynamic = ["version"]\n'
 OTHER_PYPROJECT = '[project]\nname = "another-tool"\n'
 # pyproject.toml texts that name the project hayfind, as TOML allows writing it

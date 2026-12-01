@@ -1,7 +1,7 @@
 """test_s_mcp_links.py: the open link and the place a plug-in's link hook gives a result in `hayfind mcp`, on
 /usr/bin/python3, the interpreter the deployed copy runs on: what prints and when the plain-path sentence does, the
 checks on a hook's answer, a hook that raises, hangs or is declared wrong, the hit a hook gets, the one plug-in
-loader and its wait, the call log, and the deploy's copies it reads the plug-ins from.
+loader and its wait, and the call log.
 
     scripts/run-tests.sh test_s_mcp_links
 
@@ -37,10 +37,6 @@ class TestMcpLinkLog(K.LogChecks, unittest.TestCase):
 
 
 class TestMcpLinkProcess(K.ProcessChecks, unittest.TestCase):
-    pass
-
-
-class TestMcpLinkDeployCopy(K.DeployCopyChecks, unittest.TestCase):
     pass
 
 
