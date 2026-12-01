@@ -1,5 +1,5 @@
-"""test_v_model_folders.py: the model loaders read the pinned revision's own folder in the model cache, on
-the venv's Python, never a folder named like the model's repository in the working folder.
+"""test_v_model_folders.py: on the venv's Python, the model loaders read the pinned revision's own folder in the
+model cache, never a folder named like the model's repository in the working folder.
 
     scripts/run-tests.sh test_v_model_folders
 
