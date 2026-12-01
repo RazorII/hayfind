@@ -8,8 +8,10 @@ passes -I -B, as the scheduler's always did: no PYTHON* variable, no user site-p
 user-installed distribution's entry points are seen), no script folder or working folder on sys.path, and no
 bytecode written.
 
-- every place those scripts run /usr/bin/python3, by its path or through the $PY variable that holds it, passes
-  -I -B first (read from the scripts' text; comment lines aside);
+- every place those scripts run /usr/bin/python3, by its path or through a variable that holds it ($PY, or any
+  other variable set to it or to such a variable, written $NAME, "$NAME", ${NAME} or "${NAME}"), passes -I -B
+  first (read from the scripts' text; comment lines aside), and the check itself sees each of those spellings in
+  an invented script;
 - a .pth file in the user site-packages of a temp $HOME, which /usr/bin/python3 would run at start-up without -I,
   never runs when the freshness check raises an alert (its notify call), in the daily run and the job's.
 
@@ -20,8 +22,12 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import subprocess
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
 from _harness import LIBEXEC, require_temp_home   # noqa: E402
 
@@ -65,6 +71,39 @@ class TestFlags(unittest.TestCase):
                     self.assertRegex(rest, r"^\s+-I\s+-B(\s|$)", "%s:%d runs the system Python without -I -B: %s"
                                      % (name, n, line.strip()))
         self.assertGreaterEqual(seen, 20)
+
+
+class TestCallCheck(unittest.TestCase):
+    """The call check reads every spelling of the system Python a script can use, in an invented script."""
+
+    TEXT = "\n".join([
+        'PY=/usr/bin/python3',                       # 1  assignments are not calls
+        'SYS_PY="/usr/bin/python3"',                 # 2
+        'ALIAS="$SYS_PY"',                           # 3
+        'X=$(/usr/bin/python3 -c pass)',             # 4  calls, none isolated
+        '"$PY" -c pass',                             # 5
+        '$PY -c pass',                               # 6
+        '"${PY}" -c pass',                           # 7
+        '${PY} -c pass',                             # 8
+        '"$SYS_PY" -c pass',                         # 9
+        '${SYS_PY} -c pass',                         # 10
+        '$ALIAS -c pass',                            # 11
+        '"${ALIAS}" -I -B -c pass',                  # 12 isolated
+        'echo done  # "$PY" in a comment',           # 13
+        'PYTHONX=1 "$PYTHONX" -c pass',              # 14 another variable
+        '',
+    ])
+
+    def test_every_spelling_is_a_call(self):
+        tmp = tempfile.mkdtemp(prefix="hf-jpf-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        with open(os.path.join(tmp, "invented.sh"), "w") as f:
+            f.write(self.TEXT)
+        with mock.patch(__name__ + ".LIBEXEC", Path(tmp)):
+            got = calls("invented.sh")
+        self.assertEqual([n for n, line, rest in got], list(range(4, 13)), got)
+        isolated = [n for n, line, rest in got if re.match(r"^\s+-I\s+-B(\s|$)", rest)]
+        self.assertEqual(isolated, [12], got)
 
 
 class TestUserSite(unittest.TestCase):
