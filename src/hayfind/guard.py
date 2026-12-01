@@ -15,10 +15,13 @@ root goes through no skipped folder and, unless the walk reads hidden ones, no d
 Nothing inside a credential store (deny-list, password-manager or browser-store names) is ever listed, stat'ed
 or opened: _resolve() checks each path component by name before it lstat()s it. The deny-list's paths are found
 however a path spells them: in any letter case, through the data volume (/System/Volumes/Data/...), and, in the
-walk, under a root reached through a link (each entry is also checked as the resolved root spells it); so are its
-names (store folders, manager and keychain names, credential file names) and the store copies' folder, all
-compared case-folded as a case-insensitive volume finds a name (a long s is an s, a sharp s is "ss"), since a
-link may spell any of them another way. A folder name the walk skips matches in either Unicode form. A browser
+walk, under a root reached through a link (each entry is also checked as the resolved root spells it); and so is
+the store copies' folder. The name rules (store folders, manager and keychain names, credential file names) match
+a name as the volume holds it: a path may spell one another way and still reach it on a case-insensitive volume
+(a link may write 'webkit' for 'WebKit'; a long s is an s, a sharp s is "ss"), so such a spelling is matched by
+the name its folder's listing holds for it. A user's own folder named like a store in another letter case is read;
+a spelling a listing can't settle, or one checked by name only, is matched case-folded and refused wherever it may
+reach a store. A folder name the walk skips matches in either Unicode form. A browser
 profile, found by its marker file, is never listed or opened; following a symlink into one may lstat the path on
 the way (metadata only) before the target is refused.
 
@@ -53,13 +56,16 @@ for _a in denylist.NAMES:
 HOME_DIR = os.path.expanduser("~")
 LOCAL_DENY = ["~/.claude/sessions"]                     # *.key files
 _SAFE_EXT = set(S.DOC_EXT) | set(S.IMAGE_EXT) | set(S.AV_EXT) | set(S.CODE_EXT)
-# The name lists as refuse() compares them: case-folded (casefold, not lower: APFS's default, case-insensitive
-# volume takes a long s for an s and a sharp s for "ss", so 'LOCAL STORAGE', 'webkit' or a manager's name spelled
-# with long s's open the folders they name there), against the name folded the same way.
+_FILE_PARTS = tuple(list(S.CREDENTIAL_FILE_PARTS) + list(S.CREDENTIAL_NAME_PARTS))
+# The name lists as refuse() compares a _Spelled name: case-folded (casefold, not lower: APFS's default,
+# case-insensitive volume takes a long s for an s and a sharp s for "ss", so 'LOCAL STORAGE', 'webkit' or a
+# manager's name spelled with long s's open the folders they name there), against the name folded the same way.
 _FOLD_NAME_PARTS = tuple(x.casefold() for x in S.CREDENTIAL_NAME_PARTS)
 _FOLD_STORE_DIRS = frozenset(x.casefold() for x in S.BROWSER_STORE_DIRS)
 _FOLD_FILES = frozenset(x.casefold() for x in S.CREDENTIAL_FILES)
-_FOLD_FILE_PARTS = tuple(x.casefold() for x in list(S.CREDENTIAL_FILE_PARTS) + list(S.CREDENTIAL_NAME_PARTS))
+_FOLD_FILE_PARTS = tuple(x.casefold() for x in _FILE_PARTS)
+_DEPTH = "depth"                                        # in a lookup cache: how many lookups are in hand
+_MAX_DEPTH = 8
 
 
 def deny_paths(home=None):
@@ -105,13 +111,20 @@ def _without_data_volume(p):
     return p
 
 
-def refuse(path, is_dir=None):
-    """A reason string if `path` must not be listed, stat'ed or opened, else None. Only names are inspected
-    (and, with is_dir None, the path's own lstat, as in the sweep: callers here always pass is_dir). The
-    deny-list's paths and Safari's folder are compared case-folded, as a case-insensitive volume (APFS's default)
-    finds them: ~/.SSH/config is ~/.ssh/config there; and without a leading /System/Volumes/Data, the data
-    volume's own spelling of the same path. The name rules compare case-folded too, since a link can spell a store
-    'local storage' or 'webkit' and still reach it on such a volume."""
+def refuse(path, is_dir=None, on_disk=False, _seen=None):
+    """A reason string if `path` must not be listed, stat'ed or opened, else None. Names are inspected (and, with
+    is_dir None, the path's own lstat, as in the sweep: callers here always pass is_dir). The deny-list's paths and
+    Safari's folder are compared case-folded, as a case-insensitive volume (APFS's default) finds them:
+    ~/.SSH/config is ~/.ssh/config there; and without a leading /System/Volumes/Data, the data volume's own
+    spelling of the same path.
+
+    The name rules match a name as the volume holds it: the browser-store folders as written, the manager and
+    keychain names and the credential file names lower-cased. A path may spell a name another way and still reach
+    it on such a volume ('webkit' opens 'WebKit', a long s is an s). So a name some spelling of which a rule
+    meets is, with on_disk, matched as its folder's listing holds it (_held, _on_disk): a user's own 'Databases'
+    folder is read, and 'webkit' for a store's 'WebKit' folder is refused. Without on_disk (by name only: nothing
+    is stat'ed or listed), or where the listing can't tell, it is matched case-folded (_Spelled), so it is refused
+    wherever it may reach a store. _seen is a lookup cache the caller may share across calls."""
     p = os.path.normpath(C.nfc(str(path)))
     q = _without_data_volume(p)
     qf = q.casefold()
@@ -121,27 +134,132 @@ def refuse(path, is_dir=None):
         first = q.split("/")[SAFARI.count("/") + 1]      # casefold never adds or drops a "/"
         if first not in S.SAFARI_ALLOWED:
             return "browser profile (Safari, not one of the three allowed items)"
-    name = os.path.basename(p)
-    low = name.casefold()
-    for comp in p.split("/")[:-1]:                      # every parent folder
-        fold = comp.casefold()
-        if any(part in fold for part in _FOLD_NAME_PARTS): return "credential store (password manager / keychain name)"  # RULE parent-manager
-        if fold in _FOLD_STORE_DIRS: return "browser storage (%s)" % comp  # RULE parent-browser-store
+    if on_disk and _seen is None:
+        _seen = {}
+    parts = p.split("/")
+    for i in range(len(parts) - 1):                     # every parent folder
+        comp = _held(parts, i, True, on_disk, _seen)
+        if _manager(comp): return "credential store (password manager / keychain name)"  # RULE parent-manager
+        if _store_dir(comp): return "browser storage (%s)" % comp  # RULE parent-browser-store
     if is_dir is None:
         try:
             is_dir = stat.S_ISDIR(os.lstat(p).st_mode)
         except OSError:
             is_dir = False
+    name = _held(parts, len(parts) - 1, is_dir, on_disk, _seen)
     if is_dir:
-        if any(part in low for part in _FOLD_NAME_PARTS): return "credential store (password manager / keychain name)"  # RULE dir-manager
-        if low in _FOLD_STORE_DIRS: return "browser storage (%s)" % name  # RULE dir-browser-store
+        if _manager(name): return "credential store (password manager / keychain name)"  # RULE dir-manager
+        if _store_dir(name): return "browser storage (%s)" % name  # RULE dir-browser-store
         return None
-    if low in _FOLD_FILES: return "credential-like file name"  # RULE file-exact
-    ext = os.path.splitext(low)[1][1:]
-    if ext in _SAFE_EXT:
+    if _file_name(name): return "credential-like file name"  # RULE file-exact
+    if _safe_ext(name):
         return None                                     # a document, picture or script, whatever its name says
-    if any(part in low for part in _FOLD_FILE_PARTS): return "credential-like file name"  # RULE file-parts
+    if _file_part(name): return "credential-like file name"  # RULE file-parts
     return None
+
+
+class _Spelled(str):
+    """A name as a path spells it, where the name the volume holds for it isn't known: the name rules match it
+    case-folded (NFC, then casefold), as a case-insensitive volume finds a name."""
+
+
+def _low(name):
+    return name.casefold() if isinstance(name, _Spelled) else name.lower()
+
+
+def _manager(name):
+    """A password manager's or keychain's name (CREDENTIAL_NAME_PARTS) is part of `name`."""
+    low = _low(name)
+    return any(part in low for part in (_FOLD_NAME_PARTS if isinstance(name, _Spelled) else S.CREDENTIAL_NAME_PARTS))
+
+
+def _store_dir(name):
+    """`name` is a browser store's folder (BROWSER_STORE_DIRS)."""
+    return name.casefold() in _FOLD_STORE_DIRS if isinstance(name, _Spelled) else name in S.BROWSER_STORE_DIRS
+
+
+def _file_name(name):
+    """`name` is a credential file's whole name (CREDENTIAL_FILES)."""
+    return _low(name) in (_FOLD_FILES if isinstance(name, _Spelled) else S.CREDENTIAL_FILES)
+
+
+def _safe_ext(name):
+    return os.path.splitext(_low(name))[1][1:] in _SAFE_EXT
+
+
+def _file_part(name):
+    """A credential file's or a manager's name is part of `name` (CREDENTIAL_FILE_PARTS, CREDENTIAL_NAME_PARTS)."""
+    low = _low(name)
+    return any(part in low for part in (_FOLD_FILE_PARTS if isinstance(name, _Spelled) else _FILE_PARTS))
+
+
+def _meets(name, is_dir):
+    """Whether one of refuse()'s name rules meets `name`: a folder's (is_dir) or a file's."""
+    if is_dir:
+        return _manager(name) or _store_dir(name)
+    return _file_name(name) or (not _safe_ext(name) and _file_part(name))
+
+
+def _held(parts, i, is_dir, on_disk, seen):
+    """parts[i] as refuse()'s name rules match it: as written when no spelling of it meets a rule; else, with
+    on_disk, the name the volume holds for it (_on_disk); else, or when that can't be told, a _Spelled."""
+    name = parts[i]
+    if not _meets(_Spelled(name), is_dir):
+        return name
+    if on_disk:
+        folder = "/".join(parts[:i]) or ("/" if parts[0] == "" else ".")
+        held = _on_disk(folder, name, is_dir, seen)
+        if held is not None:
+            return held
+    return _Spelled(name)
+
+
+def _on_disk(folder, name, is_dir, seen):
+    """The name `folder` holds for `name` (_look), once per folder and name in `seen`. A lookup that comes back to
+    one still in hand (links in a loop), or that would nest deeper than _MAX_DEPTH, can't tell: None."""
+    key = (folder, name, bool(is_dir))
+    if key in seen:
+        return seen[key]
+    depth = seen.get(_DEPTH, 0)
+    if depth >= _MAX_DEPTH:
+        return None
+    seen[key] = None
+    seen[_DEPTH] = depth + 1
+    try:
+        held = _look(folder, name, is_dir, seen)
+    finally:
+        seen[_DEPTH] = depth
+    seen[key] = held
+    return held
+
+
+def _look(folder, name, is_dir, seen):
+    """The name `folder` holds for `name`: `name` itself when its listing holds it as written, or when nothing there
+    answers to it (no entry folds to it and it can't be lstat'ed: nothing to reach); else the entry a
+    case-insensitive volume opens for it (NFC and casefold equal; of two, the one a rule meets). None when it can't
+    be told: the folder resolves into a refused place, is or sits in a browser profile, or can't be listed. It
+    lists only a folder every rule lets through, and opens nothing."""
+    try:
+        real = _resolve(folder, seen)
+    except Refused:
+        return None
+    d = real
+    while d not in ("/", HOME_DIR, ""):                  # never a browser profile's folder or one inside it
+        if _profile_marker(d):
+            return None
+        d = os.path.dirname(d)
+    try:
+        with os.scandir(real) as it:
+            names = [C.nfc(e.name) for e in it]
+    except OSError as e:
+        return name if e.errno in (errno.ENOENT, errno.ENOTDIR) else None   # no such folder: nothing to reach
+    if name in names:
+        return name
+    fold = name.casefold()
+    hits = sorted(n for n in names if n.casefold() == fold)
+    if not hits:
+        return None if os.path.lexists(os.path.join(real, name)) else name
+    return next((n for n in hits if _meets(n, is_dir)), hits[0])
 
 
 def _profile_marker(d):
@@ -183,12 +301,13 @@ def _called_by(modules):
     return False
 
 
-def refuse_deep(path, _owner_check=True):
+def refuse_deep(path, _owner_check=True, on_disk=False, _seen=None):
     """refuse() plus a look at every parent folder for a browser-profile marker file, so a direct call can't
     reach inside a profile the walk would have skipped; plus the stores restriction (which check_root,
-    run by the collector on every root, leaves out: stores/ is a root, it is only opened by the apple reader)."""
+    run by the collector on every root, leaves out: stores/ is a root, it is only opened by the apple reader).
+    on_disk and _seen as for refuse()."""
     p = os.path.normpath(C.nfc(str(path)))
-    why = refuse(p, is_dir=False)
+    why = refuse(p, is_dir=False, on_disk=on_disk, _seen=_seen)
     if why:
         return why
     d = os.path.dirname(p)
@@ -211,22 +330,28 @@ def check_root(path):
     """Raises Refused if a configured root is, or sits inside, a credential store (by either reading of it,
     folder or file), inside a browser profile, or resolves through a symlink into one."""
     p = os.path.normpath(os.path.abspath(C.nfc(str(path))))
-    why = refuse(p, is_dir=True) or refuse(p, is_dir=False) or refuse_deep(p, _owner_check=False)
+    seen = {}
+    why = (refuse(p, is_dir=True, on_disk=True, _seen=seen) or refuse(p, is_dir=False, on_disk=True, _seen=seen)
+           or refuse_deep(p, _owner_check=False, on_disk=True, _seen=seen))
     if not why and os.path.isdir(p):
         m = _profile_marker(p)
         why = "a browser profile (contains %s)" % m if m else None
     if why: raise Refused(p, why)  # RULE root
-    real = _resolve(p)
+    real = _resolve(p, seen)
     if real != p:
-        why = refuse(real, is_dir=True) or refuse(real, is_dir=False) or refuse_deep(real, _owner_check=False)
+        why = (refuse(real, is_dir=True, on_disk=True, _seen=seen)
+               or refuse(real, is_dir=False, on_disk=True, _seen=seen)
+               or refuse_deep(real, _owner_check=False, on_disk=True, _seen=seen))
         if why:
             raise Refused(p, "resolves to %s: %s" % (real, why))
 
 # ------------------------------------------------------------------ paths
 
-def _resolve(path):
-    """os.path.realpath, except that every component is checked with refuse() before it is lstat()'ed,
-    so resolving a symlink never touches anything inside a credential store. Raises Refused."""
+def _resolve(path, _seen=None):
+    """os.path.realpath, except that every component is checked with refuse() (on_disk) before it is
+    lstat()'ed, so resolving a symlink never touches anything inside a credential store. Raises Refused."""
+    if _seen is None:
+        _seen = {}
     todo = os.path.abspath(str(path)).split("/")[1:]
     out, hops = "/", 0
     while todo:
@@ -237,7 +362,7 @@ def _resolve(path):
             out = os.path.dirname(out) or "/"
             continue
         cand = os.path.join(out, name)
-        why = refuse(cand, is_dir=bool(todo))
+        why = refuse(cand, is_dir=bool(todo), on_disk=True, _seen=_seen)
         if why: raise Refused(cand, why)  # RULE resolve
         try:
             st = os.lstat(cand)
@@ -270,15 +395,16 @@ def _root_of(p):
 def _checked(path):
     """The resolved path safe_open may open, after every rule; raises Refused."""
     p = os.path.normpath(os.path.abspath(C.nfc(str(path))))
-    why = refuse_deep(p)
+    seen = {}
+    why = refuse_deep(p, on_disk=True, _seen=seen)
     if why: raise Refused(p, why)  # RULE open-deep
     root = _root_of(p)
     if root is None: raise Refused(p, "outside the named places")  # RULE outside-roots
-    real = _resolve(p)
-    rroot = _resolve(root) if root is not None else None
+    real = _resolve(p, seen)
+    rroot = _resolve(root, seen) if root is not None else None
     if rroot is not None and not _under(real, rroot): raise Refused(p, "resolves outside its root, to %s" % real)  # RULE symlink-root
     if real != p:
-        why = refuse_deep(C.nfc(real))
+        why = refuse_deep(C.nfc(real), on_disk=True, _seen=seen)
         if why: raise Refused(p, "resolves to %s: %s" % (real, why))  # RULE symlink-target
     return real
 
@@ -426,7 +552,8 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
     (under the delete cap), and a probe can tell "excluded" from "missing"."""
     root = os.path.normpath(os.path.abspath(C.nfc(str(root))))
     check_root(root)
-    rroot = _resolve(root)
+    seen = {}                                            # the names the volume holds, looked up once in this walk
+    rroot = _resolve(root, seen)
     skip = {C.nfc(n) for n in skip_dirs}                # NFC, as the names it meets are compared
     ex_paths, ex_keys, marker = exclusions()
     nroot = C.nfc(rroot)
@@ -434,10 +561,10 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
     def refuse_here(p, is_dir):
         # An entry as listed and, for a root reached through a link, as the resolved root spells it, so the
         # deny-list finds its paths whichever way the root was spelled.
-        why = refuse(p, is_dir)
+        why = refuse(p, is_dir, on_disk=True, _seen=seen)
         if why or nroot == root:
             return why
-        return refuse(nroot + p[len(root):], is_dir)
+        return refuse(nroot + p[len(root):], is_dir, on_disk=True, _seen=seen)
 
     def ex_path(p, real=None):
         if not ex_paths:
@@ -497,13 +624,13 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
                 continue
             if is_link:
                 try:
-                    real = _resolve(p)
+                    real = _resolve(p, seen)
                 except Refused as x:
                     refused(p, x.reason)
                     continue
                 if not _under(real, rroot):
                     refused(p, "symlink leaves its root"); continue  # RULE walk-symlink-root
-                why = refuse_deep(C.nfc(real))
+                why = refuse_deep(C.nfc(real), on_disk=True, _seen=seen)
                 if why:
                     refused(p, why); continue  # RULE walk-symlink-target
                 try:

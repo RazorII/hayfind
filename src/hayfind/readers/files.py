@@ -432,7 +432,7 @@ def rederive(doc_id, staging):
     except G.Refused as e:
         raise D.Unavailable("refused root: %s" % e.reason)
     excluded = getattr(G, "excluded", None)              # the profile's exclude.paths and marker file, once walk has them
-    if G.refuse_deep(path) or (excluded is not None and excluded(path)):
+    if G.refuse_deep(path, on_disk=True) or (excluded is not None and excluded(path)):
         return None
     try:
         st = os.lstat(path)

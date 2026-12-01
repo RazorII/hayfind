@@ -5,9 +5,12 @@ what the command line prints never carries a terminal control character; test_s_
 What they hold the code to:
   * every name rule of the guard matches a name however it is spelled, as a case-insensitive volume (APFS's
     default) finds it: the browser-store folders, the password-manager and keychain names, the credential file
-    names and parts, compared case-folded (so 'LOCAL STORAGE', 'webkit', a long s for 's' and a sharp s for 'ss'
-    are the folders and files they name there), and so is the store copies' folder; a link inside a root that
-    spells such a place another way reaches nothing in it, through the walk or safe_open;
+    names and parts ('LOCAL STORAGE', 'webkit', a long s for 's' and a sharp s for 'ss' are the folders and files
+    they name there), and so is the store copies' folder; a link inside a root that spells such a place another
+    way reaches nothing in it, through the walk or safe_open; checked by name only, such a spelling is refused;
+  * a spelling is settled by the name the volume holds: a user's own folder whose name differs from a store's only
+    in letter case ('Databases', 'webkit', 'cookies') is read through the walk, a root, a link and rederive, and a
+    spelling whose folder can't be listed to tell is refused, without a browser profile ever being listed;
   * a folder name the walk skips (skip_dirs, the profile's exclude.dir_names) matches the folder in either Unicode
     form, NFC or NFD, directly, through a link and when rederive makes a document again;
   * an engine error of `pages` (which can name a page's URL) reaches stderr without control characters;
@@ -227,6 +230,108 @@ class FolderNameFormChecks(object):
                     self.assertIsNone(F.rederive("file:" + C.nfc(on_disk) + "/x.md", staging))
                     self.assertIsNone(F.rederive("file:docs/linked.md", staging))
                     self.assertIsNotNone(F.rederive("file:docs/plain.md", staging))
+
+# ====================================================================== the name the volume holds
+
+class HeldNameChecks(object):
+    """A user's own folder whose name differs from a browser store's only in letter case ('Databases', 'webkit',
+    'cookies') is read like any folder, through the walk, a root, a link and rederive; a spelling that reaches a
+    store's own folder is refused, and so is one whose folder can't be listed to tell."""
+    READ = ["Courses/Databases/notes.md", "cookies/recipes.md", "plain/a.md", "webkit/README.md"]
+
+    def tree(self):
+        root = mkdtemp("hf-no-held-")
+        self.addCleanup(shutil.rmtree, root, True)
+        if not case_insensitive(root):
+            self.skipTest("the temp volume is case-sensitive")
+        for rel in self.READ + ["Partitions/disk-notes.md", "App/WebKit/site.md", "docs/plain.md"]:
+            write(root, rel)
+        return root
+
+    def test_a_folder_named_like_a_store_in_another_case_is_walked_and_read(self):
+        root = self.tree()
+        self.assertEqual(walk(root), sorted(self.READ + ["docs/plain.md"]))
+        with mock.patch.object(C, "ROOTS", {"file": [Path(root)]}):
+            for rel in self.READ:
+                with self.subTest(read=rel):
+                    self.assertEqual(G.safe_read_bytes(os.path.join(root, rel)), b"an invented line\n")
+            for rel in ("Partitions/disk-notes.md", "App/WebKit/site.md"):
+                with self.subTest(refused=rel):
+                    with self.assertRaises(G.Refused):
+                        G.safe_read_bytes(os.path.join(root, rel))
+
+    def test_a_root_at_or_under_such_a_folder_is_accepted(self):
+        root = self.tree()
+        for rel in ("Courses/Databases", "Courses/Databases/later", "courses/databases", "webkit", "plain"):
+            with self.subTest(accepted=rel):
+                G.check_root(os.path.join(root, rel))
+        self.assertEqual(walk(os.path.join(root, "Courses", "Databases")), ["notes.md"])
+        self.assertEqual(walk(os.path.join(root, "courses", "databases")), ["notes.md"])
+        for rel in ("App/WebKit", "App/webkit", "App/WEBKIT/later", "Partitions"):
+            with self.subTest(refused=rel):
+                with self.assertRaises(G.Refused):
+                    G.check_root(os.path.join(root, rel))
+
+    def test_rederive_makes_a_document_under_such_a_folder_again(self):
+        root = self.tree()
+        staging = mkdtemp("hf-no-staging-")
+        self.addCleanup(shutil.rmtree, staging, True)
+        with mock.patch.object(C, "FIRST_ROOT", Path(root)), mock.patch.object(C, "ROOT_PATHS", (Path(root),)), \
+                mock.patch.object(C, "ROOTS", dict(C.ROOTS, file=[Path(root)])), \
+                mock.patch.object(C, "log_event", lambda kind, **f: None):
+            for rel in self.READ:
+                with self.subTest(rel=rel):
+                    self.assertIsNotNone(F.rederive("file:" + rel, staging))
+            self.assertIsNone(F.rederive("file:App/WebKit/site.md", staging))
+
+    def test_a_link_reaches_a_folder_by_the_name_the_volume_holds(self):
+        root = self.tree()
+        links = {"to_users.md": "../courses/databases/notes.md", "to_cookies.md": "../COOKIES/recipes.md",
+                 "to_store.md": "../App/webkit/site.md", "to_store_exact.md": "../App/WebKit/site.md"}
+        for name, target in links.items():
+            os.symlink(target, os.path.join(root, "docs", name))
+        got = walk(root)
+        self.assertEqual([x for x in got if x.startswith("docs/")],
+                         ["docs/plain.md", "docs/to_cookies.md", "docs/to_users.md"])
+        with mock.patch.object(C, "ROOTS", {"file": [Path(root)]}):
+            for name in ("to_users.md", "to_cookies.md"):
+                self.assertEqual(G.safe_read_bytes(os.path.join(root, "docs", name)), b"an invented line\n")
+            for name in ("to_store.md", "to_store_exact.md"):
+                with self.subTest(link=name):
+                    with self.assertRaises(G.Refused):
+                        G.safe_read_bytes(os.path.join(root, "docs", name))
+
+    def test_a_spelling_that_cant_be_told_is_refused_and_no_profile_is_listed(self):
+        root = self.tree()
+        write(root, "pass/WebKit/x.md")
+        write(root, "pass/plain/y.md")
+        write(root, "prof/WebKit/z.md")
+        write(root, "prof/Local State", "{}\n")
+        for name, target in (("a.md", "../pass/WEBKIT/x.md"), ("b.md", "../pass/plain/y.md"),
+                             ("c.md", "../prof/WEBKIT/z.md")):
+            os.symlink(target, os.path.join(root, "docs", name))
+        passthru = os.path.join(root, "pass")
+        os.chmod(passthru, 0o100)                    # passed through, never listed
+        self.addCleanup(os.chmod, passthru, 0o700)
+        listed = []
+        real_scandir = os.scandir
+
+        def spy(p="."):
+            listed.append(os.path.normpath(os.fsdecode(p)))
+            return real_scandir(p)
+        with mock.patch.object(os, "scandir", spy):
+            got = walk(root)
+            with mock.patch.object(C, "ROOTS", {"file": [Path(root)]}):
+                self.assertEqual(G.safe_read_bytes(os.path.join(root, "docs", "b.md")), b"an invented line\n")
+                for name in ("a.md", "c.md"):
+                    with self.subTest(link=name):
+                        with self.assertRaises(G.Refused):
+                            G.safe_read_bytes(os.path.join(root, "docs", name))
+        self.assertIn("docs/b.md", got)
+        self.assertNotIn("docs/a.md", got)
+        self.assertNotIn("docs/c.md", got)
+        prof = os.path.join(root, "prof")
+        self.assertEqual([p for p in listed if p == prof or p.startswith(prof + "/")], [])
 
 # ====================================================================== pages' engine errors
 
