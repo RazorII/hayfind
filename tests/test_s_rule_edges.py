@@ -9,6 +9,13 @@ every value as it was; with gitleaks, a key on the line after a title's first li
 is, in a title and in an extra string, with a carriage return too, and a key's lines in a title are still redacted;
 the key-lines rule reads the escape with its space, within the window bound.
 
+ls-google-app-password runs on any text holding the words "app password", so its four groups of four lowercase
+letters or sixteen in a row could match prose anywhere in a chunk, or anywhere in a sliced item through the slice
+prefix. TestAppPasswordNearItsWords, with gitleaks: such words mid-sentence, far from "app password", are stored as
+they are, in a chunk and in a sliced item; a password near the words, or alone on its line (after a label at most),
+is still redacted; and a word the first pass left is left again by the second, even where a redaction brought it
+closer to the words.
+
 The classes that run gitleaks skip without it, as the other gitleaks tests do. The texts are invented and the keys
 random: never a real secret.
 
@@ -136,6 +143,67 @@ class TestMetaKeysAfterALineBreak(Staging, unittest.TestCase):
             self.assertNotIn(ln[8:40], kept[0].title)
         self.assertGreaterEqual(stats["redactions.ls-pem-body"], 1)
         self.assert_nothing_staged()
+
+
+LOWER = "abcdefghijkmnopqrsuvwxyz"            # no l or t: a random password never holds "null", "true" or "false"
+PROSE = ("garden", "compost", "river", "lamp", "window", "orange", "table", "kettle", "bridge", "pencil", "cloud")
+
+
+def group4():
+    return " ".join(rnd(4, LOWER) for _ in range(4))
+
+
+def filler(n, seed=1):
+    rng = random.Random(seed)
+    out = []
+    while len(" ".join(out)) < n:
+        out.append(rng.choice(PROSE))
+    return " ".join(out)[:n].strip()
+
+
+@unittest.skipUnless(HAVE_GITLEAKS, "the secret scan needs gitleaks")
+class TestAppPasswordNearItsWords(Staging, unittest.TestCase):
+    RULE = "ls-google-app-password"
+
+    def scan(self, items):
+        out = X.scan_and_redact(items, self.staging)
+        self.assert_nothing_staged()
+        return out
+
+    def test_words_mid_sentence_far_from_the_words_are_kept(self):
+        text = ("Steps to make an app password for the mail client.\n" + filler(300) + "\nPress create and then"
+                " copy this into the settings, which is among the responsibilities of whoever runs the mail.\n")
+        self.assertEqual(self.scan([("far", text)])["far"], (text, 0, []))
+
+    def test_a_password_near_the_words_or_alone_on_its_line_is_redacted(self):
+        mark = "[redacted: %s]" % self.RULE
+        near, labelled, joined, alone = group4(), group4(), rnd(16, LOWER), group4()
+        items = [("near", "my Google app password is %s for the laptop\n" % near),
+                 ("after", "%s is the app password for mail\n" % near),
+                 ("list", "App passwords\n" + filler(300) + "\nMail: %s\nCalendar - %s\n" % (labelled, joined)),
+                 ("alone", "the app password is below\n" + filler(400) + "\n" + alone + "\n" + filler(50) + "\n")]
+        out = self.scan(items)
+        for key, text in items:
+            with self.subTest(item=key):
+                red, n, rules = out[key]
+                self.assertIsNotNone(red)
+                self.assertGreaterEqual(rules.count(self.RULE), 1)
+                for secret in (near, labelled, joined, alone):
+                    self.assertNotIn(secret, red)
+                self.assertIn(mark, red)
+
+    def test_a_word_the_first_pass_left_is_left_again(self):
+        token = "eyJ" + rnd(30) + ".eyJ" + rnd(300) + "." + rnd(40)
+        text = "app password\n" + token + "\nthe responsibilities of the team\n"
+        red, n, rules = self.scan([("t", text)])["t"]
+        self.assertEqual(red, text.replace(token, "[redacted: jwt]"))
+        self.assertEqual(rules, ["jwt"])
+
+    def test_words_mid_sentence_in_a_sliced_item_are_kept(self):
+        body = ("the app password is below\n" + (filler(990, 3) + "\n") * 80 + "then copy this into the box\n"
+                + (filler(990, 4) + "\n") * 80)
+        self.assertGreaterEqual(len(body.encode("utf-8")), X.FRAGMENT_MIN_BYTES)
+        self.assertEqual(self.scan([("big", body)])["big"], (body, 0, []))
 
 
 if __name__ == "__main__":

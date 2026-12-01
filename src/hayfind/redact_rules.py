@@ -189,6 +189,8 @@ RULES = [
          regex=_url_param_regex(),
          keywords=["token", "key", "sig", "auth", "code", "pass", "pwd", "secret", "session", "sid", "otp",
                    "credential", "x-amz-", "x-goog-"]),
+    # Its regex matches prose too, wherever the words appear in the text gitleaks reads: redact keeps a finding only
+    # near the words or alone on its line (redact.NEAR_RULES, _drop_far).
     dict(id="ls-google-app-password",
          description="A Google app password: four groups of four lowercase letters, near the words 'app password'",
          regex=r"\b(?:[a-z]{4} [a-z]{4} [a-z]{4} [a-z]{4}|[a-z]{16})\b",

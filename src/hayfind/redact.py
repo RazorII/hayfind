@@ -830,6 +830,73 @@ def _drop_twins(t, fs):
     return [f for k, f in enumerate(fs) if k not in drop]
 
 
+# redact_rules' ls-google-app-password runs on any text holding the words "app password" (its keywords), and its regex,
+# four groups of four lowercase letters or sixteen in a row, matches prose: in a chunk that names the words anywhere,
+# and in a sliced item or a seam through the prefix lines. Its finding is kept only near one of its keywords, within
+# NEAR_RULES' number of characters before or after it with no redaction mark between, or alone on its line: nothing
+# but blanks after it up to the line's end or something other than a letter, and before it the line's start or a
+# label ending in something other than a letter (Mail:, 2., -, a parenthesis), a redaction mark never counting as either.
+NEAR_RULES = {"ls-google-app-password": 100}
+_MARK = re.compile(r"\[redacted: [^\]\n]*\]")
+_ALONE_BEFORE = re.compile(r"(?:^|[^A-Za-z \t])[ \t]*$")
+_ALONE_AFTER = re.compile(r"[ \t]*(?:$|[^A-Za-z \t])")
+_MARK_BEFORE = re.compile(r"\[redacted: [^\]\n]*\][ \t]*$")
+_MARK_AFTER = re.compile(r"[ \t]*\[redacted: ")
+
+
+def _near_keyword(low, t, s, e, kws, n, lo):
+    """Whether one of kws starts or ends within n characters of t[s:e] in low (t lower-cased, marks blanked), from lo
+    on, with no redaction mark between it and the finding."""
+    for kw in kws:
+        i = low.find(kw, max(lo, s - n - len(kw)))
+        while 0 <= i < e + n:
+            j = i + len(kw)
+            if j > s - n:
+                between = t[j:s] if j <= s else t[e:i] if i >= e else ""
+                if "[redacted: " not in between:
+                    return True
+            i = low.find(kw, i + 1)
+    return False
+
+
+def _alone(t, s, e, lo):
+    """Whether t[s:e] stands alone on its line (from lo on): see NEAR_RULES."""
+    before = t[max(lo, t.rfind("\n", 0, s) + 1):s]
+    end = t.find("\n", e)
+    after = t[e:end if end >= 0 else len(t)]
+    return bool(_ALONE_BEFORE.search(before) and _ALONE_AFTER.match(after)
+                and not _MARK_BEFORE.search(before) and not _MARK_AFTER.match(after))
+
+
+def _drop_far(t, fs, lo=0):
+    """fs, t's findings in its own lines and columns, without each finding of a NEAR_RULES rule that is neither near
+    one of its keywords nor alone on its line, t read from character lo on (a seam's or slice's prefix lines before
+    lo are the scan's own). A finding whose place can't be read is kept (_apply then withholds the item)."""
+    if not any(f["rule"] in NEAR_RULES for f in fs):
+        return fs
+    low = t.translate(_GO_LOWER).lower()
+    if len(low) != len(t):
+        return fs
+    low = _MARK.sub(lambda m: " " * len(m.group()), low)
+    b = t.encode("utf-8")
+    starts = _line_starts(b)
+    out = []
+    for f in fs:
+        n = NEAR_RULES.get(f["rule"])
+        if n is not None:
+            try:
+                bs, be = _finding_span(b, starts, f)
+            except _Unmappable:
+                out.append(f)
+                continue
+            s, e = len(b[:bs].decode("utf-8")), len(b[:be].decode("utf-8"))
+            kws = [k.lower() for r in R.RULES if r["id"] == f["rule"] for k in (r.get("keywords") or ())]
+            if not (_near_keyword(low, t, s, e, kws, n, lo) or _alone(t, s, e, lo)):
+                continue
+        out.append(f)
+    return out
+
+
 # gitleaks 8.30.1 also scans a line's percent-decoded text and reports a rule again there (tagged decoded:percent), at
 # the match joined with the line's whole escaped stretch, from its first %XX to its last. redact_rules' ls-url-userinfo
 # reads a URL, where escapes are common, so on such a line that copy of the user:password@ part gitleaks reports raw
@@ -1203,7 +1270,7 @@ def scan_and_redact(items, staging_dir, runs=()):
         more, marked = {}, []
         for j, s in enumerate(seams):
             fs, seen = _item_findings(s.text, None, units[n_items + j], found)
-            fs = _drop_twins(s.text, fs)
+            fs = _drop_far(s.text, _drop_twins(s.text, fs), s.pre)
             rules = [f["rule"] for f in fs]
             if not seen:                                 # gitleaks never read the seam: its chunks are withheld
                 withhold(s, rules + [UNSCANNED])
@@ -1242,7 +1309,7 @@ def scan_and_redact(items, staging_dir, runs=()):
             except _Unmappable as e:
                 out[k] = (None, len(e.args[0]), list(e.args[0]))
                 continue
-            fs = _drop_twins(t, fs)
+            fs = _drop_far(t, _drop_twins(t, fs))
             if not seen:                                 # gitleaks never read it: store none of it
                 out[k] = (None, len(fs), [f["rule"] for f in fs] + [UNSCANNED])
                 skipped += 1
@@ -1285,12 +1352,14 @@ def scan_and_redact(items, staging_dir, runs=()):
                     unsliceable += 1
                 except _Unmappable as e:
                     fs, seen = [{"rule": r} for r in e.args[0]], True
+                else:
+                    fs = _drop_far(red, fs)
                 if fs or not seen:
                     out[k] = (None, n, rules + [f["rule"] for f in fs] + ([] if seen else [UNSCANNED]))
                     skipped += 0 if seen else 1
             for c, ((_j, s, _kept), (text, places)) in enumerate(zip(marked, checks)):
                 fs, seen = _item_findings(text, None, units2[len(redone) + c], again)
-                fs = _drop_twins(text, fs)
+                fs = _drop_far(text, _drop_twins(text, fs), s.pre)
                 bad = [] if seen else [UNSCANNED]
                 try:
                     bad += [r for _a, _z, r in _crossing(s, [_unmark(places, a, z) + (r,)
