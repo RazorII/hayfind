@@ -68,8 +68,10 @@ def _url_param_regex():
     parts = "|".join(re.escape(p) for p in URL_PARAM_PARTS)
     prefixes = "|".join(re.escape(p) + r"[a-z0-9-]+" for p in URL_PARAM_PREFIXES)
     # The value must start with 4+ token characters, so redact.redact_url's own "[redacted]"
-    # placeholder never matches again (a link's key has to stay deterministic).
-    return (r"(?i)[?&;#](?:%s|[a-z0-9_.-]*(?:%s)[a-z0-9_.-]*|%s)=[A-Za-z0-9._~%%+/=-]{4,}"
+    # placeholder never matches again (a link's key has to stay deterministic). It runs on through every character a
+    # query value can hold (! $ ' ( ) * , : @ among them) to the next & ; # or blank, as redact_url takes a link's
+    # whole value; each of them is one of redact.RUN_CHARS, so the repeat stays a run the window bound measures.
+    return (r"(?i)[?&;#](?:%s|[a-z0-9_.-]*(?:%s)[a-z0-9_.-]*|%s)=[A-Za-z0-9._~%%+/=!$'()*,:@-]{4,}"
             % (names, parts, prefixes))
 
 

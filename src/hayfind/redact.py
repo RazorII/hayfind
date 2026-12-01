@@ -354,10 +354,10 @@ MEASURED_RULES = ("curl-auth-header", "curl-auth-user", "jwt-base64", "private-k
                   "ls-pem-body", "ls-private-key-begin", "ls-private-key-end")
 PATH_RULES = ("freemius-secret-key", "hashicorp-tf-password", "kubernetes-secret-yaml", "nuget-config-password",
               "pkcs12-file")
-# The characters of every repeat without a bound in ONE_LINE_RULES, and of the base64 and hex segments gitleaks
-# decodes whole. Go's (?i) also folds U+017F into s and U+212A into k (Python's adds U+0130 and
-# U+0131 into i): _window_bound reads those four as letters of the same UTF-8 length.
-RUN_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=_.~%@\\-"
+# The characters of every repeat without a bound in ONE_LINE_RULES (ls-url-credential's value takes ! $ ' ( ) * , :
+# too), and of the base64 and hex segments gitleaks decodes whole. Go's (?i) also folds U+017F into s and U+212A into k
+# (Python's adds U+0130 and U+0131 into i): _window_bound reads those four as letters of the same UTF-8 length.
+RUN_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=_.~%@\\-!$'()*,:"
 _FOLD_AS_RUN = {0x17F: "ss", 0x212A: "kkk", 0x130: "ii", 0x131: "ii"}
 _RUN = re.compile(("[%s]+" % re.escape(RUN_CHARS)).encode("ascii"))
 _CURL = re.compile(r"(?<![0-9A-Za-z_])curl(?![0-9A-Za-z_])")

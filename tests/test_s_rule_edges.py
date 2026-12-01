@@ -16,6 +16,12 @@ they are, in a chunk and in a sliced item; a password near the words, or alone o
 is still redacted; and a word the first pass left is left again by the second, even where a redaction brought it
 closer to the words.
 
+ls-url-credential takes a URL's query or fragment value named like a credential. TestUrlCredentialValue: its value
+runs on through every character a query value can hold up to the next & ; # or blank (! * $ ' ( ) , : @ among them),
+as redact.redact_url takes a link's whole value, and each of those characters is one of RUN_CHARS, so the rule's
+repeat without a bound stays a run the window bound measures; with gitleaks, a password holding any of them is
+redacted whole, and the parameter after it is kept.
+
 The classes that run gitleaks skip without it, as the other gitleaks tests do. The texts are invented and the keys
 random: never a real secret.
 
@@ -204,6 +210,58 @@ class TestAppPasswordNearItsWords(Staging, unittest.TestCase):
                 + (filler(990, 4) + "\n") * 80)
         self.assertGreaterEqual(len(body.encode("utf-8")), X.FRAGMENT_MIN_BYTES)
         self.assertEqual(self.scan([("big", body)])["big"], (body, 0, []))
+
+
+SPECIAL = "!*$'(),:@"                          # characters a query value can hold besides letters, digits and -._~%+/=
+
+
+def url_rule():
+    (rule,) = [r for r in R.RULES if r["id"] == "ls-url-credential"]
+    return rule
+
+
+class TestUrlCredentialValue(unittest.TestCase):
+    def test_the_value_runs_on_through_every_query_character(self):
+        rx = re.compile(url_rule()["regex"])
+        for ch in SPECIAL:
+            with self.subTest(ch=ch):
+                value = "Q" + rnd(5) + ch + rnd(6)
+                for sep in ("&page=2", ";v=1", "#top", " next", ""):
+                    m = rx.search("https://example.com/login?password=" + value + sep)
+                    self.assertEqual(m.group(), "?password=" + value)
+                self.assertEqual(X.redact_url("https://example.com/login?password=" + value + "&page=2"),
+                                 ("https://example.com/login?password=[redacted]&page=2", True))
+
+    def test_its_characters_are_run_characters(self):
+        value_class = url_rule()["regex"].rsplit("=[", 1)[1].split("]", 1)[0]
+        chars = set()
+        i = 0
+        while i < len(value_class):
+            if value_class[i + 1:i + 2] == "-" and i + 2 < len(value_class):
+                chars.update(chr(c) for c in range(ord(value_class[i]), ord(value_class[i + 2]) + 1))
+                i += 3
+            else:
+                chars.add(value_class[i])
+                i += 1
+        self.assertTrue(set(SPECIAL) <= chars)
+        self.assertEqual(sorted(chars - set(X.RUN_CHARS)), [])
+
+
+@unittest.skipUnless(HAVE_GITLEAKS, "the secret scan needs gitleaks")
+class TestUrlCredentialValueScanned(Staging, unittest.TestCase):
+    def test_a_password_holding_any_of_them_is_redacted_whole(self):
+        items, values = [], {}
+        for n, ch in enumerate(SPECIAL):
+            value = "Q" + rnd(5) + ch + rnd(6)
+            values[str(n)] = value
+            items.append((str(n), "sign in at https://example.com/login?password=%s&page=2 today\n" % value))
+        out = X.scan_and_redact(items, self.staging)
+        self.assert_nothing_staged()
+        for key, text in items:
+            with self.subTest(ch=SPECIAL[int(key)]):
+                red, n, rules = out[key]
+                self.assertEqual(red, text.replace("?password=" + values[key], "[redacted: ls-url-credential]"))
+                self.assertEqual(rules, ["ls-url-credential"])
 
 
 if __name__ == "__main__":
