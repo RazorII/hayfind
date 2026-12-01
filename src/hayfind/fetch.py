@@ -90,7 +90,7 @@ from typing import Callable, Optional
 from hayfind import common as C
 from hayfind import redact
 from hayfind import schema
-from hayfind.cli import term_text
+from hayfind.cli import json_text, term_text
 
 # ------------------------------------------------------------------ the tool it runs
 
@@ -1008,7 +1008,7 @@ class Run:
         self.engine_errors += 1
         self.stats["errors"] += 1
         C.log_event("pages-engine-error", run=self.run_id, error=_one_line(what, 500))
-        print("pages: %s" % _one_line(what, 300), file=sys.stderr)
+        print("pages: %s" % term_text(_one_line(what, 300)), file=sys.stderr)    # it can name a page's URL
 
 
 def record(run, row, out):
@@ -1928,7 +1928,7 @@ def _cmd_list(a):
         for r in db.execute(q, args):
             d = dict(zip(COLS, r))
             if a.json:
-                print(json.dumps(d, ensure_ascii=False))
+                print(json_text(json.dumps(d, ensure_ascii=False)))
             else:
                 print(term_text("%-8s %s  %s" % (d["status"], d["url"], d["snapshot"] or d["reason"] or "")))
     finally:

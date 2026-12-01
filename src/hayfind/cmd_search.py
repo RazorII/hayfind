@@ -4,7 +4,7 @@ Every mode of search, and mark and show, goes through the server (client.request
 command line never opens the index or the search log for them. It checks only that an index exists, and the
 server decides the rest, a source name no reader answers to included. Their text output, and history's, goes
 through term_text, so a control character in a document, a page or a stored query never reaches the terminal;
---json prints what json.dumps gives, as before.
+--json prints what json.dumps gives through json_text, which writes DEL and the C1 controls as escapes too.
 
 stdlib only; runs on /usr/bin/python3 3.9.
 """
@@ -18,7 +18,7 @@ import sys
 
 from hayfind import common as C
 from hayfind.cli import EXIT_OK, EXIT_NONE, EXIT_USAGE, EXIT_NO_INDEX, EXIT_SERVER, EXIT_REFUSED, die
-from hayfind.cli import term_text
+from hayfind.cli import json_text, term_text
 
 # The built-in readers' names and aliases as the command line took them before the reader registry; their
 # specs reproduce it (tests/test_s_reader_specs.py) and parse_sources() reads the registry instead.
@@ -216,7 +216,7 @@ def cmd_search(a):
     if unlogged:
         resp.setdefault("notes", []).append(unlogged)
     out = client.format_results(resp, a.json)
-    print(out if a.json else term_text(out))
+    print(json_text(out) if a.json else term_text(out))
     return EXIT_OK if resp.get("results") else EXIT_NONE
 
 
@@ -250,7 +250,7 @@ def cmd_mark(a):
         return die(EXIT_SERVER, _with_detail(resp.get("error") or "the server refused", resp))
     r = {k: resp.get(k) for k in ("search_id", "outcome", "doc_ids", "ranks")}
     if a.json:
-        print(json.dumps(r, ensure_ascii=False))
+        print(json_text(json.dumps(r, ensure_ascii=False)))
     else:
         bits = ", ".join("%s%s" % (d, " (#%d)" % k if k else " (not shown)") for d, k in zip(r["doc_ids"], r["ranks"]))
         print(term_text("search %d marked %s%s" % (r["search_id"], r["outcome"].replace("_", "-"),
@@ -273,7 +273,7 @@ def cmd_show(a):
     if d is None:
         return die(EXIT_NONE, "no document matches %r" % a.doc)
     if a.json:
-        print(json.dumps(d, ensure_ascii=False, indent=1))
+        print(json_text(json.dumps(d, ensure_ascii=False, indent=1)))
         return EXIT_OK
 
     def say(line):

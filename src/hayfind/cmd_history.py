@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 
 from hayfind import common as C
-from hayfind.cli import EXIT_OK, EXIT_NONE, EXIT_USAGE, EXIT_NO_INDEX, EXIT_SERVER, die, term_text
+from hayfind.cli import EXIT_OK, EXIT_NONE, EXIT_USAGE, EXIT_NO_INDEX, EXIT_SERVER, die, json_text, term_text
 
 DEFAULT_LIMIT = 20                       # searchlog.HISTORY_DEFAULT; read here without importing the log module
 MAX_LIMIT = 1000                         # searchlog.HISTORY_MAX
@@ -89,8 +89,8 @@ def cmd_history(a):
         return die(EXIT_SERVER, "%s: %s" % (why, detail) if detail and detail != why else why)
     searches = resp.get("searches") or []
     if a.json:
-        print(json.dumps({"owner_initiator": resp.get("owner_initiator"), "searches": searches}, ensure_ascii=False,
-                         indent=1))
+        print(json_text(json.dumps({"owner_initiator": resp.get("owner_initiator"), "searches": searches},
+                                   ensure_ascii=False, indent=1)))
     elif searches:
         print(term_text(format_history(searches)))      # a stored query's control characters stay out
     else:
