@@ -69,7 +69,8 @@ export PATH="$HF_PATH"
 H="${HAYFIND_HOME:-$HOME/.hayfind}"
 LIBEXEC="$(cd "$(dirname "$0")" && pwd -P)"  # this deploy's libexec folder: a swap mid-run doesn't change it
 CODE="$(cd "$LIBEXEC/../.." && pwd -P)"        # this deploy's code-<stamp> folder
-PY=/usr/bin/python3                            # always "$PY" -I -B: no PYTHON* variable, user site or bytecode
+# The system Python, always run as "$PY" -I -B: no PYTHON* variable, user site-packages or bytecode.
+PY=/usr/bin/python3
 CLI="$LIBEXEC/hayfind"
 MODRUN="$LIBEXEC/hayfind-run"
 VENV="${HAYFIND_VENV_PYTHON:-$H/venv/bin/python}"
