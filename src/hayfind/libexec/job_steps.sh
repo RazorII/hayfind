@@ -69,6 +69,7 @@ export PATH="$HF_PATH"
 H="${HAYFIND_HOME:-$HOME/.hayfind}"
 LIBEXEC="$(cd "$(dirname "$0")" && pwd -P)"  # this deploy's libexec folder: a swap mid-run doesn't change it
 CODE="$(cd "$LIBEXEC/../.." && pwd -P)"        # this deploy's code-<stamp> folder
+# The system Python, always run as "$PY" -I -B: no PYTHON* variable, user site-packages or bytecode.
 PY=/usr/bin/python3
 CLI="$LIBEXEC/hayfind"
 MODRUN="$LIBEXEC/hayfind-run"
@@ -280,11 +281,11 @@ finish() {
   stats=$(printf '{"steps_ok": %d, "steps_failed": %d, "embed_exit": %s, "challenger_exit": %s, "replay_exit": %s, "deferred_battery": %d, "deferred_gpu": %d, "deployed": %d, "mode": "%s", "reason": "%s", "deferred_user": %d}' \
     "$steps_ok" "$steps_failed" "$embed_exit" "$challenger_exit" "$replay_exit" "$deferred_battery" "$deferred_gpu" \
     "${_HAYFIND_DEPLOYED:-0}" "$MODE" "$REASON" "$deferred_user")
-  "$PY" "$CLI" record-run --run-id "$RUN_ID" --kind job --started "$STARTED" --ok "$ok" \
+  "$PY" -I -B "$CLI" record-run --run-id "$RUN_ID" --kind job --started "$STARTED" --ok "$ok" \
     --stats "$stats" >> "$LOG" 2>&1 || log "could not write the runs row"
   log "job $RUN_ID done: ok=$ok $stats"
   if [ "$ok" = 0 ]; then
-    "$PY" "$MODRUN" notify job "index job failed" \
+    "$PY" -I -B "$MODRUN" notify job "index job failed" \
       "Run $RUN_ID: $steps_failed step(s) failed:$FAILED. Steps ok: $steps_ok. Deferred: battery $deferred_battery, GPU $deferred_gpu, user $deferred_user. Log: $LOG" \
       >> "$LOG" 2>&1 || true
     exit 1
@@ -336,7 +337,7 @@ if [ -f "$H/state/apple-raw" ]; then
 fi
 args=(collect --incremental)
 [ "${_HAYFIND_VERIFY:-0}" = 1 ] && args+=(--verify-access)
-run collect "$PY" "$CLI" "${args[@]}"
+run collect "$PY" -I -B "$CLI" "${args[@]}"
 judge collect "$RC"
 if [ "$VERDICT" = failed ]; then
   log "collect failed: the run stops here"
@@ -345,14 +346,14 @@ fi
 
 # 3. pages ------------------------------------------------------------------------------------
 pargs=(pages fetch --new --max 60)
-retry_day=$("$PY" "$CLI" jobmeta get pages_retry_day 2>/dev/null || true)
+retry_day=$("$PY" -I -B "$CLI" jobmeta get pages_retry_day 2>/dev/null || true)
 if [ "$NOW_M" -ge 180 ] && [ "$retry_day" != "$TODAY" ]; then pargs+=(--retry); fi
-run pages "$PY" "$CLI" "${pargs[@]}"
+run pages "$PY" -I -B "$CLI" "${pargs[@]}"
 judge pages "$RC"
 if [ "$VERDICT" = ok ]; then
-  case " ${pargs[*]} " in *" --retry "*) "$PY" "$CLI" jobmeta set pages_retry_day "$TODAY" >> "$LOG" 2>&1 ;; esac
+  case " ${pargs[*]} " in *" --retry "*) "$PY" -I -B "$CLI" jobmeta set pages_retry_day "$TODAY" >> "$LOG" 2>&1 ;; esac
 fi
-run collect-pages "$PY" "$CLI" collect --source page
+run collect-pages "$PY" -I -B "$CLI" collect --source page
 judge collect-pages "$RC"
 if [ "$HAS_DERIVED" = 1 ]; then   # queues only; the re-derive itself waits for a heavy tick (step 5)
   run rederive-check derived check
@@ -438,14 +439,14 @@ if [ "$MODE" = heavy ] && [ "$HAS_DERIVED" = 1 ] && still_heavy rederive; then
   fi
 fi
 if [ "$MODE" = heavy ] && [ "$HEAVY_STOP" = 0 ] && [ "$NOW_M" -ge "$S_DAILY_M" ]; then
-  daily_day=$("$PY" "$CLI" jobmeta get daily_day 2>/dev/null || true)
+  daily_day=$("$PY" -I -B "$CLI" jobmeta get daily_day 2>/dev/null || true)
   if [ "$daily_day" != "$TODAY" ]; then
     all_ok=1
     if [ "$MAIN_MODEL" = none ]; then
       log "challenger and replay: skipped: exact search only"
     else
       if still_heavy challenger; then
-        "$PY" "$CLI" models challenger-ready >> "$LOG" 2>&1; ready=$?
+        "$PY" -I -B "$CLI" models challenger-ready >> "$LOG" 2>&1; ready=$?
         case "$ready" in
           0) run_heavy challenger "$MODRUN" embed run --model challenger --incremental
              challenger_exit=$RC
@@ -465,15 +466,15 @@ if [ "$MODE" = heavy ] && [ "$HEAVY_STOP" = 0 ] && [ "$NOW_M" -ge "$S_DAILY_M" ]
       fi
     fi
     if [ "$all_ok" = 1 ]; then
-      run gc "$PY" "$CLI" gc
+      run gc "$PY" -I -B "$CLI" gc
       judge gc "$RC"; [ "$VERDICT" = ok ] || all_ok=0
     fi
     if [ "$all_ok" = 1 ]; then
-      run report "$PY" "$CLI" report --min-found 50 --mail-once
+      run report "$PY" -I -B "$CLI" report --min-found 50 --mail-once
       judge report "$RC"; [ "$VERDICT" = ok ] || all_ok=0
     fi
     if [ "$all_ok" = 1 ]; then
-      "$PY" "$CLI" jobmeta set daily_day "$TODAY" >> "$LOG" 2>&1
+      "$PY" -I -B "$CLI" jobmeta set daily_day "$TODAY" >> "$LOG" 2>&1
       log "daily steps done for $TODAY"
     fi
   fi

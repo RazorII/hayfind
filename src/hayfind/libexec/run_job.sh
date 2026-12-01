@@ -51,7 +51,7 @@ log() { echo "[$(hf_date '+%Y-%m-%d %H:%M:%S')] run_job: $*" >&2; }
 
 alert() {   # kind subject body: through the deployed notify.py when there is one
   if [ -f "$H/code/hayfind/notify.py" ]; then
-    /usr/bin/python3 "$H/code/hayfind/libexec/hayfind-run" notify "$1" "$2" "$3" >&2 || true
+    /usr/bin/python3 -I -B "$H/code/hayfind/libexec/hayfind-run" notify "$1" "$2" "$3" >&2 || true
   else
     log "ALERT (no notify.py yet): $2 — $3"
   fi

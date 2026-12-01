@@ -436,7 +436,7 @@ class TestRendered(unittest.TestCase):
     def test_the_job_scripts_read_only_on_the_system_python(self):
         """The index and freshness jobs run bash, and everything they read runs on /usr/bin/python3: no other
         interpreter appears in run_job.sh or freshness_check.sh, and job_steps.sh runs collect on $PY, the
-        system Python."""
+        system Python, isolated (-I -B)."""
         for name in ("run_job.sh", "freshness_check.sh"):
             for n, line in enumerate((LIBEXEC / name).read_text(encoding="utf-8").splitlines(), 1):
                 code = line.split("#", 1)[0] if not line.lstrip().startswith("#") else ""
@@ -448,7 +448,7 @@ class TestRendered(unittest.TestCase):
         runs = [ln for ln in steps.splitlines() if ln.startswith("run collect")]
         self.assertTrue(runs)
         for line in runs:
-            self.assertIn('"$PY" "$CLI"', line)
+            self.assertIn('"$PY" -I -B "$CLI"', line)
 
     def test_a_non_default_home_and_profile_go_into_every_job(self):
         w = self.w
