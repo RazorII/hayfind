@@ -16,6 +16,8 @@ exact version, on the system Python (3.9).
   python-downloads is manual or never), stops setup --venv (exit 1) before anything is made, naming the fix for
   each (a uv set to `never` named by its value), and --plan says so; uv is asked offline, and any
   answer but a JSON list (an error, other output) is left to the venv step;
+- a uv venv or uv pip install that fails is a problem that keeps uv's own words from their end in whole lines, up
+  to 1,000 characters and always the last line however long, so no word is cut;
 - a venv that is there is kept only when its own interpreter answers CPython 3.14.8; one on another version or
   implementation, or whose Python can't be run, is made again with `uv venv --clear` (pyvenv.cfg isn't trusted),
   setup says what it found, and a remake uv refuses is a problem with nothing installed.
@@ -28,6 +30,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import shutil
 import sys
 import tempfile
@@ -371,6 +374,64 @@ class TestAUvThatCantGetThePython(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("install it with `uv python install 3.14.8` (a uv set to `never` refuses that too: set it to "
                       "`manual` first). Then run setup again", r.stderr)
+
+
+# An invented uv error far longer than the room setup gives it: lines of context, then the line that says what went
+# wrong. Each context line is about 80 characters, so a cut by characters would fall inside a line, and a word.
+LAST_LINE = "error: No interpreter found for CPython 3.14.8 in managed installations or search path"
+
+
+def long_error(lines=40):
+    return ["  context %02d: uv looked in one more place for it and found nothing it could use" % i
+            for i in range(lines)] + [LAST_LINE]
+
+
+class TestUvsWordsAreKeptInWholeLines(unittest.TestCase):
+    """A uv venv or uv pip install that fails is a problem holding uv's own words from their end, in whole lines,
+    as many as fit in 1,000 characters, and always the last line, however long."""
+
+    ROOM = 1000
+
+    def failing(self, step, text):
+        """A VenvWorld and a uv stand-in that writes `text` to stderr and exits 2 at `step` (venv or pip)."""
+        w = VenvWorld(self)
+        os.mkdir(w.state, 0o700)
+        err = os.path.join(w.root, "uv-error.txt")
+        with open(err, "w", encoding="utf-8") as f:
+            f.write(text)
+        uv = os.path.join(w.bin, "uv-that-fails")
+        write_exec(uv, '#!/bin/bash\nif [ "$1" = %s ]; then /bin/cat %s >&2; exit 2; fi\nexit 0\n'
+                   % (step, shlex.quote(err)))
+        return w, uv
+
+    def kept(self, step, text):
+        w, uv = self.failing(step, text)
+        said = []
+        why = S.make_venv(w.state, uv, said.append)
+        self.assertEqual(said, [])
+        prefix = {"venv": "uv venv exited 2 ", "pip": "uv pip install exited 2 "}[step]
+        self.assertTrue((why or "").startswith(prefix), why)
+        return why[len(prefix):]
+
+    def test_a_long_error_keeps_whole_lines_from_its_end(self):
+        lines = long_error()
+        for step in ("venv", "pip"):
+            with self.subTest(step=step):
+                kept = self.kept(step, "\n".join(lines) + "\n")
+                got = kept.split("\n")
+                self.assertGreater(len(got), 1, kept)
+                self.assertEqual(got, lines[-len(got):], "whole lines from the end: no line, and no word, is cut")
+                self.assertLessEqual(len(kept), self.ROOM)
+                self.assertGreater(len("\n".join(lines[-len(got) - 1:])), self.ROOM, "as many lines as fit")
+                self.assertIn("No interpreter found for CPython 3.14.8", kept)
+
+    def test_a_last_line_longer_than_the_room_is_kept_whole(self):
+        last = "error: No interpreter found in " + " ".join("place-%03d" % i for i in range(120))
+        self.assertGreater(len(last), self.ROOM)
+        self.assertEqual(self.kept("venv", "a line before it\n" + last + "\n"), last)
+
+    def test_a_short_error_is_kept_as_it_is(self):
+        self.assertEqual(self.kept("pip", "\n  error: one line\n\n"), "error: one line")
 
 
 if __name__ == "__main__":

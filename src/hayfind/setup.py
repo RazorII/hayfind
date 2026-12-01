@@ -1916,7 +1916,20 @@ def make_venv(state, uv, say=print, constraints=None, env=None):
     (compile_venv), offline both. A venv that is there is kept only when its own interpreter says it is that
     Python; any other (another version, or one that can't be run) is made again in place (uv venv --clear, which
     refuses a folder that isn't a venv). Returns None, or the problem: a uv that isn't a program (uv_problem)
-    before uv is asked anything."""
+    before uv is asked anything; a uv venv or uv pip install that fails, with uv's own words from their end in whole
+    lines (said: as many as fit in 1,000 characters, and always the last line, however long), so no word is cut."""
+
+    def said(err, out):
+        lines = (err or out or "").strip().splitlines()
+        kept = lines[-1:]
+        size = sum(len(line) for line in kept)
+        for line in reversed(lines[:-1]):
+            size += 1 + len(line)
+            if size > 1000:
+                break
+            kept.insert(0, line)
+        return "\n".join(kept)
+
     why = uv_problem(uv, env)
     if why:
         return why
@@ -1934,13 +1947,13 @@ def make_venv(state, uv, say=print, constraints=None, env=None):
         rc, out, err = _run([uv, "venv"] + (["--clear"] if clear else []) +
                             ["--managed-python", "--python", VENV_PYTHON_VERSION, venv], timeout=1800)
         if rc != 0:
-            return "uv venv exited %d %s" % (rc, (err or out).strip()[-200:])
+            return "uv venv exited %d %s" % (rc, said(err, out))
         how = ("made again on Python %s: it was %s" % (VENV_PYTHON_VERSION, found or "one whose Python can't be run")
                if clear else "made on Python %s" % VENV_PYTHON_VERSION)
     rc, out, err = _run([uv, "pip", "install", "--python", py, "--constraints", path, "--compile-bytecode"]
                         + list(VENV_PINS), timeout=3600)
     if rc != 0:
-        return "uv pip install exited %d %s" % (rc, (err or out).strip()[-200:])
+        return "uv pip install exited %d %s" % (rc, said(err, out))
     compiled = "compiled to bytecode"
     if found == VENV_PYTHON:
         compiled = compile_venv(venv)
