@@ -7,7 +7,9 @@ What they hold the code to:
     default) finds it: the browser-store folders, the password-manager and keychain names, the credential file
     names and parts, compared case-folded (so 'LOCAL STORAGE', 'webkit', a long s for 's' and a sharp s for 'ss'
     are the folders and files they name there), and so is the store copies' folder; a link inside a root that
-    spells such a place another way reaches nothing in it, through the walk or safe_open.
+    spells such a place another way reaches nothing in it, through the walk or safe_open;
+  * a folder name the walk skips (skip_dirs, the profile's exclude.dir_names) matches the folder in either Unicode
+    form, NFC or NFD, directly, through a link and when rederive makes a document again.
 Every document, path, page and query here is invented.
 
 stdlib only; runs on /usr/bin/python3 3.9 and the venv.
@@ -182,3 +184,43 @@ class NameRuleSpellingChecks(object):
                     with self.assertRaises(G.Refused):
                         G.safe_read_bytes(os.path.join(h, "docs", name))
             self.assertEqual(G.safe_read_bytes(os.path.join(h, "docs", "plain.md")), b"an invented document\n")
+
+# ====================================================================== folder names in either Unicode form
+
+class FolderNameFormChecks(object):
+    NFC = "Pl" + chr(0xe4) + "ne"                # the folder name composed
+    NFD = "Pla" + UMLAUT + "ne"                  # and decomposed
+
+    def tree(self, on_disk):
+        root = mkdtemp("hf-no-form-")
+        self.addCleanup(shutil.rmtree, root, True)
+        write(root, on_disk + "/x.md")
+        write(root, "docs/plain.md")
+        os.symlink("../" + on_disk + "/x.md", os.path.join(root, "docs", "linked.md"))
+        names = os.listdir(root)
+        if on_disk not in names:
+            self.skipTest("this volume doesn't keep a name's Unicode form")
+        return root
+
+    def test_a_skip_name_matches_the_folder_in_the_other_form(self):
+        for on_disk, entry in ((self.NFD, self.NFC), (self.NFC, self.NFD), (self.NFD, self.NFD)):
+            with self.subTest(on_disk=ascii(on_disk), entry=ascii(entry)):
+                root = self.tree(on_disk)
+                self.assertEqual(walk(root, skip_dirs={entry}), ["docs/plain.md"])
+                self.assertEqual(walk(root, skip_dirs=set()), sorted(["docs/linked.md", "docs/plain.md",
+                                                                       os.path.join(on_disk, "x.md")]))
+
+    def test_rederive_skips_the_folder_in_the_other_form(self):
+        for on_disk, entry in ((self.NFD, self.NFC), (self.NFC, self.NFD)):
+            with self.subTest(on_disk=ascii(on_disk), entry=ascii(entry)):
+                root = self.tree(on_disk)
+                staging = mkdtemp("hf-no-staging-")
+                self.addCleanup(shutil.rmtree, staging, True)
+                with mock.patch.object(C, "FIRST_ROOT", Path(root)), \
+                        mock.patch.object(C, "ROOT_PATHS", (Path(root),)), \
+                        mock.patch.object(C, "ROOTS", dict(C.ROOTS, file=[Path(root)])), \
+                        mock.patch.object(F, "SKIP_DIRS", set(F.BUILTIN_SKIP_DIRS) | {entry}), \
+                        mock.patch.object(C, "log_event", lambda kind, **f: None):
+                    self.assertIsNone(F.rederive("file:" + C.nfc(on_disk) + "/x.md", staging))
+                    self.assertIsNone(F.rederive("file:docs/linked.md", staging))
+                    self.assertIsNotNone(F.rederive("file:docs/plain.md", staging))

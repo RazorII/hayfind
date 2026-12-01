@@ -18,7 +18,7 @@ however a path spells them: in any letter case, through the data volume (/System
 walk, under a root reached through a link (each entry is also checked as the resolved root spells it); so are its
 names (store folders, manager and keychain names, credential file names) and the store copies' folder, all
 compared case-folded as a case-insensitive volume finds a name (a long s is an s, a sharp s is "ss"), since a
-link may spell any of them another way. A browser
+link may spell any of them another way. A folder name the walk skips matches in either Unicode form. A browser
 profile, found by its marker file, is never listed or opened; following a symlink into one may lstat the path on
 the way (metadata only) before the target is refused.
 
@@ -384,13 +384,13 @@ def _ancestor_excluded(real, keys, marker):
 
 def link_target_skipped(real, rroot, skip_dirs=(), hidden=False):
     """True when a symlinked file's resolved target `real` sits where a walk of the resolved root `rroot` never
-    reads it: below a skip_dirs folder (spelled in any case, as the link may spell it) or, without `hidden`, in a
-    dot-folder or as a dotfile. Only the part below the root counts. walk() asks it for every link it meets, and a
-    reader that makes a document again outside the walk asks it too."""
+    reads it: below a skip_dirs folder (spelled in any case or Unicode form, as the link may spell it) or, without
+    `hidden`, in a dot-folder or as a dotfile. Only the part below the root counts. walk() asks it for every link it
+    meets, and a reader that makes a document again outside the walk asks it too."""
     parts = os.path.relpath(C.nfc(real), C.nfc(rroot)).split("/")
     if not hidden and any(x.startswith(".") for x in parts):
         return True
-    folded = {n.casefold() for n in skip_dirs}
+    folded = {C.nfc(n).casefold() for n in skip_dirs}
     return any(x.casefold() in folded for x in parts[:-1])
 
 
@@ -411,7 +411,8 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
     through a link has each entry checked as listed and as the resolved root spells it. A symlinked file whose
     target, below the root, sits in a skip_dirs folder (in any letter case) or, without `hidden`, in a
     dot-folder or is a dotfile, is skipped as the target itself would be (link_target_skipped).
-    skip_dirs: folder names never entered (SKIP_DIRS, SKIP_PROJECTS); max_depth: 1 = only the root's own
+    skip_dirs: folder names never entered (SKIP_DIRS, SKIP_PROJECTS), matched in NFC on both sides, so a name
+    written in one Unicode form skips the folder stored in the other; max_depth: 1 = only the root's own
     files; hidden: also enter dot-folders and yield dotfiles; want(name) -> bool filters file names before
     any check (so files a reader would never read aren't counted); on_refuse(rel, reason) replaces the
     default, which logs each refusal.
@@ -426,7 +427,7 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
     root = os.path.normpath(os.path.abspath(C.nfc(str(root))))
     check_root(root)
     rroot = _resolve(root)
-    skip = set(skip_dirs)
+    skip = {C.nfc(n) for n in skip_dirs}                # NFC, as the names it meets are compared
     ex_paths, ex_keys, marker = exclusions()
     nroot = C.nfc(rroot)
 
@@ -534,7 +535,7 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
                 _note_excluded(ctx, rel(p))              # an excluded entry spelled another way
                 continue
             if is_dir:
-                if name in skip:
+                if C.nfc(name) in skip:
                     continue
                 if max_depth is not None and depth + 1 >= max_depth:
                     continue

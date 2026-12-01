@@ -423,7 +423,8 @@ def rederive(doc_id, staging):
     parts = sub.split("/")
     if not sub or sub.startswith("/") or ".." in parts or not _want(parts[-1]) or claimed(rel):
         return None
-    if any(p.startswith(".") for p in parts) or any(p in SKIP_DIRS for p in parts[:-1]):
+    skip = {C.nfc(n) for n in SKIP_DIRS}                 # NFC on both sides, as walk() compares them
+    if any(p.startswith(".") for p in parts) or any(p in skip for p in parts[:-1]):
         return None                                      # walk() never lists it
     path = os.path.join(root, sub)
     try:

@@ -1,6 +1,6 @@
 """test_v_name_and_output.py: how a name is spelled never decides what the guard and the walk let through, on the
 venv's Python, the interpreter the server runs on: the guard's name rules and the store copies' folder match in any
-spelling.
+spelling, and a skipped folder's name matches in either Unicode form.
 
     scripts/run-tests.sh test_v_name_and_output
 
@@ -15,6 +15,10 @@ import _name_and_output_checks as K               # noqa: E402
 
 
 class TestNameRuleSpelling(K.NameRuleSpellingChecks, unittest.TestCase):
+    pass
+
+
+class TestFolderNameForm(K.FolderNameFormChecks, unittest.TestCase):
     pass
 
 
