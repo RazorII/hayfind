@@ -28,6 +28,7 @@ import itertools
 import json
 import os
 import shutil
+import sqlite3
 import sys
 import tempfile
 import time
@@ -151,14 +152,24 @@ class HtmlTimeLimitChecks(object):
         self.assertIn("paragraph 0", doc.chunks[0].text)
         self.assertEqual((ctx.stats["errors"], self.events[1:]), (0, []))
 
-    def test_an_email_whose_html_body_is_past_the_limit_is_stored_header_only(self):
+    def test_an_email_whose_html_body_is_past_the_limit_keeps_its_headers(self):
         mail = ("From: Alex <alex@example.org>\r\nTo: Sam <sam@example.org>\r\nSubject: Long letter\r\n"
-                "Date: Mon, 2 Nov 2026 09:00:00 +0000\r\nMIME-Version: 1.0\r\n"
+                "Date: Mon, 02 Nov 2026 09:00:00 +0000\r\nMIME-Version: 1.0\r\n"
                 "Content-Type: text/html; charset=utf-8\r\n\r\n" + self.page(30) + "\r\n").encode()
         doc, ctx = self.read("letter.eml", mail)
-        self.assertEqual([c.text for c in doc.chunks], ["File: letter.eml"])
+        self.assertEqual([c.text for c in doc.chunks],
+                         ["File: letter.eml › Long letter\nFrom: Alex <alex@example.org>\nTo: Sam <sam@example.org>\n"
+                          "Date: Mon, 02 Nov 2026 09:00:00 +0000\nSubject: Long letter"])
+        self.assertEqual(doc.title, "Long letter")
+        self.assertEqual({k: v for k, v in doc.extra.items() if k.startswith("eml_")},
+                         {"eml_from": "Alex <alex@example.org>", "eml_to": "Sam <sam@example.org>",
+                          "eml_subject": "Long letter"})
         self.assertEqual(ctx.stats["errors"], 1)
-        self.assertEqual([e["kind"] for e in self.events], ["convert-failed"])
+        self.assertEqual([(e["kind"], e["path"]) for e in self.events], [("convert-failed", "letter.eml")])
+        doc, ctx = self.read("short letter.eml", mail.replace(self.page(30).encode(), self.page(1).encode()),
+                             limit=50)
+        self.assertIn("paragraph 0", doc.chunks[0].text)
+        self.assertEqual((ctx.stats["errors"], self.events[1:]), (0, []))
 
     def test_the_fetcher_converter_stops_at_its_limit(self):
         with mock.patch.object(L, "_mono", counting_clock()), mock.patch.object(L, "HTML_SECONDS", 5, create=True):
@@ -278,6 +289,55 @@ class DenyCaseChecks(object):
             got = sorted(os.path.relpath(p, h) for p, _ in G.walk(h, ctx))
         self.assertEqual(got, ["docs/plain.md"])
 
+    def invented_home(self):
+        h = mkdtemp("hf-ih-home-")
+        self.addCleanup(shutil.rmtree, h, True)
+        os.makedirs(os.path.join(h, "Library", "Accounts"))
+        os.makedirs(os.path.join(h, "docs"))
+        with open(os.path.join(h, "Library", "Accounts", "notes.md"), "w") as fh:
+            fh.write("an invented note\n")
+        with open(os.path.join(h, "docs", "plain.md"), "w") as fh:
+            fh.write("an invented document\n")
+        return h
+
+    def walk_home(self, h, root):
+        ctx = C.ScanCtx(full=True, known={}, stats=collections.Counter(), staging=Path(h))
+        with mock.patch.object(G, "CRED_PATHS", G.deny_paths(h) + list(G.CRED_PATHS)), \
+                mock.patch.object(C, "log_event", lambda kind, **f: None):
+            return sorted(os.path.relpath(p, root) for p, _ in G.walk(root, ctx))
+
+    def test_deny_list_paths_spelled_through_the_data_volume_match(self):
+        home = os.path.expanduser("~")
+        for dv in ("/System/Volumes/Data", "/system/VOLUMES/data"):
+            for rel, is_dir in ((".ssh/config", False), (".SSH", True), ("Library/Accounts", True),
+                                ("library/accounts/Accounts4.sqlite", False), (".netrc", False)):
+                with self.subTest(path=dv + "~/" + rel):
+                    self.assertEqual(G.refuse(dv + os.path.join(home, rel), is_dir), "credential store (deny-list)")
+            self.assertIsNotNone(G.refuse(dv + os.path.join(home, "Library/Safari/LastSession.plist"), is_dir=False))
+        self.assertIsNone(G.refuse("/System/Volumes/Data" + os.path.join(home, "Library/Safari/Bookmarks.plist"),
+                                   is_dir=False))
+        self.assertIsNone(G.refuse("/System/Volumes/Database" + os.path.join(home, ".ssh/config"), is_dir=False))
+
+    def test_a_root_spelled_through_the_data_volume_never_reaches_a_deny_listed_folder(self):
+        h = self.invented_home()
+        dv = "/System/Volumes/Data" + h
+        try:
+            same = os.stat(dv).st_ino == os.stat(h).st_ino and os.stat(dv).st_dev == os.stat(h).st_dev
+        except OSError:
+            same = False
+        if not same:
+            self.skipTest("no data volume spelling of the temp folder here")
+        self.assertEqual(self.walk_home(h, dv), ["docs/plain.md"])
+
+    def test_a_root_reached_through_a_link_never_reaches_a_deny_listed_folder(self):
+        h = self.invented_home()
+        outer = mkdtemp("hf-ih-alias-")
+        self.addCleanup(shutil.rmtree, outer, True)
+        alias = os.path.join(outer, "home alias")
+        os.symlink(h, alias)
+        self.assertEqual(self.walk_home(h, alias), ["docs/plain.md"])
+        self.assertEqual(self.walk_home(h, h), ["docs/plain.md"])
+
 # ====================================================================== a symlinked file's target
 
 class LinkTargetChecks(object):
@@ -328,6 +388,31 @@ class LinkTargetChecks(object):
             fh.write("an invented document\n")
         os.symlink("x/y.md", os.path.join(root, "l.md"))
         self.assertEqual(self.walk(root, skip_dirs=F.SKIP_DIRS), ["l.md", "x/y.md"])
+
+    def test_rederive_never_remakes_a_link_the_walk_skips(self):
+        os.symlink("node_modules", os.path.join(self.root, "nm"))
+        os.symlink("../nm/pkg/readme.md", os.path.join(self.root, "docs", "through_a_folder_link.md"))
+        staging = mkdtemp("hf-ih-staging-")
+        self.addCleanup(shutil.rmtree, staging, True)
+        walked = self.walk(self.root, skip_dirs=F.SKIP_DIRS, want=F._want)
+        got = {}
+        with mock.patch.object(C, "FIRST_ROOT", Path(self.root)), \
+                mock.patch.object(C, "ROOT_PATHS", (Path(self.root),)), \
+                mock.patch.object(C, "ROOTS", dict(C.ROOTS, file=[Path(self.root)])), \
+                mock.patch.object(C, "log_event", lambda kind, **f: None):
+            for name in sorted(os.listdir(os.path.join(self.root, "docs"))):
+                got[name] = F.rederive("file:docs/" + name, staging)
+        self.assertEqual(len(got), 8)
+        for name in ("a.md", "b.md", "e.md", "through_a_folder_link.md"):
+            with self.subTest(link=name):
+                self.assertNotIn("docs/" + name, walked)
+                self.assertIsNone(got[name], "rederive made a document the walk never reads")
+        for name, doc in got.items():                    # every link: remade exactly when the walk reads it
+            with self.subTest(link=name):
+                self.assertEqual(doc is not None, "docs/" + name in walked)
+        self.assertIn("docs/d.md", walked)
+        with open(os.path.join(self.root, "ok", "real.md"), "rb") as fh:
+            self.assertEqual((got["d.md"].path, got["d.md"].content_hash), ("docs/d.md", C.sha256_bytes(fh.read())))
 
 # ====================================================================== text output
 
@@ -425,4 +510,75 @@ class TerminalTextChecks(object):
         self.assertEqual(rc, 0)
         no_controls(self, out)
         self.assertIn("search 4 marked used: file:notes/a", out)
+
+    def forget_answer(self):
+        return {"ok": True, "doc_id": "file:notes/a" + OSC_TITLE + ".md", "source": "file", "path": "notes/a.md",
+                "skipped_by": "path", "chunks_deleted": 2}
+
+    def test_forget_text_output_carries_no_control_characters(self):
+        rc, out, _ = self.cli(self.forget_answer(), "forget", "file:notes/a.md")
+        self.assertEqual(rc, 0)
+        no_controls(self, out)
+        self.assertIn("forgot file:notes/a", out)
+        self.assertIn("(2 chunks)", out)
+        rc, out, _ = self.cli(self.forget_answer(), "forget", "file:notes/a.md", "--json")
+        self.assertEqual(json.loads(out)["doc_id"], "file:notes/a" + OSC_TITLE + ".md")
+
+    def test_an_error_message_carries_no_control_characters(self):
+        answer = {"ok": False, "error": "bad-request", "detail": "query " + ESC + "[2J" + OSC_LINK}
+        rc, out, err = self.cli(answer, "search", "tea", "--exact")
+        self.assertNotEqual(rc, 0)
+        no_controls(self, out + err)
+        self.assertIn("query ", err)
+        self.assertIn("click here", err)
+        e = io.StringIO()
+        with contextlib.redirect_stderr(e):
+            self.assertEqual(cli.die(5, "refused:" + TAB + "x" + ESC + "]0;t" + BEL + "\nsecond line"), 5)
+        no_controls(self, e.getvalue())
+        self.assertEqual(e.getvalue(), "hayfind: refused:" + TAB + "x]0;t\nsecond line\n")
+
+    PAGE_URL = "https://example.org/a" + OSC_TITLE + "?b=1"
+    PAGE_REASON = "HTTP 500 " + ESC + "[31m" + OSC_LINK
+
+    def test_pages_list_text_output_carries_no_control_characters(self):
+        rows = [("https://example.org/a?b=1", self.PAGE_URL, "error", self.PAGE_REASON, None, None, "convo", None,
+                 500, 1, None, "2026-11-02T09:00:00+00:00")]
+
+        def open_index(readonly=False):
+            db = sqlite3.connect(":memory:")
+            db.execute("CREATE TABLE pages(%s)" % ", ".join(L.COLS))
+            db.executemany("INSERT INTO pages VALUES (%s)" % ",".join("?" * len(L.COLS)), rows)
+            return db
+        for args in ((), ("--json",)):
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.object(C, "open_index", open_index), contextlib.redirect_stdout(out), \
+                    contextlib.redirect_stderr(err):
+                rc = L.main(["list"] + list(args))
+            self.assertEqual(rc, 0, err.getvalue())
+            if args:
+                self.assertEqual((json.loads(out.getvalue())["url"], json.loads(out.getvalue())["reason"]),
+                                 (self.PAGE_URL, self.PAGE_REASON))
+            else:
+                no_controls(self, out.getvalue())
+                self.assertIn("error", out.getvalue())
+                self.assertIn("https://example.org/a", out.getvalue())
+                self.assertIn("HTTP 500 ", out.getvalue())
+
+    def test_the_refetch_status_line_carries_no_control_characters(self):
+        row = {"url_norm": "https://example.org/a?b=1", "url": self.PAGE_URL, "status": "error",
+               "reason": self.PAGE_REASON, "snapshot": None}
+        run = SimpleNamespace(engine_errors=0, incoming=Path(mkdtemp("hf-ih-incoming-")), stats=collections.Counter())
+        noop = lambda *a, **k: None                     # noqa: E731
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(L, "_forgotten", lambda db, t: False), mock.patch.object(L, "_row", lambda db, t: row), \
+                mock.patch.object(L, "Run", lambda *a, **k: run), mock.patch.object(L, "_start_run", noop), \
+                mock.patch.object(L, "_sweep_incoming", noop), mock.patch.object(L, "rebuild_from_manifest", noop), \
+                mock.patch.object(L, "sync_queue", noop), mock.patch.object(L, "fetch", noop), \
+                mock.patch.object(L, "_end_run", lambda db, r, ok: collections.Counter()), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = L._cmd(SimpleNamespace(cmd="refetch"), None, None, "https://example.org/a?b=1")
+        self.assertEqual(rc, 0, err.getvalue())
+        no_controls(self, out.getvalue())
+        self.assertIn("error  https://example.org/a", out.getvalue())
+        self.assertIn("HTTP 500 ", out.getvalue())
 
