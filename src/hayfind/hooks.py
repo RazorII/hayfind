@@ -1,4 +1,4 @@
-"""hooks.py: the status and setup hook points a plug-in can use (docs/contracts.md, part 2: plug-ins).
+"""hooks.py: the status, setup and link hook points a plug-in can use (docs/contracts.md, part 2: plug-ins).
 
 A module in one of the profile's plugin_paths (loaded with registry.load_plugin_modules, as readers, notify
 backends and page routes are) may declare:
@@ -17,6 +17,15 @@ backends and page routes are) may declare:
       job(kind, job, state, env) gets each rendered job (a dict, as plistlib reads it) before it is written, and
       returns the job to write instead, or None to keep it. It must keep the job's Label.
 
+  LINK_HOOK = LinkHook(...), or LINK_HOOKS = [...]
+      link(hit) gets a LinkHit (one result as a front end shows it: its source, doc_id and path, the first root
+      a relative path is read against, and a copy of its source object) and returns None or an OpenLink: a url
+      that opens the document where the answer is read, and where it is in words, either of them "". A front end
+      checks every answer before it shows it, asks the hooks in profile order and then by file name, takes the
+      first answer that isn't None, and never fails or waits on a hook (hayfind.links: `hayfind mcp` asks them).
+      A hook answers from the hit alone: it prints nothing, opens no network connection and no credential
+      store, and writes nothing.
+
 A hook's name is lowercase (letters, digits, "_"; 64 at most) and taken once; api is 1.
 
 stdlib only; runs on /usr/bin/python3 3.9. Importing it does no I/O.
@@ -29,7 +38,8 @@ from typing import Callable, Optional
 
 API_VERSIONS = (1,)
 NAME_RE = re.compile(r"[a-z][a-z0-9_]{0,63}\Z")
-KINDS = {"status": ("STATUS_HOOK", "STATUS_HOOKS"), "setup": ("SETUP_HOOK", "SETUP_HOOKS")}
+KINDS = {"status": ("STATUS_HOOK", "STATUS_HOOKS"), "setup": ("SETUP_HOOK", "SETUP_HOOKS"),
+         "link": ("LINK_HOOK", "LINK_HOOKS")}
 
 
 @dataclass(frozen=True)
@@ -50,7 +60,34 @@ class SetupHook:
     api: int = 1
 
 
-_TYPES = {"status": StatusHook, "setup": SetupHook}
+@dataclass(frozen=True)
+class LinkHit:
+    """One result, as a link hook sees it (all text, NFC; None becomes ""). A later version adds fields only at
+    the end, each with a default, so a hook written for this one keeps working."""
+    source: str                  # the result's source, as the query API gives it
+    doc_id: str
+    path: str                    # "" when the result has none
+    root: str                    # the first root as the files reader reads it (HAYFIND_FIRST_ROOT counts), "" when
+                                 # the profile names none; a relative path is read against it
+    info: Optional[dict] = None  # a copy of the result's source object (its reader's result_field), or None
+
+
+@dataclass(frozen=True)
+class OpenLink:
+    """What a link hook answers: a link that opens the document, and where it is in words; either may be ""."""
+    url: str = ""
+    where: str = ""
+
+
+@dataclass(frozen=True)
+class LinkHook:
+    """What a plug-in adds to a result in a front end (the module doc)."""
+    name: str
+    link: Callable               # link(hit: LinkHit) -> OpenLink or None
+    api: int = 1
+
+
+_TYPES = {"status": StatusHook, "setup": SetupHook, "link": LinkHook}
 
 
 def _problem(hook, origin):
@@ -64,6 +101,9 @@ def _problem(hook, origin):
     if isinstance(hook, StatusHook):
         if not callable(hook.gather) or (hook.render is not None and not callable(hook.render)):
             return "%s: status hook %s needs a callable gather (and render, when it has one)" % (origin, name)
+    elif isinstance(hook, LinkHook):
+        if not callable(hook.link):
+            return "%s: link hook %s needs a callable link" % (origin, name)
     elif (hook.before_load is not None and not callable(hook.before_load)) or \
             (hook.job is not None and not callable(hook.job)):
         return "%s: setup hook %s: before_load and job must be callable" % (origin, name)
@@ -95,7 +135,7 @@ def hooks_of(mod, kind, origin=""):
 
 
 def collect(kind, plugin_paths):
-    """(the hooks of `kind` ("status" or "setup") the modules in `plugin_paths` declare, in profile order and then
+    """(the hooks of `kind` ("status", "setup" or "link") the modules in `plugin_paths` declare, in profile order and then
     by file name; the problems, as text). A module that fails to load, a malformed hook and a name declared twice
     are problems; the rest are kept."""
     if kind not in KINDS:
