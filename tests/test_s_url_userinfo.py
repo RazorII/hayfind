@@ -735,10 +735,10 @@ class TestUrlPasswords(Staging, unittest.TestCase):
             _key, fmt = next(shapes)
             p = pw()
             line = fmt % p
-            if long_line:                                       # no blank within 5,000 characters before scheme_at
-                line = line.replace(" ", ",")
-                lead = "\n" + "," * (5000 - line.index("://"))
-                line = lead + line[:-1] + "," * 1000 + "\n"
+            if long_line:                                       # no blank within 5,000 characters before scheme_at,
+                line = line.replace(" ", ";")                   # and no run of RUN_CHARS: ";" is in neither
+                lead = "\n" + ";" * (5000 - line.index("://"))
+                line = lead + line[:-1] + ";" * 1000 + "\n"
             else:
                 line = "\n" + line
             at = scheme_at - line.index("://")
