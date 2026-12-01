@@ -573,6 +573,13 @@ def _torch_dtype(name):
 # the tokenizer's and the processors' configurations) and custom_pipelines; sentence-transformers' module "type"
 # (modules.json), a router module's "types" and a word-embedding module's "tokenizer_class".
 CLASS_REF_KEYS = frozenset(("auto_map", "custom_pipelines", "type", "types", "tokenizer_class"))
+# The configuration keys whose values the libraries load by name, as a repository or a folder (relative to the
+# working folder first): sentence-transformers' tokenizer_name_or_path (a CLIP module's processor_name), a PEFT
+# adapter's base_model_name_or_path, and any other key ending in NAME_REF_SUFFIX, but for the bookkeeping keys
+# NAME_REF_BOOKKEEPING, which record where a model came from and load nothing.
+NAME_REF_SUFFIX = "_name_or_path"
+NAME_REF_KEYS = frozenset(("processor_name",))
+NAME_REF_BOOKKEEPING = frozenset(("_name_or_path",))
 
 
 def _strings(value):
@@ -598,11 +605,26 @@ def _class_refs(doc):
             yield from _class_refs(v)
 
 
+def _name_refs(doc):
+    """Every value, other than null, of a name key (NAME_REF_SUFFIX, NAME_REF_KEYS) at any depth of a parsed JSON
+    document."""
+    if isinstance(doc, dict):
+        for k, v in doc.items():
+            if isinstance(k, str) and k not in NAME_REF_BOOKKEEPING and v is not None and (
+                    k.endswith(NAME_REF_SUFFIX) or k in NAME_REF_KEYS):
+                yield v
+            yield from _name_refs(v)
+    elif isinstance(doc, list):
+        for v in doc:
+            yield from _name_refs(v)
+
+
 def _refuse_other_repositories(snap):
     """ValueError naming the file when a configuration in the pinned folder names code in another repository: a
-    class reference "org/name--module.Class", whose repository the libraries look for as a folder relative to the
-    working folder first, then in the cache at no pinned revision. Read: modules.json and every *.json with
-    "config" in its name, at any depth (dot folders aside); a file that doesn't parse is left to the library."""
+    class reference "org/name--module.Class", or a name key's value (_name_refs: a repository or folder the
+    library loads by that name), each of which the libraries look for as a folder relative to the working folder
+    first, then in the cache at no pinned revision. Read: modules.json and every *.json with "config" in its name,
+    at any depth (dot folders aside); a file that doesn't parse is left to the library."""
     for dirpath, dirnames, filenames in os.walk(str(snap)):
         dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
         for f in sorted(filenames):
@@ -614,10 +636,10 @@ def _refuse_other_repositories(snap):
                     doc = json.load(fh)
             except (OSError, ValueError):
                 continue
-            for ref in _class_refs(doc):
-                if "--" in ref:
-                    raise ValueError("%s names code in another repository (%r); only the pinned repository's "
-                                     "own code loads" % (path, ref))
+            refs = [ref for ref in _class_refs(doc) if "--" in ref] + list(_name_refs(doc))
+            if refs:
+                raise ValueError("%s names code in another repository (%r); only the pinned repository's "
+                                 "own code loads" % (path, refs[0]))
 
 
 def _pinned_folder(key):
