@@ -659,6 +659,11 @@ class LogChecks(_InProcess):
         self.assertRegex(got[0], r"^hayfind mcp: tool=search mode=fast ok=1 items=1 ms=\d+$")
         self.assertRegex(got[1], r"^hayfind mcp: tool=read mode=- ok=1 items=1 ms=\d+$")
 
+    def test_the_command_says_what_its_call_log_holds(self):
+        doc = " ".join(MCP.__doc__.split())
+        self.assertIn("and with a link hook installed how many results got a link and a word for what went wrong "
+                      "with the links (links.PROBLEMS), never the question, an id, a link, a path or any text.", doc)
+
 # ------------------------------------------------------------------ the loader, in a process of its own
 
 LAUNCHER = '''

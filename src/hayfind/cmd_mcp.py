@@ -46,8 +46,9 @@ as the command line does); otherwise their initiator is `unknown`. `--no-log` lo
 
 What it writes besides its answers: one line per tool call on stderr (an app such as Claude Desktop keeps a
 server's stderr in its own log files), holding the tool, the mode, whether it worked, how many items it gave,
-the milliseconds and the kind of failure, never the question, an id or any text. Anything else that would print
-to stdout while it serves goes nowhere, so stdout carries only protocol messages.
+the milliseconds and the kind of failure, and with a link hook installed how many results got a link and a word
+for what went wrong with the links (links.PROBLEMS), never the question, an id, a link, a path or any text.
+Anything else that would print to stdout while it serves goes nowhere, so stdout carries only protocol messages.
 
 `hayfind mcp connect claude-desktop` prints the `mcpServers` block for Claude Desktop's configuration file, and
 `hayfind mcp connect osaurus --model ID` a document for `osaurus config plan` and `apply` with one stdio MCP
