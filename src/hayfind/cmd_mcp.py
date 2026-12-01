@@ -461,7 +461,9 @@ def tool_search(srv, args, deadline, call=None):
         shown = _one_line(resp.get("detail") or "", NOTE_WIDTH)
         if err.kind == "bad-request" and words and not _NAMES_GIVEN.search(shown):
             names = source_names()
-            if names:
+            if names is None:
+                err.text += " This Mac's sources can't be listed right now."
+            elif names:
                 err.text += " This Mac's sources: %s." % ", ".join(names)
         raise err
     res = resp.get("results") or []

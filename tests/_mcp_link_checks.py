@@ -853,7 +853,7 @@ class ProcessChecks(_Children):
         self.assertRegex(ch.err[1], r"^hayfind mcp: tool=search mode=fast ok=0 items=0 ms=\d+ why=bad-request$")
         self.assertRegex(ch.err[2], r"^hayfind mcp: tool=read mode=- ok=1 items=1 ms=\d+ link_problem=loading$")
 
-    def test_an_unlisted_source_is_refused_at_once_when_the_names_cant_be_had(self):
+    def test_an_unlisted_source_is_said_so_when_the_names_cant_be_had(self):
         fifo = os.path.join(self.tmp, "nobody-writes")
         os.mkfifo(fifo)
         blocked = self.folder("blocked", {"blocked.py": "open(%r).read()\n" % fifo})
@@ -864,7 +864,7 @@ class ProcessChecks(_Children):
         t = m["result"]["content"][0]["text"]
         self.assertTrue(m["result"]["isError"])
         self.assertIn("unknown source 'shelf'", t)
-        self.assertNotIn("This Mac's sources", t)
+        self.assertTrue(t.endswith(" This Mac's sources can't be listed right now."), t)
         self.assertLess(took, 3)
         ch.end()
 
