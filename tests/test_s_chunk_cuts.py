@@ -134,6 +134,15 @@ def pieces(secret, n=16):
     return out
 
 
+STEP = C.WINDOW - C.OVERLAP                # where each window after the first starts, from the one before
+LOWER = "abcdefghijkmnopqrsuvwxyz"         # no l or t: a random password never holds "null", "true" or "false"
+HEX = "0123456789abcdef"
+
+
+def app_password():
+    return " ".join(rnd(4, LOWER) for _ in range(4))
+
+
 # ------------------------------------------------------------------ the four readers' chunk layouts
 
 def file_doc(body, name):
@@ -183,6 +192,28 @@ def window_body(doc):
     return out
 
 
+def placed(make, name, before, secret, at, seed=19):
+    """make's document whose windowed text is prose, a line break, `before`, then secret from character `at` on, then
+    a line break and prose. A reader that puts text of its own before the body moves the secret: the prose before it
+    is shortened by as much."""
+    shift = 0
+    for _ in range(3):
+        n = at - len(before) - shift
+        text = prose(n - 1, seed)[:n - 1].ljust(n - 1, "x") + "\n" + before + secret + "\n" + prose(6000, seed + 1)
+        doc = make(text, name)
+        got = window_body(doc).index(secret)
+        if got == at:
+            return doc
+        shift += got - at
+    raise AssertionError("the secret didn't land at %d in %s" % (at, name))
+
+
+def windows_of(doc):
+    """[(start, end)]: each chunk's window in the windowed text."""
+    head = doc.chunks[0].text.split("\n", 1)[0] + "\n"
+    return [(i * STEP, i * STEP + len(ch.text) - len(head)) for i, ch in enumerate(doc.chunks)]
+
+
 class TestSeams(unittest.TestCase):
     def runs(self, doc):
         texts = [ch.text for ch in doc.chunks]
@@ -216,7 +247,10 @@ class TestSeams(unittest.TestCase):
         doc = page_doc(prose(20000, 12), "whole")
         (run, h), = self.runs(doc)
         texts = [ch.text for ch in doc.chunks]
-        (seam,) = X._run_seams(texts, run, h)
+        for version in (X.BOUNDS_GITLEAKS, "8.0.0"):
+            with mock.patch.object(X, "_gitleaks_version", lambda v=version: v):
+                self.assertEqual(X._run_seams(texts, run, h)[1:], ([], 0), version)
+        (seam,), _w, _u = X._run_seams(texts, run, h)
         body = window_body(doc)
         self.assertEqual((seam.g0, seam.g1, seam.n), (0, len(body), len(body)))
         self.assertEqual(seam.text, X._slice_prefix(texts[0][:h] + body) + body)
@@ -224,38 +258,104 @@ class TestSeams(unittest.TestCase):
         step = C.WINDOW - C.OVERLAP
         self.assertEqual(seam.own, tuple(sorted(x for m in range(1, len(texts)) for x in (m * step, m * step + C.OVERLAP))))
 
-    def test_a_long_runs_seams_reach_past_every_cut_and_stay_under_a_slice(self):
-        body = prose(300000, 13)
-        doc = file_doc(body, "long")
+    def seams(self, doc, version=X.BOUNDS_GITLEAKS):
         (run, h), = self.runs(doc)
-        texts = [ch.text for ch in doc.chunks]
-        with mock.patch.object(X, "_gitleaks_version", lambda: X.BOUNDS_GITLEAKS):
-            seams = X._run_seams(texts, run, h)
-        r = X._window_bound(texts[0][:h] + body)
-        self.assertGreater(len(seams), 3)
-        step = C.WINDOW - C.OVERLAP
-        cuts = list(range(1, len(run)))
-        covered = []
+        with mock.patch.object(X, "_gitleaks_version", lambda: version):
+            seams, withheld, unpinned = X._run_seams([ch.text for ch in doc.chunks], run, h)
+        body = window_body(doc)
+        owners = {}
         for s in seams:
             self.assertLessEqual(len(body[s.g0:s.g1].encode("utf-8")), X.SLICE_BYTES)
             self.assertLess(len(s.text.encode("utf-8")) + 43, X.FRAGMENT_MIN_BYTES)
             self.assertEqual(s.text[s.pre:], body[s.g0:s.g1])
-            for m in cuts:
-                a = m * step
-                if a in s.own:
-                    covered.append(m)
-                    self.assertTrue(s.g0 == 0 or s.g0 < a - r, m)
-                    self.assertTrue(s.g1 == len(body) or s.g1 > a + C.OVERLAP + r, m)
-                    held = [i for i, _a, _n, _h in s.members]
+            held = [i for i, _a, _n, _h in s.members]
+            for m in range(1, len(run)):
+                if m * STEP in s.own:
+                    self.assertNotIn(m, owners, "a cut owned by two seams")
+                    owners[m] = s
+                    self.assertIn(m * STEP + C.OVERLAP, s.own)
                     self.assertIn(run[m - 1], held)
                     self.assertIn(run[m], held)
-        self.assertEqual(sorted(covered), cuts)          # every cut, by one seam
-        with mock.patch.object(X, "_gitleaks_version", lambda: "8.0.0"):
-            self.assertIs(X._run_seams(texts, run, h), X.UNSLICEABLE)
-        blob = file_doc(body[:100000] + "\n" + rnd(60000, B64) + "\n" + body[:100000], "blob")
-        (run, h), = self.runs(blob)
-        with mock.patch.object(X, "_gitleaks_version", lambda: X.BOUNDS_GITLEAKS):
-            self.assertIs(X._run_seams([ch.text for ch in blob.chunks], run, h), X.UNSLICEABLE)
+        return run, body, seams, owners, withheld, unpinned
+
+    def test_a_long_runs_seams_reach_past_every_cut_and_stay_under_a_slice(self):
+        """Prose: every cut has a seam reaching more than three times the longest bounded match past both its edges,
+        with this gitleaks and with another (whose seams are counted, so the scan can log them); nothing withheld."""
+        doc = file_doc(prose(300000, 13), "long")
+        lb = 3 * X.LONGEST_BOUNDED_MATCH
+        for version in (X.BOUNDS_GITLEAKS, "8.0.0"):
+            with self.subTest(gitleaks=version):
+                run, body, seams, owners, withheld, unpinned = self.seams(doc, version)
+                self.assertGreater(len(seams), 3)
+                self.assertEqual(sorted(owners), list(range(1, len(run))))      # every cut, by one seam
+                self.assertEqual(withheld, [])
+                self.assertEqual(unpinned, 0 if version == X.BOUNDS_GITLEAKS else len(seams))
+                for m, s in owners.items():
+                    self.assertTrue(s.g0 == 0 or s.g0 < m * STEP - lb, m)
+                    self.assertTrue(s.g1 == len(body) or s.g1 > m * STEP + C.OVERLAP + lb, m)
+
+    def test_a_long_run_a_seam_can_hold_is_held_whole_by_each_seam_it_meets(self):
+        """A 60,000-character run of key characters: every cut within the rest of a one-line match of it (2,560
+        bytes) has a seam holding all of it and that much on each side, and nothing is withheld."""
+        base = prose(200000, 17)
+        blob = rnd(60000, B64)
+        doc = file_doc(base[:100000] + "\n" + blob + "\n" + base[100000:], "blob")
+        run, body, seams, owners, withheld, unpinned = self.seams(doc)
+        rs = body.index(blob)
+        re_ = rs + len(blob)
+        rest = X.ONE_LINE_REST
+        self.assertEqual((withheld, unpinned), ([], 0))
+        near = [m for m in owners if rs - rest < m * STEP + C.OVERLAP and m * STEP < re_ + rest]
+        self.assertGreater(len(near), 20)
+        for m in near:
+            self.assertLessEqual(owners[m].g0, rs - rest, m)
+            self.assertGreaterEqual(owners[m].g1, re_ + rest, m)
+        lb = 3 * X.LONGEST_BOUNDED_MATCH                # a cut far from it: its stretch is the bound's alone
+        for c in (re_ + 20000, rs - 20000):
+            c -= c % STEP
+            self.assertEqual(X._cut_stretches(body, [(c, c + C.OVERLAP)]), [(c - lb - 1, c + C.OVERLAP + lb + 1)])
+
+    def test_a_run_no_seam_can_hold_withholds_only_the_chunks_around_it(self):
+        """A 100,000-character run: no seam of a slice's size holds it with the rest on each side, so the chunks of
+        the cuts near it are withheld, and only those; with another gitleaks, the seams there are cut down to a
+        slice's size instead and nothing is withheld."""
+        base = prose(140000, 18)
+        blob = rnd(100000, B64)
+        doc = file_doc(base[:60000] + "\n" + blob + "\n" + base[60000:], "huge")
+        run, body, seams, owners, withheld, unpinned = self.seams(doc)
+        rs = body.index(blob)
+        re_ = rs + len(blob)
+        rest = X.ONE_LINE_REST
+        self.assertEqual(unpinned, 0)
+        wins = windows_of(doc)
+        inside = [run[k] for k, (a, e) in enumerate(wins) if rs <= a and e <= re_]
+        self.assertGreater(len(inside), 30)
+        self.assertTrue(set(inside) <= set(withheld))
+        for k, (a, e) in enumerate(wins):
+            if run[k] in withheld:                      # each one meets the run or the rest around it
+                self.assertTrue(a < re_ + rest + C.OVERLAP + 1 and e > rs - rest - C.OVERLAP - 1, k)
+        self.assertLess(len(withheld), len(inside) + 6)
+        self.assertGreater(len(owners), 40)             # the cuts away from it keep their seams
+        run, body, seams, owners, withheld, unpinned = self.seams(doc, "8.0.0")
+        self.assertEqual(withheld, [])
+        self.assertEqual(sorted(owners), list(range(1, len(run))))
+        self.assertEqual(unpinned, len(seams))
+
+    def test_a_long_measured_stretch_is_held_whole(self):
+        """Lines of exactly 64 base64 characters (what the key-lines rule reads, whatever their armour) longer than
+        the bound around a cut: the seam of a cut inside them holds them all."""
+        lines = "\n".join(rnd(64, B64) for _ in range(300))           # 19,500 characters
+        base = prose(60000, 19)
+        doc = note_doc(base[:20000] + "\n" + lines + "\n" + base[20000:], "lines")
+        run, body, seams, owners, withheld, unpinned = self.seams(doc)
+        ks = body.index(lines)
+        ke = ks + len(lines)
+        self.assertEqual(withheld, [])
+        inner = [m for m in owners if ks + 6000 < m * STEP < ke - 6000]
+        self.assertTrue(inner)
+        for m in inner:
+            self.assertLessEqual(owners[m].g0, ks, m)
+            self.assertGreaterEqual(owners[m].g1, ke, m)
 
     def test_a_marked_seams_spans_map_back(self):
         text = "abcdefghij" * 3
@@ -379,9 +479,178 @@ class TestSecretsAcrossChunkCuts(Staging, unittest.TestCase):
         self.assertGreaterEqual(stats["redactions." + stats_rule], n)
         self.assert_nothing_staged()
 
-    def test_a_long_run_no_seam_can_cover_is_withheld(self):
-        body = prose(100000, 15) + "\n" + rnd(60000, B64) + "\n" + prose(100000, 16)
-        self.check_withheld([file_doc(body, "blob")], X.UNSLICEABLE)
+    def test_a_long_run_no_seam_can_hold_withholds_the_chunks_around_it_alone(self):
+        """A 100,000-character run of key characters withholds the chunks around it (ls-unsliceable), and only
+        those: a token across a cut far from it is redacted in both chunks, and every other chunk is stored."""
+        token = signed_token(1934)
+        at = 5 * STEP + 2600
+        blob = rnd(100000, B64)
+        body = text_with(token, at, 30000, 14) + "\n" + blob + "\n" + prose(30000, 16)
+        doc = file_doc(body, "blob")
+        kept, stats = X.redact_docs([doc], self.staging)
+        (got,) = kept
+        line = X.withheld_line(doc)
+        withheld = [k for k, ch in enumerate(got.chunks) if ch.text == line]
+        wb = window_body(doc)
+        rs = wb.index(blob)
+        wins = windows_of(doc)
+        self.assertGreater(len(withheld), 30)
+        self.assertEqual(stats["chunks_withheld"], len(withheld))
+        self.assertEqual(stats["redactions." + X.UNSLICEABLE], len(withheld))
+        for k, (a, e) in enumerate(wins):
+            if k in withheld:
+                self.assertGreater(e, rs - X.ONE_LINE_REST - C.OVERLAP, k)
+            elif not any(p in doc.chunks[k].text for p in pieces(token)):
+                self.assertEqual(got.chunks[k].text, doc.chunks[k].text, k)
+        held = [k for k, ch in enumerate(doc.chunks) if any(p in ch.text for p in pieces(token))]
+        self.assertEqual(held, [5, 6])
+        for k in held:
+            self.assertEqual([p for p in pieces(token) if p in got.chunks[k].text], [], k)
+            self.assertIn("[redacted: ", got.chunks[k].text)
+        self.assert_nothing_staged()
+
+    def test_a_long_run_a_seam_can_hold_withholds_nothing(self):
+        """A 52,000-character base64 image in a Markdown file and a 53,000-character line of numbers and commas in a
+        note, each in 150 KB of text: a seam holds each with its cuts, so every chunk is stored."""
+        image = "![chart](data:image/png;base64," + rnd(52000, B64) + ")"
+        rng = random.Random(5)
+        numbers = ",".join(str(rng.randint(10000, 99999)) for _ in range(8900))
+        self.assertGreater(len(numbers), 53000)
+        docs = [file_doc(prose(50000, 25) + "\n" + image + "\n" + prose(50000, 26), "image"),
+                note_doc(prose(50000, 27) + "\n" + numbers + "\n" + prose(50000, 28), "numbers")]
+        kept, stats = X.redact_docs(docs, self.staging)
+        self.assertEqual(stats["chunks_withheld"], 0)
+        for got, doc in zip(kept, docs):
+            self.assertGreater(len(window_body(doc).encode("utf-8")), X.SLICE_BYTES)
+            self.assertEqual([ch.text for ch in got.chunks], [ch.text for ch in doc.chunks])
+        self.assert_nothing_staged()
+
+    def test_with_another_gitleaks_the_seams_still_redact_and_withhold_nothing(self):
+        """A gitleaks other than the one the bounds come from: a token across a cut in a 150 KB text is still
+        redacted in both chunks, nothing is withheld for want of the bounds, and the scan logs that its seams were
+        cut without them."""
+        token = signed_token(1934)
+        at = 20 * STEP + 2600
+        doc = file_doc(text_with(token, at, 150000, 14), "other")
+        self.assertGreater(len(window_body(doc).encode("utf-8")), X.SLICE_BYTES)
+        seen = []
+        with mock.patch.object(X, "_gitleaks_version", lambda: "8.31.0"), \
+                mock.patch.object(C, "log_event", lambda kind, **f: seen.append((kind, f))):
+            kept, stats = X.redact_docs([doc], self.staging)
+        self.assertEqual(stats["chunks_withheld"], 0)
+        for ch in kept[0].chunks:
+            self.assertEqual([p for p in pieces(token) if p in ch.text], [], ch.seq)
+        logged = [f for kind, f in seen if kind == "scan-bounds-unpinned"]
+        self.assertEqual(len(logged), 1)
+        self.assertGreater(logged[0]["seams"], 1)
+        self.assertEqual(logged[0]["gitleaks"], "8.31.0")
+        self.assert_nothing_staged()
+
+    def test_a_password_whose_words_stay_in_the_chunk_before(self):
+        """A Google app password inside the overlap just after a window starts, the words that name it only in the
+        chunk before (the next chunk can't see them): redacted in both chunks, on its own line or after the words."""
+        label = "App password for the mail client, from the account page:"
+        cases = []
+        for reader, make in READERS:
+            for k, sep in ((5, "\n"), (40, "\n"), (8, " ")):
+                pw = app_password()
+                doc = placed(make, "%s-ap-%d" % (reader, k), label + sep, pw, STEP + k)
+                body = window_body(doc)
+                self.assertLess(body.lower().rindex("app password", 0, STEP + k), STEP)
+                held = [ch.seq for ch in doc.chunks if pw in ch.text]
+                self.assertEqual(held, [0, 1])
+                self.assertNotIn("app password", doc.chunks[1].text.lower())
+                cases.append(("%s +%d" % (reader, k), doc, pw))
+        kept, stats = X.redact_docs([d for _l, d, _p in cases], self.staging)
+        self.assertEqual(stats["chunks_withheld"], 0)
+        for (label_, doc, pw), got in zip(cases, kept):
+            with self.subTest(case=label_):
+                for ch in got.chunks:
+                    self.assertNotIn(pw, ch.text, ch.seq)
+                    self.assertNotIn(pw[:9], ch.text, ch.seq)
+                    self.assertNotIn(pw[10:], ch.text, ch.seq)
+                self.assertIn("[redacted: ls-google-app-password]", got.chunks[1].text)
+        self.assert_nothing_staged()
+
+    def test_a_token_whose_rules_word_is_chunks_before_it(self):
+        """sourcegraph-access-token and facebook-access-token run on any text holding their word, wherever it is:
+        a token two chunks after the word is redacted, as it is when the word is in its own chunk."""
+        cases = []
+        for reader, make in READERS:
+            for n, (lw, line, label, token) in enumerate((
+                    ("sourcegraph", "We moved the code search to Sourcegraph last year.", "id ", rnd(40, HEX)),
+                    ("facebook", "Notes on the Facebook page for the shop.", "creds ",
+                     "%d|%s" % (random.randint(10 ** 15, 10 ** 16 - 1), rnd(32, LOWER + "0123456789"))))):
+                body = line + "\n" + prose(7000, 23 + n) + "\n" + label + token + "\n" + prose(3000, 25 + n)
+                doc = make(body, "%s-far-%d" % (reader, n))
+                (k,) = [ch.seq for ch in doc.chunks if token in ch.text]
+                self.assertGreaterEqual(k, 2)
+                self.assertNotIn(lw, doc.chunks[k].text.lower())
+                self.assertEqual([ch.seq for ch in doc.chunks if lw in ch.text.lower()], [0])
+                cases.append(("%s %s" % (reader, lw), doc, token, k))
+        kept, stats = X.redact_docs([d for _l, d, _t, _k in cases], self.staging)
+        self.assertEqual(stats["chunks_withheld"], 0)
+        for (label_, doc, token, k), got in zip(cases, kept):
+            with self.subTest(case=label_):
+                for ch in got.chunks:
+                    self.assertNotIn(token, ch.text, ch.seq)
+                self.assertEqual(got.chunks[k].redactions, 1)
+                for j, ch in enumerate(got.chunks):
+                    if j != k:
+                        self.assertEqual(ch.text, doc.chunks[j].text, j)
+        self.assert_nothing_staged()
+
+    def test_gitleaks_gets_more_time_for_the_seams_it_reads(self):
+        """Seams add to what gitleaks reads, so its time limit grows with them, by their share of the bytes and
+        never past twice TIMEOUT_S; a batch without seams keeps TIMEOUT_S; and the limit reaches gitleaks."""
+        token = signed_token()
+        doc = note_doc(text_with(token, 2300), "time")
+        short = note_doc(prose(1000, 29), "short")
+        real = X._gitleaks
+        given = []
+
+        def wrap(work, in_dir, *rest):
+            given.append((os.path.basename(in_dir), rest[1]))
+            return real(work, in_dir, *rest)
+        with mock.patch.object(X, "_gitleaks", wrap):
+            X.redact_docs([doc], self.staging)
+            first = given[0]
+            self.assertEqual(first[0], "chunks")
+            self.assertGreater(first[1], X.TIMEOUT_S)
+            self.assertLessEqual(first[1], 2 * X.TIMEOUT_S)
+            del given[:]
+            X.redact_docs([short], self.staging)
+            self.assertEqual(given, [("chunks", X.TIMEOUT_S)])
+        with mock.patch.object(X, "TIMEOUT_S", 0.0001):
+            with self.assertRaises(X.SecretScanError):
+                X.redact_docs([short], self.staging)
+        self.assert_nothing_staged()
+
+    def test_a_seam_still_holding_a_finding_withholds_only_the_chunks_holding_it(self):
+        """The check pass reports a finding in a seam near its end, in the last chunk alone: that chunk is
+        withheld, and the token across the first cut is still redacted in the chunks before."""
+        token = signed_token()
+        doc = page_doc(text_with(token, 1700), "residual")
+        n = len(doc.chunks) + 1
+        real = X._gitleaks
+
+        def seam_still_finds(work, in_dir, *rest):
+            found = real(work, in_dir, *rest)
+            if os.path.basename(in_dir) == "check":
+                with open(os.path.join(in_dir, "%d.txt" % n), encoding="utf-8") as f:
+                    lines = f.read().split("\n")
+                at = len(lines) - 3                     # the seam ends with its text's last lines, then the canary
+                self.assertGreater(len(lines[at - 1]), 10)
+                found[n] = found.get(n, []) + [{"rule": "jwt", "sl": at, "sc": 2, "el": at, "ec": 6}]
+            return found
+        with mock.patch.object(X, "_gitleaks", seam_still_finds):
+            kept, stats = X.redact_docs([doc], self.staging)
+        (got,) = kept
+        line = X.withheld_line(doc)
+        self.assertEqual([ch.text == line for ch in got.chunks], [False] * (len(doc.chunks) - 1) + [True])
+        for ch in got.chunks[:-1]:
+            self.assertEqual([p for p in pieces(token) if p in ch.text], [], ch.seq)
+        self.assert_nothing_staged()
 
     def test_a_seam_gitleaks_did_not_read_withholds_its_chunks(self):
         token = signed_token()
