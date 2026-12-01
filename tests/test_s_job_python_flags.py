@@ -14,9 +14,10 @@ sys.path, and no bytecode written.
   "${NAME}"), passes -I -B first (read from the scripts' text; comment lines aside), and the check itself sees each
   of those spellings in an invented script;
 - no script runs a launcher (libexec/hayfind or hayfind-run, by its path or through a variable set to it, such as
-  $CLI and $MODRUN) as a command of its own, directly or through the job's `run NAME` step: its
-  `#!/usr/bin/env python3` line would start the system Python without -I -B; the check sees each such spelling,
-  and leaves alone a launcher handed to an interpreter, in an invented script;
+  $CLI and $MODRUN) as a command of its own, directly, as the condition of if, elif, while or until, in a brace
+  group, behind nohup, command, env or timeout, or through the job's `run NAME` step: its `#!/usr/bin/env python3`
+  line would start the system Python without -I -B; the check sees each such spelling, and leaves alone a launcher
+  handed to an interpreter, in an invented script;
 - a .pth file in the user site-packages of a temp $HOME, which /usr/bin/python3 would run at start-up without -I,
   never runs when the freshness check raises an alert (its notify call), in the daily run and the job's.
 
@@ -88,10 +89,12 @@ def calls(name):
     return out
 
 
-# Where a word starts a command: a line's start, after ; & | ( then do else exec time !, an unescaped ` or $(, or as
-# the command the job's `run NAME` step runs; then any NAME=value words before it.
-COMMAND_START = (r"""(?:^|[;&|(]|(?<!\\)`|(?<!\\)\$\(|\b(?:then|do|else|exec|time)\s|!\s|\brun\s+[\w.-]+\s)\s*"""
-                 r"""(?:[A-Za-z_]\w*=\S*\s+)*""")
+# Where a word starts a command: a line's start, after ; & | ( then do else elif if while until exec time ! or {, an
+# unescaped ` or $(, or as the command the job's `run NAME` step runs; then any NAME=value words (a value with no $(
+# or ` in it) and the prefix commands nohup, command, env, /usr/bin/env and timeout N before it, in any order.
+COMMAND_START = (r"""(?:^|[;&|(]|(?<!\\)`|(?<!\\)\$\(|\b(?:then|do|else|elif|if|while|until|exec|time)\s|!\s|"""
+                 r"""(?<![$\w])\{\s|\brun\s+[\w.-]+\s)\s*"""
+                 r"""(?:(?:[A-Za-z_]\w*=(?:(?!\$\(|`)\S)*|nohup|command|env|/usr/bin/env|timeout\s+\S+)\s+)*""")
 
 
 def launcher_names(*names):
