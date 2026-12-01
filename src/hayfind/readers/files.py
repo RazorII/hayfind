@@ -15,7 +15,8 @@ the first root is denied or no root can be read.
 
 Conversion:
   md, txt         UTF-8 (errors replaced); heading_chunks then windows (corpus.py's file_chunks)
-  html            a stdlib HTMLParser extractor that drops script and style (no network)
+  html            a stdlib HTMLParser extractor that drops script and style (no network), stopped after
+                  HTML_SECONDS: a page past it is a failed conversion
   docx doc rtf odt  /usr/bin/textutil -convert txt -stdout, on a copy in staging/tmp (60 s)
   pdf             a copy in staging/tmp (size-checked), then pdftotext and pdfinfo on the copy (120 s);
                   under 40 characters of text → a header-only chunk, counted pdf_no_text
@@ -40,6 +41,7 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
@@ -61,6 +63,7 @@ MAX_EML_BYTES = 25_000_000          # an email's attachments are skipped, so a b
 MAX_BINARY_BYTES = 300_000_000      # pdf and office files: copied to staging first
 MAX_CHARS = 2_000_000               # extracted text is capped here
 MIN_PDF_TEXT = 40
+HTML_SECONDS = 10                   # an HTML conversion stops here; a real 2 MB page takes about 0.1 s
 TEXTUTIL = C.tool("textutil")         # each: the profile's tools.<name>, else found on PATH (common.tool)
 PDFTOTEXT = C.tool("pdftotext")
 PDFINFO = C.tool("pdfinfo")
@@ -79,6 +82,9 @@ def claimed(rel):
 
 # ------------------------------------------------------------------ conversion
 
+_mono = time.monotonic
+
+
 class _HTMLText(HTMLParser):
     SKIP = {"script", "style"}
     BLOCK = {"p", "div", "br", "li", "tr", "td", "th", "h1", "h2", "h3", "h4", "h5", "h6", "section",
@@ -87,8 +93,15 @@ class _HTMLText(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.out, self.title, self.skip, self.in_title = [], [], 0, False
+        self.deadline = _mono() + HTML_SECONDS
+
+    def _tick(self):
+        # The parser calls back at least once per step, so this bounds a document whatever its shape.
+        if _mono() > self.deadline:
+            raise TimeoutError("timed out after %d seconds" % HTML_SECONDS)
 
     def handle_starttag(self, tag, attrs):
+        self._tick()
         if tag in self.SKIP:
             self.skip += 1
         elif tag == "title":
@@ -97,6 +110,7 @@ class _HTMLText(HTMLParser):
             self.out.append("\n")
 
     def handle_endtag(self, tag):
+        self._tick()
         if tag in self.SKIP:
             self.skip = max(0, self.skip - 1)
         elif tag == "title":
@@ -105,17 +119,34 @@ class _HTMLText(HTMLParser):
             self.out.append("\n")
 
     def handle_data(self, data):
+        self._tick()
         if self.skip:
             return
         (self.title if self.in_title else self.out).append(data)
 
+    def handle_comment(self, data):
+        self._tick()
+
+    def handle_decl(self, decl):
+        self._tick()
+
+    def handle_pi(self, data):
+        self._tick()
+
+    def unknown_decl(self, data):
+        self._tick()
+
 
 def html_text(html):
-    """(text, title) from HTML, script and style dropped, one line per block."""
+    """(text, title) from HTML, script and style dropped, one line per block. Raises TimeoutError when the parse
+    takes longer than HTML_SECONDS: the standard parser takes time growing with the square of the length on some
+    broken input on Python 3.9 (a crafted 2 MB page would take hours), so no page holds the job up longer."""
     p = _HTMLText()
     try:
         p.feed(html)
         p.close()
+    except TimeoutError:
+        raise
     except Exception:                                    # a broken page still gives what was parsed
         pass
     lines = [" ".join(l.split()) for l in "".join(p.out).split("\n")]
@@ -322,21 +353,26 @@ def read_doc(p, rel, st, ctx, known_hash=None):
         chash = C.sha256_bytes(raw)
         if known_hash and chash == known_hash:
             return KeyOnly(doc_id, key, date, date)
-        if kind == "eml":
-            text, meta = eml_text(raw)
-            for k in ("from", "to", "subject"):
-                if meta[k]:
-                    extra["eml_" + k] = meta[k]
-            title = sub = _one_line(meta["subject"])
-        else:
-            # Universal newlines, as corpus.py's read_text gives it: a CRLF or CR file must chunk exactly as
-            # the model benchmark measured, without \r in the stored text.
-            text = raw.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
-            if kind == "html":
-                text, t = html_text(text)
-                title = sub = _one_line(t)
+        try:
+            if kind == "eml":
+                text, meta = eml_text(raw)
+                for k in ("from", "to", "subject"):
+                    if meta[k]:
+                        extra["eml_" + k] = meta[k]
+                title = sub = _one_line(meta["subject"])
             else:
-                title = _one_line(_first_heading(text))
+                # Universal newlines, as corpus.py's read_text gives it: a CRLF or CR file must chunk exactly as
+                # the model benchmark measured, without \r in the stored text.
+                text = raw.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
+                if kind == "html":
+                    text, t = html_text(text)
+                    title = sub = _one_line(t)
+                else:
+                    title = _one_line(_first_heading(text))
+        except TimeoutError as e:                        # the HTML conversion ran out of time: header only
+            ctx.stats["errors"] += 1
+            C.log_event("convert-failed", path=rel, error=str(e)[:300])
+            text, title, sub = "", "", ""
     text = text[:MAX_CHARS]
     ws = [] if os.path.isabs(rel) else C.ws_tags_for(rel)     # folder tags are the first root's folders only
     return C.Doc(doc_id=doc_id, source="file", title=title or os.path.basename(rel), date=date,
