@@ -177,8 +177,9 @@ class HtmlTimeLimitChecks(object):
         self.assertLess(took, 8, "the page's HTML conversion ran %.1f s past a 2 s limit" % took)
 
     def test_a_page_the_parser_gives_up_on_keeps_what_was_read(self):
-        title, body = L.html_to_text("<p>kept words</p><![")
-        self.assertEqual(body, "kept words")
+        page = "<p>kept words</p><![foo[ bar ]]>"     # 3.9.6's parser raises on this marked section
+        self.assertEqual(L.html_to_text(page)[1], "kept words")
+        self.assertEqual(F.html_text(page)[0], "kept words")
 
     def test_a_page_past_the_limit_is_an_error_that_timed_out(self):
         net = RecordingCurl(200, b"<html><body><p>words</p></body></html>")
