@@ -18,9 +18,9 @@ closer to the words.
 
 ls-url-credential takes a URL's query or fragment value named like a credential. TestUrlCredentialValue: its value
 runs on through every character RFC 3986 lets a query value hold up to the next & ; # or blank (! * $ ' ( ) , : @ ?
-among them), as redact.redact_url takes a link's whole value, and the rule is measured from its anchors
-(MEASURED_RULES), so the window bound holds a value however it is punctuated; with gitleaks, a password holding any
-of them is redacted whole, and the parameter after it is kept.
+among them), and the [ ] { } | ^ the WHATWG URL Standard leaves raw in a query, as redact.redact_url takes a link's
+whole value, and the rule is measured from its anchors (MEASURED_RULES), so the window bound holds a value however it
+is punctuated; with gitleaks, a password holding any of them is redacted whole, and the parameter after it is kept.
 
 The classes that run gitleaks skip without it, as the other gitleaks tests do. The texts are invented and the keys
 random: never a real secret.
@@ -213,6 +213,7 @@ class TestAppPasswordNearItsWords(Staging, unittest.TestCase):
 
 
 SPECIAL = "!*$'(),:@?"              # characters RFC 3986 lets a query value hold besides letters, digits and -._~%+/=
+SPECIAL += "[]{}|^"                 # and those the WHATWG URL Standard leaves raw in a query besides
 
 
 def url_rule():
@@ -244,11 +245,14 @@ class TestUrlCredentialValue(unittest.TestCase):
                 self.assertEqual(rx.search(text).group(), "?token=" + value + closing)
 
     def test_its_value_is_measured_from_its_anchors(self):
-        value_class = url_rule()["regex"].rsplit("=[", 1)[1].split("]", 1)[0]
+        value_class = url_rule()["regex"].rsplit("=[", 1)[1].rsplit("]{4,}", 1)[0]
         chars = set()
         i = 0
         while i < len(value_class):
-            if value_class[i + 1:i + 2] == "-" and i + 2 < len(value_class):
+            if value_class[i] == chr(92):           # an escaped character: itself
+                chars.add(value_class[i + 1])
+                i += 2
+            elif value_class[i + 1:i + 2] == "-" and i + 2 < len(value_class):
                 chars.update(chr(c) for c in range(ord(value_class[i]), ord(value_class[i + 2]) + 1))
                 i += 3
             else:
