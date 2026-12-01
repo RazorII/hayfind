@@ -88,7 +88,7 @@ def _under(p, base):
 
 def _without_data_volume(p):
     """`p` without a leading /System/Volumes/Data (in any letter case): the same place, as the deny-list spells it
-    (/System/Volumes/Data/Users/x/.ssh is /Users/x/.ssh)."""
+    (/System/Volumes/Data/Users/me/.ssh is /Users/me/.ssh)."""
     n = len(DATA_VOLUME)
     while p[:n].casefold() == DATA_VOLUME.casefold() and p[n:n + 1] in ("", "/"):
         p = p[n:] or "/"
