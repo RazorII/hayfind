@@ -56,7 +56,7 @@ from pathlib import Path
 from unittest import mock
 
 import _mcp_checks as M                    # noqa: E402  (the temp home, the fake server and its answers)
-from _harness import PKG, SRC, FIRST_ROOT_VAR, patch_first_root   # noqa: E402
+from _harness import PKG, ROOT, SRC, FIRST_ROOT_VAR, patch_first_root   # noqa: E402
 from _reader_plugin import write_profile   # noqa: E402
 
 from hayfind import cmd_mcp as MCP         # noqa: E402
@@ -242,6 +242,13 @@ class PrintChecks(_InProcess):
         self.assertEqual(MCP.PLAIN_PATH,
                          "A path is not a link: give it as plain text, and never make a file:// link from it.")
         self.assertEqual((MCP.WHERE_LABEL, MCP.LINK_LABEL), ("where: ", OPEN))
+
+    def test_the_contract_says_when_a_plug_in_edit_reaches_it(self):
+        text = (ROOT / "docs" / "contracts.md").read_text(encoding="utf-8")
+        self.assertIn("It reads the plug-ins from the deploy's copies when the deploy copied their folders (4.2), so a "
+                      "plug-in edit reaches it once the next deploy has run and the app has started it again, and it "
+                      "never deploys itself", text)
+        self.assertNotIn("reaches it with the next deploy", text)
 
 # ------------------------------------------------------------------ the checks
 
