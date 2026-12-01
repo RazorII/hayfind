@@ -2,16 +2,22 @@
 
     scripts/run-tests.sh test_s_job_python_flags
 
-The index job (run_job.sh, job_steps.sh), the freshness check and the deploy run under bash, which holds the
-Mac's file permissions, and every Python they start inherits them. So each call of the system Python there
-passes -I -B, as the scheduler's always did: no PYTHON* variable, no user site-packages (no .pth file runs and no
-user-installed distribution's entry points are seen), no script folder or working folder on sys.path, and no
-bytecode written.
+The index job (run_job.sh, job_steps.sh), the freshness check, the deploy and the full build (build_full.sh) run
+under bash, which holds the Mac's file permissions, and every Python they start inherits them. So each call of the
+system Python there passes -I -B, as the scheduler's always did: no PYTHON* variable, no user site-packages (no
+.pth file runs and no user-installed distribution's entry points are seen), no script folder or working folder on
+sys.path, and no bytecode written.
 
-- every place those scripts run /usr/bin/python3, by its path or through a variable that holds it ($PY, or any
-  other variable set to it or to such a variable, written $NAME, "$NAME", ${NAME} or "${NAME}"), passes -I -B
-  first (read from the scripts' text; comment lines aside), and the check itself sees each of those spellings in
-  an invented script;
+- every script in libexec/ is read (a new one included), and the five known job scripts are among them;
+- every place those scripts run /usr/bin/python3, by its path, as a bare `python3`, or through a variable that
+  holds it ($PY, or any other variable set to it or to such a variable, written $NAME, "$NAME", ${NAME} or
+  "${NAME}"), passes -I -B first (read from the scripts' text; comment lines aside), and the check itself sees each
+  of those spellings in an invented script;
+- no script runs a launcher (libexec/hayfind or hayfind-run, by its path or through a variable set to it, such as
+  $CLI and $MODRUN) as a command of its own, directly, as the condition of if, elif, while or until, in a brace
+  group, behind nohup, command, env or timeout, or through the job's `run NAME` step: its `#!/usr/bin/env python3`
+  line would start the system Python without -I -B; the check sees each such spelling, and leaves alone a launcher
+  handed to an interpreter, in an invented script;
 - a .pth file in the user site-packages of a temp $HOME, which /usr/bin/python3 would run at start-up without -I,
   never runs when the freshness check raises an alert (its notify call), in the daily run and the job's.
 
@@ -35,8 +41,10 @@ require_temp_home("test_s_job_python_flags")
 
 from test_s_freshness_models import Tree   # noqa: E402
 
-SCRIPTS = ("run_job.sh", "job_steps.sh", "freshness_check.sh", "deploy.sh")
+KNOWN = ("build_full.sh", "deploy.sh", "freshness_check.sh", "job_steps.sh", "run_job.sh")
+SCRIPTS = tuple(sorted(p.name for p in LIBEXEC.glob("*.sh")))    # every job script, a new one included
 SYSTEM_PY = "/usr/bin/python3"
+LAUNCHERS = ("hayfind", "hayfind-run")                            # each starts on #!/usr/bin/env python3
 COMMENT = re.compile(r"(?:^|\s)#(?:\s.*)?$")          # a comment line, or a comment after a command
 ASSIGN = re.compile(r"""^\s*(?:(?:export|local|readonly|declare(?:\s+-\w+)*)\s+)?"""
                     r"""([A-Za-z_]\w*)=(["']?)(\S*?)\2(?:\s|;|$)""")   # NAME=value, NAME="value", local NAME=...
@@ -65,14 +73,14 @@ def system_python_names(*names):
 
 def call_pattern(names):
     alt = "|".join(sorted(re.escape(v) for v in names))
-    return re.compile(r'(?<![\w/$={])(?<!=")(?:/usr/bin/python3|"\$(?:%s)"|"\$\{(?:%s)\}"|\$\{(?:%s)\}|\$(?:%s)\b)'
-                      % (alt, alt, alt, alt))
+    return re.compile(r'(?<![\w/$={])(?<!=")(?:/usr/bin/python3|python3(?![\w.-])|"\$(?:%s)"|"\$\{(?:%s)\}"|'
+                      r'\$\{(?:%s)\}|\$(?:%s)\b)' % (alt, alt, alt, alt))
 
 
 def calls(name):
     """(line number, the line, what follows the call) of every call of the system Python in a script, comments
-    aside: by its path, or through a variable that holds it (system_python_names), written $NAME, "$NAME",
-    ${NAME} or "${NAME}"; an assignment's value is not a call."""
+    aside: by its path, as a bare python3, or through a variable that holds it (system_python_names), written
+    $NAME, "$NAME", ${NAME} or "${NAME}"; an assignment's value is not a call."""
     call = call_pattern(system_python_names(name))
     out = []
     for n, line in enumerate(_lines(name), 1):
@@ -81,7 +89,43 @@ def calls(name):
     return out
 
 
+# Where a word starts a command: a line's start, after ; & | ( then do else elif if while until exec time ! or {, an
+# unescaped ` or $(, or as the command the job's `run NAME` step runs; then any NAME=value words (a value with no $(
+# or ` in it) and the prefix commands nohup, command, env, /usr/bin/env and timeout N before it, in any order.
+COMMAND_START = (r"""(?:^|[;&|(]|(?<!\\)`|(?<!\\)\$\(|\b(?:then|do|else|elif|if|while|until|exec|time)\s|!\s|"""
+                 r"""(?<![$\w])\{\s|\brun\s+[\w.-]+\s)\s*"""
+                 r"""(?:(?:[A-Za-z_]\w*=(?:(?!\$\(|`)\S)*|nohup|command|env|/usr/bin/env|timeout\s+\S+)\s+)*""")
+
+
+def launcher_names(*names):
+    """Every variable these scripts (and `names`) set to a path whose last part is a launcher: CLI, MODRUN, ..."""
+    files = "|".join(re.escape(x) for x in LAUNCHERS)
+    out = set()
+    for name in SCRIPTS + names:
+        if (LIBEXEC / name).is_file():
+            for m in map(ASSIGN.match, _lines(name)):
+                if m and re.search(r"(?:^|/)(?:%s)$" % files, m.group(3)):
+                    out.add(m.group(1))
+    return out
+
+
+def launcher_pattern(names):
+    var = "|".join(sorted(re.escape(v) for v in names)) or "(?!)"
+    files = "|".join(re.escape(x) for x in LAUNCHERS)
+    return re.compile(COMMAND_START + r"""(["']?)(?:\$\{(?:%s)\}|\$(?:%s)\b|[^\s"';&|()=]*/(?:%s)|(?:%s))\1"""
+                      r"""(?=\s|;|\)|$)""" % (var, var, files, files))
+
+
+def launcher_runs(name):
+    """(line number, the line) of every place a script runs a launcher as a command of its own, comments aside."""
+    run = launcher_pattern(launcher_names(name))
+    return [(n, line) for n, line in enumerate(_lines(name), 1) if run.search(line)]
+
+
 class TestFlags(unittest.TestCase):
+    def test_every_job_script_is_read(self):
+        self.assertEqual(sorted(set(KNOWN) - set(SCRIPTS)), [], SCRIPTS)
+
     def test_py_holds_the_system_python(self):
         found = 0
         for name in SCRIPTS:
@@ -100,6 +144,13 @@ class TestFlags(unittest.TestCase):
                     self.assertRegex(rest, r"^\s+-I\s+-B(\s|$)", "%s:%d runs the system Python without -I -B: %s"
                                      % (name, n, line.strip()))
         self.assertGreaterEqual(seen, 20)
+
+    def test_no_launcher_runs_on_its_own_first_line(self):
+        for name in SCRIPTS:
+            for n, line in launcher_runs(name):
+                with self.subTest(script=name, line=n):
+                    self.fail("%s:%d runs a launcher on its #!/usr/bin/env python3 line, not isolated: %s"
+                              % (name, n, line.strip()))
 
 
 class TestCallCheck(unittest.TestCase):
@@ -133,6 +184,58 @@ class TestCallCheck(unittest.TestCase):
         self.assertEqual([n for n, line, rest in got], list(range(4, 13)), got)
         isolated = [n for n, line, rest in got if re.match(r"^\s+-I\s+-B(\s|$)", rest)]
         self.assertEqual(isolated, [12], got)
+
+    def invented(self, text):
+        tmp = tempfile.mkdtemp(prefix="hf-jpf-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        with open(os.path.join(tmp, "invented.sh"), "w") as f:
+            f.write(text)
+        p = mock.patch(__name__ + ".LIBEXEC", Path(tmp))
+        p.start()
+        self.addCleanup(p.stop)
+        return "invented.sh"
+
+    def test_a_bare_python3_is_a_call(self):
+        name = self.invented("\n".join(['python3 x.py',                 # 1 calls
+                                         'x=$(python3 -c y)',            # 2
+                                         'env python3 -I -B x.py',       # 3 isolated
+                                         '/opt/x/python3.14 y',          # 4 neither
+                                         'echo python3-config', '']))    # 5
+        got = calls(name)
+        self.assertEqual([n for n, line, rest in got], [1, 2, 3], got)
+        self.assertEqual([n for n, line, rest in got if re.match(r"^\s+-I\s+-B(\s|$)", rest)], [3], got)
+
+    # Each a launcher run as a command of its own (the line is flagged), or not (it isn't).
+    LAUNCHED = ('"$CLI" collect', '$MODRUN notify job', '"${CLI}" gc', 'exec "$CLI" status',
+                '"$HERE/hayfind-run" notify a b', '/x/code/hayfind/libexec/hayfind wait-ac',
+                'cd x && hayfind search q', 'if true; then "$CLI" status; fi', 'x=$("$CLI" jobmeta get d)',
+                'run collect "$CLI" collect', 'A=1 B="2" "$TOOL" x', 'f || "$MODRUN" notify job s b',
+                'x=`hayfind status`', 'if "$CLI" status; then :; fi', 'elif "$CLI" x; then', 'while "$CLI" x; do',
+                'until "$CLI" x', '{ "$CLI" gc; }', 'f() { "$CLI" gc; }', 'nohup "$CLI" gc &', 'command "$CLI" gc',
+                'env "$CLI" gc', '/usr/bin/env "$CLI" gc', 'timeout 5 "$CLI" gc', 'nohup env A=1 "$MODRUN" x',
+                'if ! "$CLI" x; then')
+    NOT_LAUNCHED = ('CLI="$LIBEXEC/hayfind"', 'MODRUN="$LIBEXEC/hayfind-run"', 'TOOL=/x/libexec/hayfind',
+                    '"$PY" -I -B "$CLI" collect', '/usr/bin/python3 -I -B "$H/code/hayfind/libexec/hayfind-run" x',
+                    'run collect "$PY" -I -B "$CLI" a', 'run embed venv "$MODRUN" embed run',
+                    'run_heavy replay "$MODRUN" replay run', '"$VENV" "$CODE/hayfind/libexec/hayfind-run" embed run',
+                    'for f in "$HERE/hayfind-run" "$PKG/x.py"; do', '[ -f "$H/code/hayfind/notify.py" ]',
+                    'echo "see hayfind setup"', 'echo done  # "$CLI" in a comment',
+                    'echo "run \\`hayfind setup --venv\\`" >&2', 'x=$("$PY" "$CLI" jobmeta get d)',
+                    'x=$("$PY" -I -B "$CLI" jobmeta get d)', 'if "$PY" -I -B "$CLI" status; then',
+                    'while read -r line; do echo "$line"; done', 'nohup "$PY" -I -B "$CLI" gc &',
+                    'env -i PATH=/usr/bin "$PY" -I -B "$CLI" x', 'timeout 5 "$PY" -I -B "$CLI" gc',
+                    '{ echo "$CLI"; }', 'A=`date` "$PY" -I -B "$CLI" x')
+    # A launcher handed to the system Python without -I -B is the call check's, not this one's.
+    UNISOLATED_CALL = 'x=$("$PY" "$CLI" jobmeta get d)'
+
+    def test_a_launcher_run_as_a_command_is_found(self):
+        lines = ['CLI="$LIBEXEC/hayfind"', 'MODRUN="$LIBEXEC/hayfind-run"', 'TOOL=/x/libexec/hayfind']
+        name = self.invented("\n".join(lines + list(self.LAUNCHED) + list(self.NOT_LAUNCHED) + [""]))
+        self.assertEqual(launcher_names(name), {"CLI", "MODRUN", "TOOL"})
+        found = [line for n, line in launcher_runs(name)]
+        self.assertEqual([line.strip() for line in found], list(self.LAUNCHED))
+        unisolated = [line for n, line, rest in calls(name) if not re.match(r"^\s+-I\s+-B(\s|$)", rest)]
+        self.assertIn(self.UNISOLATED_CALL, unisolated)
 
 
 class TestUserSite(unittest.TestCase):
