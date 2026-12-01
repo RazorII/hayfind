@@ -34,7 +34,8 @@ How a page is fetched:
     sites refuse, while curl uses the system's), redirects followed by hand (at most 5, each target through the
     skip list and the routes), every address the host resolves to checked against the LAN ranges and the
     connection pinned to it, text and HTML only, turned into markdown with the standard library within
-    HTML_SECONDS (a page past it is an error that timed out).
+    HTML_SECONDS (a page past it is an error that timed out). Every curl here starts with -q (no .curlrc is
+    read, so none can change redirects, logins or the proxy behind these checks) and -g (no URL globbing).
     pages.fetcher names another one (a plug-in's PAGE_FETCHER = Fetcher(...)); unset, the first one installed is
     used (by order, then name), and `plain` always is.
   * Every fetcher and route writes into this run's folder under pages/.incoming/; each finished file is then
@@ -268,9 +269,11 @@ class Http:
 
 
 def curl_get(url, timeout=30):
-    """One GET through curl: no redirects, https only, headers kept for Retry-After."""
-    argv = [_curl(), "-sS", "-i", "--max-time", str(timeout), "--connect-timeout", "15", "--proto", "=https",
-            "-A", settings().user_agent, "-H", "Accept: application/json", "-w", _CODE_MARK + "%{http_code}", url]
+    """One GET through curl: no redirects, https only, headers kept for Retry-After; -q first (no .curlrc) and -g
+    (no URL globbing), as for the plain fetcher."""
+    argv = [_curl(), "-q", "-g", "-sS", "-i", "--max-time", str(timeout), "--connect-timeout", "15", "--proto",
+            "=https", "-A", settings().user_agent, "-H", "Accept: application/json", "-w", _CODE_MARK + "%{http_code}",
+            url]
     rc, out, err = RUNNER.run(argv, timeout + 15)
     return parse_curl(rc, out or b"", err or b"")
 
@@ -1393,7 +1396,7 @@ def plain_get(run, url):
             return {"status": "ERROR", "message": "refusing a private/local address (%s)" % local[0]}
         pin = "%s:%d:%s" % (host, port, "[%s]" % addrs[0] if ":" in addrs[0] else addrs[0])
         timeout, cut = run.budget(PF_TIMEOUT)
-        argv = [_curl(), "-sS", "-i", "--max-time", str(int(timeout)), "--connect-timeout", "15",
+        argv = [_curl(), "-q", "-g", "-sS", "-i", "--max-time", str(int(timeout)), "--connect-timeout", "15",
                 "--proto", "=http,https", "--max-filesize", str(PLAIN_MAX_BYTES), "--resolve", pin,
                 "-A", settings().user_agent, "-H", "Accept: " + PLAIN_ACCEPT, "-w", _CODE_MARK + "%{http_code}", cur]
         rc, out, err = RUNNER.run(argv, timeout + 15)
