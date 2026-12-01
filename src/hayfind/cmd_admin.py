@@ -299,7 +299,8 @@ def cmd_calibrate(a):
     """Measure the reword threshold from a model benchmark's files, which the caller names: --queries (the main
     model's cached query vectors, as searchlog.calibrate reads them) and --reword (each question with its
     rewrite). No folder is assumed, so without both it says so in one line and the default threshold stands
-    (exit 0)."""
+    (exit 0). --write keeps the threshold in the state folder's state/, and only `hayfind setup` makes the state
+    folder: without one it refuses (exit 3), as a search does, and makes nothing."""
     from hayfind import searchlog
     if not a.queries or not a.reword:
         print("calibrate-reword: name both files, --queries (the benchmark's cached query vectors) and --reword "
@@ -315,6 +316,9 @@ def cmd_calibrate(a):
     except ValueError as e:
         return die(1, "calibrate-reword: %s" % e)
     if a.write:
+        if not C.HOME.is_dir():      # only `hayfind setup` makes the state folder
+            return die(EXIT_NO_INDEX, "%s doesn't exist: `hayfind setup` creates it, with its Time Machine "
+                                      "exclusion" % C.HOME)
         searchlog.write_calibration(res)
     print("reword threshold %.2f: %.0f%% of %d question↔rewrite pairs reach it, %.2f%% of %d random pairs%s"
           % (res["threshold"], 100 * res["rewrite_pass"], res["n_pairs"], 100 * res["random_pass"], res["n_random"],
