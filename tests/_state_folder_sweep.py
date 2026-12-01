@@ -7,17 +7,19 @@ subcommands cli.parser() builds and every subcommand under them; for a command t
 whose only argument is the rest of the line), the parser of the program it hands them to, found by running it
 with that parser's parse_args stopped (collect, pages, report; embed and replay, which go to the venv, where the
 interpreter can import them). Each command then runs with the state folder missing under a missing folder: once
-with what it requires, once with each of its options alone, and once with all of them (the first of each mutually
-exclusive group); a positional with choices runs once for each choice. None may make the state folder, anything in
-it or the missing folder above it, and argparse must take every command line built (so each run reaches the
-command itself). `setup` is left out: it is the command that makes the state folder.
+with what it requires, once with each of its options alone (an option with choices once for each choice), and once
+with all of them (the first of each mutually exclusive group); a positional with choices runs once for each choice.
+The whole plan runs twice: with page fetching off and with it on. None may make the state folder, anything in it or
+the missing folder above it, and argparse must take every command line built (so each run reaches the command
+itself). `setup` is left out: it is the command that makes the state folder.
 
 The values an option or positional gets come from its type and choices, or by its name from VALUES (a time where a
 command wants HH:MM, the invented benchmark files calibrate-reword measures, and so on); the options themselves
 always come from the parsers, so an option added later is run too. selftest runs on a tree of one module and no
 tests (its hidden --engine), since its own run is the whole suite. Every run gets its own HOME and a profile made
-from the tests' fixture and invented overlay, with no plug-in folders, page fetching off and the GPU lock in its
-default place (the state folder's run/), and on /usr/bin/python3 no venv; on the venv the venv is the one running
+from the tests' fixture and invented overlay, with no plug-in folders, page fetching off (or on, with curl
+/usr/bin/false, so no run can reach the network) and the GPU lock in its default place (the state folder's run/),
+and on /usr/bin/python3 no venv; on the venv the venv is the one running
 the tests (HAYFIND_VENV_PYTHON), so embed, replay and gc's embed step run too. Fake models, no launchd, no
 autodeploy, on battery never. Every path and value here is invented.
 
@@ -150,9 +152,10 @@ def benchmark_files(folder):
     return paths
 
 
-def profile(folder):
-    """The tests' fixture with its invented overlay, its roots in `folder`, no plug-in folders, page fetching off and
-    no gpu.lock_dir (the lock's default place is the state folder's run/)."""
+def profile(folder, fetch=False):
+    """The tests' fixture with its invented overlay, its roots in `folder`, no plug-in folders, page fetching off (on
+    with `fetch`, curl then /usr/bin/false, so nothing reaches the network) and no gpu.lock_dir (the lock's default
+    place is the state folder's run/)."""
     root, projects = os.path.join(folder, "root"), os.path.join(folder, "projects")
     for d in (root, projects):
         os.makedirs(d, mode=0o700, exist_ok=True)
@@ -169,7 +172,9 @@ def profile(folder):
                 base[k] = v
     merge(prof, json.loads(OVERLAY.read_text(encoding="utf-8")))
     prof["plugin_paths"] = []
-    prof.setdefault("pages", {})["fetch"] = False
+    prof.setdefault("pages", {})["fetch"] = bool(fetch)
+    if fetch:
+        prof.setdefault("tools", {})["curl"] = "/usr/bin/false"
     prof.get("gpu", {}).pop("lock_dir", None)
     path = os.path.join(folder, "profile.json")
     with open(path, "w", encoding="utf-8") as f:
@@ -222,6 +227,8 @@ def argvs(node, prefix, fill, path=()):
         out.append((path, prefix + base + pos_args(False)))
         for a in loose:
             out.append((path, prefix + base + args(a) + pos_args(False)))
+            for c in (a["choices"] or [])[1:]:          # an option's other choices, each alone
+                out.append((path, prefix + base + [a["opts"][0], c] + pos_args(False)))
         later = {d for g in node["groups"] for d in g[1:]}
         if loose or len(pos_args(True)) > len(pos_args(False)):
             out.append((path, prefix + base + [x for a in loose if a["dest"] not in later for x in args(a)]
@@ -249,17 +256,19 @@ class StateFolderSweepChecks(object):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.q, self.r = benchmark_files(self.tmp)
         self.profile = profile(self.tmp)
+        os.makedirs(os.path.join(self.tmp, "fetch-on"), mode=0o700)
+        self.profile_fetch = profile(os.path.join(self.tmp, "fetch-on"), fetch=True)
         self.engine = os.path.join(self.tmp, "eng", "root")
         os.makedirs(os.path.join(self.engine, "hayfind"), mode=0o700)
         with open(os.path.join(self.engine, "hayfind", "invented.py"), "w") as f:
             f.write("X = 1\n")
         self.n = 0
 
-    def env(self, run):
+    def env(self, run, prof=None):
         e = dict(os.environ)
         for k in ("HAYFIND_GPU_DIR", "HAYFIND_VENV_PYTHON", "HAYFIND_PROFILE"):
             e.pop(k, None)
-        e.update({"HAYFIND_HOME": os.path.join(run, "gone", "state"), "HAYFIND_PROFILE": self.profile,
+        e.update({"HAYFIND_HOME": os.path.join(run, "gone", "state"), "HAYFIND_PROFILE": prof or self.profile,
                   "HOME": os.path.join(run, "home"), "HAYFIND_NO_LAUNCHD": "1", "HAYFIND_NO_AUTODEPLOY": "1",
                   "HAYFIND_FAKE_MODELS": "1", "HAYFIND_DRY_MAIL": "1", "HAYFIND_FAKE_BATTERY": "0",
                   "PYTHONDONTWRITEBYTECODE": "1"})
@@ -294,11 +303,11 @@ class StateFolderSweepChecks(object):
             out += argvs(node, [name], fill, (name,))
         return tree, unique(out)
 
-    def one(self, path, argv):
+    def one(self, path, argv, prof=None):
         run = self.new_run()
         argv = [a.replace("{tmp}", run) for a in argv]
         try:
-            r = subprocess.run([sys.executable, "-I", "-B", str(LIBEXEC / "hayfind")] + argv, env=self.env(run),
+            r = subprocess.run([sys.executable, "-I", "-B", str(LIBEXEC / "hayfind")] + argv, env=self.env(run, prof),
                                capture_output=True, text=True, timeout=TIMEOUT, stdin=subprocess.DEVNULL, cwd=run)
             rc, err = r.returncode, r.stderr
         except subprocess.TimeoutExpired:
@@ -309,31 +318,35 @@ class StateFolderSweepChecks(object):
             made.insert(0, "gone")
         home = os.path.join(run, "home")
         elsewhere = sorted(os.path.relpath(os.path.join(d, n), home) for d, ds, fs in os.walk(home) for n in ds + fs)
-        return {"path": list(path), "argv": argv, "rc": rc, "err": err[-600:], "made": made, "home": elsewhere}
+        return {"path": list(path), "argv": argv, "rc": rc, "err": err[-600:], "made": made, "home": elsewhere,
+                "fetch": prof == self.profile_fetch}
 
     def test_no_command_makes_the_state_folder(self):
         tree, plan = self.plan()
         self.assertIn("setup", tree["subs"])
+        runs = [(p, a, prof) for prof in (self.profile, self.profile_fetch) for p, a in plan]
         with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
-            results = list(pool.map(lambda pa: self.one(*pa), plan))
-        made = [(r["argv"], r["rc"], r["made"]) for r in results if r["made"]]
+            results = list(pool.map(lambda pap: self.one(*pap), runs))
+        made = [(r["argv"], r["rc"], r["made"], "fetch on" if r["fetch"] else "fetch off") for r in results
+                if r["made"]]
         refused = [(r["argv"], r["err"]) for r in results
                    if r["rc"] == 2 and ("error: argument" in r["err"] or "error: the following" in r["err"]
                                         or "invalid choice" in r["err"] or "unrecognized arguments" in r["err"])]
         hung = [r["argv"] for r in results if r["rc"] is None]
         ran = {tuple(r["path"][:1]) for r in results}
-        sys.stderr.write("state-folder sweep (%s): %d runs of %d commands\n"
+        sys.stderr.write("state-folder sweep (%s): %d runs of %d commands, page fetching off and on\n"
                          % ("venv" if self.venv else "stdlib", len(results), len({tuple(r["path"]) for r in results})))
         for r in results:                               # and what each made in its own HOME, which isn't checked
             last = (r["err"].strip().splitlines() or [""])[-1][:160] if r["rc"] else ""
-            sys.stderr.write("  rc=%s %s%s%s\n" % (r["rc"], " ".join(r["argv"]),
+            sys.stderr.write("  %s rc=%s %s%s%s\n" % ("on " if r["fetch"] else "off", r["rc"], " ".join(r["argv"]),
                                                     "  [HOME: %s]" % ", ".join(r["home"][:6]) if r["home"] else "",
                                                     "  | %r" % last if last else ""))
         self.assertEqual(made, [], "a command made the state folder or a folder above it")
         self.assertEqual(refused, [], "argparse refused a command line the sweep built")
         self.assertEqual(hung, [])
         self.assertEqual(ran, {(n,) for n in tree["subs"] if n not in SKIPPED})
-        self.assertGreater(len(results), 60)
+        self.assertGreater(len(results), 120)
+        self.assertEqual(sum(1 for r in results if r["fetch"]), len(plan))
 
     def test_the_parsers_are_read_whole(self):
         tree = self.tree()
