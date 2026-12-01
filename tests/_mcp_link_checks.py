@@ -8,21 +8,27 @@ What they hold the code to:
     when every path shown has its link or no result has a path; with no plug-in the text is the one before link
     hooks plus that sentence, and both tools' descriptions say what a path is;
   * the checks on an answer: the url's length counted whole (2,048), a lowercase ASCII scheme other than file,
-    javascript, data and vbscript, and only the allowed ASCII characters; the place without file:// in any case,
-    without other control characters or half of a UTF-16 pair, on one line, NFC, cut to 2,048 with an ellipsis;
-    a refused answer gives no link and the next hook is asked; and no answer here holds file:// but that sentence;
-  * containment: a hook that raises (SystemExit too), a module that fails at import, broken declarations, a hook
-    that hangs (benched for the process, its thread left behind, the process still ending at once on EOF), a call
-    with too little time left: each costs links and never an answer;
+    javascript, data and vbscript, and only the allowed ASCII characters; the place without other control
+    characters or half of a UTF-16 pair, on one line, NFC, cut to 2,048 with an ellipsis; in neither field a
+    file: link, however it is written (any case, a zero-width character inside, a look-alike letter or slash);
+    only an OpenLink itself whose fields are plain str; a refused answer gives no link and the next hook is asked;
+    and no answer here holds file:// but that sentence;
+  * containment: a hook that raises (SystemExit and KeyboardInterrupt too, nothing of it on stderr), a module that
+    fails at import, broken declarations, a hook that hangs (benched for the process, its thread left behind, the
+    process still ending at once on EOF), a call with too little time left, a search near its deadline while the
+    loader is held (the words as given, in time): each costs links and never an answer;
   * the hit: a path and a root of letters from a non-Latin block with spaces, exactly as the server and the
     profile give them; the first root as HAYFIND_FIRST_ROOT sets it, "" with none; the source object as a copy;
     the hooks asked in order, the first answer that isn't None counting;
   * the one loader: a plug-in import that blocks forever (a FIFO nobody writes) leaves initialize at once,
     tools/list within LOAD_WAIT_S plus 1.5 s saying the sources can't be listed right now, searches and a read
-    answering; a slow import that finishes is waited for, one past the wait is listed once it has loaded; a read
-    sent first beside a slow link-hook module and the search after it import the module once;
+    answering; a registry rebuild after the load that blocks holds the loader's thread and nothing else (the tool
+    list waits once, searches and reads answer at once with their links); a slow import that finishes is waited
+    for, one past the wait is listed once it has loaded; a read sent first beside a slow link-hook module and the
+    search after it import the module once;
   * the call log: ` links=N` only with a link hook installed, ` link_problem=WORD` when one arose, the line
-    before link hooks unchanged without one, and no url, place, path, id or exception text on stderr.
+    before link hooks unchanged without one (a plug-in that fails to load included), and no url, place, path, id
+    or exception text on stderr.
 Every root, path, title and scheme here is invented (the scheme is example-open:).
 
 stdlib only; runs on /usr/bin/python3 3.9 and the venv.
