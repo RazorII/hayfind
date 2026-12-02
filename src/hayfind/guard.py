@@ -26,11 +26,11 @@ caseless match that a second fold never changes, and keeps the casefolded compar
 name could otherwise stop matching. Listing a folder to learn how the volume spells a name in it judges that folder
 as a folder (never by the file rules) and decides nothing about reading it. The walk lists each folder once itself
 and its listing serves the lookups in it; a link's lookup in a folder the walk hasn't reached yet lists that folder
-once more at most (once per spelling of it, a walk; none when a kept listing serves), so a walk stays linear; and a
-listing is kept across safe_opens while its folder is unchanged. A folder name the walk skips matches in any letter
-case and Unicode form, directly and through a link alike. A browser profile, found by its marker file, is never
-listed or opened; following a symlink into one may lstat the path on the way (metadata only) before the target is
-refused.
+at most once more for each spelling of it the links use, a walk (none when a kept listing serves), so a walk stays
+linear; and a listing is kept across safe_opens while its folder is unchanged. A folder name the walk skips
+matches in any letter case and Unicode form, directly and through a link alike. A browser profile, found by its
+marker file, is never listed or opened; following a symlink into one may lstat the path on the way (metadata
+only) before the target is refused.
 
 Each refusal rule is one line tagged `# RULE <name>`. test_s_foundation.py removes them one at a time
 and proves the credential test then fails, so no rule is dead weight and none can quietly go missing.
