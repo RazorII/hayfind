@@ -12,6 +12,8 @@ What they hold the code to:
     spelling that reaches one, is still refused;
   * the walk lists a folder once, however many names in it a rule looks at, through a root reached by a link too,
     and one safe_open lists a folder once at most;
+  * a folder name the walk skips (the built-in ones and exclude.dir_names) matches the folder in any letter case
+    and either Unicode form, directly, through a link and when rederive makes a document again;
   * an exclude.paths entry naming a folder whose name holds a credential file's word matches the folder in another
     letter case too, as any other folder's entry does.
 Every document and path here is invented.
@@ -53,6 +55,7 @@ from hayfind import guard as G             # noqa: E402
 from hayfind.readers import files as F     # noqa: E402
 
 TEXT = "an invented line\n"
+UMLAUT = chr(0x308)                          # a combining diaeresis: NFD spells a-umlaut as "a" + this
 
 
 def mkdtemp(prefix):
@@ -297,6 +300,44 @@ class ListingCountChecks(object):
                                      TEXT.encode())
                 self.assertEqual(seen.twice(), [])
                 self.assertEqual(seen.count[os.path.join(root, "a")], 1)
+
+# ====================================================================== skipped folders in any letter case
+
+class SkipCaseChecks(object):
+    NFD = "Pla" + UMLAUT + "ne"                  # a folder name decomposed on disk
+    SKIPPED = ["Node_Modules/pkg/readme.md", "Private/x.md", "docs/to_nm.md", "docs/to_private.md",
+               NFD.upper() + "/y.md", "docs/to_plane.md"]
+
+    def tree(self):
+        root = mkdtemp("hf-fl-skip-")
+        self.addCleanup(shutil.rmtree, root, True)
+        write(root, "Private/x.md")
+        write(root, "Node_Modules/pkg/readme.md")
+        write(root, self.NFD.upper() + "/y.md")
+        write(root, "docs/plain.md")
+        for name, target in (("to_private.md", "../Private/x.md"), ("to_nm.md", "../Node_Modules/pkg/readme.md"),
+                             ("to_plane.md", "../" + self.NFD.upper() + "/y.md")):
+            os.symlink(target, os.path.join(root, "docs", name))
+        return root
+
+    def skip(self):
+        return set(F.BUILTIN_SKIP_DIRS) | {"private", C.nfc(self.NFD)}
+
+    def test_the_walk_skips_a_folder_in_another_letter_case(self):
+        root = self.tree()
+        self.assertEqual(walk(root, skip_dirs=self.skip()), ["docs/plain.md"])
+        kept = [C.nfc(x) for x in walk(root, skip_dirs=set(F.BUILTIN_SKIP_DIRS))]
+        self.assertEqual(sorted(kept), sorted(C.nfc(x) for x in (self.NFD.upper() + "/y.md", "Private/x.md",
+                                                                  "docs/plain.md", "docs/to_plane.md",
+                                                                  "docs/to_private.md")))
+
+    def test_rederive_skips_it_too(self):
+        root = self.tree()
+        with _Rederive(self, root, skip=self.skip()) as rederive:
+            for rel in self.SKIPPED:
+                with self.subTest(rel=ascii(rel)):
+                    self.assertIsNone(rederive(C.nfc(rel)))
+            self.assertIsNotNone(rederive("docs/plain.md"))
 
 # ====================================================================== an exclusion of such a folder
 

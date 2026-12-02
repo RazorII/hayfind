@@ -407,12 +407,13 @@ def rederive(doc_id, staging):
     """The re-derive gate's way back to one document (derived.py): its file made again with the converters installed
     now, exactly as read_doc makes it and never a KeyOnly, its producer handed over with derived.made_by (or
     derived.failed). None when the file is gone or the walk wouldn't read it any more: another kind, claimed by
-    another reader, hidden or under a hidden folder, under a SKIP_DIRS folder (with the profile's exclude.dir_names),
-    below a symlinked folder (the walk never goes through one, whatever it points to), a symlink whose target leaves
-    the root or sits in such a place (guard.link_target_skipped), excluded by
-    guard.excluded where the guard has it, or refused by the guard; derived.Unavailable when it is there
-    but can't be read now (a cloud placeholder, a failing read, a refused root). A later root's document (its id an
-    absolute path) is made under that root, as _walk_root names it (_root_of)."""
+    another reader, hidden or under a hidden folder, under a SKIP_DIRS folder (with the profile's exclude.dir_names;
+    in any letter case and either Unicode form, as walk() compares them), below a symlinked folder (the walk never
+    goes through one, whatever it points to), a symlink whose target leaves the root or sits in such a place
+    (guard.link_target_skipped), excluded by guard.excluded where the guard has it, or refused by the guard;
+    derived.Unavailable when it is there but can't be read now (a cloud placeholder, a failing read, a refused
+    root). A later root's document (its id an absolute path) is made under that root, as _walk_root names it
+    (_root_of)."""
     from hayfind import derived as D
     import collections
     if not doc_id.startswith("file:"):
@@ -424,8 +425,8 @@ def rederive(doc_id, staging):
     parts = sub.split("/")
     if not sub or sub.startswith("/") or ".." in parts or not _want(parts[-1]) or claimed(rel):
         return None
-    skip = {C.nfc(n) for n in SKIP_DIRS}                 # NFC on both sides, as walk() compares them
-    if any(p.startswith(".") for p in parts) or any(p in skip for p in parts[:-1]):
+    skip = {G.folded(n) for n in SKIP_DIRS}              # NFC and case-folded on both sides, as walk() compares them
+    if any(p.startswith(".") for p in parts) or any(G.folded(p) in skip for p in parts[:-1]):
         return None                                      # walk() never lists it
     path = os.path.join(root, sub)
     try:

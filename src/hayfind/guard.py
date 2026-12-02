@@ -23,9 +23,9 @@ the name its folder's listing holds for it. A user's own folder named like a sto
 a spelling a listing can't settle, or one checked by name only, is matched case-folded and refused wherever it may
 reach a store. Listing a folder to learn how the volume spells a name in it judges that folder as a folder (never
 by the file rules) and decides nothing about reading it; each folder is listed once a walk (the walk's own listing
-serves) and once a safe_open. A folder name the walk skips matches in either Unicode form. A browser profile,
-found by its marker file, is never listed or opened; following a symlink into one may lstat the path on the way
-(metadata only) before the target is refused.
+serves) and once a safe_open. A folder name the walk skips matches in any letter case and either Unicode form. A
+browser profile, found by its marker file, is never listed or opened; following a symlink into one may lstat the
+path on the way (metadata only) before the target is refused.
 
 Each refusal rule is one line tagged `# RULE <name>`. test_s_foundation.py removes them one at a time
 and proves the credential test then fails, so no rule is dead weight and none can quietly go missing.
@@ -549,16 +549,23 @@ def _ancestor_excluded(real, keys, marker):
 
 # ------------------------------------------------------------------ the walker
 
+def folded(name):
+    """A folder or file name as a case-insensitive volume (APFS's default) compares it: NFC, then casefold. The
+    skip names (skip_dirs, the files reader's SKIP_DIRS) are compared so, on the walk, a link's target and
+    rederive alike."""
+    return C.nfc(name).casefold()
+
+
 def link_target_skipped(real, rroot, skip_dirs=(), hidden=False):
     """True when a symlinked file's resolved target `real` sits where a walk of the resolved root `rroot` never
-    reads it: below a skip_dirs folder (spelled in any case or Unicode form, as the link may spell it) or, without
-    `hidden`, in a dot-folder or as a dotfile. Only the part below the root counts. walk() asks it for every link it
-    meets, and a reader that makes a document again outside the walk asks it too."""
+    reads it: below a skip_dirs folder (spelled in any case or Unicode form, as the walk compares them: folded) or,
+    without `hidden`, in a dot-folder or as a dotfile. Only the part below the root counts. walk() asks it for every
+    link it meets, and a reader that makes a document again outside the walk asks it too."""
     parts = os.path.relpath(C.nfc(real), C.nfc(rroot)).split("/")
     if not hidden and any(x.startswith(".") for x in parts):
         return True
-    folded = {C.nfc(n).casefold() for n in skip_dirs}
-    return any(x.casefold() in folded for x in parts[:-1])
+    skip = {folded(n) for n in skip_dirs}
+    return any(folded(x) in skip for x in parts[:-1])
 
 
 def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on_refuse=None):
@@ -576,11 +583,12 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
     Refused entries (credential stores, browser storage, profile folders, symlinked folders, symlinks that
     leave the root or land on a refused file) are never listed or opened and count `refused`; a root reached
     through a link has each entry checked as listed and as the resolved root spells it. A symlinked file whose
-    target, below the root, sits in a skip_dirs folder (in any letter case) or, without `hidden`, in a
-    dot-folder or is a dotfile, is skipped as the target itself would be (link_target_skipped).
-    skip_dirs: folder names never entered (SKIP_DIRS, SKIP_PROJECTS), matched in NFC on both sides, so a name
-    written in one Unicode form skips the folder stored in the other; max_depth: 1 = only the root's own
-    files; hidden: also enter dot-folders and yield dotfiles; want(name) -> bool filters file names
+    target, below the root, sits in a skip_dirs folder or, without `hidden`, in a dot-folder or is a dotfile, is
+    skipped as the target itself would be (link_target_skipped).
+    skip_dirs: folder names never entered (SKIP_DIRS, SKIP_PROJECTS), matched NFC and case-folded on both sides
+    (folded), as a case-insensitive volume finds a name, so 'private' skips the folder 'Private' and a name written
+    in one Unicode form skips the folder stored in the other, directly and through a link alike; max_depth: 1 = only
+    the root's own files; hidden: also enter dot-folders and yield dotfiles; want(name) -> bool filters file names
     before any check (so files a reader would never read aren't counted); on_refuse(rel, reason) replaces the
     default, which logs each refusal. Each folder is listed once a walk: a name in it the rules look up is found in
     the walk's own listing (_listing).
@@ -596,7 +604,7 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
     check_root(root)
     seen = {}                                            # the names the volume holds: each folder listed once a walk
     rroot = _resolve(root, seen)
-    skip = {C.nfc(n) for n in skip_dirs}                # NFC, as the names it meets are compared
+    skip = {folded(n) for n in skip_dirs}               # NFC and case-folded, as the names it meets are compared
     ex_paths, ex_keys, marker = exclusions()
     nroot = C.nfc(rroot)
 
@@ -711,7 +719,7 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
                 _note_excluded(ctx, rel(p))              # an excluded entry spelled another way
                 continue
             if is_dir:
-                if C.nfc(name) in skip:
+                if folded(name) in skip:
                     continue
                 if max_depth is not None and depth + 1 >= max_depth:
                     continue
