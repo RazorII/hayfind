@@ -388,7 +388,10 @@ def _resolve(path, _seen=None, is_dir=False):
     Every component with another one after it is a folder and is judged as one; the last is judged as `is_dir`
     says: as a file (False, the default: a file's path, and a root, which check_root judges by either reading), as
     a folder (True: a folder _listing lists), or as its own lstat finds it (None: an exclude.paths entry or a path a
-    caller has in hand, either of which may be a folder or a file)."""
+    caller has in hand, either of which may be a folder or a file). With None, a last component that is a symlink
+    is judged as what it reaches: refused by the file rules (refuse()'s lstat found no folder) but let through by
+    the folder rules (so by no deny-list path or parent, which both readings share), it is followed, and its target
+    is then judged, part by part, as the kind it is."""
     if _seen is None:
         _seen = {}
     todo = os.path.abspath(str(path)).split("/")[1:]
@@ -401,7 +404,10 @@ def _resolve(path, _seen=None, is_dir=False):
             out = os.path.dirname(out) or "/"
             continue
         cand = os.path.join(out, name)
-        why = refuse(cand, is_dir=True if todo else is_dir, on_disk=True, _seen=_seen)
+        kind = True if todo else is_dir
+        why = refuse(cand, is_dir=kind, on_disk=True, _seen=_seen)
+        if why and kind is None and not refuse(cand, is_dir=True, on_disk=True, _seen=_seen) and os.path.islink(cand):
+            why = None                                   # a link: judged as what it reaches (its target, below)
         if why: raise Refused(cand, why)  # RULE resolve
         try:
             st = os.lstat(cand)
@@ -486,10 +492,11 @@ def exclusions():
     """(paths, keys, marker) from the profile, read when called: `paths` the exclude.paths entries, each as
     written (NFC, normalised) and resolved through its symlinks; `keys` the (device, inode) of each entry that
     exists, so a spelling that differs only in case still matches on a case-insensitive volume; `marker` the
-    exclude.marker_file name (None: no marker). An entry is judged as the kind it is, a folder as a folder (so a
-    folder named with a credential file's word is resolved and matched like any other). An entry the guard refuses
-    (inside a credential store, or a file with a credential's name) is kept as written and never resolved:
-    nothing under it is ever walked anyway."""
+    exclude.marker_file name (None: no marker). An entry is judged as the kind it is, a folder as a folder and a
+    link as what it reaches (so a folder, or a link to one, named with a credential file's word is resolved and
+    matched like any other; _resolve). An entry the guard refuses (inside a credential store, a file with a
+    credential's name, or a link to either) is kept as written and never resolved: nothing under it is ever walked
+    anyway."""
     marker = C.SETTINGS.get("exclude.marker_file") or None
     paths, keys = [], set()
     for raw in C.SETTINGS.get("exclude.paths") or ():

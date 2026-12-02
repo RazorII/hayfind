@@ -15,7 +15,8 @@ What they hold the code to:
   * a folder name the walk skips (the built-in ones and exclude.dir_names) matches the folder in any letter case
     and either Unicode form, directly, through a link and when rederive makes a document again;
   * an exclude.paths entry naming a folder whose name holds a credential file's word matches the folder in another
-    letter case too, as any other folder's entry does.
+    letter case too, as any other folder's entry does, and so does an entry that is a link to a folder named so;
+    such a link to a credential file or a store is still kept as written.
 Every document and path here is invented.
 
 stdlib only; runs on /usr/bin/python3 3.9 and the venv.
@@ -354,3 +355,39 @@ class ExclusionKindChecks(object):
             self.assertEqual(walk(root), ["docs/plain.md"])
             self.assertTrue(G.excluded(os.path.join(root, "Secrets", "x.md")))
             self.assertFalse(G.excluded(os.path.join(root, "docs", "plain.md")))
+
+    def links(self):
+        root = mkdtemp("hf-fl-excl-")
+        self.addCleanup(shutil.rmtree, root, True)
+        other = mkdtemp("hf-fl-excl-links-")
+        self.addCleanup(shutil.rmtree, other, True)
+        write(root, "archive/x.md")
+        write(root, "docs/plain.md")
+        return root, other
+
+    def test_an_entry_that_is_a_link_named_so_matches_its_folder(self):
+        root, other = self.links()
+        entry = os.path.join(other, "Secrets")   # a link named with a credential file's word, to a folder the root
+        os.symlink(os.path.join(root, "archive"), entry)              # reaches by its own name
+        with mock.patch.dict(C.SETTINGS, {"exclude.paths": [entry], "exclude.marker_file": None}):
+            self.assertEqual(walk(root), ["docs/plain.md"])
+            self.assertTrue(G.excluded(os.path.join(root, "archive", "x.md")))
+            self.assertTrue(G.excluded(os.path.join(entry, "x.md")))
+            self.assertFalse(G.excluded(os.path.join(root, "docs", "plain.md")))
+        path = os.path.join(other, "Credentials")                      # a path in hand that is such a link
+        os.symlink(os.path.join(root, "archive"), path)
+        with mock.patch.dict(C.SETTINGS, {"exclude.paths": [os.path.join(root, "archive")],
+                                          "exclude.marker_file": None}):
+            self.assertTrue(G.excluded(path))
+
+    def test_such_a_link_s_target_is_still_judged_as_it_is(self):
+        root, other = self.links()
+        write(root, "keys/id_rsa", "x")
+        write(root, "App/WebKit/s.md")
+        for target in ("keys/id_rsa", "App/WebKit"):
+            with self.subTest(target=target):
+                entry = os.path.join(other, "Secrets-" + target.split("/")[0])
+                os.symlink(os.path.join(root, target), entry)
+                with mock.patch.dict(C.SETTINGS, {"exclude.paths": [entry], "exclude.marker_file": None}):
+                    paths, keys, marker = G.exclusions()
+                self.assertEqual((paths, keys), ((entry,), frozenset()))   # kept as written, never resolved
