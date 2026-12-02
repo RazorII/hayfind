@@ -17,7 +17,7 @@ hayfind is tested with gitleaks 8.30.1, and `hayfind doctor` warns when yours is
 ## Install
 
 ```
-uv tool install --python 3.14 https://github.com/RazorII/hayfind/releases/download/v0.1.2/hayfind-0.1.2-py3-none-any.whl
+uv tool install --python 3.14 https://github.com/RazorII/hayfind/releases/download/v0.1.3/hayfind-0.1.3-py3-none-any.whl
 uv tool update-shell
 ```
 
