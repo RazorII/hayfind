@@ -78,6 +78,7 @@ def _nfc_casefold(name):
 
 
 _path_key = functools.lru_cache(maxsize=1024)(folded)  # folded() of the deny-list's paths and other fixed paths
+_name_key = functools.lru_cache(maxsize=4096)(folded)  # folded() of the names the rules meet (each parent many times)
 
 
 def _under_folded(p, base):
@@ -145,6 +146,7 @@ SAFARI = os.path.normpath(os.path.expanduser(S.SAFARI_DIR))
 DATA_VOLUME = "/System/Volumes/Data"                    # every path on the data volume has a second spelling here
 _DATA_PARTS = tuple(folded(x) for x in DATA_VOLUME.split("/"))
 _DATA_CASEFOLDED = tuple(x.casefold() for x in DATA_VOLUME.split("/"))
+_DATA_LOWER = DATA_VOLUME.lower()
 
 
 class Refused(Exception):
@@ -170,12 +172,19 @@ def _without_data_volume(p):
     """`p` without a leading /System/Volumes/Data (in any letter case and Unicode form, its parts compared folded or
     casefolded: a part that folds to more or fewer letters, such as an "st" ligature, is still found): the same
     place, as the deny-list spells it (/System/Volumes/Data/Users/me/.ssh is /Users/me/.ssh)."""
+    if p.isascii():                                      # an ASCII part folds letter for letter: compared in place
+        n = len(DATA_VOLUME)
+        while p[:n].lower() == _DATA_LOWER and p[n:n + 1] in ("", "/"):
+            p = p[n:] or "/"
+        return p
     n = len(_DATA_PARTS)
     while True:
         parts = p.split("/", n)                          # the first n parts, then the rest
-        if len(parts) < n or not all(folded(a) == b or a.casefold() == c
-                                     for a, b, c in zip(parts, _DATA_PARTS, _DATA_CASEFOLDED)):
+        if len(parts) < n:
             return p
+        for a, b, c in zip(parts, _DATA_PARTS, _DATA_CASEFOLDED):
+            if folded(a) != b and a.casefold() != c:
+                return p
         p = "/" + parts[n] if len(parts) > n else "/"
 
 
@@ -195,9 +204,10 @@ def refuse(path, is_dir=None, on_disk=False, _seen=None):
     refused wherever it may reach a store. _seen is a lookup cache the caller may share across calls."""
     p = os.path.normpath(C.nfc(str(path)))
     q = _without_data_volume(p)
-    qn, qf = folded(q), q.casefold()                     # folded, and casefolded as before (kept beside it)
-    if _deny_listed(q, p): return "credential store (deny-list)"  # RULE deny-list
-    if qn.startswith(_path_key(SAFARI) + "/") or qf.startswith(SAFARI.casefold() + "/"):
+    qn = folded(q)                                       # folded, and casefolded as before (kept beside it)
+    qf = None if q.isascii() else q.casefold()           # (an ASCII path: the fold alone, the note at folded())
+    if _deny_listed(q, p, qn, qf): return "credential store (deny-list)"  # RULE deny-list
+    if qn.startswith(_path_key(SAFARI) + "/") or (qf is not None and qf.startswith(SAFARI.casefold() + "/")):
         first = q.split("/")[SAFARI.count("/") + 1]      # neither fold adds or drops a "/"
         if first not in S.SAFARI_ALLOWED:
             return "browser profile (Safari, not one of the three allowed items)"
@@ -225,26 +235,35 @@ def refuse(path, is_dir=None, on_disk=False, _seen=None):
     return None
 
 
-def _deny_listed(q, p):
+def _deny_listed(q, p, qn, qf):
     """True when a path is at or under a deny-list path (CRED_PATHS): `q` the path without the data volume, compared
     folded and, kept beside that, casefolded as before folded(); and `p`, the path as written, where taking the data
-    volume off changed it, compared casefolded too (a spelling of the data volume only the fold takes off was
-    compared so before, and still is). An ASCII form needs only the folded compare (see the note at folded())."""
-    keys, before = [folded(q)], ([] if q.isascii() else [q.casefold()])
+    volume off changed it, compared the same two ways (a spelling of the data volume only the fold takes off was
+    compared as written before, and still is). `qn` is q folded and `qf` q casefolded, None for an ASCII path, which
+    needs only the folded compare (see the note at folded())."""
+    keys, before = [qn], ([] if qf is None else [qf])
     if q != p:
-        if p.isascii():
-            keys.append(p.lower())
-        else:
+        keys.append(folded(p))
+        if not p.isascii():
             before.append(p.casefold())
     for c in CRED_PATHS:
-        k = _path_key(c)
-        if any(_under(x, k) for x in keys):
-            return True
-        if before:
-            cf = c.casefold()
-            if any(_under(x, cf) for x in before):
+        k, cf = _deny_key(c)
+        for x in keys:
+            if _under(x, k):
                 return True
+        if before and cf is not None:
+            for x in before:
+                if _under(x, cf):
+                    return True
     return False
+
+
+@functools.lru_cache(maxsize=1024)
+def _deny_key(c):
+    """A deny-list path's keys for _deny_listed: folded, and casefolded as before, None for an ASCII path (a path
+    whose casefold is ASCII folds to that same casefold, the note at folded(), so the folded compare finds all the
+    casefolded one would)."""
+    return folded(c), (None if c.isascii() else c.casefold())
 
 
 class _Spelled(str):
@@ -260,7 +279,7 @@ def _low(name):
 
 def _manager(name):
     """A password manager's or keychain's name (CREDENTIAL_NAME_PARTS) is part of `name`: folded, or as before."""
-    f = folded(name)
+    f = _name_key(name)
     if any(part in f for part in _FOLDED_NAME_PARTS):
         return True
     if name.isascii():
@@ -273,13 +292,13 @@ def _store_dir(name):
     """`name` is a browser store's folder (BROWSER_STORE_DIRS): a _Spelled name folded, or casefolded as before; a
     name the volume holds, as written (a user's own 'Databases' folder is no store's)."""
     if isinstance(name, _Spelled):
-        return folded(name) in _FOLDED_STORE_DIRS or (not name.isascii() and name.casefold() in _FOLD_STORE_DIRS)
+        return _name_key(name) in _FOLDED_STORE_DIRS or (not name.isascii() and name.casefold() in _FOLD_STORE_DIRS)
     return name in S.BROWSER_STORE_DIRS
 
 
 def _file_name(name):
     """`name` is a credential file's whole name (CREDENTIAL_FILES): folded, or as before."""
-    if folded(name) in _FOLDED_FILES:
+    if _name_key(name) in _FOLDED_FILES:
         return True
     return not name.isascii() and _low(name) in (_FOLD_FILES if isinstance(name, _Spelled) else S.CREDENTIAL_FILES)
 
@@ -288,14 +307,14 @@ def _safe_ext(name):
     """`name` ends in a document's, picture's, sound's or script's extension, folded and as before alike: this lets
     a name past the file-part rule, so it holds only where both readings agree and never for more names than
     either."""
-    forms = (folded(name),) if name.isascii() else (folded(name), _low(name))
+    forms = (_name_key(name),) if name.isascii() else (_name_key(name), _low(name))
     return all(os.path.splitext(k)[1][1:] in _SAFE_EXT for k in forms)
 
 
 def _file_part(name):
     """A credential file's or a manager's name is part of `name` (CREDENTIAL_FILE_PARTS, CREDENTIAL_NAME_PARTS):
     folded, or as before."""
-    f = folded(name)
+    f = _name_key(name)
     if any(part in f for part in _FOLDED_FILE_PARTS):
         return True
     if name.isascii():
@@ -747,7 +766,7 @@ class SkipNames(object):
         if name.isascii():                               # both keys are its lower case
             low = name.lower()
             return low in self._keys or low in self._before
-        return folded(name) in self._keys or _nfc_casefold(name) in self._before
+        return _name_key(name) in self._keys or _nfc_casefold(name) in self._before
 
 
 def skip_names(names):
@@ -826,7 +845,8 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
         if not ex_paths:
             return False
         rp = os.path.join(nroot, C.nfc(os.path.relpath(p, root))) if real is None else C.nfc(real)
-        xs = (folded(rp), folded(C.nfc(p)))              # compared folded, as excluded() compares (_under_folded)
+        np = C.nfc(p)
+        xs = (folded(rp),) if rp == np else (folded(rp), folded(np))  # folded, as excluded() compares
         return any(_under(x, _path_key(e)) for e in ex_paths for x in xs)
 
     def ex_key(st):
