@@ -191,8 +191,7 @@ def refuse(path, is_dir=None, on_disk=False, _seen=None):
     p = os.path.normpath(C.nfc(str(path)))
     q = _without_data_volume(p)
     qn, qf = folded(q), q.casefold()                     # folded, and casefolded as before (kept beside it)
-    for c in CRED_PATHS:
-        if _under(qn, _path_key(c)) or _under(qf, c.casefold()): return "credential store (deny-list)"  # RULE deny-list
+    if _deny_listed(qn, qf, p.casefold() if q != p else None): return "credential store (deny-list)"  # RULE deny-list
     if qn.startswith(_path_key(SAFARI) + "/") or qf.startswith(SAFARI.casefold() + "/"):
         first = q.split("/")[SAFARI.count("/") + 1]      # neither fold adds or drops a "/"
         if first not in S.SAFARI_ALLOWED:
@@ -219,6 +218,18 @@ def refuse(path, is_dir=None, on_disk=False, _seen=None):
         return None                                     # a document, picture or script, whatever its name says
     if _file_part(name): return "credential-like file name"  # RULE file-parts
     return None
+
+
+def _deny_listed(qn, qf, pf=None):
+    """True when a path is at or under a deny-list path (CRED_PATHS): `qn` the path folded, `qf` casefolded (as
+    compared before folded()), both without the data volume; `pf`, where taking the data volume off changed the
+    path, the path as written casefolded (a spelling of the data volume only the fold takes off was compared so
+    before, and still is)."""
+    for c in CRED_PATHS:
+        cf = c.casefold()
+        if _under(qn, _path_key(c)) or _under(qf, cf) or (pf is not None and _under(pf, cf)):
+            return True
+    return False
 
 
 class _Spelled(str):
@@ -312,9 +323,11 @@ def _look(folder, name, is_dir, seen):
     """The name `folder` holds for `name`: `name` itself when its listing holds it as written, or when nothing there
     answers to it (no entry folds to it and it can't be lstat'ed: nothing to reach); else the entry a
     case-insensitive volume opens for it (folded alike, or casefolded alike as before; of two, the one a rule
-    meets). None when it can't be told: the folder resolves into a refused place, is or sits in a browser profile,
-    or can't be listed (_listing, which lists each folder once per lookup cache, and keeps a listing while its
-    folder is unchanged). It opens nothing."""
+    meets). An entry found only by the fold and met by no rule settles nothing the casefolded compare didn't: the
+    answer is then what it was before (None when the name can be lstat'ed), so a name refused before is still
+    refused. None when it can't be told: the folder resolves into a refused place, is or sits in a browser
+    profile, or can't be listed (_listing, which lists each folder once per lookup cache, and keeps a listing while
+    its folder is unchanged). It opens nothing."""
     listing = _listing(folder, seen)
     if listing is None:
         return None
@@ -322,10 +335,13 @@ def _look(folder, name, is_dir, seen):
         return name                                      # no such folder: nothing to reach
     if name in listing.names:
         return name
-    hits = listing.matches(name)
+    held = next((n for n in listing.matches(name) if _meets(n, is_dir)), None)
+    if held is not None:
+        return held
+    hits = listing.matches(name, folded_too=False)
     if not hits:
         return None if os.path.lexists(os.path.join(listing.real, name)) else name
-    return next((n for n in hits if _meets(n, is_dir)), hits[0])
+    return hits[0]
 
 
 def _listing(folder, seen):
@@ -377,11 +393,14 @@ class _Names(object):
             self._folds = folds
         return self._folds
 
-    def matches(self, name):
-        """The names here a case-insensitive volume may open for `name`, sorted: those folded alike, and those
-        casefolded alike (as before)."""
+    def matches(self, name, folded_too=True):
+        """The names here a case-insensitive volume may open for `name`, sorted: those casefolded alike (as before)
+        and, with folded_too, those folded alike."""
         folds = self.folds()
-        return sorted(set(folds.get((True, folded(name)), ())) | set(folds.get((False, name.casefold()), ())))
+        found = set(folds.get((False, name.casefold()), ()))
+        if folded_too:
+            found.update(folds.get((True, folded(name)), ()))
+        return sorted(found)
 
 
 def _identity(st):

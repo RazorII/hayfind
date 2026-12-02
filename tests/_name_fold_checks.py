@@ -189,12 +189,17 @@ class OtherCompareChecks(object):
 
     def test_the_data_volume_is_found_however_its_letters_fold(self):
         ligature = "/Sy" + chr(0xFB06) + "em/Volumes/Data"          # an "st" ligature: casefold makes it "st"
-        self.assertEqual(G._without_data_volume(ligature + "/Users/a"), "/Users/a")
-        self.assertEqual(G._without_data_volume("/SYSTEM/volumes/DATA/Users/a"), "/Users/a")
+        self.assertEqual(G._without_data_volume(ligature + "/Users/example/a"), "/Users/example/a")
+        self.assertEqual(G._without_data_volume("/SYSTEM/volumes/DATA/Users/example/a"), "/Users/example/a")
         self.assertEqual(G._without_data_volume("/System/Volumes/Data"), "/")
         self.assertEqual(G._without_data_volume("/System/Volumes/Database/a"), "/System/Volumes/Database/a")
-        home = "/Users/nf-home"
+        home = "/Users/example"
         with mock.patch.object(G, "CRED_PATHS", G.deny_paths(home)):
             self.assertEqual(G.refuse(ligature + home + "/.ssh/config", is_dir=False), "credential store (deny-list)")
             self.assertEqual(G.refuse(home + "/.SSH/config", is_dir=False), "credential store (deny-list)")
             self.assertIsNone(G.refuse(home + "/notes/plain.md", is_dir=False))
+        # A deny-list entry spelled through the data volume still meets a path the fold takes the data volume off,
+        # as it did when that spelling was compared as written.
+        with mock.patch.object(G, "CRED_PATHS", ["/System/Volumes/Data/nf-store"]):
+            self.assertEqual(G.refuse(ligature + "/nf-store/x.md", is_dir=False), "credential store (deny-list)")
+            self.assertIsNone(G.refuse(ligature + "/nf-other/x.md", is_dir=False))
