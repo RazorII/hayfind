@@ -23,9 +23,9 @@ the name its folder's listing holds for it. A user's own folder named like a sto
 a spelling a listing can't settle, or one checked by name only, is matched case-folded and refused wherever it may
 reach a store. Listing a folder to learn how the volume spells a name in it judges that folder as a folder (never
 by the file rules) and decides nothing about reading it; each folder is listed once a walk (the walk's own listing
-serves) and once a safe_open. A folder name the walk skips matches in any letter case and either Unicode form. A
-browser profile, found by its marker file, is never listed or opened; following a symlink into one may lstat the
-path on the way (metadata only) before the target is refused.
+serves), and a listing is kept across safe_opens while its folder is unchanged. A folder name the walk skips matches
+in any letter case and either Unicode form. A browser profile, found by its marker file, is never listed or opened;
+following a symlink into one may lstat the path on the way (metadata only) before the target is refused.
 
 Each refusal rule is one line tagged `# RULE <name>`. test_s_foundation.py removes them one at a time
 and proves the credential test then fails, so no rule is dead weight and none can quietly go missing.
@@ -38,6 +38,8 @@ import errno
 import os
 import stat
 import sys
+import threading
+import time
 
 from hayfind import common as C
 from hayfind import denylist
@@ -71,6 +73,10 @@ _MAX_DEPTH = 8
 _LISTING = "listing"                                    # in a lookup cache: (_LISTING, folder) -> what _listing found
 _WALKED = "walked"                                      # (_WALKED, folder) -> the walk's own entries of that folder
 _NO_FOLDER = "no folder"                                # _listing: no such folder, so no name in it reaches anything
+_KEPT = {}                                              # resolved folder -> (its identity, its listing): _kept_listing
+_KEPT_MAX = 64                                          # folders whose listing is kept
+_KEPT_LOCK = threading.Lock()
+_SETTLED = 3.0                                          # seconds: a folder changed more recently is listed every time
 
 
 def deny_paths(home=None):
@@ -243,7 +249,8 @@ def _look(folder, name, is_dir, seen):
     answers to it (no entry folds to it and it can't be lstat'ed: nothing to reach); else the entry a
     case-insensitive volume opens for it (NFC and casefold equal; of two, the one a rule meets). None when it can't
     be told: the folder resolves into a refused place, is or sits in a browser profile, or can't be listed
-    (_listing, which lists each folder once per lookup cache). It opens nothing."""
+    (_listing, which lists each folder once per lookup cache, and keeps a listing while its folder is unchanged).
+    It opens nothing."""
     listing = _listing(folder, seen)
     if listing is None:
         return None
@@ -262,8 +269,9 @@ def _listing(folder, seen):
     """What `folder` holds, for _look: (its resolved path, its names (NFC), those names by their casefold, each list
     sorted); _NO_FOLDER when there is no such folder; None when it can't be told: the folder resolves into a refused
     place, is or sits in a browser profile, or can't be listed. Found once per folder in `seen`, and from the walk's
-    own listing of it when the walk has one in hand (_WALKED), so a folder is listed once however many of its names
-    are looked up. Listing a folder only to learn how the volume spells a name in it is no decision to read the
+    own listing of it when the walk has one in hand (_WALKED), else from a listing kept while the folder is unchanged
+    (_kept_listing), so a folder is listed once however many of its names are looked up, in one call or across
+    calls. Listing a folder only to learn how the volume spells a name in it is no decision to read the
     folder: it is resolved and judged as a folder (never by the file rules), and whether it may be read is decided
     where the walk, safe_open, rederive or check_root reach it. It lists only a folder every folder rule lets
     through, and opens nothing. A lookup that comes back to this folder while it is in hand can't tell."""
@@ -282,19 +290,55 @@ def _listing(folder, seen):
             return None
         d = os.path.dirname(d)
     if walked is not None:
-        names = [C.nfc(e.name) for e in walked]
+        seen[key] = _folded_listing(real, [C.nfc(e.name) for e in walked])
     else:
-        try:
-            with os.scandir(real) as it:
-                names = [C.nfc(e.name) for e in it]
-        except OSError as e:
-            seen[key] = _NO_FOLDER if e.errno in (errno.ENOENT, errno.ENOTDIR) else None
-            return seen[key]
+        seen[key] = _kept_listing(real)
+    return seen[key]
+
+
+def _folded_listing(real, names):
+    """(real, the names, those names by their casefold), as _listing gives it."""
     folds = {}
     for n in sorted(names):
         folds.setdefault(n.casefold(), []).append(n)
-    seen[key] = (real, frozenset(names), folds)
-    return seen[key]
+    return real, frozenset(names), folds
+
+
+def _identity(st):
+    return st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns
+
+
+def _kept_listing(real):
+    """The listing of the resolved folder `real` (_folded_listing), _NO_FOLDER or None, as _listing says, kept
+    across lookups (and so across safe_opens) while the folder is unchanged, so reads under one folder list its
+    parent once rather than once a read. The folder is stat'ed before it is listed, and a kept listing serves only
+    while the folder's device, inode, mtime and ctime are still those (adding, removing or renaming a name in it
+    changes them). A folder changed within the last _SETTLED seconds is listed and not kept, so a volume that
+    stamps times coarsely (whole seconds) can't hide a change made in the same second. At most _KEPT_MAX folders
+    are kept; the guard rules that let _listing reach the folder are applied on every lookup, kept or not."""
+    try:
+        st = os.stat(real)
+    except OSError as e:
+        return _NO_FOLDER if e.errno in (errno.ENOENT, errno.ENOTDIR) else None
+    ident = _identity(st)
+    with _KEPT_LOCK:
+        kept = _KEPT.get(real)
+    if kept is not None and kept[0] == ident:
+        return kept[1]
+    settled = time.time() - max(st.st_mtime, st.st_ctime) > _SETTLED
+    try:
+        with os.scandir(real) as it:
+            names = [C.nfc(e.name) for e in it]
+    except OSError as e:
+        return _NO_FOLDER if e.errno in (errno.ENOENT, errno.ENOTDIR) else None
+    listing = _folded_listing(real, names)
+    with _KEPT_LOCK:
+        _KEPT.pop(real, None)
+        if settled:
+            while len(_KEPT) >= _KEPT_MAX:
+                del _KEPT[next(iter(_KEPT))]
+            _KEPT[real] = (ident, listing)
+    return listing
 
 
 def _profile_marker(d):

@@ -11,7 +11,8 @@ What they hold the code to:
     as before; a root that is such a parent is refused, as before; a store's own folder under such a parent, or a
     spelling that reaches one, is still refused;
   * the walk lists a folder once, however many names in it a rule looks at, through a root reached by a link too,
-    and one safe_open lists a folder once at most;
+    and one safe_open lists a folder once at most; reads under one folder list its parent once while the parent is
+    unchanged (and settled: not changed in the last few seconds), and again once it changes;
   * a folder name the walk skips (the built-in ones and exclude.dir_names) matches the folder in any letter case
     and either Unicode form, directly, through a link and when rederive makes a document again;
   * an exclude.paths entry naming a folder whose name holds a credential file's word matches the folder in another
@@ -57,6 +58,11 @@ from hayfind.readers import files as F     # noqa: E402
 
 TEXT = "an invented line\n"
 UMLAUT = chr(0x308)                          # a combining diaeresis: NFD spells a-umlaut as "a" + this
+
+
+def settled():
+    """Every folder counts as settled (not changed in the last few seconds), so a kept listing serves."""
+    return mock.patch.object(G, "_SETTLED", float("-inf"))
 
 
 def mkdtemp(prefix):
@@ -294,13 +300,55 @@ class ListingCountChecks(object):
         self.addCleanup(shutil.rmtree, root, True)
         write(root, "a/webkit/n.md")
         os.symlink("webkit", os.path.join(root, "a", "Databases"))   # two names in a/ a rule looks at
-        with mock.patch.object(C, "ROOTS", {"file": [Path(root)]}):
-            for _ in range(2):                                         # each open on its own
-                with _Listings() as seen:
-                    self.assertEqual(G.safe_read_bytes(os.path.join(root, "a", "Databases", "n.md")),
-                                     TEXT.encode())
-                self.assertEqual(seen.twice(), [])
-                self.assertEqual(seen.count[os.path.join(root, "a")], 1)
+        with mock.patch.object(C, "ROOTS", {"file": [Path(root)]}), settled():
+            with _Listings() as seen:
+                self.assertEqual(G.safe_read_bytes(os.path.join(root, "a", "Databases", "n.md")), TEXT.encode())
+            self.assertEqual(seen.twice(), [])
+            self.assertEqual(seen.count[os.path.join(root, "a")], 1)
+            with _Listings() as again:                                 # a second open, nothing in a/ changed
+                self.assertEqual(G.safe_read_bytes(os.path.join(root, "a", "Databases", "n.md")), TEXT.encode())
+            self.assertEqual(sum(again.count.values()), 0, again.count)
+
+    def reads(self, n, m):
+        """A root of m other files and a user's own 'cookies' folder of n documents: a rule looks up 'cookies' in
+        the root for every document's path."""
+        root = mkdtemp("hf-fl-reads-")
+        self.addCleanup(shutil.rmtree, root, True)
+        for i in range(m):
+            write(root, "other-%05d.bin" % i, "x")
+        return root, [write(root, "cookies/doc-%05d.md" % i) for i in range(n)]
+
+    def test_reads_under_one_folder_list_its_parent_once(self):
+        root, docs = self.reads(60, 60)
+        with mock.patch.object(C, "ROOTS", {"file": [Path(root)]}), settled():
+            with _Listings() as seen:
+                for p in docs:                                         # as collect reads what the walk yields
+                    self.assertEqual(G.safe_read_bytes(p), TEXT.encode())
+        self.assertEqual(seen.count[root], 1, seen.count)
+        self.assertEqual(sum(seen.count.values()), 1, seen.count)
+
+    def test_a_folder_that_changed_is_listed_again(self):
+        root, docs = self.reads(2, 3)
+        if not case_insensitive(root):
+            self.skipTest("the temp volume is case-sensitive")
+        with mock.patch.object(C, "ROOTS", {"file": [Path(root)]}), settled():
+            self.assertEqual(G.safe_read_bytes(docs[0]), TEXT.encode())
+            os.rename(os.path.join(root, "cookies"), os.path.join(root, "Cookies"))   # a store's name on disk now
+            with _Listings() as seen:
+                with self.assertRaises(G.Refused):
+                    G.safe_read_bytes(docs[1])                         # the same spelling, as the volume holds it now
+            self.assertEqual(seen.count[root], 1, seen.count)
+            os.rename(os.path.join(root, "Cookies"), os.path.join(root, "cookies"))   # the user's own name again
+            self.assertEqual(G.safe_read_bytes(docs[1]), TEXT.encode())
+
+    def test_a_folder_changed_just_now_is_listed_every_time(self):
+        root, docs = self.reads(3, 3)
+        with mock.patch.object(C, "ROOTS", {"file": [Path(root)]}), \
+                mock.patch.object(G, "_SETTLED", 1e9):                  # no folder has settled yet
+            with _Listings() as seen:
+                for p in docs:
+                    self.assertEqual(G.safe_read_bytes(p), TEXT.encode())
+        self.assertEqual(seen.count[root], 3, seen.count)
 
 # ====================================================================== skipped folders in any letter case
 
