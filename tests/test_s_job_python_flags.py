@@ -16,9 +16,9 @@ sys.path, and no bytecode written.
 - no script runs a launcher (libexec/hayfind or hayfind-run, by its path or through a variable set to it, such as
   $CLI and $MODRUN) as a command of its own, directly, as the condition of if, elif, while or until, in a brace
   group, as the first command of a case arm, behind nohup, command, env or timeout, behind nice, caffeinate,
-  taskpolicy, xargs or sudo (by name or path, with their options), or through the job's `run NAME` step: its
-  `#!/usr/bin/env python3` line would start the system Python without -I -B; the check sees each such spelling,
-  and leaves alone a launcher handed to an interpreter, in an invented script;
+  taskpolicy, xargs or sudo (by name or path, with their options and an end-of-options --), or through the job's
+  `run NAME` step: its `#!/usr/bin/env python3` line would start the system Python without -I -B; the check sees
+  each such spelling, and leaves alone a launcher handed to an interpreter, in an invented script;
 - a .pth file in the user site-packages of a temp $HOME, which /usr/bin/python3 would run at start-up without -I,
   never runs when the freshness check raises an alert (its notify call), in the daily run and the job's.
 
@@ -94,9 +94,9 @@ def calls(name):
 # unescaped ` or $(, after a case arm's pattern and its closing ), or as the command the job's `run NAME` step runs;
 # then any NAME=value words (a value with no $( or ` in it) and the prefix commands nohup, command, env,
 # /usr/bin/env and timeout N, and nice, caffeinate, taskpolicy, xargs and sudo (by name or by any path, with their
-# options), before it, in any order. A prefix's option takes the next word as its value only when it is one of the
-# options that take a value (nice -n, caffeinate -t, xargs -I, sudo -u, ...): any other is a flag, so the word after
-# it is the command.
+# options, a bare -- among them), before it, in any order. A prefix's option takes the next word as its value only
+# when it is one of the options that take a value (nice -n, caffeinate -t, xargs -I, sudo -u, ...): any other is a
+# flag, so the word after it is the command.
 CASE_ARM = r"""(?:^|;;&?|;&|\bin\s)\s*\(?\s*[^\s()|;&<>]+(?:\s*\|\s*[^\s()|;&<>]+)*\s*\)"""
 PREFIX_VALUES = {"nice": "n", "caffeinate": "tw", "taskpolicy": "dgcpmjPStl", "xargs": "EIJLnPRSs",
                  "sudo": "CDcghpRrTtUu"}            # the options that take a value
@@ -104,7 +104,7 @@ PREFIX_VALUES = {"nice": "n", "caffeinate": "tw", "taskpolicy": "dgcpmjPStl", "x
 
 def _prefix(name, values):
     value = r"""(?:"[^"]*"|'[^']*'|[^\s;&|()]+)"""
-    return (r"""(?:[^\s"';&|()=]*/)?%s(?:\s+(?:--[\w-]+(?:=\S*)?|-[^\s;&|()=%s-]*(?:[%s]\s*%s)?))*"""
+    return (r"""(?:[^\s"';&|()=]*/)?%s(?:\s+(?:--(?:[\w-]+(?:=\S*)?)?|-[^\s;&|()=%s-]*(?:[%s]\s*%s)?))*"""
             % (name, values, values, value))
 
 
@@ -241,7 +241,10 @@ class TestCallCheck(unittest.TestCase):
                 '/usr/bin/taskpolicy -c background "$CLI" x', '/usr/sbin/taskpolicy -b "$CLI" x',
                 'ls | xargs "$CLI" forget', 'xargs -n 1 -P 2 "$CLI" forget',
                 '/usr/bin/xargs -0 -I {} "$MODRUN" notify {} a', 'sudo "$CLI" gc',
-                '/usr/bin/sudo -u nobody -E "$CLI" gc', 'nice -n 10 caffeinate -i nohup "$CLI" gc &')
+                '/usr/bin/sudo -u nobody -E "$CLI" gc', 'nice -n 10 caffeinate -i nohup "$CLI" gc &',
+                # behind a prefix's end of options
+                'sudo -u bob -- "$CLI" x', 'nice -- "$CLI" x', 'xargs -- "$CLI" x', 'caffeinate -s -- "$CLI" x',
+                '/usr/bin/nice -n 5 -- "$MODRUN" notify a b')
     NOT_LAUNCHED = ('CLI="$LIBEXEC/hayfind"', 'MODRUN="$LIBEXEC/hayfind-run"', 'TOOL=/x/libexec/hayfind',
                     '"$PY" -I -B "$CLI" collect', '/usr/bin/python3 -I -B "$H/code/hayfind/libexec/hayfind-run" x',
                     'run collect "$PY" -I -B "$CLI" a', 'run embed venv "$MODRUN" embed run',
@@ -257,7 +260,8 @@ class TestCallCheck(unittest.TestCase):
                 '    5)  say "busy"; "$PY" -I -B "$CODE/hayfind/libexec/hayfind" gpu wait-free ;;',
                 '  *) echo "$CLI" ;;', 'nice -n 10 "$PY" -I -B "$CLI" x', 'caffeinate -i "$PY" -I -B "$CLI" collect',
                 'ls | xargs "$PY" -I -B "$CLI" forget', '/usr/bin/sudo -u nobody "$PY" -I -B "$CLI" gc',
-                '/usr/sbin/taskpolicy -b /usr/bin/python3 -I -B "$CLI" x', 'echo "nice $CLI"')
+                '/usr/sbin/taskpolicy -b /usr/bin/python3 -I -B "$CLI" x', 'echo "nice $CLI"',
+                'sudo -u bob -- "$PY" -I -B "$CLI" x', 'nice -- /usr/bin/python3 -I -B "$CLI" x')
     # A launcher handed to the system Python without -I -B is the call check's, not this one's.
     UNISOLATED_CALL = 'x=$("$PY" "$CLI" jobmeta get d)'
 
