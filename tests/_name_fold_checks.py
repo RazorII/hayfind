@@ -43,6 +43,7 @@ stdlib only; runs on /usr/bin/python3 3.9 and the venv.
 """
 from __future__ import annotations
 
+import collections
 import contextlib
 import functools
 import os
@@ -375,40 +376,42 @@ def extra_entries(store_dirs=(), files=()):
 
 class EarlierKeyChecks(object):
     """Where the fold alone finds fewer names than the compare it replaced, the earlier compare kept beside it still
-    refuses or skips them."""
+    refuses or skips them. Each check counts what it missed by kind, and names the first few."""
+
+    def assertNoneMissed(self, missed, first, of):
+        self.assertEqual(dict(missed), {}, "of %s; the first missed: %s" % (of, first[:4]))
 
     def test_the_name_rules_find_a_part_their_earlier_compare_finds(self):
         managers, files = raw_class(NAME_PARTS), raw_class(FILE_PARTS)
         composes = {p for p in FILE_PARTS if any(len(nfc(p[-1] + m)) == 1 for m in composing_marks())}
         self.assertEqual({p for p, _ in managers}, composes & set(NAME_PARTS))     # every part a mark reaches
         self.assertEqual({p for p, _ in files}, composes)
-        missed = []
-        for part, name in managers:
-            for n in (G._Spelled(name), name):                   # as a path spells it, and as the volume holds it
-                if not (G._manager(n) and G._meets(n, True)):
-                    missed.append(("manager", type(n).__name__, part, ascii(name)))
-        for part, name in files:
-            for n in (G._Spelled(name), name):
-                if not (G._file_part(n) and G._meets(n, False)):
-                    missed.append(("file part", type(n).__name__, part, ascii(name)))
-        self.assertEqual(missed, [], "%d of %d names" % (len(missed), 2 * (len(managers) + len(files))))
+        missed, first = collections.Counter(), []
+        for rule, meets, cases, is_dir in (("manager", G._manager, managers, True),
+                                           ("file part", G._file_part, files, False)):
+            for part, name in cases:
+                for n in (G._Spelled(name), name):               # as a path spells it, and as the volume holds it
+                    if not (meets(n) and G._meets(n, is_dir)):
+                        missed[rule, type(n).__name__] += 1
+                        first.append((rule, part, ascii(name)))
+        self.assertNoneMissed(missed, first, "%d and %d names, each two ways" % (len(managers), len(files)))
 
     def test_refuse_refuses_by_name_what_only_the_casefolded_compare_finds(self):
         managers, files = spelled_class(NAME_PARTS, str.casefold), spelled_class(FILE_PARTS, str.casefold)
         self.assertGreater(len(managers), 0)
         self.assertGreater(len(set(files) - set(managers)), 0)
-        wrong = []
-        for part, name in managers:
-            for path, is_dir, want in ((BASE + name, True, MANAGER), (BASE + name + "/a.md", False, MANAGER),
-                                       (BASE + name, False, FILE)):
-                got = G.refuse(path, is_dir=is_dir)
-                if got != want:
-                    wrong.append((part, ascii(path), is_dir, got))
-        for part, name in files:
-            got = G.refuse(BASE + name, is_dir=False)
-            if got != FILE:
-                wrong.append((part, ascii(name), False, got))
-        self.assertEqual(wrong, [], "%d wrong" % len(wrong))
+        missed, first = collections.Counter(), []
+        for kind, cases, ways in (
+                ("a manager's name", managers, (("folder", "", True, MANAGER), ("parent", "/a.md", False, MANAGER),
+                                                ("file", "", False, FILE))),
+                ("a file part", files, (("file", "", False, FILE),))):
+            for part, name in cases:
+                for way, tail, is_dir, want in ways:
+                    got = G.refuse(BASE + name + tail, is_dir=is_dir)
+                    if got != want:
+                        missed[kind, way] += 1
+                        first.append((part, ascii(name + tail), got))
+        self.assertNoneMissed(missed, first, "%d and %d names" % (len(managers), len(files)))
         self.assertIsNone(G.refuse(BASE + "mykeepasx/a.md", is_dir=False))       # a control
 
     def test_the_walk_and_safe_open_refuse_a_file_only_its_lower_case_names(self):
@@ -419,18 +422,24 @@ class EarlierKeyChecks(object):
         for _, name in held:
             K.write(root, "docs/" + name)
         K.write(root, "docs/plain")
-        self.assertEqual(K.walk(root), ["docs/plain"], [ascii(n) for _, n in held])
-        read = []
+        missed, first = collections.Counter(), []
+        for rel in K.walk(root):
+            if rel != "docs/plain":
+                missed["walk"] += 1
+                first.append(ascii(rel))
         with mock.patch.object(C, "ROOTS", {"file": [Path(root)]}):
             for _, name in held:
                 try:
                     G.safe_read_bytes(os.path.join(root, "docs", name))
                 except G.Refused as e:
-                    self.assertEqual(e.reason, FILE)
+                    if e.reason != FILE:
+                        missed["safe_read_bytes, another reason"] += 1
+                        first.append((ascii(name), e.reason))
                 else:
-                    read.append(ascii(name))
-            self.assertEqual(G.safe_read_bytes(os.path.join(root, "docs", "plain")), K.TEXT.encode())
-        self.assertEqual(read, [])
+                    missed["safe_read_bytes"] += 1
+                    first.append(ascii(name))
+            self.assertEqual(G.safe_read_bytes(os.path.join(root, "docs", "plain")), K.TEXT.encode())  # a control
+        self.assertNoneMissed(missed, first, "%d files" % len(held))
 
     def test_a_plug_in_s_store_folder_or_file_entry_refuses_the_name_its_earlier_key_matched(self):
         # The shipped store folders and credential files are ASCII and compared as whole names: the fold finds every
@@ -438,22 +447,23 @@ class EarlierKeyChecks(object):
         pairs = ypogegrammeni_pairs()
         self.assertGreater(len(pairs), 0)
         entries = [e for e, _ in pairs]
-        wrong = []
-        for _, name in pairs:
-            if G.refuse(BASE + name, is_dir=True) or G.refuse(BASE + name, is_dir=False):
-                wrong.append(("refused without the entries", ascii(name)))             # a control
+        controls = [ascii(n) for _, n in pairs if G.refuse(BASE + n, is_dir=True) or G.refuse(BASE + n, is_dir=False)]
+        self.assertEqual(controls, [], "refused without the entries")
+        missed, first = collections.Counter(), []
         with extra_entries(store_dirs=entries):
             for _, name in pairs:
-                for path, is_dir in ((BASE + name, True), (BASE + name + "/a.md", False)):
-                    got = G.refuse(path, is_dir=is_dir)
+                for way, tail, is_dir in (("folder", "", True), ("parent", "/a.md", False)):
+                    got = G.refuse(BASE + name + tail, is_dir=is_dir)
                     if got != "browser storage (%s)" % name:
-                        wrong.append(("store folder", ascii(path), is_dir, got))
+                        missed["store folder", way] += 1
+                        first.append((ascii(name + tail), got))
         with extra_entries(files=entries):
             for _, name in pairs:
                 got = G.refuse(BASE + name, is_dir=False)
                 if got != FILE:
-                    wrong.append(("credential file", ascii(name), got))
-        self.assertEqual(wrong, [], "%d wrong of %d names" % (len(wrong), len(pairs)))
+                    missed["credential file", "file"] += 1
+                    first.append((ascii(name), got))
+        self.assertNoneMissed(missed, first, "%d names" % len(pairs))
 
     def test_a_path_only_the_casefolded_compare_puts_under_a_deny_list_path_is_refused(self):
         # A deny-list path holding a Greek letter with ypogegrammeni before a mark below (a plug-in's
@@ -468,11 +478,17 @@ class EarlierKeyChecks(object):
         every = sorted([name + "/a.md" for _, name in pairs] + ["plain/a.md"])
         self.assertEqual(K.walk(root), every)                                           # a control
         deny = [os.path.join(root, e) for e, _ in pairs]
+        missed, first = collections.Counter(), []
         with mock.patch.object(G, "CRED_PATHS", list(G.CRED_PATHS) + deny):
-            wrong = [ascii(n) for _, n in pairs if G.refuse(os.path.join(root, n, "a.md"), is_dir=False) != DENIED]
-            self.assertEqual(wrong, [], "refuse(), by name")
-            self.assertEqual(K.walk(root), ["plain/a.md"])
-            read = []
+            for _, name in pairs:
+                got = G.refuse(os.path.join(root, name, "a.md"), is_dir=False)
+                if got != DENIED:
+                    missed["refuse(), by name"] += 1
+                    first.append((ascii(name), got))
+            for rel in K.walk(root):
+                if rel != "plain/a.md":
+                    missed["walk"] += 1
+                    first.append(ascii(rel))
             with mock.patch.object(C, "ROOTS", {"file": [Path(root)]}):
                 for _, name in pairs:
                     try:
@@ -480,9 +496,10 @@ class EarlierKeyChecks(object):
                     except G.Refused:
                         pass
                     else:
-                        read.append(ascii(name))
+                        missed["safe_read_bytes"] += 1
+                        first.append(ascii(name))
                 self.assertEqual(G.safe_read_bytes(os.path.join(root, "plain", "a.md")), K.TEXT.encode())
-            self.assertEqual(read, [], "safe_read_bytes")
+        self.assertNoneMissed(missed, first, "%d paths" % len(pairs))
 
     def test_a_folder_only_an_entry_s_earlier_key_taken_twice_matches_is_skipped_everywhere(self):
         entries, folders = twice_taken()
@@ -500,11 +517,15 @@ class EarlierKeyChecks(object):
         self.assertEqual(K.walk(root, skip_dirs=builtin), sorted(files + links + ["docs/plain.md"]))  # a control
         skip = set(builtin) | set(entries)
         walked = set(K.walk(root, skip_dirs=skip))
-        missed = {"walk, directly": [ascii(f) for f, x in zip(folders, files) if x in walked],
-                  "walk, through a link": [ascii(f) for f, x in zip(folders, links) if x in walked]}
+        missed, first = collections.Counter(), []
         with K._Rederive(self, root, skip=skip) as rederive:
-            missed["rederive, directly"] = [ascii(f) for f, x in zip(folders, files) if rederive(nfc(x)) is not None]
-            missed["rederive, through a link"] = [ascii(f) for f, x in zip(folders, links) if rederive(x) is not None]
-            self.assertIsNotNone(rederive("docs/plain.md"))
-        self.assertEqual(missed, {k: [] for k in missed}, "of %d folders" % len(folders))
+            for folder, rel, link in zip(folders, files, links):
+                for way, hit in (("walk, directly", rel in walked), ("walk, through a link", link in walked),
+                                 ("rederive, directly", rederive(nfc(rel)) is not None),
+                                 ("rederive, through a link", rederive(link) is not None)):
+                    if hit:
+                        missed[way] += 1
+                        first.append((way, ascii(folder)))
+            self.assertIsNotNone(rederive("docs/plain.md"))                             # a control
+        self.assertNoneMissed(missed, first, "%d folders, %d entries" % (len(folders), len(entries)))
         self.assertEqual(walked, {"docs/plain.md"})
