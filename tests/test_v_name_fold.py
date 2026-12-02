@@ -2,9 +2,10 @@
 folding it once gave, for every code point alone and before a combining mark; canonically equivalent names get one
 key; a skipped folder is left out by the walk directly, through a link and by rederive alike, whichever equivalent
 form its skip entry is written in; no skip name matches fewer folders than before, by its earlier key or that key
-taken twice; names only the earlier compare of a name rule or of the deny-list finds (a part's last letter before a
-mark that composes with it, a letter with ypogegrammeni before a mark below) are still refused; an exclusion entry
-and the data volume's spelling are compared by the same fold.
+taken twice; names and paths only the earlier compare of a name rule, a safe extension, the deny-list, Safari's
+folder, the store copies' folder or a folder's lookup finds (a part's last letter before a mark that composes
+with it, a long s or a ligature in an extension, a letter with ypogegrammeni before a mark below) are still
+refused; an exclusion entry and the data volume's spelling are compared by the same fold.
 
     scripts/run-tests.sh test_v_name_fold
 

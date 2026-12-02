@@ -32,9 +32,22 @@ What they hold the code to:
     entry is ASCII, whose fold finds all the earlier compare finds; so a plug-in's entry stands in: a letter with
     ypogegrammeni before a mark below, which refuses, by name, the name its casefold spells (the letter, an iota,
     the mark), one name under the earlier key and two under the fold;
-  * a deny-list path holding such a letter (a plug-in's entry, or a home folder so named) refuses, by name, through
-    the walk and through safe_open, a path that spells the letter as its casefold does, which only the casefolded
-    compare kept beside the fold puts under it;
+  * a document's, picture's, sound's or script's extension lets a name the volume holds past the file-part rule
+    only where its fold and its lower case both read it so: 'my', each CREDENTIAL_FILE_PARTS and
+    CREDENTIAL_NAME_PARTS entry, '.', and a shipped safe extension with one letter, or two or three, spelled by a
+    long s, a sharp s, a capital sharp s or a Latin ligature (lower case keeps it, the fold makes it ASCII letters)
+    is refused by the rule, by refuse() by name and on disk, by the walk and by safe_open; the same name in ASCII
+    is read;
+  * a path that spells such a Greek letter (with ypogegrammeni before a mark below) as its casefold does, which only
+    the casefolded compare kept beside the fold puts under a path holding the letter, is refused there: under a
+    deny-list path (a plug-in's entry, or a home folder so named), by name, through the walk and through safe_open;
+    under Safari's folder in a home folder so named, an item not one of the three allowed, by name, through the
+    walk and through safe_open; and in the store copies' folder of a state folder so named, by _in_stores,
+    refuse_deep and safe_open, as only the apple reader's copy;
+  * a lookup takes the name a case-insensitive volume may open by the casefolded compare too: in a folder holding a
+    plug-in's store-folder entry (such a letter) and the name its casefold spells, a path spelling that name in
+    capitals, which the fold matches to the name and the casefolded compare to both, is refused on disk and by
+    safe_open as the entry's browser storage;
   * the other name compares use the same fold: an exclusion entry in another canonically equivalent form matches
     by name, and the data volume's spelling is found however a path's letters fold.
 Every document and path here is invented.
@@ -248,6 +261,8 @@ class OtherCompareChecks(object):
 MANAGER = "credential store (password manager / keychain name)"
 FILE = "credential-like file name"
 DENIED = "credential store (deny-list)"
+SAFARI_ITEM = "browser profile (Safari, not one of the three allowed items)"
+STORE_COPY = "a store copy of hayfind's (the apple reader only)"
 NAME_PARTS = tuple(denylist.CREDENTIAL_NAME_PARTS)
 FILE_PARTS = tuple(denylist.CREDENTIAL_FILE_PARTS) + NAME_PARTS    # the parts the file-part rule looks for
 SKIP_MARKS = MARKS + (chr(0x316),)                                 # MARKS and a grave below
@@ -374,6 +389,50 @@ def extra_entries(store_dirs=(), files=()):
         yield
 
 
+def ext(name):
+    return os.path.splitext(name)[1][1:]
+
+
+@functools.lru_cache(maxsize=None)
+def held_stand_ins():
+    """Every code point whose casefold is ASCII letters while its lower case isn't ASCII: a long s, a sharp s, a
+    capital sharp s and the Latin ligatures, on this interpreter. A name the volume holds is lower-cased by the
+    earlier compare, so such a letter stays itself there, and is those letters under the fold."""
+    return tuple(c for c in map(chr, range(0x110000))
+                 if not c.lower().isascii() and c.casefold().isascii() and c.casefold().isalpha())
+
+
+@functools.lru_cache(maxsize=None)
+def held_safe_class():
+    """[(part, name)]: 'my', each CREDENTIAL_FILE_PARTS and CREDENTIAL_NAME_PARTS entry, '.', and a document's,
+    picture's, sound's or script's extension (guard._SAFE_EXT) with one letter, or two or three, spelled by one of
+    held_stand_ins(), NFC: the names whose extension is safe folded but not lower-cased, so the two readings
+    disagree and the file-part rule refuses the name, as the lower-cased reading alone did before the fold."""
+    safe = frozenset(G._SAFE_EXT)
+    spelled = set()
+    for e in safe:
+        for k in (1, 2, 3):
+            for i in range(len(e) - k + 1):
+                for c in held_stand_ins():
+                    if c.casefold() == e[i:i + k] and nfc(e[:i] + c + e[i + k:]) == e[:i] + c + e[i + k:]:
+                        spelled.add(e[:i] + c + e[i + k:])
+    out = []
+    for part in FILE_PARTS:
+        for s in sorted(spelled):
+            name = "my" + part + "." + s
+            if ext(G.folded(name)) in safe and ext(name.lower()) not in safe:
+                out.append((part, name))
+    return tuple(out)
+
+
+def one_spelling(names):
+    """`names`, one for each name the volume holds (fold), in order."""
+    out = {}
+    for n in names:
+        out.setdefault(G.folded(n), n)
+    return list(out.values())
+
+
 class EarlierKeyChecks(object):
     """Where the fold alone finds fewer names than the compare it replaced, the earlier compare kept beside it still
     refuses or skips them. Each check counts what it missed by kind, and names the first few."""
@@ -383,7 +442,9 @@ class EarlierKeyChecks(object):
 
     def test_the_name_rules_find_a_part_their_earlier_compare_finds(self):
         managers, files = raw_class(NAME_PARTS), raw_class(FILE_PARTS)
-        composes = {p for p in FILE_PARTS if any(len(nfc(p[-1] + m)) == 1 for m in composing_marks())}
+        self.assertGreater(len(managers), 0)
+        self.assertGreater(len(files), 0)
+        composes ={p for p in FILE_PARTS if any(len(nfc(p[-1] + m)) == 1 for m in composing_marks())}
         self.assertEqual({p for p, _ in managers}, composes & set(NAME_PARTS))     # every part a mark reaches
         self.assertEqual({p for p, _ in files}, composes)
         missed, first = collections.Counter(), []
@@ -529,3 +590,165 @@ class EarlierKeyChecks(object):
             self.assertIsNotNone(rederive("docs/plain.md"))                             # a control
         self.assertNoneMissed(missed, first, "%d folders, %d entries" % (len(folders), len(entries)))
         self.assertEqual(walked, {"docs/plain.md"})
+
+    def test_a_held_name_whose_extension_only_the_fold_reads_as_safe_is_refused(self):
+        # A name the volume holds gets past the file-part rule for its extension only where the fold and its lower
+        # case both read a document's, picture's, sound's or script's extension there.
+        held = held_safe_class()
+        self.assertGreater(len(held), 0)
+        self.assertEqual({p for p, _ in held}, set(FILE_PARTS))                  # every part
+        names = one_spelling(n for _, n in held)
+        part, name = held[0]
+        plain = "my" + part + "." + ext(G.folded(name))      # the same name in ASCII: read, as its extension says
+        root = K.mkdtemp("hf-nf-ext-")
+        self.addCleanup(shutil.rmtree, root, True)
+        for n in names:
+            K.write(root, "docs/" + n)
+        K.write(root, "docs/plain.md")
+        K.write(root, "ascii/" + plain)
+        missed, first = collections.Counter(), []
+        for _, n in held:
+            for way, hit in (("the rule", G._meets(n, False)),
+                             ("refuse(), by name", G.refuse(BASE + n, is_dir=False) == FILE)):
+                if not hit:
+                    missed[way] += 1
+                    first.append((way, ascii(n)))
+        for n in names:
+            got = G.refuse(os.path.join(root, "docs", n), is_dir=False, on_disk=True)
+            if got != FILE:
+                missed["refuse(), on disk"] += 1
+                first.append((ascii(n), got))
+        walked = K.walk(root)
+        for rel in walked:
+            if rel not in ("docs/plain.md", "ascii/" + plain):
+                missed["walk"] += 1
+                first.append(ascii(rel))
+        self.assertIn("docs/plain.md", walked)                                    # a control
+        self.assertIn("ascii/" + plain, walked)                                   # a control
+        with mock.patch.object(C, "ROOTS", {"file": [Path(root)]}):
+            for n in names:
+                try:
+                    G.safe_read_bytes(os.path.join(root, "docs", n))
+                except G.Refused as e:
+                    if e.reason != FILE:
+                        missed["safe_read_bytes, another reason"] += 1
+                        first.append((ascii(n), e.reason))
+                else:
+                    missed["safe_read_bytes"] += 1
+                    first.append(ascii(n))
+            self.assertEqual(G.safe_read_bytes(os.path.join(root, "docs", "plain.md")), K.TEXT.encode())  # a control
+        self.assertNoneMissed(missed, first, "%d names, %d on disk" % (len(held), len(names)))
+
+    def test_a_path_only_the_casefolded_compare_puts_under_safari_s_folder_is_refused(self):
+        # Safari's folder under a home folder holding a Greek letter with ypogegrammeni before a mark below, and a
+        # path spelling that letter as its casefold does, which only the casefolded compare kept beside the fold
+        # puts under that folder.
+        pairs = ypogegrammeni_pairs()
+        self.assertGreater(len(pairs), 0)
+        item, allowed = "zz-item.db", sorted(G.S.SAFARI_ALLOWED)[0]
+        self.assertNotIn(item, G.S.SAFARI_ALLOWED)
+        root = K.mkdtemp("hf-nf-safari-")
+        self.addCleanup(shutil.rmtree, root, True)
+        missed, first = collections.Counter(), []
+        for i, (entry, name) in enumerate(pairs):
+            base = os.path.join(root, "%03d" % i)
+            inside, other = name + "/Library/Safari/", name + "/Library/Other/"
+            for rel in (inside + item, inside + allowed, other + item):
+                K.write(base, rel)
+            if i == 0:                                                            # a control: not refused unpatched
+                self.assertEqual(K.walk(base), sorted([inside + item, inside + allowed, other + item]))
+            with mock.patch.object(G, "SAFARI", os.path.join(base, entry, "Library", "Safari")), \
+                    mock.patch.object(C, "ROOTS", {"file": [Path(base)]}):
+                got = G.refuse(os.path.join(base, inside + item), is_dir=False)
+                if got != SAFARI_ITEM:
+                    missed["refuse(), by name"] += 1
+                    first.append((ascii(name), got))
+                walked = K.walk(base)
+                if inside + item in walked:
+                    missed["walk"] += 1
+                    first.append(("walk", ascii(name)))
+                self.assertIn(inside + allowed, walked)                           # a control
+                self.assertIn(other + item, walked)                               # a control
+                try:
+                    G.safe_read_bytes(os.path.join(base, inside + item))
+                except G.Refused as e:
+                    if e.reason != SAFARI_ITEM:
+                        missed["safe_read_bytes, another reason"] += 1
+                        first.append((ascii(name), e.reason))
+                else:
+                    missed["safe_read_bytes"] += 1
+                    first.append(("safe_read_bytes", ascii(name)))
+                self.assertEqual(G.safe_read_bytes(os.path.join(base, other + item)), K.TEXT.encode())  # a control
+        self.assertNoneMissed(missed, first, "%d paths" % len(pairs))
+
+    def test_a_path_only_the_casefolded_compare_puts_in_the_store_copies_folder_is_refused(self):
+        # The store copies' folder under a state folder holding such a letter (a state folder may be any path), and
+        # a path spelling the letter as its casefold does.
+        pairs = ypogegrammeni_pairs()
+        self.assertGreater(len(pairs), 0)
+        root = K.mkdtemp("hf-nf-stores-")
+        self.addCleanup(shutil.rmtree, root, True)
+        missed, first = collections.Counter(), []
+        for i, (entry, name) in enumerate(pairs):
+            base = os.path.join(root, "%03d" % i)
+            inside, other = K.write(base, name + "/stores/a.md"), K.write(base, name + "/other/a.md")
+            with mock.patch.object(C.P, "stores", Path(base, entry, "stores")), \
+                    mock.patch.object(C, "ROOTS", {"file": [Path(base)]}):
+                for way, hit in (("_in_stores", G._in_stores(inside)),
+                                 ("refuse_deep", G.refuse_deep(inside) == STORE_COPY)):
+                    if not hit:
+                        missed[way] += 1
+                        first.append((way, ascii(name)))
+                try:
+                    G.safe_read_bytes(inside)
+                except G.Refused as e:
+                    if e.reason != STORE_COPY:
+                        missed["safe_read_bytes, another reason"] += 1
+                        first.append((ascii(name), e.reason))
+                else:
+                    missed["safe_read_bytes"] += 1
+                    first.append(("safe_read_bytes", ascii(name)))
+                self.assertFalse(G._in_stores(other))                             # a control
+                self.assertIsNone(G.refuse_deep(other))                           # a control
+                self.assertEqual(G.safe_read_bytes(other), K.TEXT.encode())       # a control
+        self.assertNoneMissed(missed, first, "%d paths" % len(pairs))
+
+    def test_a_lookup_takes_the_entry_a_name_matches_by_casefold_where_its_fold_matches_another_name(self):
+        # A folder holding a plug-in's store-folder entry (such a letter) and the name its casefold spells: a path
+        # spelling that name in capitals matches the name by fold and both by casefold, and the volume's name for
+        # it is the entry, which the store-folder rule meets.
+        pairs = ypogegrammeni_pairs()
+        self.assertGreater(len(pairs), 0)
+        root = K.mkdtemp("hf-nf-look-")
+        self.addCleanup(shutil.rmtree, root, True)
+        cases = []
+        for i, (entry, name) in enumerate(pairs):
+            base = os.path.join(root, "%03d" % i)
+            K.write(base, entry + "/a.md")
+            K.write(base, name + "/a.md")
+            cases.append((base, entry, name, name.upper()))
+        # Controls: the volume holds the entry and the name as two names; the capitals fold as the name does and
+        # casefold as the entry does; and without the entry nothing is refused.
+        self.assertEqual([ascii(n) for b, e, n, _ in cases if sorted(os.listdir(b)) != sorted([e, n])], [])
+        self.assertEqual([ascii(u) for _, e, n, u in cases
+                          if G.folded(u) != G.folded(n) or u.casefold() != e.casefold() or u in (e, n)], [])
+        self.assertEqual([ascii(u) for b, _, _, u in cases
+                          if G.refuse(os.path.join(b, u, "a.md"), is_dir=False, on_disk=True)], [])
+        missed, first = collections.Counter(), []
+        with extra_entries(store_dirs=[e for e, _ in pairs]), mock.patch.object(C, "ROOTS", {"file": [Path(root)]}):
+            for base, entry, _, upper in cases:
+                want, path = "browser storage (%s)" % entry, os.path.join(base, upper, "a.md")
+                got = G.refuse(path, is_dir=False, on_disk=True)
+                if got != want:
+                    missed["refuse(), on disk"] += 1
+                    first.append((ascii(upper), got))
+                try:
+                    G.safe_read_bytes(path)
+                except G.Refused as e:
+                    if e.reason != want:
+                        missed["safe_read_bytes, another reason"] += 1
+                        first.append((ascii(upper), e.reason))
+                else:
+                    missed["safe_read_bytes"] += 1
+                    first.append(("safe_read_bytes", ascii(upper)))
+        self.assertNoneMissed(missed, first, "%d folders" % len(cases))
