@@ -14,7 +14,11 @@ What they hold the code to:
     library would look for as a folder relative to the working folder) stops the load with a ValueError naming
     the file, before the library is asked, for every loader: an auto_map in the model's, the tokenizer's or a
     module folder's configuration, or a module type in modules.json or a module's own configuration;
-  * code in the pinned repository itself (a reference without "--") and look-alike values elsewhere still load.
+  * so does one whose configuration names another repository or folder for the library to load by name: a
+    module's tokenizer_name_or_path or processor_name, an adapter's base_model_name_or_path, or any other key
+    ending in _name_or_path, at any depth;
+  * code in the pinned repository itself (a reference without "--") and look-alike values elsewhere still load,
+    and so do the bookkeeping keys _name_or_path and name_or_path, and a name key set to null.
 
 The library and torch are stand-ins put in sys.modules for each case: the stand-in resolves a name the way the
 library does (a folder of that name first, a relative one against the working folder; else the cache's snapshot
@@ -269,6 +273,59 @@ class ModelFolderChecks(object):
                     self.assertIn(path, str(cm.exception))
                     self.assertIn(repr(self.XREF), str(cm.exception))
                     self.assertEqual(self.calls, [])
+
+    # ---------------------------------------------------------------- another repository by name
+
+    NAMED = "invented/tok"
+
+    # (file in the pinned folder, its content, the name): each names another repository (or a folder) for the
+    # library to load by that name
+    NAME_FILES = (
+        ("sentence_bert_config.json", {"max_seq_length": 512, "tokenizer_name_or_path": NAMED}, NAMED),
+        ("0_Transformer/sentence_bert_config.json", {"do_lower_case": False, "tokenizer_name_or_path": NAMED},
+         NAMED),
+        ("0_CLIPModel/sentence_bert_config.json", {"processor_name": NAMED}, NAMED),
+        ("adapter_config.json", {"peft_type": "LORA", "base_model_name_or_path": NAMED}, NAMED),
+        ("1_Dense/config.json", {"encoder": {"pretrained_model_name_or_path": NAMED}}, NAMED),
+        ("sentence_bert_config.json", {"tokenizer_name_or_path": "."}, "."),
+    )
+
+    def test_a_folder_naming_another_repository_to_load_is_refused_before_the_library_is_asked(self):
+        for what, key, row, load in self.loaders():
+            for rel, obj, named in self.NAME_FILES:
+                with self.subTest(loader=what, file=rel, name=named):
+                    shutil.rmtree(self.hub)
+                    os.makedirs(self.hub)
+                    shutil.rmtree(os.path.join(self.here, "invented"), True)
+                    snap = self.snapshot(row["id"], row["rev"])
+                    self.write(snap, "config.json", {"model_type": "qwen3"})
+                    path = self.write(snap, rel, obj)
+                    self.plant(self.NAMED)
+                    del self.calls[:]
+                    with self.assertRaises(ValueError) as cm:
+                        load(key)
+                    self.assertIn(path, str(cm.exception))
+                    self.assertIn(repr(named), str(cm.exception))
+                    self.assertIn("only the pinned repository's own code loads", str(cm.exception))
+                    self.assertEqual(self.calls, [])
+
+    def test_bookkeeping_names_and_a_null_name_still_load(self):
+        for what, key, row, load in self.loaders():
+            with self.subTest(loader=what):
+                shutil.rmtree(self.hub)
+                os.makedirs(self.hub)
+                snap = self.snapshot(row["id"], row["rev"])
+                self.write(snap, "config.json", {"model_type": "qwen3", "_name_or_path": self.NAMED,
+                                                 "text_config": {"_name_or_path": self.NAMED}})
+                self.write(snap, "tokenizer_config.json", {"tokenizer_class": "Qwen2Tokenizer",
+                                                           "name_or_path": self.NAMED})
+                self.write(snap, "sentence_bert_config.json", {"max_seq_length": 512,
+                                                               "tokenizer_name_or_path": None})
+                self.write(snap, "README.md", "tokenizer_name_or_path: %s" % self.NAMED)
+                del self.calls[:]
+                load(key)
+                kind = "reranker" if load is M.Reranker else "embedder"
+                self.assertEqual(self.only_call(kind)[3], snap)
 
     def test_code_in_the_pinned_repository_and_look_alikes_still_load(self):
         for what, key, row, load in self.loaders():
