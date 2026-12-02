@@ -22,9 +22,10 @@ a name as the volume holds it: a path may spell one another way and still reach 
 the name its folder's listing holds for it. A user's own folder named like a store in another letter case is read;
 a spelling a listing can't settle, or one checked by name only, is matched case-folded and refused wherever it may
 reach a store. Listing a folder to learn how the volume spells a name in it judges that folder as a folder (never
-by the file rules) and decides nothing about reading it. A folder name the walk skips matches in either Unicode
-form. A browser profile, found by its marker file, is never listed or opened; following a symlink into one may
-lstat the path on the way (metadata only) before the target is refused.
+by the file rules) and decides nothing about reading it; each folder is listed once a walk (the walk's own listing
+serves) and once a safe_open. A folder name the walk skips matches in either Unicode form. A browser profile,
+found by its marker file, is never listed or opened; following a symlink into one may lstat the path on the way
+(metadata only) before the target is refused.
 
 Each refusal rule is one line tagged `# RULE <name>`. test_s_foundation.py removes them one at a time
 and proves the credential test then fails, so no rule is dead weight and none can quietly go missing.
@@ -67,6 +68,9 @@ _FOLD_FILES = frozenset(x.casefold() for x in S.CREDENTIAL_FILES)
 _FOLD_FILE_PARTS = tuple(x.casefold() for x in _FILE_PARTS)
 _DEPTH = "depth"                                        # in a lookup cache: how many lookups are in hand
 _MAX_DEPTH = 8
+_LISTING = "listing"                                    # in a lookup cache: (_LISTING, folder) -> what _listing found
+_WALKED = "walked"                                      # (_WALKED, folder) -> the walk's own entries of that folder
+_NO_FOLDER = "no folder"                                # _listing: no such folder, so no name in it reaches anything
 
 
 def deny_paths(home=None):
@@ -238,10 +242,36 @@ def _look(folder, name, is_dir, seen):
     """The name `folder` holds for `name`: `name` itself when its listing holds it as written, or when nothing there
     answers to it (no entry folds to it and it can't be lstat'ed: nothing to reach); else the entry a
     case-insensitive volume opens for it (NFC and casefold equal; of two, the one a rule meets). None when it can't
-    be told: the folder resolves into a refused place, is or sits in a browser profile, or can't be listed. Listing
-    a folder only to learn how the volume spells a name in it is no decision to read the folder: it is resolved and
-    judged as a folder (never by the file rules), and whether it may be read is decided where the walk, safe_open,
-    rederive or check_root reach it. It lists only a folder every folder rule lets through, and opens nothing."""
+    be told: the folder resolves into a refused place, is or sits in a browser profile, or can't be listed
+    (_listing, which lists each folder once per lookup cache). It opens nothing."""
+    listing = _listing(folder, seen)
+    if listing is None:
+        return None
+    if listing is _NO_FOLDER:
+        return name                                      # no such folder: nothing to reach
+    real, names, folds = listing
+    if name in names:
+        return name
+    hits = folds.get(name.casefold())
+    if not hits:
+        return None if os.path.lexists(os.path.join(real, name)) else name
+    return next((n for n in hits if _meets(n, is_dir)), hits[0])
+
+
+def _listing(folder, seen):
+    """What `folder` holds, for _look: (its resolved path, its names (NFC), those names by their casefold, each list
+    sorted); _NO_FOLDER when there is no such folder; None when it can't be told: the folder resolves into a refused
+    place, is or sits in a browser profile, or can't be listed. Found once per folder in `seen`, and from the walk's
+    own listing of it when the walk has one in hand (_WALKED), so a folder is listed once however many of its names
+    are looked up. Listing a folder only to learn how the volume spells a name in it is no decision to read the
+    folder: it is resolved and judged as a folder (never by the file rules), and whether it may be read is decided
+    where the walk, safe_open, rederive or check_root reach it. It lists only a folder every folder rule lets
+    through, and opens nothing. A lookup that comes back to this folder while it is in hand can't tell."""
+    key = (_LISTING, folder)
+    if key in seen:
+        return seen[key]
+    seen[key] = None
+    walked = seen.pop((_WALKED, folder), None)
     try:
         real = _resolve(folder, seen, is_dir=True)
     except Refused:
@@ -251,18 +281,20 @@ def _look(folder, name, is_dir, seen):
         if _profile_marker(d):
             return None
         d = os.path.dirname(d)
-    try:
-        with os.scandir(real) as it:
-            names = [C.nfc(e.name) for e in it]
-    except OSError as e:
-        return name if e.errno in (errno.ENOENT, errno.ENOTDIR) else None   # no such folder: nothing to reach
-    if name in names:
-        return name
-    fold = name.casefold()
-    hits = sorted(n for n in names if n.casefold() == fold)
-    if not hits:
-        return None if os.path.lexists(os.path.join(real, name)) else name
-    return next((n for n in hits if _meets(n, is_dir)), hits[0])
+    if walked is not None:
+        names = [C.nfc(e.name) for e in walked]
+    else:
+        try:
+            with os.scandir(real) as it:
+                names = [C.nfc(e.name) for e in it]
+        except OSError as e:
+            seen[key] = _NO_FOLDER if e.errno in (errno.ENOENT, errno.ENOTDIR) else None
+            return seen[key]
+    folds = {}
+    for n in sorted(names):
+        folds.setdefault(n.casefold(), []).append(n)
+    seen[key] = (real, frozenset(names), folds)
+    return seen[key]
 
 
 def _profile_marker(d):
@@ -550,7 +582,8 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
     written in one Unicode form skips the folder stored in the other; max_depth: 1 = only the root's own
     files; hidden: also enter dot-folders and yield dotfiles; want(name) -> bool filters file names
     before any check (so files a reader would never read aren't counted); on_refuse(rel, reason) replaces the
-    default, which logs each refusal.
+    default, which logs each refusal. Each folder is listed once a walk: a name in it the rules look up is found in
+    the walk's own listing (_listing).
 
     The user's exclusions (exclusions()) are skipped here, once for every reader that lists through this walk: a
     folder holding the exclude.marker_file (lexists, never opened) is not entered, and nothing at or below an
@@ -561,7 +594,7 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
     (under the delete cap), and a probe can tell "excluded" from "missing"."""
     root = os.path.normpath(os.path.abspath(C.nfc(str(root))))
     check_root(root)
-    seen = {}                                            # the names the volume holds, looked up once in this walk
+    seen = {}                                            # the names the volume holds: each folder listed once a walk
     rroot = _resolve(root, seen)
     skip = {C.nfc(n) for n in skip_dirs}                # NFC, as the names it meets are compared
     ex_paths, ex_keys, marker = exclusions()
@@ -612,6 +645,13 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
         except OSError as e:
             _unlistable(ctx, rel(d), e)
             continue
+        # This listing is the one a name lookup in d needs (_listing), as d and as the resolved root spells it.
+        here = {os.path.normpath(C.nfc(d))}
+        if nroot != root:
+            here.add(os.path.normpath(C.nfc(nroot + d[len(root):])))
+        for f in here:
+            if (_LISTING, f) not in seen:
+                seen[(_WALKED, f)] = entries
         subdirs = []
         for e in entries:
             name = e.name
@@ -693,6 +733,8 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
                 continue
             if stat.S_ISREG(st.st_mode):
                 yield p, st
+        for f in here:
+            seen.pop((_WALKED, f), None)
         stack.extend(reversed(subdirs))
 
 

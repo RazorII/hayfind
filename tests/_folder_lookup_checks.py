@@ -1,4 +1,4 @@
-"""_folder_lookup_checks.py: a folder is judged as a folder and a skipped folder's name
+"""_folder_lookup_checks.py: a folder is judged as a folder, a listing is made once, and a skipped folder's name
 matches in any letter case; test_s_folder_lookups (/usr/bin/python3) and test_v_folder_lookups (the venv) both run
 them, each on its own interpreter.
 
@@ -10,6 +10,8 @@ What they hold the code to:
     ('Databases', 'webkit', 'cookies', 'partitions') is walked, read, made again by rederive and accepted as a root,
     as before; a root that is such a parent is refused, as before; a store's own folder under such a parent, or a
     spelling that reaches one, is still refused;
+  * the walk lists a folder once, however many names in it a rule looks at, through a root reached by a link too,
+    and one safe_open lists a folder once at most;
   * an exclude.paths entry naming a folder whose name holds a credential file's word matches the folder in another
     letter case too, as any other folder's entry does.
 Every document and path here is invented.
@@ -79,6 +81,30 @@ def walk(root, **kw):
     ctx = C.ScanCtx(full=True, known={}, stats=collections.Counter(), staging=Path(root))
     with mock.patch.object(C, "log_event", lambda kind, **f: None):
         return sorted(os.path.relpath(p, root) for p, _ in G.walk(root, ctx, **kw))
+
+
+class _Listings(object):
+    """Counts os.scandir calls by the folder listed, while in a `with`."""
+
+    def __init__(self):
+        self.count = collections.Counter()
+        self._real = os.scandir
+        self._patch = mock.patch.object(os, "scandir", self._spy)
+
+    def _spy(self, p="."):
+        self.count[os.path.normpath(os.fsdecode(p))] += 1
+        return self._real(p)
+
+    def __enter__(self):
+        self._patch.start()
+        return self
+
+    def __exit__(self, *exc):
+        self._patch.stop()
+        return False
+
+    def twice(self):
+        return sorted(p for p, n in self.count.items() if n > 1)
 
 
 class _Rederive(object):
@@ -223,6 +249,54 @@ class StoreUnderSuchParentChecks(object):
             with self.subTest(refused=rel):
                 with self.assertRaises(G.Refused):
                     G.check_root(os.path.join(root, rel))
+
+# ====================================================================== one listing per folder
+
+class ListingCountChecks(object):
+    N = 120
+
+    def many(self):
+        root = mkdtemp("hf-fl-many-")
+        self.addCleanup(shutil.rmtree, root, True)
+        for i in range(self.N):
+            write(root, "box/cookie-%05d.bin" % i, "x")
+        write(root, "box/note.md")
+        write(root, "cookies/cookie-jar.bin", "x")
+        write(root, "cookies/recipe.md")
+        return root
+
+    def test_the_walk_lists_each_folder_once(self):
+        root = self.many()
+        with _Listings() as seen:
+            got = walk(root)
+        self.assertEqual(got, ["box/note.md", "cookies/recipe.md"])
+        self.assertEqual(seen.twice(), [])
+        self.assertEqual(seen.count[os.path.join(root, "box")], 1)
+        self.assertEqual(sum(seen.count.values()), 3, seen.count)      # the root, box and cookies
+
+    def test_a_root_reached_through_a_link_lists_each_folder_once(self):
+        root = self.many()
+        base = mkdtemp("hf-fl-link-")
+        self.addCleanup(shutil.rmtree, base, True)
+        link = os.path.join(base, "linked-root")
+        os.symlink(root, link)
+        with _Listings() as seen:
+            got = walk(link)
+        self.assertEqual(got, ["box/note.md", "cookies/recipe.md"])
+        self.assertEqual(sum(seen.count.values()), 3, seen.count)      # as the walk lists them, nothing again
+
+    def test_one_safe_open_lists_a_folder_once(self):
+        root = mkdtemp("hf-fl-open-")
+        self.addCleanup(shutil.rmtree, root, True)
+        write(root, "a/webkit/n.md")
+        os.symlink("webkit", os.path.join(root, "a", "Databases"))   # two names in a/ a rule looks at
+        with mock.patch.object(C, "ROOTS", {"file": [Path(root)]}):
+            for _ in range(2):                                         # each open on its own
+                with _Listings() as seen:
+                    self.assertEqual(G.safe_read_bytes(os.path.join(root, "a", "Databases", "n.md")),
+                                     TEXT.encode())
+                self.assertEqual(seen.twice(), [])
+                self.assertEqual(seen.count[os.path.join(root, "a")], 1)
 
 # ====================================================================== an exclusion of such a folder
 

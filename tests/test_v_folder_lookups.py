@@ -1,6 +1,7 @@
-"""test_v_folder_lookups.py: a folder is judged as a folder, on the venv's Python, the interpreter the server runs on: a
-user's folder named like a store in another letter case is read under a parent or home folder named with a credential
-file's word, while a store there is still refused; an exclusion of such a folder matches it in any letter case.
+"""test_v_folder_lookups.py: a folder is judged as a folder, and a listing is made once, on the venv's Python, the
+interpreter the server runs on: a user's folder named like a store in another letter case is read under a parent or home
+folder named with a credential file's word, while a store there is still refused; the walk and safe_open list a folder
+once; an exclusion of such a folder matches it in any letter case.
 
     scripts/run-tests.sh test_v_folder_lookups
 
@@ -19,6 +20,10 @@ class TestFolderKind(K.FolderKindChecks, unittest.TestCase):
 
 
 class TestStoreUnderSuchParent(K.StoreUnderSuchParentChecks, unittest.TestCase):
+    pass
+
+
+class TestListingCount(K.ListingCountChecks, unittest.TestCase):
     pass
 
 
