@@ -408,7 +408,8 @@ def rederive(doc_id, staging):
     now, exactly as read_doc makes it and never a KeyOnly, its producer handed over with derived.made_by (or
     derived.failed). None when the file is gone or the walk wouldn't read it any more: another kind, claimed by
     another reader, hidden or under a hidden folder, under a SKIP_DIRS folder (with the profile's exclude.dir_names),
-    a symlink whose target leaves the root or sits in such a place (guard.link_target_skipped), excluded by
+    below a symlinked folder (the walk never goes through one, whatever it points to), a symlink whose target leaves
+    the root or sits in such a place (guard.link_target_skipped), excluded by
     guard.excluded where the guard has it, or refused by the guard; derived.Unavailable when it is there
     but can't be read now (a cloud placeholder, a failing read, a refused root). A later root's document (its id an
     absolute path) is made under that root, as _walk_root names it (_root_of)."""
@@ -434,6 +435,16 @@ def rederive(doc_id, staging):
     excluded = getattr(G, "excluded", None)              # the profile's exclude.paths and marker file, once walk has them
     if G.refuse_deep(path, on_disk=True) or (excluded is not None and excluded(path)):
         return None
+    folder = root
+    for name in parts[:-1]:                              # walk() never lists anything below a symlinked folder
+        folder = os.path.join(folder, name)
+        try:
+            if stat.S_ISLNK(os.lstat(folder).st_mode):
+                return None
+        except FileNotFoundError:
+            return None
+        except OSError as e:
+            raise D.Unavailable("%s: %s" % (type(e).__name__, e))
     try:
         st = os.lstat(path)
     except FileNotFoundError:

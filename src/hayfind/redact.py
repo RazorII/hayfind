@@ -360,9 +360,10 @@ MEASURED_RULES = ("curl-auth-header", "curl-auth-user", "jwt-base64", "private-k
 PATH_RULES = ("freemius-secret-key", "hashicorp-tf-password", "kubernetes-secret-yaml", "nuget-config-password",
               "pkcs12-file")
 # The characters of every repeat without a bound in ONE_LINE_RULES, and of the base64 and hex segments gitleaks decodes
-# whole: the key characters. ls-url-credential's value takes more (redact_rules.URL_VALUE_CHARS: ! $ ' ( ) * , : ?),
-# and a line of data punctuated with them, numbers and commas say, would be one long run of them; so that rule is
-# measured from its anchors instead (MEASURED_RULES, _url_credential_spans), and these stay the key characters.
+# whole: the key characters. ls-url-credential's value takes more (redact_rules.URL_VALUE_CHARS:
+# ! $ ' ( ) * , : ? ] { } | ^), and a line of data punctuated with them, numbers and commas say, would be one long run
+# of them; so that rule is measured from its anchors instead (MEASURED_RULES, _url_credential_spans), and these stay the
+# key characters.
 # Go's (?i) also folds U+017F into s and U+212A into k (Python's adds U+0130 and U+0131 into i): _window_bound reads
 # those four as letters of the same UTF-8 length.
 RUN_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=_.~%@\\-"

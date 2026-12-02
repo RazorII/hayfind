@@ -63,10 +63,16 @@ URL_PARAM_PARTS = ("token", "secret", "password", "passwd", "apikey", "api_key",
 URL_PARAM_PREFIXES = ("x-amz-", "x-goog-")
 # The characters a credential's value in a URL query or fragment runs through, as the body of a regex character
 # class: every one RFC 3986 lets a query hold unencoded (letters, digits and - . _ ~, a percent escape's %, the
-# sub-delimiters ! $ ' ( ) * + , =, and : @ / ?) but & and ;, which part one parameter from the next. A ? inside a
-# query is data, not a new query. redact measures the rule's matches from their anchors with it
+# sub-delimiters ! $ ' ( ) * + , =, and : @ / ?) but & and ;, which part one parameter from the next, and the
+# ] { } | ^ the WHATWG URL Standard (what browsers do) leaves raw in a query, none of which ends a URL in prose. A ?
+# inside a query is data, not a new query. The [ the WHATWG standard leaves raw too stays out: redact_url's own
+# placeholder ([redacted]) and every redaction mark ([redacted: <rule>]) start with one, and the second scan of
+# redacted text must find nothing in it, so a value of fewer than four characters right before a mark (a signed
+# link's expiry before its redacted signature) must not run on into the mark. " < > ` and the backslash stay out,
+# since they end a URL in HTML, Markdown, JSON and code, and so does any character beyond ASCII, since text such as
+# Thai has no blank to stop the value at. redact measures the rule's matches from their anchors with it
 # (redact._url_credential_spans), so its characters needn't be key characters (redact.RUN_CHARS).
-URL_VALUE_CHARS = "A-Za-z0-9._~%+/=!$'()*,:@?-"
+URL_VALUE_CHARS = r"A-Za-z0-9._~%+/=!$'()*,:@?\]{}|^-"
 
 
 def _url_param_name():
@@ -81,14 +87,16 @@ URL_PARAM_NAME = _url_param_name()
 
 
 def _url_param_regex():
-    # The value must start with 4+ token characters, so redact.redact_url's own "[redacted]"
-    # placeholder never matches again (a link's key has to stay deterministic). It runs on through every character
-    # RFC 3986 lets a query value hold (URL_VALUE_CHARS: ! $ ' ( ) * , : @ / ? among them) to the next & ; # or blank,
-    # as redact_url takes a link's whole value. A character RFC 3986 keeps out of a query ([ ] { } | ^ ` " < > \ or a
-    # letter beyond ASCII), which a URL in text can still hold raw, ends the value here, though redact_url, which
-    # parses a link, takes it too. So a ) or ' that closes a Markdown link or a quoted string right after
-    # the value, or a comma after it, is redacted with it: a lost character in the stored text, where stopping before
-    # it would leave the last character of a value that ends with one (RE2 has no lookahead to tell the two apart).
+    # The value must be 4+ characters of URL_VALUE_CHARS, which hold no [, so redact.redact_url's own "[redacted]"
+    # placeholder and a redaction mark never match again, alone or after a shorter value (a link's key has to stay
+    # deterministic, and the second scan must find nothing in redacted text). It runs on through every character
+    # RFC 3986 lets a query value hold (URL_VALUE_CHARS: ! $ ' ( ) * , : @ / ? among them) and the ] { } | ^ the
+    # WHATWG URL Standard leaves raw in one, to the next & ; # [ or blank, as redact_url takes a link's whole value. A
+    # [, a character that ends a URL in HTML, Markdown, JSON or code (` " < > \) or a letter beyond ASCII, which a URL
+    # in text can still hold raw, ends the value here, though redact_url, which parses a link, takes it too. So a ) ]
+    # } or ' that closes a Markdown link, a bracket or a quoted string right after the value, or a comma after it, is
+    # redacted with it: a lost character in the stored text, where stopping before it would leave the last character
+    # of a value that ends with one (RE2 has no lookahead to tell the two apart).
     return r"(?i)[?&;#]%s=[%s]{4,}" % (URL_PARAM_NAME, URL_VALUE_CHARS)
 
 
