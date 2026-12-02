@@ -24,9 +24,11 @@ a spelling a listing can't settle, or one checked by name only, is matched folde
 reach a store. Every case-insensitive name compare here and in the readers folds a name with folded(), a canonical
 caseless match that a second fold never changes, and keeps the casefolded compare it replaced beside it where a
 name could otherwise stop matching. Listing a folder to learn how the volume spells a name in it judges that folder
-as a folder (never by the file rules) and decides nothing about reading it; each folder is listed once a walk (the
-walk's own listing serves), and a listing is kept across safe_opens while its folder is unchanged. A folder name the
-walk skips matches in any letter case and Unicode form, directly and through a link alike. A browser profile, found by its marker file, is never
+as a folder (never by the file rules) and decides nothing about reading it. The walk lists each folder once itself
+and its listing serves the lookups in it; a link's lookup in a folder the walk hasn't reached yet lists that folder
+once more at most (once per spelling of it, a walk; none when a kept listing serves), so a walk stays linear; and a
+listing is kept across safe_opens while its folder is unchanged. A folder name the walk skips matches in any letter
+case and Unicode form, directly and through a link alike. A browser profile, found by its marker file, is never
 listed or opened; following a symlink into one may lstat the path on the way (metadata only) before the target is
 refused.
 
@@ -744,8 +746,11 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
     opens as the same name, skips the folder stored in the other, directly and through a link by the same keys;
     max_depth: 1 = only the root's own files; hidden: also enter dot-folders and yield dotfiles; want(name) -> bool
     filters file names before any check (so files a reader would never read aren't counted); on_refuse(rel,
-    reason) replaces the default, which logs each refusal. Each folder is listed once a walk: a name in it the rules
-    look up is found in the walk's own listing (_listing).
+    reason) replaces the default, which logs each refusal. The walk lists each folder once itself, and a name in it
+    the rules look up is found in that listing (_listing). When a link's target needs a name looked up in a folder
+    the walk hasn't reached yet, that folder is listed for the lookup first, unless a kept listing serves
+    (_kept_listing: never one changed in the last _SETTLED seconds), and then by the walk itself: at most one more
+    listing for each spelling of it, a walk, so a walk stays linear.
 
     The user's exclusions (exclusions()) are skipped here, once for every reader that lists through this walk: a
     folder holding the exclude.marker_file (lexists, never opened) is not entered, and nothing at or below an
@@ -756,7 +761,7 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
     (under the delete cap), and a probe can tell "excluded" from "missing"."""
     root = os.path.normpath(os.path.abspath(C.nfc(str(root))))
     check_root(root)
-    seen = {}                                            # the names the volume holds: each folder listed once a walk
+    seen = {}                                            # the names the volume holds, found once a walk (_listing)
     rroot = _resolve(root, seen)
     skip = skip_names(skip_dirs)                         # folded once; a link's target is compared by the same keys
     ex_paths, ex_keys, marker = exclusions()
