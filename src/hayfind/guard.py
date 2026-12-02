@@ -20,12 +20,15 @@ the store copies' folder. The name rules (store folders, manager and keychain na
 a name as the volume holds it: a path may spell one another way and still reach it on a case-insensitive volume
 (a link may write 'webkit' for 'WebKit'; a long s is an s, a sharp s is "ss"), so such a spelling is matched by
 the name its folder's listing holds for it. A user's own folder named like a store in another letter case is read;
-a spelling a listing can't settle, or one checked by name only, is matched case-folded and refused wherever it may
-reach a store. Listing a folder to learn how the volume spells a name in it judges that folder as a folder (never
-by the file rules) and decides nothing about reading it; each folder is listed once a walk (the walk's own listing
-serves), and a listing is kept across safe_opens while its folder is unchanged. A folder name the walk skips matches
-in any letter case and either Unicode form. A browser profile, found by its marker file, is never listed or opened;
-following a symlink into one may lstat the path on the way (metadata only) before the target is refused.
+a spelling a listing can't settle, or one checked by name only, is matched folded and refused wherever it may
+reach a store. Every case-insensitive name compare here and in the readers folds a name with folded(), a canonical
+caseless match that a second fold never changes, and keeps the casefolded compare it replaced beside it where a
+name could otherwise stop matching. Listing a folder to learn how the volume spells a name in it judges that folder
+as a folder (never by the file rules) and decides nothing about reading it; each folder is listed once a walk (the
+walk's own listing serves), and a listing is kept across safe_opens while its folder is unchanged. A folder name the
+walk skips matches in any letter case and Unicode form, directly and through a link alike. A browser profile, found by its marker file, is never
+listed or opened; following a symlink into one may lstat the path on the way (metadata only) before the target is
+refused.
 
 Each refusal rule is one line tagged `# RULE <name>`. test_s_foundation.py removes them one at a time
 and proves the credential test then fails, so no rule is dead weight and none can quietly go missing.
@@ -35,13 +38,51 @@ stdlib only; runs on /usr/bin/python3 3.9.
 from __future__ import annotations
 
 import errno
+import functools
 import os
 import stat
 import sys
 import time
+import unicodedata
 
 from hayfind import common as C
 from hayfind import denylist
+
+# ------------------------------------------------------------------ the one name fold
+
+def folded(name):
+    """The key every case-insensitive name compare in the guard and the readers uses: Unicode's canonical caseless
+    match (NFD, casefold, NFD), written NFC. Two names get one key when they differ only in letter case or Unicode
+    form, as a case-insensitive volume (APFS's default) opens them as one: 'x' with a sharp s and an acute, 'xs' with
+    an s-acute, and either written in NFD. Folding a key again gives the same key, so a name folded once and a name
+    folded twice never part (every code point alone and before each of eight combining marks is swept by the
+    tests). A key holds a "/" where the name does and nowhere else, so a path folds part by part. Python's Unicode
+    tables differ from one interpreter to another, so a key is made and compared in one process and never stored."""
+    if name.isascii():
+        return name.lower()                             # what the four steps give an ASCII name, without them
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFD", unicodedata.normalize("NFD", name).casefold()))
+
+
+def _nfc_casefold(name):
+    """The key names were compared by before folded(): NFC, then casefold. It is no canonical caseless match and
+    taking it twice can change it, so it never decides alone; it is kept beside folded() wherever a name it matched
+    could stop matching, so a refusal or a skip can only gain names."""
+    return C.nfc(name).casefold()
+
+
+_path_key = functools.lru_cache(maxsize=1024)(folded)  # folded() of the deny-list's paths and other fixed paths
+
+
+def _under_folded(p, base):
+    """_under(p, base) compared folded, part by part: in any letter case and Unicode form. A path _under() finds
+    is found so too (each part folds alone)."""
+    return _under(folded(p), _path_key(base))
+
+
+def _under_either(p, base):
+    """_under_folded(p, base), or _under() casefolded as before folded() (kept beside it: a path that matched so
+    still matches)."""
+    return _under_folded(p, base) or _under(p.casefold(), base.casefold())
 
 # ------------------------------------------------------------------ the deny-list
 
@@ -60,9 +101,14 @@ HOME_DIR = os.path.expanduser("~")
 LOCAL_DENY = ["~/.claude/sessions"]                     # *.key files
 _SAFE_EXT = set(S.DOC_EXT) | set(S.IMAGE_EXT) | set(S.AV_EXT) | set(S.CODE_EXT)
 _FILE_PARTS = tuple(list(S.CREDENTIAL_FILE_PARTS) + list(S.CREDENTIAL_NAME_PARTS))
-# The name lists as refuse() compares a _Spelled name: case-folded (casefold, not lower: APFS's default,
-# case-insensitive volume takes a long s for an s and a sharp s for "ss", so 'LOCAL STORAGE', 'webkit' or a
-# manager's name spelled with long s's open the folders they name there), against the name folded the same way.
+# The name lists as the name rules compare a name folded (folded(): APFS's default, case-insensitive volume takes a
+# long s for an s, a sharp s for "ss" and a name in NFD for the same name in NFC, so 'LOCAL STORAGE', 'webkit' or a
+# manager's name spelled with long s's open the folders they name there), against the name folded the same way;
+# and, kept beside them, the lists casefolded, as a _Spelled name was compared before (_low).
+_FOLDED_NAME_PARTS = tuple(folded(x) for x in S.CREDENTIAL_NAME_PARTS)
+_FOLDED_STORE_DIRS = frozenset(folded(x) for x in S.BROWSER_STORE_DIRS)
+_FOLDED_FILES = frozenset(folded(x) for x in S.CREDENTIAL_FILES)
+_FOLDED_FILE_PARTS = tuple(folded(x) for x in _FILE_PARTS)
 _FOLD_NAME_PARTS = tuple(x.casefold() for x in S.CREDENTIAL_NAME_PARTS)
 _FOLD_STORE_DIRS = frozenset(x.casefold() for x in S.BROWSER_STORE_DIRS)
 _FOLD_FILES = frozenset(x.casefold() for x in S.CREDENTIAL_FILES)
@@ -90,6 +136,8 @@ def deny_paths(home=None):
 CRED_PATHS = deny_paths()
 SAFARI = os.path.normpath(os.path.expanduser(S.SAFARI_DIR))
 DATA_VOLUME = "/System/Volumes/Data"                    # every path on the data volume has a second spelling here
+_DATA_PARTS = tuple(folded(x) for x in DATA_VOLUME.split("/"))
+_DATA_CASEFOLDED = tuple(x.casefold() for x in DATA_VOLUME.split("/"))
 
 
 class Refused(Exception):
@@ -112,35 +160,39 @@ def _under(p, base):
 
 
 def _without_data_volume(p):
-    """`p` without a leading /System/Volumes/Data (in any letter case): the same place, as the deny-list spells it
-    (/System/Volumes/Data/Users/me/.ssh is /Users/me/.ssh)."""
-    n = len(DATA_VOLUME)
-    while p[:n].casefold() == DATA_VOLUME.casefold() and p[n:n + 1] in ("", "/"):
-        p = p[n:] or "/"
-    return p
+    """`p` without a leading /System/Volumes/Data (in any letter case and Unicode form, its parts compared folded or
+    casefolded: a part that folds to more or fewer letters, such as an "st" ligature, is still found): the same
+    place, as the deny-list spells it (/System/Volumes/Data/Users/me/.ssh is /Users/me/.ssh)."""
+    parts = p.split("/")
+    n = len(_DATA_PARTS)
+    cut = False
+    while len(parts) >= n and all(folded(a) == b or a.casefold() == c
+                                  for a, b, c in zip(parts[:n], _DATA_PARTS, _DATA_CASEFOLDED)):
+        parts, cut = [""] + parts[n:], True
+    return ("/".join(parts) or "/") if cut else p
 
 
 def refuse(path, is_dir=None, on_disk=False, _seen=None):
     """A reason string if `path` must not be listed, stat'ed or opened, else None. Names are inspected (and, with
     is_dir None, the path's own lstat, as in the sweep: callers here always pass is_dir). The deny-list's paths and
-    Safari's folder are compared case-folded, as a case-insensitive volume (APFS's default) finds them:
-    ~/.SSH/config is ~/.ssh/config there; and without a leading /System/Volumes/Data, the data volume's own
-    spelling of the same path.
+    Safari's folder are compared folded (folded(), or casefolded as before), as a case-insensitive volume (APFS's
+    default) finds them: ~/.SSH/config is ~/.ssh/config there; and without a leading /System/Volumes/Data, the data
+    volume's own spelling of the same path.
 
     The name rules match a name as the volume holds it: the browser-store folders as written, the manager and
-    keychain names and the credential file names lower-cased. A path may spell a name another way and still reach
-    it on such a volume ('webkit' opens 'WebKit', a long s is an s). So a name some spelling of which a rule
-    meets is, with on_disk, matched as its folder's listing holds it (_held, _on_disk): a user's own 'Databases'
-    folder is read, and 'webkit' for a store's 'WebKit' folder is refused. Without on_disk (by name only: nothing
-    is stat'ed or listed), or where the listing can't tell, it is matched case-folded (_Spelled), so it is refused
-    wherever it may reach a store. _seen is a lookup cache the caller may share across calls."""
+    keychain names and the credential file names folded or lower-cased. A path may spell a name another way and
+    still reach it on such a volume ('webkit' opens 'WebKit', a long s is an s). So a name some spelling of which a
+    rule meets is, with on_disk, matched as its folder's listing holds it (_held, _on_disk): a user's own
+    'Databases' folder is read, and 'webkit' for a store's 'WebKit' folder is refused. Without on_disk (by name
+    only: nothing is stat'ed or listed), or where the listing can't tell, it is matched folded (_Spelled), so it is
+    refused wherever it may reach a store. _seen is a lookup cache the caller may share across calls."""
     p = os.path.normpath(C.nfc(str(path)))
     q = _without_data_volume(p)
-    qf = q.casefold()
+    qn, qf = folded(q), q.casefold()                     # folded, and casefolded as before (kept beside it)
     for c in CRED_PATHS:
-        if _under(qf, c.casefold()): return "credential store (deny-list)"  # RULE deny-list
-    if qf.startswith(SAFARI.casefold() + "/"):
-        first = q.split("/")[SAFARI.count("/") + 1]      # casefold never adds or drops a "/"
+        if _under(qn, _path_key(c)) or _under(qf, c.casefold()): return "credential store (deny-list)"  # RULE deny-list
+    if qn.startswith(_path_key(SAFARI) + "/") or qf.startswith(SAFARI.casefold() + "/"):
+        first = q.split("/")[SAFARI.count("/") + 1]      # neither fold adds or drops a "/"
         if first not in S.SAFARI_ALLOWED:
             return "browser profile (Safari, not one of the three allowed items)"
     if on_disk and _seen is None:
@@ -169,37 +221,49 @@ def refuse(path, is_dir=None, on_disk=False, _seen=None):
 
 class _Spelled(str):
     """A name as a path spells it, where the name the volume holds for it isn't known: the name rules match it
-    case-folded (NFC, then casefold), as a case-insensitive volume finds a name."""
+    folded (folded(): in any letter case and Unicode form), as a case-insensitive volume finds a name, or, kept
+    beside that, casefolded as before (_low)."""
 
 
 def _low(name):
+    """`name` as the name rules compared it before folded(): a _Spelled name casefolded, a held name lower-cased."""
     return name.casefold() if isinstance(name, _Spelled) else name.lower()
 
 
 def _manager(name):
-    """A password manager's or keychain's name (CREDENTIAL_NAME_PARTS) is part of `name`."""
-    low = _low(name)
-    return any(part in low for part in (_FOLD_NAME_PARTS if isinstance(name, _Spelled) else S.CREDENTIAL_NAME_PARTS))
+    """A password manager's or keychain's name (CREDENTIAL_NAME_PARTS) is part of `name`: folded, or as before."""
+    f, low = folded(name), _low(name)
+    return any(part in f for part in _FOLDED_NAME_PARTS) or any(
+        part in low for part in (_FOLD_NAME_PARTS if isinstance(name, _Spelled) else S.CREDENTIAL_NAME_PARTS))
 
 
 def _store_dir(name):
-    """`name` is a browser store's folder (BROWSER_STORE_DIRS)."""
-    return name.casefold() in _FOLD_STORE_DIRS if isinstance(name, _Spelled) else name in S.BROWSER_STORE_DIRS
+    """`name` is a browser store's folder (BROWSER_STORE_DIRS): a _Spelled name folded, or casefolded as before; a
+    name the volume holds, as written (a user's own 'Databases' folder is no store's)."""
+    if isinstance(name, _Spelled):
+        return folded(name) in _FOLDED_STORE_DIRS or name.casefold() in _FOLD_STORE_DIRS
+    return name in S.BROWSER_STORE_DIRS
 
 
 def _file_name(name):
-    """`name` is a credential file's whole name (CREDENTIAL_FILES)."""
-    return _low(name) in (_FOLD_FILES if isinstance(name, _Spelled) else S.CREDENTIAL_FILES)
+    """`name` is a credential file's whole name (CREDENTIAL_FILES): folded, or as before."""
+    return folded(name) in _FOLDED_FILES or _low(name) in (_FOLD_FILES if isinstance(name, _Spelled)
+                                                            else S.CREDENTIAL_FILES)
 
 
 def _safe_ext(name):
-    return os.path.splitext(_low(name))[1][1:] in _SAFE_EXT
+    """`name` ends in a document's, picture's, sound's or script's extension, folded and as before alike: this lets
+    a name past the file-part rule, so it holds only where both readings agree and never for more names than
+    either."""
+    return all(os.path.splitext(k)[1][1:] in _SAFE_EXT for k in (folded(name), _low(name)))
 
 
 def _file_part(name):
-    """A credential file's or a manager's name is part of `name` (CREDENTIAL_FILE_PARTS, CREDENTIAL_NAME_PARTS)."""
-    low = _low(name)
-    return any(part in low for part in (_FOLD_FILE_PARTS if isinstance(name, _Spelled) else _FILE_PARTS))
+    """A credential file's or a manager's name is part of `name` (CREDENTIAL_FILE_PARTS, CREDENTIAL_NAME_PARTS):
+    folded, or as before."""
+    f, low = folded(name), _low(name)
+    return any(part in f for part in _FOLDED_FILE_PARTS) or any(
+        part in low for part in (_FOLD_FILE_PARTS if isinstance(name, _Spelled) else _FILE_PARTS))
 
 
 def _meets(name, is_dir):
@@ -245,10 +309,10 @@ def _on_disk(folder, name, is_dir, seen):
 def _look(folder, name, is_dir, seen):
     """The name `folder` holds for `name`: `name` itself when its listing holds it as written, or when nothing there
     answers to it (no entry folds to it and it can't be lstat'ed: nothing to reach); else the entry a
-    case-insensitive volume opens for it (NFC and casefold equal; of two, the one a rule meets). None when it can't
-    be told: the folder resolves into a refused place, is or sits in a browser profile, or can't be listed
-    (_listing, which lists each folder once per lookup cache, and keeps a listing while its folder is unchanged).
-    It opens nothing."""
+    case-insensitive volume opens for it (folded alike, or casefolded alike as before; of two, the one a rule
+    meets). None when it can't be told: the folder resolves into a refused place, is or sits in a browser profile,
+    or can't be listed (_listing, which lists each folder once per lookup cache, and keeps a listing while its
+    folder is unchanged). It opens nothing."""
     listing = _listing(folder, seen)
     if listing is None:
         return None
@@ -256,7 +320,7 @@ def _look(folder, name, is_dir, seen):
         return name                                      # no such folder: nothing to reach
     if name in listing.names:
         return name
-    hits = listing.folds().get(name.casefold())
+    hits = listing.matches(name)
     if not hits:
         return None if os.path.lexists(os.path.join(listing.real, name)) else name
     return next((n for n in hits if _meets(n, is_dir)), hits[0])
@@ -295,8 +359,8 @@ def _listing(folder, seen):
 
 class _Names(object):
     """What _listing found in a folder: `real` its resolved path, `names` its names (NFC); folds() those names by
-    their casefold, each list sorted, made the first time a lookup needs it (a name the listing holds as written
-    needs none)."""
+    their key, folded() and, kept beside it, casefold (as before), each list sorted, made the first time a lookup
+    needs it (a name the listing holds as written needs none)."""
     __slots__ = ("real", "names", "_folds")
 
     def __init__(self, real, names):
@@ -306,9 +370,16 @@ class _Names(object):
         if self._folds is None:
             folds = {}
             for n in sorted(self.names):
-                folds.setdefault(n.casefold(), []).append(n)
+                for key in ((True, folded(n)), (False, n.casefold())):
+                    folds.setdefault(key, []).append(n)
             self._folds = folds
         return self._folds
+
+    def matches(self, name):
+        """The names here a case-insensitive volume may open for `name`, sorted: those folded alike, and those
+        casefolded alike (as before)."""
+        folds = self.folds()
+        return sorted(set(folds.get((True, folded(name)), ())) | set(folds.get((False, name.casefold()), ())))
 
 
 def _identity(st):
@@ -406,10 +477,10 @@ def refuse_deep(path, _owner_check=True, on_disk=False, _seen=None):
 
 
 def _in_stores(p):
-    """True when `p` is in the store copies' folder however it spells it: in any letter case, or through the data
-    volume, as refuse() finds the deny-list's paths."""
+    """True when `p` is in the store copies' folder however it spells it: in any letter case and Unicode form, or
+    through the data volume, as refuse() finds the deny-list's paths."""
     stores = os.path.normpath(C.nfc(str(C.P.stores)))
-    return _under(_without_data_volume(p).casefold(), _without_data_volume(stores).casefold())
+    return _under_either(_without_data_volume(p), _without_data_volume(stores))
 
 
 def check_root(path):
@@ -543,11 +614,12 @@ def exclusions():
     """(paths, keys, marker) from the profile, read when called: `paths` the exclude.paths entries, each as
     written (NFC, normalised) and resolved through its symlinks; `keys` the (device, inode) of each entry that
     exists, so a spelling that differs only in case still matches on a case-insensitive volume; `marker` the
-    exclude.marker_file name (None: no marker). An entry is judged as the kind it is, a folder as a folder and a
-    link as what it reaches (so a folder, or a link to one, named with a credential file's word is resolved and
-    matched like any other; _resolve). An entry the guard refuses (inside a credential store, a file with a
-    credential's name, or a link to either) is kept as written and never resolved: nothing under it is ever walked
-    anyway."""
+    exclude.marker_file name (None: no marker). Paths are compared with them folded (_under_folded), so an entry
+    matches a path in any letter case and Unicode form by name too. An entry is judged as the kind it is, a folder
+    as a folder and a link as what it reaches (so a folder, or a link to one, named with a credential file's word
+    is resolved and matched like any other; _resolve). An entry the guard refuses (inside a credential store, a
+    file with a credential's name, or a link to either) is kept as written and never resolved: nothing under it is
+    ever walked anyway."""
     marker = C.SETTINGS.get("exclude.marker_file") or None
     paths, keys = [], set()
     for raw in C.SETTINGS.get("exclude.paths") or ():
@@ -569,17 +641,18 @@ def exclusions():
 
 
 def excluded(path):
-    """True when `path` is at or below an exclude.paths entry, compared after resolving its symlinks and NFC,
-    with a trailing slash (an entry Shared/ never takes Shared-private/), or by device and inode, or is or sits
-    in a folder holding the exclude.marker_file (looked for with lexists, never opened). What guard.walk skips,
-    for a single path a caller has in hand. A path the guard refuses is only compared, never stat'ed."""
+    """True when `path` is at or below an exclude.paths entry, compared after resolving its symlinks and folded
+    (_under_folded: in any letter case and Unicode form), with a trailing slash (an entry Shared/ never takes
+    Shared-private/), or by device and inode, or is or sits in a folder holding the exclude.marker_file (looked for
+    with lexists, never opened). What guard.walk skips, for a single path a caller has in hand. A path the guard
+    refuses is only compared, never stat'ed."""
     paths, keys, marker = exclusions()
     p = os.path.normpath(os.path.abspath(C.nfc(str(path))))
     try:
         real = C.nfc(_resolve(p, is_dir=None))
     except Refused:
-        return any(_under(p, e) for e in paths)
-    if any(_under(x, e) for e in paths for x in (p, real)):
+        return any(_under_folded(p, e) for e in paths)
+    if any(_under_folded(x, e) for e in paths for x in (p, real)):
         return True
     return _ancestor_excluded(real, keys, marker)
 
@@ -607,23 +680,45 @@ def _ancestor_excluded(real, keys, marker):
 
 # ------------------------------------------------------------------ the walker
 
-def folded(name):
-    """A folder or file name as a case-insensitive volume (APFS's default) compares it: NFC, then casefold. The
-    skip names (skip_dirs, the files reader's SKIP_DIRS) are compared so, on the walk, a link's target and
-    rederive alike."""
-    return C.nfc(name).casefold()
+class SkipNames(object):
+    """Folder names a walk never enters (skip_dirs), as every skip compare matches them: `name in skip` is True
+    when `name` folds (folded()) to one of them, in any letter case and Unicode form, or matches one as the compare
+    before folded() did (NFC then casefold; one name's key and that key taken again, which a link's target was
+    compared by), so no folder that was skipped stops being skipped. The user's names are folded here, once, when
+    it is made (skip_names); a compare folds only the name it meets."""
+    __slots__ = ("_keys", "_before")
+
+    def __init__(self, names):
+        names = tuple(names)
+        self._keys = frozenset(folded(n) for n in names)
+        before = set()
+        for n in names:
+            k = _nfc_casefold(n)
+            before.update((k, _nfc_casefold(k)))
+        self._before = frozenset(before)
+
+    def __contains__(self, name):
+        return folded(name) in self._keys or _nfc_casefold(name) in self._before
+
+
+def skip_names(names):
+    """`names` (skip_dirs, the files reader's SKIP_DIRS, SKIP_PROJECTS) as SkipNames: the one place the user's skip
+    names are folded. SkipNames are handed back as they are, never folded again, so the walk, a link's target and
+    rederive compare a name against the same keys."""
+    return names if isinstance(names, SkipNames) else SkipNames(names)
 
 
 def link_target_skipped(real, rroot, skip_dirs=(), hidden=False):
     """True when a symlinked file's resolved target `real` sits where a walk of the resolved root `rroot` never
-    reads it: below a skip_dirs folder (spelled in any case or Unicode form, as the walk compares them: folded) or,
-    without `hidden`, in a dot-folder or as a dotfile. Only the part below the root counts. walk() asks it for every
-    link it meets, and a reader that makes a document again outside the walk asks it too."""
+    reads it: below a skip_dirs folder (in any letter case and Unicode form, by the same keys as the walk: skip_names,
+    which takes the walk's SkipNames as they are) or, without `hidden`, in a dot-folder or as a dotfile. Only the
+    part below the root counts. walk() asks it for every link it meets, and a reader that makes a document again
+    outside the walk asks it too."""
     parts = os.path.relpath(C.nfc(real), C.nfc(rroot)).split("/")
     if not hidden and any(x.startswith(".") for x in parts):
         return True
-    skip = {folded(n) for n in skip_dirs}
-    return any(folded(x) in skip for x in parts[:-1])
+    skip = skip_names(skip_dirs)
+    return any(x in skip for x in parts[:-1])
 
 
 def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on_refuse=None):
@@ -643,13 +738,14 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
     through a link has each entry checked as listed and as the resolved root spells it. A symlinked file whose
     target, below the root, sits in a skip_dirs folder or, without `hidden`, in a dot-folder or is a dotfile, is
     skipped as the target itself would be (link_target_skipped).
-    skip_dirs: folder names never entered (SKIP_DIRS, SKIP_PROJECTS), matched NFC and case-folded on both sides
-    (folded), as a case-insensitive volume finds a name, so 'private' skips the folder 'Private' and a name written
-    in one Unicode form skips the folder stored in the other, directly and through a link alike; max_depth: 1 = only
-    the root's own files; hidden: also enter dot-folders and yield dotfiles; want(name) -> bool filters file names
-    before any check (so files a reader would never read aren't counted); on_refuse(rel, reason) replaces the
-    default, which logs each refusal. Each folder is listed once a walk: a name in it the rules look up is found in
-    the walk's own listing (_listing).
+    skip_dirs: folder names never entered (SKIP_DIRS, SKIP_PROJECTS), folded once (skip_names) and matched
+    against each name met folded (folded(): a canonical caseless match), as a case-insensitive volume finds a name,
+    so 'private' skips the folder 'Private' and a name written in one Unicode form, or in another form the volume
+    opens as the same name, skips the folder stored in the other, directly and through a link by the same keys;
+    max_depth: 1 = only the root's own files; hidden: also enter dot-folders and yield dotfiles; want(name) -> bool
+    filters file names before any check (so files a reader would never read aren't counted); on_refuse(rel,
+    reason) replaces the default, which logs each refusal. Each folder is listed once a walk: a name in it the rules
+    look up is found in the walk's own listing (_listing).
 
     The user's exclusions (exclusions()) are skipped here, once for every reader that lists through this walk: a
     folder holding the exclude.marker_file (lexists, never opened) is not entered, and nothing at or below an
@@ -662,7 +758,7 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
     check_root(root)
     seen = {}                                            # the names the volume holds: each folder listed once a walk
     rroot = _resolve(root, seen)
-    skip = {folded(n) for n in skip_dirs}               # NFC and case-folded, as the names it meets are compared
+    skip = skip_names(skip_dirs)                         # folded once; a link's target is compared by the same keys
     ex_paths, ex_keys, marker = exclusions()
     nroot = C.nfc(rroot)
 
@@ -678,7 +774,8 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
         if not ex_paths:
             return False
         rp = os.path.join(nroot, C.nfc(os.path.relpath(p, root))) if real is None else C.nfc(real)
-        return any(_under(x, e) for e in ex_paths for x in (rp, C.nfc(p)))
+        xs = (folded(rp), folded(C.nfc(p)))              # compared folded, as excluded() compares (_under_folded)
+        return any(_under(x, _path_key(e)) for e in ex_paths for x in xs)
 
     def ex_key(st):
         return bool(ex_keys) and (st.st_dev, st.st_ino) in ex_keys
@@ -699,7 +796,7 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
     except OSError as e:
         _unlistable(ctx, "", e)
         return
-    if any(_under(x, e) for e in ex_paths for x in (root, nroot)) or _ancestor_excluded(nroot, ex_keys, marker):
+    if any(_under_folded(x, e) for e in ex_paths for x in (root, nroot)) or _ancestor_excluded(nroot, ex_keys, marker):
         _note_excluded(ctx, "")                          # the whole root is excluded by the user
         return
     stack = [(root, 0)]
@@ -777,7 +874,7 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
                 _note_excluded(ctx, rel(p))              # an excluded entry spelled another way
                 continue
             if is_dir:
-                if folded(name) in skip:
+                if name in skip:
                     continue
                 if max_depth is not None and depth + 1 >= max_depth:
                     continue
