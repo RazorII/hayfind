@@ -1,8 +1,9 @@
 """test_v_name_fold.py: one fold for every name compare, on the venv's Python: folding a name twice gives the key
 folding it once gave, for every code point alone and before a combining mark; canonically equivalent names get one
 key; a skipped folder is left out by the walk directly, through a link and by rederive alike, whichever equivalent
-form its skip entry is written in, and no skip name matches fewer folders than before; an exclusion entry and the
-data volume's spelling are compared by the same fold.
+form its skip entry is written in; no skip name matches fewer folders than before, by its earlier key or that key
+taken twice; the name rules and the deny-list refuse every name their earlier compare refused, where the fold alone
+would miss it; an exclusion entry and the data volume's spelling are compared by the same fold.
 
     scripts/run-tests.sh test_v_name_fold
 
@@ -25,6 +26,10 @@ class TestSkipFold(K.SkipFoldChecks, unittest.TestCase):
 
 
 class TestOtherCompares(K.OtherCompareChecks, unittest.TestCase):
+    pass
+
+
+class TestEarlierKeys(K.EarlierKeyChecks, unittest.TestCase):
     pass
 
 
