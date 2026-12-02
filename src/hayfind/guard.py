@@ -65,6 +65,11 @@ def folded(name):
     return unicodedata.normalize("NFC", unicodedata.normalize("NFD", unicodedata.normalize("NFD", name).casefold()))
 
 
+# An ASCII name needs no second compare: its earlier form (_low, _nfc_casefold) is its folded form, and a list
+# entry whose casefold is ASCII folds to that same casefold (the tests sweep every code point for it), so every match
+# the earlier compare finds in an ASCII name the fold finds too. The name rules and _deny_listed skip it there.
+
+
 def _nfc_casefold(name):
     """The key names were compared by before folded(): NFC, then casefold. It is no canonical caseless match and
     taking it twice can change it, so it never decides alone; it is kept beside folded() wherever a name it matched
@@ -165,13 +170,13 @@ def _without_data_volume(p):
     """`p` without a leading /System/Volumes/Data (in any letter case and Unicode form, its parts compared folded or
     casefolded: a part that folds to more or fewer letters, such as an "st" ligature, is still found): the same
     place, as the deny-list spells it (/System/Volumes/Data/Users/me/.ssh is /Users/me/.ssh)."""
-    parts = p.split("/")
     n = len(_DATA_PARTS)
-    cut = False
-    while len(parts) >= n and all(folded(a) == b or a.casefold() == c
-                                  for a, b, c in zip(parts[:n], _DATA_PARTS, _DATA_CASEFOLDED)):
-        parts, cut = [""] + parts[n:], True
-    return ("/".join(parts) or "/") if cut else p
+    while True:
+        parts = p.split("/", n)                          # the first n parts, then the rest
+        if len(parts) < n or not all(folded(a) == b or a.casefold() == c
+                                     for a, b, c in zip(parts, _DATA_PARTS, _DATA_CASEFOLDED)):
+            return p
+        p = "/" + parts[n] if len(parts) > n else "/"
 
 
 def refuse(path, is_dir=None, on_disk=False, _seen=None):
@@ -191,7 +196,7 @@ def refuse(path, is_dir=None, on_disk=False, _seen=None):
     p = os.path.normpath(C.nfc(str(path)))
     q = _without_data_volume(p)
     qn, qf = folded(q), q.casefold()                     # folded, and casefolded as before (kept beside it)
-    if _deny_listed(qn, qf, p.casefold() if q != p else None): return "credential store (deny-list)"  # RULE deny-list
+    if _deny_listed(q, p): return "credential store (deny-list)"  # RULE deny-list
     if qn.startswith(_path_key(SAFARI) + "/") or qf.startswith(SAFARI.casefold() + "/"):
         first = q.split("/")[SAFARI.count("/") + 1]      # neither fold adds or drops a "/"
         if first not in S.SAFARI_ALLOWED:
@@ -220,15 +225,25 @@ def refuse(path, is_dir=None, on_disk=False, _seen=None):
     return None
 
 
-def _deny_listed(qn, qf, pf=None):
-    """True when a path is at or under a deny-list path (CRED_PATHS): `qn` the path folded, `qf` casefolded (as
-    compared before folded()), both without the data volume; `pf`, where taking the data volume off changed the
-    path, the path as written casefolded (a spelling of the data volume only the fold takes off was compared so
-    before, and still is)."""
+def _deny_listed(q, p):
+    """True when a path is at or under a deny-list path (CRED_PATHS): `q` the path without the data volume, compared
+    folded and, kept beside that, casefolded as before folded(); and `p`, the path as written, where taking the data
+    volume off changed it, compared casefolded too (a spelling of the data volume only the fold takes off was
+    compared so before, and still is). An ASCII form needs only the folded compare (see the note at folded())."""
+    keys, before = [folded(q)], ([] if q.isascii() else [q.casefold()])
+    if q != p:
+        if p.isascii():
+            keys.append(p.lower())
+        else:
+            before.append(p.casefold())
     for c in CRED_PATHS:
-        cf = c.casefold()
-        if _under(qn, _path_key(c)) or _under(qf, cf) or (pf is not None and _under(pf, cf)):
+        k = _path_key(c)
+        if any(_under(x, k) for x in keys):
             return True
+        if before:
+            cf = c.casefold()
+            if any(_under(x, cf) for x in before):
+                return True
     return False
 
 
@@ -245,38 +260,48 @@ def _low(name):
 
 def _manager(name):
     """A password manager's or keychain's name (CREDENTIAL_NAME_PARTS) is part of `name`: folded, or as before."""
-    f, low = folded(name), _low(name)
-    return any(part in f for part in _FOLDED_NAME_PARTS) or any(
-        part in low for part in (_FOLD_NAME_PARTS if isinstance(name, _Spelled) else S.CREDENTIAL_NAME_PARTS))
+    f = folded(name)
+    if any(part in f for part in _FOLDED_NAME_PARTS):
+        return True
+    if name.isascii():
+        return False                                     # nothing more as before (the note at folded())
+    low = _low(name)
+    return any(part in low for part in (_FOLD_NAME_PARTS if isinstance(name, _Spelled) else S.CREDENTIAL_NAME_PARTS))
 
 
 def _store_dir(name):
     """`name` is a browser store's folder (BROWSER_STORE_DIRS): a _Spelled name folded, or casefolded as before; a
     name the volume holds, as written (a user's own 'Databases' folder is no store's)."""
     if isinstance(name, _Spelled):
-        return folded(name) in _FOLDED_STORE_DIRS or name.casefold() in _FOLD_STORE_DIRS
+        return folded(name) in _FOLDED_STORE_DIRS or (not name.isascii() and name.casefold() in _FOLD_STORE_DIRS)
     return name in S.BROWSER_STORE_DIRS
 
 
 def _file_name(name):
     """`name` is a credential file's whole name (CREDENTIAL_FILES): folded, or as before."""
-    return folded(name) in _FOLDED_FILES or _low(name) in (_FOLD_FILES if isinstance(name, _Spelled)
-                                                            else S.CREDENTIAL_FILES)
+    if folded(name) in _FOLDED_FILES:
+        return True
+    return not name.isascii() and _low(name) in (_FOLD_FILES if isinstance(name, _Spelled) else S.CREDENTIAL_FILES)
 
 
 def _safe_ext(name):
     """`name` ends in a document's, picture's, sound's or script's extension, folded and as before alike: this lets
     a name past the file-part rule, so it holds only where both readings agree and never for more names than
     either."""
-    return all(os.path.splitext(k)[1][1:] in _SAFE_EXT for k in (folded(name), _low(name)))
+    forms = (folded(name),) if name.isascii() else (folded(name), _low(name))
+    return all(os.path.splitext(k)[1][1:] in _SAFE_EXT for k in forms)
 
 
 def _file_part(name):
     """A credential file's or a manager's name is part of `name` (CREDENTIAL_FILE_PARTS, CREDENTIAL_NAME_PARTS):
     folded, or as before."""
-    f, low = folded(name), _low(name)
-    return any(part in f for part in _FOLDED_FILE_PARTS) or any(
-        part in low for part in (_FOLD_FILE_PARTS if isinstance(name, _Spelled) else _FILE_PARTS))
+    f = folded(name)
+    if any(part in f for part in _FOLDED_FILE_PARTS):
+        return True
+    if name.isascii():
+        return False                                     # nothing more as before (the note at folded())
+    low = _low(name)
+    return any(part in low for part in (_FOLD_FILE_PARTS if isinstance(name, _Spelled) else _FILE_PARTS))
 
 
 def _meets(name, is_dir):
@@ -719,6 +744,9 @@ class SkipNames(object):
         self._before = frozenset(before)
 
     def __contains__(self, name):
+        if name.isascii():                               # both keys are its lower case
+            low = name.lower()
+            return low in self._keys or low in self._before
         return folded(name) in self._keys or _nfc_casefold(name) in self._before
 
 

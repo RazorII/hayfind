@@ -104,6 +104,20 @@ class FoldChecks(object):
         self.assertEqual(G.folded(a), G.folded(chr(0x3B1) + chr(0x316) + chr(0x3B9)))
         self.assertEqual(G.folded("Node_Modules"), "node_modules")
 
+    def test_an_ascii_name_needs_no_second_compare(self):
+        # The guard compares an ASCII name by its fold alone: a list entry whose casefold is ASCII folds to that
+        # same casefold, and an ASCII name's earlier key is its fold.
+        bad = []
+        for cp in range(0x110000):
+            c = chr(cp)
+            if c.casefold().isascii() and G.folded(c) != c.casefold():
+                bad.append(c)
+        self.assertEqual(bad, [], [ascii(s) for s in bad])
+        for cp in range(0x80):
+            s = "Ab" + chr(cp) + "Z"
+            self.assertEqual(G.folded(s), G._nfc_casefold(s))
+            self.assertEqual(G.folded(s), s.lower())
+
     def test_a_fold_keeps_each_part_of_a_path_apart(self):
         bad = []
         for cp in range(0x110000):
