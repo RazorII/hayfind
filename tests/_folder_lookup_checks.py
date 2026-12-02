@@ -10,9 +10,11 @@ What they hold the code to:
     ('Databases', 'webkit', 'cookies', 'partitions') is walked, read, made again by rederive and accepted as a root,
     as before; a root that is such a parent is refused, as before; a store's own folder under such a parent, or a
     spelling that reaches one, is still refused;
-  * the walk lists a folder once, however many names in it a rule looks at, through a root reached by a link too,
-    and one safe_open lists a folder once at most; reads under one folder list its parent once while the parent is
-    unchanged (and settled: not changed in the last few seconds), and again once it changes;
+  * the walk lists a folder once itself, however many names in it a rule looks at, through a root reached by a
+    link too; a folder a link's lookup needs before the walk reaches it is listed once more at most (once per
+    spelling of it, a walk), so a walk stays linear; one safe_open lists a folder once at most; reads under one
+    folder list its parent once while the parent is unchanged (and settled: not changed in the last few seconds),
+    and again once it changes;
   * a folder name the walk skips (the built-in ones and exclude.dir_names) matches the folder in any letter case
     and either Unicode form, directly, through a link and when rederive makes a document again;
   * an exclude.paths entry naming a folder whose name holds a credential file's word matches the folder in another
@@ -294,6 +296,32 @@ class ListingCountChecks(object):
             got = walk(link)
         self.assertEqual(got, ["box/note.md", "cookies/recipe.md"])
         self.assertEqual(sum(seen.count.values()), 3, seen.count)      # as the walk lists them, nothing again
+
+    def links_ahead(self):
+        """Links whose targets' names a rule looks up in a folder the walk reaches after them."""
+        root = mkdtemp("hf-fl-ahead-")
+        self.addCleanup(shutil.rmtree, root, True)
+        write(root, "X/webkit/s.md")
+        write(root, "X/Databases/t.md")
+        os.makedirs(os.path.join(root, "A_links"))
+        os.symlink("../X/webkit/s.md", os.path.join(root, "A_links", "to_s.md"))
+        os.symlink("../X/Databases/t.md", os.path.join(root, "A_links", "to_t.md"))
+        return root
+
+    def test_a_folder_a_link_looks_into_ahead_of_the_walk_is_listed_once_more_at_most(self):
+        # The guard lists X for the links' lookups before the walk reaches X, and the walk lists X itself: one more
+        # listing for that spelling of X, once a walk, whether or not a kept listing could serve. No other folder
+        # is listed twice.
+        for name, mode in (("changed just now", mock.patch.object(G, "_SETTLED", 1e9)), ("settled", settled())):
+            with self.subTest(mode=name):
+                root = self.links_ahead()
+                with mode, _Listings() as seen:
+                    got = walk(root)
+                self.assertEqual(got, ["A_links/to_s.md", "A_links/to_t.md", "X/Databases/t.md", "X/webkit/s.md"])
+                x = os.path.join(root, "X")
+                self.assertIn(seen.count[x], (1, 2), seen.count)
+                self.assertEqual([p for p in seen.twice() if p != x], [], seen.count)
+                self.assertLessEqual(sum(seen.count.values()), 6, seen.count)  # 5 folders, X once more at most
 
     def test_one_safe_open_lists_a_folder_once(self):
         root = mkdtemp("hf-fl-open-")
