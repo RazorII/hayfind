@@ -21,9 +21,10 @@ a name as the volume holds it: a path may spell one another way and still reach 
 (a link may write 'webkit' for 'WebKit'; a long s is an s, a sharp s is "ss"), so such a spelling is matched by
 the name its folder's listing holds for it. A user's own folder named like a store in another letter case is read;
 a spelling a listing can't settle, or one checked by name only, is matched case-folded and refused wherever it may
-reach a store. A folder name the walk skips matches in either Unicode form. A browser
-profile, found by its marker file, is never listed or opened; following a symlink into one may lstat the path on
-the way (metadata only) before the target is refused.
+reach a store. Listing a folder to learn how the volume spells a name in it judges that folder as a folder (never
+by the file rules) and decides nothing about reading it. A folder name the walk skips matches in either Unicode
+form. A browser profile, found by its marker file, is never listed or opened; following a symlink into one may
+lstat the path on the way (metadata only) before the target is refused.
 
 Each refusal rule is one line tagged `# RULE <name>`. test_s_foundation.py removes them one at a time
 and proves the credential test then fails, so no rule is dead weight and none can quietly go missing.
@@ -237,10 +238,12 @@ def _look(folder, name, is_dir, seen):
     """The name `folder` holds for `name`: `name` itself when its listing holds it as written, or when nothing there
     answers to it (no entry folds to it and it can't be lstat'ed: nothing to reach); else the entry a
     case-insensitive volume opens for it (NFC and casefold equal; of two, the one a rule meets). None when it can't
-    be told: the folder resolves into a refused place, is or sits in a browser profile, or can't be listed. It
-    lists only a folder every rule lets through, and opens nothing."""
+    be told: the folder resolves into a refused place, is or sits in a browser profile, or can't be listed. Listing
+    a folder only to learn how the volume spells a name in it is no decision to read the folder: it is resolved and
+    judged as a folder (never by the file rules), and whether it may be read is decided where the walk, safe_open,
+    rederive or check_root reach it. It lists only a folder every folder rule lets through, and opens nothing."""
     try:
-        real = _resolve(folder, seen)
+        real = _resolve(folder, seen, is_dir=True)
     except Refused:
         return None
     d = real
@@ -347,9 +350,13 @@ def check_root(path):
 
 # ------------------------------------------------------------------ paths
 
-def _resolve(path, _seen=None):
+def _resolve(path, _seen=None, is_dir=False):
     """os.path.realpath, except that every component is checked with refuse() (on_disk) before it is
-    lstat()'ed, so resolving a symlink never touches anything inside a credential store. Raises Refused."""
+    lstat()'ed, so resolving a symlink never touches anything inside a credential store. Raises Refused.
+    Every component with another one after it is a folder and is judged as one; the last is judged as `is_dir`
+    says: as a file (False, the default: a file's path, and a root, which check_root judges by either reading), as
+    a folder (True: a folder _listing lists), or as its own lstat finds it (None: an exclude.paths entry or a path a
+    caller has in hand, either of which may be a folder or a file)."""
     if _seen is None:
         _seen = {}
     todo = os.path.abspath(str(path)).split("/")[1:]
@@ -362,7 +369,7 @@ def _resolve(path, _seen=None):
             out = os.path.dirname(out) or "/"
             continue
         cand = os.path.join(out, name)
-        why = refuse(cand, is_dir=bool(todo), on_disk=True, _seen=_seen)
+        why = refuse(cand, is_dir=True if todo else is_dir, on_disk=True, _seen=_seen)
         if why: raise Refused(cand, why)  # RULE resolve
         try:
             st = os.lstat(cand)
@@ -447,8 +454,10 @@ def exclusions():
     """(paths, keys, marker) from the profile, read when called: `paths` the exclude.paths entries, each as
     written (NFC, normalised) and resolved through its symlinks; `keys` the (device, inode) of each entry that
     exists, so a spelling that differs only in case still matches on a case-insensitive volume; `marker` the
-    exclude.marker_file name (None: no marker). An entry the guard refuses (inside a credential store) is kept
-    as written and never resolved or stat'ed: nothing under it is ever walked anyway."""
+    exclude.marker_file name (None: no marker). An entry is judged as the kind it is, a folder as a folder (so a
+    folder named with a credential file's word is resolved and matched like any other). An entry the guard refuses
+    (inside a credential store, or a file with a credential's name) is kept as written and never resolved:
+    nothing under it is ever walked anyway."""
     marker = C.SETTINGS.get("exclude.marker_file") or None
     paths, keys = [], set()
     for raw in C.SETTINGS.get("exclude.paths") or ():
@@ -456,7 +465,7 @@ def exclusions():
         if p not in paths:
             paths.append(p)
         try:
-            real = C.nfc(_resolve(p))
+            real = C.nfc(_resolve(p, is_dir=None))          # a folder's entry is judged as a folder
         except Refused:
             continue
         if real not in paths:
@@ -477,7 +486,7 @@ def excluded(path):
     paths, keys, marker = exclusions()
     p = os.path.normpath(os.path.abspath(C.nfc(str(path))))
     try:
-        real = C.nfc(_resolve(p))
+        real = C.nfc(_resolve(p, is_dir=None))
     except Refused:
         return any(_under(p, e) for e in paths)
     if any(_under(x, e) for e in paths for x in (p, real)):
@@ -539,8 +548,8 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
     dot-folder or is a dotfile, is skipped as the target itself would be (link_target_skipped).
     skip_dirs: folder names never entered (SKIP_DIRS, SKIP_PROJECTS), matched in NFC on both sides, so a name
     written in one Unicode form skips the folder stored in the other; max_depth: 1 = only the root's own
-    files; hidden: also enter dot-folders and yield dotfiles; want(name) -> bool filters file names before
-    any check (so files a reader would never read aren't counted); on_refuse(rel, reason) replaces the
+    files; hidden: also enter dot-folders and yield dotfiles; want(name) -> bool filters file names
+    before any check (so files a reader would never read aren't counted); on_refuse(rel, reason) replaces the
     default, which logs each refusal.
 
     The user's exclusions (exclusions()) are skipped here, once for every reader that lists through this walk: a
