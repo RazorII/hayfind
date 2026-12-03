@@ -144,6 +144,15 @@ def build_scope(a):
                    exclude_sessions=excl), session
 
 
+# The server's no-vectors detail before the first embed (Server.vectors_missing and ensure_matrix), and the next
+# step a search refused with it names, as a busy search names its own (the other no-vectors details, a server on
+# the system Python's, already name theirs).
+NO_VECTORS_YET = re.compile(r"no vectors for \S+ yet")
+FIRST_EMBED_NEXT = ("Run `hayfind embed run --full` with the Mac on power, or leave it to the index job, which "
+                    "embeds on its own while the Mac is idle and on power. Meanwhile, rerun with --exact (exact "
+                    "words, at once)")
+
+
 def gpu_busy_why(o):
     """Who holds the GPU, as a busy search says it: `o` is the GPU lock's owner record (gpu.owner()), or None."""
     return "GPU held by the %s" % ("benchmark" if o and o.get("role") == "bench"
@@ -211,6 +220,8 @@ def cmd_search(a):
                 return die(EXIT_SERVER, "busy: %s. Rerun with --fallback-exact (exact words, at once) "
                                         "or later for a search by meaning" % why)
             return die(EXIT_SERVER, "busy: %s" % why)
+        if why == "no-vectors" and NO_VECTORS_YET.fullmatch(str(resp.get("detail") or "")):
+            return die(EXIT_SERVER, "%s. %s" % (_with_detail(why, resp), FIRST_EMBED_NEXT))
         return die(EXIT_SERVER, _with_detail(why, resp))
     resp["query"] = query
     if unlogged:
