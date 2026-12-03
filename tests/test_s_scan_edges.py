@@ -16,6 +16,10 @@ named for cards had it redacted in every chunk's header (the folder's name is th
 title; a number the card rule finds in a document's chunks is now redacted in its title, extra strings, links and
 session-file paths too.
 
+TestCardPassBesideAChunk, with gitleaks: the card pass after the scan, for a number a redaction brought within 40
+characters of its card word, read each chunk alone, so the chunk beside it, which holds the same number in the
+overlap, stored it. It now puts what it finds on every chunk of the text holding a part of it, as the scan does.
+
 The classes that run gitleaks skip without it, as the other gitleaks tests do. The texts are invented and the numbers
 and passwords random: never a real secret.
 
@@ -313,6 +317,58 @@ class TestTitleCardFromChunks(Staging, unittest.TestCase):
         self.assertNotIn(number, kept[0].links[0].url_norm)
         for ch in kept[0].chunks:
             self.assertNotIn(number, ch.text)
+        self.assert_nothing_staged()
+
+
+# ------------------------------------------------------------------ the card pass beside a chunk
+
+@unittest.skipUnless(HAVE_GITLEAKS, "the secret scan needs gitleaks")
+class TestCardPassBesideAChunk(Staging, unittest.TestCase):
+    def token(self):
+        header = base64.urlsafe_b64encode(b'{"alg":"RS256","typ":"JWT"}').decode("ascii").rstrip("=")
+        return header + ".ey" + rnd(24, string.ascii_letters) + "." + rnd(24, string.ascii_letters)
+
+    def test_the_number_a_redaction_brings_near_its_word_leaves_both_chunks(self):
+        """A number whose card word is about 90 characters before it, a token between them: the card rule on the
+        text as written finds no card. Redacting the token brings the word within 40 characters in the first chunk,
+        which holds the word, the token and the number; the second chunk's window starts inside the token and holds
+        the number, but no word near it. Neither chunk may store it."""
+        cases = []
+        for name, make in (("notes", note_doc), ("files", file_doc)):
+            number = card_number()
+            token = self.token()
+            doc = placed(make, "token-%s" % name, "paid by card " + token + " ", number, STEP + 85)
+            body = window_body(doc)
+            self.assertEqual(X.redact_cards(body, ())[1], 0)
+            self.assertLess(body.index(token), STEP)
+            self.assertEqual([ch.seq for ch in doc.chunks if number in ch.text], [0, 1])
+            cases.append((name, doc, number, token))
+        kept, stats = X.redact_docs([d for _n, d, _x, _t in cases], self.staging)
+        self.assertEqual(stats["chunks_withheld"], 0)
+        for (name, doc, number, token), got in zip(cases, kept):
+            with self.subTest(reader=name):
+                for ch in got.chunks:
+                    self.assertNotIn(number, ch.text, ch.seq)
+                    self.assertNotIn(token[-20:], ch.text, ch.seq)
+                self.assertRegex(got.chunks[0].text, CARD_MARK)
+                self.assertRegex(got.chunks[1].text, CARD_MARK)
+        self.assert_nothing_staged()
+
+    def test_a_number_the_card_mark_brings_near_leaves_both_chunks(self):
+        """Two numbers 25 characters apart, a card word only before the first, the first ending where the second
+        window starts: the second is a card only once the first is redacted (its mark holds the word), in the first
+        chunk, and it sits in the overlap, whole in both chunks; the second chunk holds no part of the first."""
+        first, second = card_number(), card_number(first="51")
+        gap = " and then " + "x" * 14 + " "
+        doc = placed(note_doc, "two-numbers", "paid by card " + first + gap, second, STEP + 25)
+        body = window_body(doc)
+        self.assertEqual(X.redact_cards(body, ())[1], 1)
+        self.assertEqual([ch.seq for ch in doc.chunks if second in ch.text], [0, 1])
+        kept, stats = X.redact_docs([doc], self.staging)
+        self.assertEqual(stats["chunks_withheld"], 0)
+        for ch in kept[0].chunks:
+            self.assertNotIn(first, ch.text, ch.seq)
+            self.assertNotIn(second, ch.text, ch.seq)
         self.assert_nothing_staged()
 
 if __name__ == "__main__":
