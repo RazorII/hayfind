@@ -5,9 +5,10 @@ line's no-vectors refusal.
 
 GpuLock.acquire(on_wait=…) tells its caller who holds the lock while it waits: once when the wait starts, at once
 when another holder takes over, and every gpu.WAIT_SAY_S seconds while the same one holds it, never on a one-try
-or a wait that has ended (`embed run` prints it; test_v_first_embed runs that). `hayfind search` refused
-no-vectors before the first embed names the next step, as its busy refusal does; the other no-vectors answers
-keep their own words. The lock folders are test_s_gpu's (GpuDir), temp folders under /tmp; the search server is
+or a wait that has ended (`embed run` prints it, in the lines embed._waiting_for makes, checked here word for word;
+test_v_first_embed runs it). `hayfind search` refused no-vectors before the first embed names the next step, as its
+busy refusal does, naming the index job only under a schedule policy that builds the first vectors; the other
+no-vectors answers keep their own words. The lock folders are test_s_gpu's (GpuDir), temp folders under /tmp; the search server is
 never reached (client.request answers from the test).
 """
 from __future__ import annotations
@@ -27,9 +28,15 @@ from hayfind import cli                    # noqa: E402
 from hayfind import client                 # noqa: E402
 from hayfind import cmd_mcp                # noqa: E402
 from hayfind import cmd_search             # noqa: E402
+from hayfind import embed                  # noqa: E402
 
-NEXT_STEP = ("Run `hayfind embed run --full` with the Mac on power, or leave it to the index job, which embeds on "
-             "its own while the Mac is idle and on power. Meanwhile, rerun with --exact (exact words, at once)")
+NEXT_STEP = ("Run `hayfind embed run --full` with the Mac on power, or, once `hayfind setup --load all` has loaded "
+             "the jobs, leave it to the index job, which embeds on its own while the Mac is idle and on power. "
+             "Meanwhile, rerun with --exact (exact words, at once)")
+BY_HAND = "Run `hayfind embed run --full` with the Mac on power. Meanwhile, rerun with --exact (exact words, at once)"
+STOP_HINT = "; `hayfind server stop` lets it go now"
+WHO = {"server": "the server", "embed": "the embed", "challenger": "the challenger", "replay": "the replay",
+       "smoke": "the smoke", "check": "the check", "bench": "the benchmark"}
 
 
 class TestOnWait(unittest.TestCase):
@@ -100,6 +107,55 @@ class TestOnWait(unittest.TestCase):
             self.assertEqual([o for o, _ in heard], [None])
 
 
+class TestTheWaitingLines(unittest.TestCase):
+    """embed run's on_wait (embed._waiting_for), called as acquire calls it: the exact line for the start of the
+    wait, then the later ones in seconds or whole minutes; who holds the GPU by role and pid only."""
+
+    def lines(self, calls, key="m-key"):
+        err = io.StringIO()
+        say = embed._waiting_for(key)
+        with contextlib.redirect_stderr(err):
+            for holder, waited_s in calls:
+                say(holder, waited_s)
+        return err.getvalue().splitlines()
+
+    def holder(self, role, pid=4321):
+        return {"pid": pid, "role": role, "models": ["m-key@abc"], "started": "x", "started_epoch": 0,
+                "cwd": "/tmp/an-invented-folder"}
+
+    def test_the_first_line_then_seconds_then_whole_minutes(self):
+        h = self.holder("server")
+        self.assertEqual(self.lines([(h, 0.01), (h, 30.4), (h, 125.7)]), [
+            "m-key: waiting for the GPU, held by the server (pid 4321)" + STOP_HINT,
+            "m-key: still waiting for the GPU after 30 s, held by the server (pid 4321)" + STOP_HINT,
+            "m-key: still waiting for the GPU after 2 min, held by the server (pid 4321)" + STOP_HINT])
+        h = self.holder("replay", 77)
+        self.assertEqual(self.lines([(h, 0.0), (h, 60.0), (self.holder("check", 78), 61.2)], key="other-key"), [
+            "other-key: waiting for the GPU, held by the replay (pid 77)",
+            "other-key: still waiting for the GPU after 1 min, held by the replay (pid 77)",
+            "other-key: still waiting for the GPU after 1 min, held by the check (pid 78)"])
+
+    def test_every_role_by_its_name_and_the_server_hint_only_for_the_server(self):
+        self.assertEqual(set(WHO), set(G.ROLES))
+        for role, who in WHO.items():
+            hint = STOP_HINT if role == "server" else ""
+            self.assertEqual(self.lines([(self.holder(role), 0.2), (self.holder(role), 95.0)]), [
+                "m-key: waiting for the GPU, held by %s (pid 4321)%s" % (who, hint),
+                "m-key: still waiting for the GPU after 1 min, held by %s (pid 4321)%s" % (who, hint)], role)
+
+    def test_a_label_without_a_known_role_and_a_whole_pid_is_another_process(self):
+        for o in (None, {}, "server", self.holder("gremlin"), self.holder("server", "4321"),
+                  self.holder("server", True), self.holder("server", 43.0), {"role": "server"}):
+            self.assertEqual(self.lines([(o, 0.3), (o, 180.0)]), [
+                "m-key: waiting for the GPU, held by another process",
+                "m-key: still waiting for the GPU after 3 min, held by another process"], repr(o))
+
+    def test_never_a_path_or_anything_else_of_the_label(self):
+        out = "\n".join(self.lines([(self.holder("embed"), 0.0), (self.holder("server"), 5.0)]))
+        for part in ("/tmp", "an-invented-folder", "m-key@abc", "started"):
+            self.assertNotIn(part, out)
+
+
 def run_search(args, answer):
     """`hayfind search ARGS` with the server's answer given; (exit code, stderr, the request's fields)."""
     C.P.index_db.parent.mkdir(parents=True, exist_ok=True)
@@ -117,11 +173,25 @@ class TestTheNoVectorsRefusal(unittest.TestCase):
     def test_before_the_first_embed_it_names_the_next_step(self):
         answer = {"ok": False, "error": "no-vectors", "detail": "no vectors for m-key yet"}
         for mode in ([], ["--fast"]):
-            rc, err, call = run_search(["search", "which", "churn"] + mode, answer)
+            with mock.patch.dict(C.SETTINGS, {"schedule.policy": "idle"}):
+                rc, err, call = run_search(["search", "which", "churn"] + mode, answer)
             self.assertEqual(rc, cli.EXIT_SERVER)
             self.assertEqual(err, "hayfind: no-vectors: no vectors for m-key yet. %s\n" % NEXT_STEP)
             self.assertNotIn("fallback_exact", call.kwargs)
-        self.assertEqual(cmd_search.FIRST_EMBED_NEXT, NEXT_STEP)
+        with mock.patch.dict(C.SETTINGS):
+            C.SETTINGS.pop("schedule.policy", None)
+            self.assertEqual(run_search(["search", "churn"], answer)[1],
+                             "hayfind: no-vectors: no vectors for m-key yet. %s\n" % NEXT_STEP, "idle is the default")
+
+    def test_a_policy_that_never_builds_the_first_vectors_leaves_the_index_job_out(self):
+        """schedule.policy light never does a first build and off runs nothing (scheduler.py), so the index job
+        is named only under idle."""
+        answer = {"ok": False, "error": "no-vectors", "detail": "no vectors for m-key yet"}
+        for policy in ("light", "off", "an-unknown-one"):
+            with mock.patch.dict(C.SETTINGS, {"schedule.policy": policy}):
+                rc, err, _ = run_search(["search", "which", "churn"], answer)
+            self.assertEqual(rc, cli.EXIT_SERVER)
+            self.assertEqual(err, "hayfind: no-vectors: no vectors for m-key yet. %s\n" % BY_HAND, policy)
 
     def test_the_other_no_vectors_answers_keep_their_words(self):
         for detail in (None, "no venv at /x/bin/python: `hayfind setup --venv` makes it", "no index yet: run collect",
