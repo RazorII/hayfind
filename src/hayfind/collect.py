@@ -83,6 +83,7 @@ from hayfind import sources as S           # noqa: E402
 from hayfind.records import KeyOnly        # noqa: E402
 from hayfind import registry as R          # noqa: E402
 from hayfind import schema                 # noqa: E402
+from hayfind import statefolder as SF      # noqa: E402
 if GUARD_ERROR is not None:                # any use of the guard here raises what its import gave
     G = S._GuardUnavailable(GUARD_ERROR)
 
@@ -487,14 +488,13 @@ def _readonly_index():
 def _stores_for(name, builtin):
     """ctx.stores: the lasting folder a reader keeps copies in between runs. The built-in readers keep theirs in
     stores/ itself, as they always have; a plug-in gets stores/readers/<its name>/, made on first use, which only
-    its own module may open through the guard. stores/ and stores/readers/ are made 0700 one at a time (a
-    parents=True mkdir would give them the umask's mode), and tightened to 0700 when found wider."""
+    its own module may open through the guard. stores/, stores/readers/ and its folder are made 0700 one at a time
+    and tightened to 0700 when found wider (statefolder.make)."""
     if builtin:
         return C.P.stores
     d = C.P.stores / "readers" / name
     try:
-        for p in (C.P.stores, C.P.stores / "readers", d):
-            _private_dir(p)
+        SF.make(d, C.HOME)
     except OSError as e:
         C.log_event("stores-mkdir-failed", reader=name, errno=e.errno)
     return d
@@ -693,7 +693,7 @@ def _load_reader(name, attr, srcs):
 
 
 def _lock():
-    C.P.run.mkdir(mode=0o700, parents=True, exist_ok=True)
+    SF.make(C.P.run, C.HOME)                             # never the state folder itself (statefolder.Missing)
     fd = os.open(str(C.P.collect_lock), os.O_RDWR | os.O_CREAT, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -773,8 +773,7 @@ def _run(sources, full, limit, verify_access, deadline, allow_deletes):
     off = sorted(s for s, v in switches.items() if v == "off")
     sources = [s for s in _order(sources or S.run_order()) if switches.get(s) != "off"]
     refused = _refusals()
-    if not C.HOME.is_dir():
-        raise FileNotFoundError("%s doesn't exist: run `hayfind setup` first" % C.HOME)
+    SF.require(C.HOME)                                   # statefolder.Missing, the one wording, without it
     lock = _lock()
     now = datetime.now(C.ZONE)
     run_id = "collect-%s-%d-%s" % (now.strftime("%Y%m%d-%H%M%S"), os.getpid(), os.urandom(3).hex())
@@ -795,8 +794,7 @@ def _run(sources, full, limit, verify_access, deadline, allow_deletes):
             for r in C.ROOTS.get(s, []):
                 G.check_root(str(r))
         _sweep_staging()
-        C.P.staging.mkdir(mode=0o700, exist_ok=True)
-        staging.mkdir(mode=0o700)
+        SF.make(staging, C.HOME, exclusive=True)         # staging/ and this run's own folder (new), each 0700
         _private_dir(C.P.stores, make=False)            # whatever made it first, it is 0700 before a reader runs
         db = C.open_index()
         access = access_probe(sources, verify_access, stats)
@@ -1072,7 +1070,7 @@ def main(argv=None):
         print("collect: --limit must be at least 1", file=sys.stderr)
         return 2
     if not C.HOME.is_dir():
-        print(term_text("collect: %s doesn't exist: run `hayfind setup` first" % C.HOME), file=sys.stderr)
+        print(term_text("collect: %s" % SF.missing_text(C.HOME)), file=sys.stderr)
         return 3
     if GUARD_ERROR is not None:
         print(term_text("collect: refused: %s. Nothing was read: restore the folder (or fix the plug-in), or take it "

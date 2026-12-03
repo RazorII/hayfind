@@ -74,7 +74,7 @@ LABEL = "Alex"                                 # how the made-up transcripts bel
 
 ENG_FILES = ("run_job.sh", "deploy.sh", "job_steps.sh", "freshness_check.sh", "build_full.sh")
 PKG_FILES = ("__init__.py", "notify.py", "config.py", "registry.py",   # what notify needs
-             "scheduler.py", "hooks.py")                       # and the job, and the owner's mailer plug-in
+             "statefolder.py", "scheduler.py", "hooks.py")     # and the job, and the owner's mailer plug-in
 SESSION_A = "aaaaaaaa-1111-22ec-339e-cf215bb2cbbf"
 SESSION_B = "bbbbbbbb-1111-288e-3f5f-2f4f7e13e33d"
 HOBBY, SEWING = "Hobbies 🎨", "Hobbies 🎨/Sewing 🧵"

@@ -236,7 +236,8 @@ def maybe_autodeploy(cmd):
         if tried == __version__ and age < 3600:
             return                                       # tried within the hour: the next try waits
         try:
-            C.P.state.mkdir(mode=0o700, exist_ok=True)
+            from hayfind import statefolder as SF
+            SF.make(C.P.state, C.HOME)
             with open(str(stamp), "w", encoding="utf-8") as f:
                 f.write(__version__ + "\n")
         except OSError:

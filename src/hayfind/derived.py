@@ -75,6 +75,7 @@ import uuid
 from datetime import datetime
 
 from hayfind import common as C
+from hayfind import statefolder as SF
 
 SCHEMA_VERSION = "1"
 SAMPLE_N = 30                    # units a sample re-derives (1.5); here a unit is one document
@@ -336,8 +337,7 @@ def open_store(readonly=False):
         con = sqlite3.connect("file:%s?mode=ro" % urllib.parse.quote(str(p)), uri=True, timeout=30)
         con.execute("PRAGMA busy_timeout=30000")
         return con
-    if not C.HOME.is_dir():
-        raise FileNotFoundError("%s doesn't exist: setup makes it" % C.HOME)
+    SF.require(C.HOME)                                   # statefolder.Missing, the one wording, without it
     if not p.exists():
         os.close(os.open(str(p), os.O_CREAT | os.O_WRONLY, 0o600))
     con = sqlite3.connect(str(p), timeout=30)
@@ -721,9 +721,8 @@ class _Staging(object):
         from hayfind import collect as L
         self.lock = L._lock()
         try:
-            C.P.staging.mkdir(mode=0o700, parents=True, exist_ok=True)
             self.dir = C.P.staging / ("rederive-%s-%d-%s" % (_stamp(), os.getpid(), uuid.uuid4().hex[:12]))
-            self.dir.mkdir(mode=0o700)
+            SF.make(self.dir, C.HOME, exclusive=True)   # staging/ and this run's own folder (new), each 0700
         except BaseException:
             os.close(self.lock)
             raise
@@ -1226,7 +1225,7 @@ def main(argv=None):
         print("derived: --n must be at least 1", file=sys.stderr)
         return 2
     if a.cmd != "status" and not C.HOME.is_dir():
-        print(term_text("derived: %s doesn't exist: run setup first" % C.HOME), file=sys.stderr)
+        print(term_text("derived: %s" % SF.missing_text(C.HOME)), file=sys.stderr)
         return 3
     deadline = None
     if a.cmd == "apply":                                # a bad deadline is a usage error, before any refusal
