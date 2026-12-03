@@ -42,8 +42,13 @@ class TestASearchBeforeTheFirstEmbed(V.Base):
         self.assertNotIn("waiting for the GPU", err, "it never waited")
         self.assertEqual(w.vid_count(), w.n_chunks())
         r = w.search("which butter churn fits the pantry", mode="fast")
+        self.assertEqual((r["error"], r["retry"]), ("restarting", True), "the first embed recorded the space")
+        self.assertEqual(p.wait(10), 0, w.err(p))
+        self.assertNotIn(" loaded in ", w.err(p), "it leaves having loaded nothing")
+        p = w.server()                                   # what launchd, or the client, starts for the retry
+        r = w.search("which butter churn fits the pantry", mode="fast")
         self.assertTrue(r["ok"], r)
-        self.assertEqual(r["results"][0]["doc_id"], "convo:" + V.S1, "the same server searches once vectors exist")
+        self.assertEqual(r["results"][0]["doc_id"], "convo:" + V.S1)
         st = w.ask({"v": 1, "op": "status"})
         self.assertEqual((st["gpu_owner"]["role"], st["gpu_owner"]["pid"]), ("server", p.pid))
 
