@@ -94,7 +94,7 @@ class Doc:
     files: list = field(default_factory=list)        # convo only
     born: str | None = None                   # documents.born (NOT NULL): ISO, intrinsic to the content
     gaps: list = field(default_factory=list)  # [(seq, text)]: text in no chunk, before chunk seq; scanned, never
-                                              # stored (readers.files.heading_gaps)
+                                              # stored (readers.files.heading_gaps); redact_docs returns it empty
 
 
 @dataclass

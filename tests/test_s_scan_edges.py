@@ -30,6 +30,8 @@ chunks are now scanned joined across their sections, with those headings in thei
 96,000 bytes in stretches around each join; a joined text gitleaks didn't read withholds its chunks.
 TestReadersHandTheScanWhatTheyDrop, without gitleaks: the files and pages readers give each such heading with the seq
 of the chunk it comes before, and their chunks are as before.
+TestKeptDocsCarryNoGaps, with gitleaks: the Docs redact_docs returns carried those headings' text still, a secret
+in one included; they now carry none.
 
 TestOrdinaryText: ordinary sectioned text with card words, dates, short numbers and numbers that fail Luhn is stored
 as it is, with short headings too, and so is a card number with no card word in either section, one whose word a
@@ -597,6 +599,34 @@ class TestReadersHandTheScanWhatTheyDrop(unittest.TestCase):
         self.assertEqual(F.heading_gaps(text), [(0, "# Top"), (len(chunks) - 1, "## Gap")])
         self.assertEqual(F.heading_gaps(""), [])
         self.assertEqual(F.heading_gaps("# One\n## Two"), [(0, "# One"), (0, "## Two")])
+
+
+@unittest.skipUnless(HAVE_GITLEAKS, "the secret scan needs gitleaks")
+class TestKeptDocsCarryNoGaps(Staging, unittest.TestCase):
+    def test_every_doc_returned_has_no_gaps(self):
+        """The gaps are read by the scan and never stored, so no Doc redact_docs returns carries them: a caller that
+        stores or prints one can't leak a heading's text, a secret in it included. The Docs passed in keep theirs."""
+        pw = app_password()
+        heading = "## App password " + pw
+        self.assertLess(len(heading), 40)
+        secret = read_file(self, "notes/heading-secret.md", prose(400, 210) + "\n" + heading + "\n### Mail\n"
+                           + "The laptop mail client uses it.\n" + prose(400, 211))
+        plain = read_file(self, "notes/heading-plain.md", prose(400, 212) + "\n# Plan\n## Garden\n### Beds\n"
+                          + prose(400, 213))
+        page = read_page(self, "heading-page", prose(400, 214) + "\n## Credit card\n### Payment\n" + card_number()
+                         + " expires next year, paid in full at the shop.\n" + prose(400, 215))
+        none = file_doc(prose(400, 216), "no-gaps")
+        docs = [secret, plain, page, none]
+        before = [list(d.gaps) for d in docs]
+        self.assertTrue(all(before[:3]))
+        self.assertIn(heading, [t for _s, t in secret.gaps])
+        self.assertFalse([ch.seq for ch in secret.chunks if pw in ch.text])
+        kept, _stats = X.redact_docs(docs, self.staging)
+        self.assertEqual([d.doc_id for d in kept], [d.doc_id for d in docs])
+        self.assertEqual([d.gaps for d in kept], [[]] * len(docs))
+        self.assertEqual([d.gaps for d in docs], before)
+        self.assertNotIn(pw, repr(kept[0]))
+        self.assert_nothing_staged()
 
 
 @unittest.skipUnless(HAVE_GITLEAKS, "the secret scan needs gitleaks")

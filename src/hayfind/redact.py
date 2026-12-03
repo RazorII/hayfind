@@ -2283,7 +2283,8 @@ def redact_docs(docs, staging_dir):
     once more over each kept chunk's redacted text alone, the words inside its marks not read (_cards_in_stored),
     which finds nothing after those. The numbers the card rule
     found in a document's chunks are redacted in its title, extra strings, links and session-file paths as well, and
-    the rule reads each of those alone; one in its path refuses it (_apply_meta)."""
+    the rule reads each of those alone; one in its path refuses it (_apply_meta). Every Doc returned has empty gaps:
+    the scan reads them and nothing after it gets their text."""
     unsliceable = globals().get("UNSLICEABLE")          # the slicing's rule id; None on a tree that doesn't slice
     stats = collections.Counter()
     specs = [_spec(d.source) for d in docs]
@@ -2328,5 +2329,5 @@ def redact_docs(docs, staging_dir):
             for r in rules:
                 stats["redactions." + r] += 1
             chunks.append(dataclasses.replace(ch, text=t, redactions=n))
-        kept.append(dataclasses.replace(nd, chunks=chunks))
+        kept.append(dataclasses.replace(nd, chunks=chunks, gaps=[]))   # gaps are read, never handed on
     return kept, stats
