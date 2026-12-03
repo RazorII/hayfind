@@ -1,0 +1,28 @@
+"""test_s_output_escapes.py: what the command line prints to a terminal never carries a character that turns the text
+around or breaks it where it can't be seen, on /usr/bin/python3: text output escapes the direction overrides and
+isolates, the line and paragraph separators and a byte-order mark, leaves the zero-width characters and direction
+marks as they are, and so do format_results, collect's refusals and other lines, the pages lines and the derived
+lines.
+
+    scripts/run-tests.sh test_s_output_escapes
+
+The checks are in _output_escape_checks.py; test_v_output_escapes runs them on the venv's Python.
+"""
+from __future__ import annotations
+
+import unittest
+
+from _harness import SRC as _SRC                  # noqa: E402,F401  (puts the package on sys.path)
+import _output_escape_checks as K                 # noqa: E402
+
+
+class TestTermText(K.TermTextChecks, unittest.TestCase):
+    pass
+
+
+class TestCommandText(K.CommandTextChecks, unittest.TestCase):
+    pass
+
+
+if __name__ == "__main__":
+    unittest.main()

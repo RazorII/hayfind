@@ -76,12 +76,26 @@ _CONTROLS = dict.fromkeys(list(range(0, 9)) + list(range(11, 32)) + list(range(1
 # DEL and every C1 control written as JSON escapes, as json.dumps writes C0 (with ensure_ascii off it leaves these raw).
 _JSON_CONTROLS = {c: chr(92) + "u%04x" % c for c in range(127, 160)}
 
+# The direction overrides and embeddings, the isolates, the line and paragraph separators and the byte-order mark:
+# what text output writes as escapes, in json_text's form. The zero-width characters and the direction marks
+# (U+200B to U+200F) are left as they are.
+_FORMATS = {c: chr(92) + "u%04x" % c
+            for c in list(range(0x202A, 0x202F)) + list(range(0x2066, 0x206A)) + [0x2028, 0x2029, 0xFEFF]}
+
+# What term_text does: the controls left out, the format characters above escaped.
+_TERM = dict(_CONTROLS)
+_TERM.update(_FORMATS)
+
 
 def term_text(s):
     """`s` as text output prints it: its control characters left out (tab and newline kept), so an escape
-    sequence in a document's text, a title, a URL or a stored query can't retitle, relink or drive the terminal.
+    sequence in a document's text, a title, a URL or a stored query can't retitle, relink or drive the terminal;
+    and the characters that turn text around or break it unseen (the direction overrides and embeddings
+    U+202A to U+202E, the isolates U+2066 to U+2069, the separators U+2028 and U+2029, the byte-order mark
+    U+FEFF) written as escapes, a backslash, "u" and four hex digits, so a name reads as it is stored. The
+    zero-width characters and direction marks (U+200B to U+200F) stay. Filtering twice changes nothing more.
     --json output goes through json_text instead; the MCP server keeps its own rules."""
-    return str(s).translate(_CONTROLS)
+    return str(s).translate(_TERM)
 
 
 def json_text(s):
