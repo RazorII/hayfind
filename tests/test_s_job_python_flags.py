@@ -172,6 +172,40 @@ def launcher_runs(name):
     return [(n, line) for n, line in enumerate(_lines(name), 1) if run.search(line)]
 
 
+VENV_VALUE = re.compile(r"""HAYFIND_VENV_PYTHON|/venv/bin/python[\d.]*(?=[}"'\s]|$)""")
+
+
+def venv_python_names(*names):
+    """HAYFIND_VENV_PYTHON and every variable these scripts (and `names`) set to the model environment's Python (a
+    value naming HAYFIND_VENV_PYTHON or a .../venv/bin/python path, as VENV's default does) or to such a variable."""
+    assigned = []
+    for name in SCRIPTS + names:
+        if (LIBEXEC / name).is_file():
+            assigned += [m.group(1, 3) for m in map(ASSIGN.match, _lines(name)) if m]
+    out, grew = {"HAYFIND_VENV_PYTHON"}, True
+    while grew:
+        grew = False
+        for var, value in assigned:
+            if var not in out and (VENV_VALUE.search(value) or (value.startswith("$") and value.strip("${}") in out)):
+                out.add(var)
+                grew = True
+    return out
+
+
+def venv_calls(name):
+    """(line number, the line, what follows the call) of every place a script runs the model environment's Python
+    as a command, comments aside: through a variable that holds it (venv_python_names), written $NAME, "$NAME",
+    ${NAME} or "${NAME}", or by a .../venv/bin/python path, at any place a command starts (COMMAND_START); a test
+    such as [ -x "$VENV" ], a message naming it and an assignment are not calls."""
+    var = "|".join(sorted(re.escape(v) for v in venv_python_names(name)))
+    call = re.compile(COMMAND_START + r"""(["']?)(?:\$\{(?:%s)\}|\$(?:%s)\b|[^\s"';&|()=]*/venv/bin/python[\d.]*)\1"""
+                      r"""(?=\s|;|\)|$)""" % (var, var))
+    out = []
+    for n, line in enumerate(_lines(name), 1):
+        for m in call.finditer(line):
+            out.append((n, line, line[m.end():]))
+    return out
+
 
 class TestFlags(unittest.TestCase):
     def test_every_job_script_is_read(self):
@@ -195,6 +229,16 @@ class TestFlags(unittest.TestCase):
                     self.assertRegex(rest, r"^\s+-I\s+-B(\s|$)", "%s:%d runs the system Python without -I -B: %s"
                                      % (name, n, line.strip()))
         self.assertGreaterEqual(seen, 20)
+
+    def test_every_model_environment_call_is_isolated(self):
+        seen = set()
+        for name in SCRIPTS:
+            for n, line, rest in venv_calls(name):
+                seen.add(name)
+                with self.subTest(script=name, line=n):
+                    self.assertRegex(rest, r"^\s+-I\s+-B(\s|$)", "%s:%d runs the model environment's Python without "
+                                     "-I -B: %s" % (name, n, line.strip()))
+        self.assertEqual(sorted(seen), ["build_full.sh", "job_steps.sh"])
 
     def test_no_launcher_runs_on_its_own_first_line(self):
         for name in SCRIPTS:
@@ -235,6 +279,30 @@ class TestCallCheck(unittest.TestCase):
         self.assertEqual([n for n, line, rest in got], list(range(4, 13)), got)
         isolated = [n for n, line, rest in got if re.match(r"^\s+-I\s+-B(\s|$)", rest)]
         self.assertEqual(isolated, [12], got)
+
+    VENV_TEXT = "\n".join([
+        'VENV="${HAYFIND_VENV_PYTHON:-$H/venv/bin/python}"',      # 1  assignments are not calls
+        'MODEL_PY="$VENV"',                                       # 2
+        '[ -x "$VENV" ] || exit 2',                               # 3  a test and a message are not calls
+        'echo "no venv at $VENV"',                                # 4
+        '"$VENV" x.py',                                           # 5  calls, none isolated
+        '(cd "$HOME" && A=1 B=2 "$VENV" "$@")',                   # 6
+        'exec "$VENV" "$@"',                                      # 7
+        'run embed "${MODEL_PY}" x',                              # 8
+        '"${HAYFIND_VENV_PYTHON}" x',                             # 9
+        '$VENV -I -B x',                                          # 10 isolated
+        '"$H/venv/bin/python" -I -B x',                           # 11
+        '"$VENV" "$CODE/hayfind/libexec/hayfind-run" embed run',  # 12 not isolated
+        'echo done  # "$VENV" in a comment',                      # 13
+        '',
+    ])
+
+    def test_every_spelling_of_the_model_environment_is_a_call(self):
+        name = self.invented(self.VENV_TEXT)
+        self.assertEqual(venv_python_names(name), {"HAYFIND_VENV_PYTHON", "VENV", "MODEL_PY"})
+        got = venv_calls(name)
+        self.assertEqual([n for n, line, rest in got], [5, 6, 7, 8, 9, 10, 11, 12], got)
+        self.assertEqual([n for n, line, rest in got if re.match(r"^\s+-I\s+-B(\s|$)", rest)], [10, 11], got)
 
     def invented(self, text):
         tmp = tempfile.mkdtemp(prefix="hf-jpf-")
