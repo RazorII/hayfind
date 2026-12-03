@@ -247,7 +247,10 @@ SCHEMA = {
     "exclude.paths": Field("list", check=_v_paths, default=[]),
     "exclude.marker_file": Field("str|null", check=_v_nonempty, default=".hayfind-ignore"),
     "exclude.dir_names": Field("list", check=_v_strings, default=[],
-                               doc="folder names never descended into, wherever they are"),
+                               doc="folder names never descended into, wherever they are; a name matches in any "
+                                   "letter case and Unicode form, as a case-insensitive volume compares names (a "
+                                   "sharp s matches \"ss\", a name in NFC matches it in NFD), and a symlinked file "
+                                   "whose target lies under one is not read"),
     "tags": Field("object", default=_d("tags")),
     "tags.marker_file": Field("str|null", check=_v_nonempty, default=None),
     "tags.depth": Field("int", check=_v_range(0, 8), default=1),
