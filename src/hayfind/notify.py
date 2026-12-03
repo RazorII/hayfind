@@ -73,10 +73,14 @@ def _home():
 
 def _state_dir():
     """state/ when the state folder exists; else ~/Library/Logs/hayfind, so an alert that the state
-    folder is gone still debounces (and never recreates ~/.hayfind without its Time Machine exclusion)."""
+    folder is gone still debounces (and never recreates ~/.hayfind without its Time Machine exclusion). The same
+    when state/ can't be made or set to 0700, the state folder gone since the look included."""
     h = _home()
     if h.is_dir():
-        return SF.make(h / "state", h)
+        try:
+            return SF.make(h / "state", h)
+        except OSError:                                  # statefolder.Missing among them: the logs folder below
+            pass
     d = Path.home() / "Library" / "Logs" / "hayfind"
     d.mkdir(mode=0o700, parents=True, exist_ok=True)
     return d
@@ -148,13 +152,16 @@ def _att_parts(a):
 
 
 def _log_file():
-    """<state>/logs/alerts.jsonl; ~/Library/Logs/hayfind/alerts.jsonl when the state folder is gone."""
+    """<state>/logs/alerts.jsonl; ~/Library/Logs/hayfind/alerts.jsonl when the state folder is gone, or logs/ can't
+    be made or set to 0700 (the state folder gone since the look included)."""
     h = _home()
     if h.is_dir():
-        d = SF.make(h / "logs", h)
-    else:
-        d = Path.home() / "Library" / "Logs" / "hayfind"
-        d.mkdir(mode=0o700, parents=True, exist_ok=True)
+        try:
+            return SF.make(h / "logs", h) / "alerts.jsonl"
+        except OSError:                                  # statefolder.Missing among them: the logs folder below
+            pass
+    d = Path.home() / "Library" / "Logs" / "hayfind"
+    d.mkdir(mode=0o700, parents=True, exist_ok=True)
     return d / "alerts.jsonl"
 
 
