@@ -59,16 +59,17 @@ err() { echo "deploy: $*" >&2; }
 [ -d "$H" ] || { err "$H doesn't exist: \`hayfind setup\` creates it, with its Time Machine exclusion"; exit 1; }
 
 # state_dir DIR...: each DIR, a folder inside the state folder ($H), made one level at a time (never with -p, so a
-# parent comes before its child) and set to 0700 outright, as `hayfind setup` leaves the state folder's own folders.
-# Never the state folder itself: only `hayfind setup` makes it, with its Time Machine exclusion, so without it the
-# mkdir fails and nothing is made. Returns 1 at the first DIR it can't make, or that isn't inside $H.
+# parent comes before its child) and set to 0700 outright, as `hayfind setup` leaves the state folder's own folders;
+# a link to a folder is used as it is, never chmod'ed (that would change the folder it points to). Never the state
+# folder itself: only `hayfind setup` makes it, with its Time Machine exclusion, so without it the mkdir fails and
+# nothing is made. Returns 1 at the first DIR it can't make, or that isn't inside $H.
 state_dir() {
   local d
   for d in "$@"; do
     case "$d" in "$H"/?*) ;; *) return 1 ;; esac
     [ -d "$H" ] || return 1
     /bin/mkdir -m 700 "$d" 2>/dev/null || [ -d "$d" ] || return 1
-    /bin/chmod 700 "$d" || return 1
+    [ -L "$d" ] || /bin/chmod 700 "$d" || return 1
   done
 }
 

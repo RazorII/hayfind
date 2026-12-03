@@ -14,7 +14,7 @@ folder in it 0700. Every other place that makes a folder inside it calls make(),
   (or a link) already in its place.
 
 A folder outside the state folder (a test's own, a plug-in's) is made as before, with its parents. The job's shell
-programs (run_job.sh, job_steps.sh, deploy.sh) do the same through their state_dir function.
+programs (run_job.sh, job_steps.sh, deploy.sh) do the same through their state_dir function, a link included.
 
 stdlib only; runs on /usr/bin/python3 3.9 and the venv. notify imports it with no profile read, so it takes the state
 folder as an argument and imports nothing of hayfind's.
