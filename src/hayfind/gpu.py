@@ -19,6 +19,9 @@ the search answers in exact mode at once (2026-11-03: a 2.4 s exact search had c
     ...
     if gpu.should_yield(): commit(); unload(); gpu.release(); sys.exit(EXIT_YIELDED)
 
+`embed run` passes acquire() an on_wait, so a run that waits says who holds the lock (its role and pid, from the
+owner label), once and then every WAIT_SAY_S seconds.
+
 stdlib only; runs on /usr/bin/python3 3.9.6 and on the venv. Also a tiny CLI:
     hayfind gpu owner                    print the owner as JSON (null when free)
     hayfind gpu wait-free [--timeout S]  exit 0 once the lock is free, 1 on timeout
@@ -42,6 +45,7 @@ ROLES = ("server", "embed", "challenger", "replay", "smoke", "check", "bench")
 YIELDING = ("embed", "challenger", "replay")   # step aside for a search; the others never do
 LONG_HOLDERS = ("bench",)                      # never yield and run for hours: a search doesn't wait for them
 POLL_S = 0.2                                   # how often a waiting acquire() retries the flock
+WAIT_SAY_S = 60.0                              # how often acquire(on_wait=…) says again who still holds it
 
 
 def _gpu_dir():
@@ -176,15 +180,19 @@ class GpuLock:
     def held(self):
         return self.fd is not None
 
-    def acquire(self, wait_s, ask_yield=False, deadline=None):
+    def acquire(self, wait_s, ask_yield=False, deadline=None, on_wait=None):
         """Take the lock. wait_s: seconds to keep trying (0 = one try, None = no limit); a deadline (aware
         datetime, in the index's zone if naive) also ends the wait. ask_yield (the server only): while a yielding role
-        holds the lock, write yield.request for it, once per holder. True once held."""
+        holds the lock, write yield.request for it, once per holder. on_wait (embed run): called as
+        on_wait(holder, waited_s) while this waits, holder being owner()'s record (None when no live label names
+        one): once when the wait starts, at once when another labelled holder takes over, and every WAIT_SAY_S
+        seconds while the same one holds it; never on a one-try or a wait that has ended. True once held."""
         if self.fd is not None:
             return True
         fd = _open_lock()
         t0 = time.monotonic()
         asked = set()
+        said = None                                  # (role and pid, when, record) of what on_wait last heard
         try:
             while True:
                 try:
@@ -209,6 +217,15 @@ class GpuLock:
                 if C.deadline_passed(deadline):
                     os.close(fd)
                     return False
+                if on_wait is not None:
+                    o = owner()
+                    if o is None and said is not None:   # a label between holders: the last one heard stands
+                        o = said[2]
+                    who = (o.get("role"), o.get("pid")) if o else None
+                    now = time.monotonic()
+                    if said is None or who != said[0] or now - said[1] >= WAIT_SAY_S:
+                        said = (who, now, o)
+                        on_wait(o, now - t0)
                 time.sleep(POLL_S)
         except BaseException:
             if self.fd is None:
