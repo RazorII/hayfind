@@ -1556,7 +1556,7 @@ def _apply_placed(text, findings, more):
     return "".join(out), places, [f["rule"] for f in findings] + [r for _s, _e, r in added]
 
 
-def scan_and_redact(items, staging_dir, runs=(), cards=None, card_digits=None):
+def scan_and_redact(items, staging_dir, runs=(), cards=None):
     """items = [(key, text)] → {key: (redacted_text, n_redactions, rule_ids)}.
 
     redacted_text is None when the item had a finding that couldn't be located, or still had one after
@@ -1591,10 +1591,7 @@ def scan_and_redact(items, staging_dir, runs=(), cards=None, card_digits=None):
     cards: None, or one tuple of card-exempt keys for each of runs (its document's reader's): the card rule
     (redact_cards) then runs on every chunk of runs and on the text each run of windows was cut from (_card_findings),
     and its findings are redacted like the scan's, rule id card-number, one per span added; a chunk with nothing
-    else to redact then goes through the second pass too.
-
-    card_digits: None, or a list it fills with one set for each of runs: the digits of every number the card rule
-    found in that run's chunks (redact_docs redacts them in the document's meta values too, _apply_meta)."""
+    else to redact then goes through the second pass too."""
     keys = [k for k, _ in items]
     if len(set(keys)) != len(keys):
         raise ValueError("scan_and_redact: duplicate item keys")
@@ -1658,9 +1655,7 @@ def scan_and_redact(items, staging_dir, runs=(), cards=None, card_digits=None):
                 own[i] = e
                 continue
             own[i] = (_drop_far(t, _drop_twins(t, fs)), seen)
-        if card_digits is not None:
-            card_digits[:] = [set() for _r in run_idx]
-        found_cards = _card_findings(texts, run_idx, cards, card_digits) if cards is not None else {}
+        found_cards = _card_findings(texts, run_idx, cards) if cards is not None else {}
         for i, spans in found_cards.items():
             more.setdefault(i, []).extend(spans)
         for idxs in run_idx:                             # what one chunk keeps goes onto the chunks holding it too
@@ -1719,7 +1714,7 @@ def scan_and_redact(items, staging_dir, runs=(), cards=None, card_digits=None):
             out[k] = (red, n, rules)
             redone.append(i)
         if cards is not None:                            # the card rule again over the redacted chunks
-            _cards_after(texts, keys, run_idx, cards, own, more, out, redone, card_digits)
+            _cards_after(texts, keys, run_idx, cards, own, more, out, redone)
         if redone or marked:                             # the second pass: nothing may be left
             reds = [out[keys[i]][0] for i in redone]
             # an item staged whole the first time is staged whole again, as it always was, even when redacting it
@@ -1894,13 +1889,13 @@ def _card_findings(texts, runs, exempts, digits=None):
     return {i: spans for i, spans in out.items() if spans}
 
 
-def _cards_after(texts, keys, runs, exempts, own, more, out, redone, digits=None):
+def _cards_after(texts, keys, runs, exempts, own, more, out, redone):
     """The card rule again over each redacted chunk of runs, for a number a redaction brought within 40 characters of
     its card word (or that a card mark, which holds the word, did). Each number found is put, as a span of the chunk's
     own text, on that chunk and on every other chunk of its run of windows holding a part of it (_spread), and those
     chunks are redacted again, one rule id CARD_RULE more for each span added, until no chunk shows one more. Changes
-    more, out and redone in place (scan_and_redact's); digits as _card_findings'."""
-    for r, (idxs, ex) in enumerate(zip(runs, exempts)):
+    more, out and redone in place (scan_and_redact's)."""
+    for idxs, ex in zip(runs, exempts):
         line = _exempt_line(ex)
         members_of = {}
         for run, h in _cut_runs(texts, idxs):
@@ -1921,8 +1916,6 @@ def _cards_after(texts, keys, runs, exempts, own, more, out, redone, digits=None
                 except _Unmappable:
                     continue
                 spans = [_unmark(places, s, e) + (CARD_RULE,) for s, e in hits]
-                if digits is not None:
-                    digits[r].update(re.sub(r"[ -]", "", red[s:e]) for s, e in hits)
                 new.setdefault(i, []).extend(spans)
                 if i in members_of:
                     for j, more_j in _spread(members_of[i], {i: spans}).items():
@@ -2110,9 +2103,9 @@ def _meta_cards(text, digits):
 
 
 def _apply_meta(doc, redacted, digits=()):
-    """(doc or None, withheld?). digits: the numbers the card rule found in the document's chunks (scan_and_redact's
-    card_digits); the card rule runs over the title, every extra string, link and session-file path alone, and a
-    number of digits is redacted in them too. A card number in the path (also the document's id) refuses it."""
+    """(doc or None, withheld?). digits: the numbers the card rule found in the document's chunks (_doc_card_digits);
+    the card rule runs over the title, every extra string, link and session-file path alone, and a number of digits
+    is redacted in them too. A card number in the path (also the document's id) refuses it."""
     if redacted is None:
         return None, False                               # can't tell where the secret was: it may be the path
     if doc.path and (_card_hits(doc.path, None) or _known_cards(doc.path, digits)[1]):
@@ -2177,6 +2170,19 @@ def withheld_line(doc):
     return "%s · %s [chunk withheld: secret scan]" % (_label(doc.source), doc.doc_id)
 
 
+def _doc_card_digits(docs, exempts):
+    """[set of digits] for each of docs: every number the card rule finds in its chunks, read as the scan reads them
+    (each chunk, the text its windows were cut from, its sections joined; _card_findings), with its reader's exempt
+    keys. _apply_meta redacts them in the document's title, extra strings, links and session-file paths too."""
+    texts, runs = [], []
+    for d in docs:
+        runs.append(list(range(len(texts), len(texts) + len(d.chunks))))
+        texts += [_clean(ch.text) for ch in d.chunks]
+    digits = [set() for _d in docs]
+    _card_findings(texts, runs, exempts, digits)
+    return digits
+
+
 def redact_docs(docs, staging_dir):
     """The secret-scan pass for one batch of Docs: their chunks and meta items through gitleaks, cards over chunk
     text, withheld lines, withheld meta, refused paths. Returns (docs to store, counters): refused documents
@@ -2209,10 +2215,10 @@ def redact_docs(docs, staging_dir):
         items.append(("m%d" % di, meta))
         if unsliceable and len(meta.encode("utf-8")) >= FRAGMENT_MIN_BYTES:   # should no slicing be safe for it
             items.append(("p%d" % di, _meta_lines(d)[0][2] + "\n"))           # its path line alone
-    digits = [set() for _d in docs]                     # scan_and_redact fills them, one set per document
     res = scan_and_redact(items, staging_dir,
                           runs=[["c%d.%d" % (di, ci) for ci in range(len(d.chunks))]
-                                for di, d in enumerate(docs)], cards=exempts, card_digits=digits)
+                                for di, d in enumerate(docs)], cards=exempts)
+    digits = _doc_card_digits(docs, exempts)
     kept = []
     for di, d in enumerate(docs):
         exempt = exempts[di]
