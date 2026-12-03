@@ -145,8 +145,8 @@ def build_scope(a):
 
 
 # The server's no-vectors detail before the first embed (Server.vectors_missing and ensure_matrix), and the next
-# step a search refused with it names, as a busy search names its own (the other no-vectors details, a server on
-# the system Python's, already name theirs).
+# step a search refused with it names, as a busy search names its own (the other no-vectors details, from a
+# server on the system Python, already name theirs).
 NO_VECTORS_YET = re.compile(r"no vectors for \S+ yet")
 FIRST_EMBED_NEXT = ("Run `hayfind embed run --full` with the Mac on power, or leave it to the index job, which "
                     "embeds on its own while the Mac is idle and on power. Meanwhile, rerun with --exact (exact "
