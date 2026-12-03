@@ -714,7 +714,7 @@ class _Staging(object):
         self.lock = L._lock()
         try:
             self.dir = C.P.staging / ("rederive-%s-%d-%s" % (_stamp(), os.getpid(), uuid.uuid4().hex[:12]))
-            SF.make(self.dir, C.HOME)                   # staging/ and this run's own folder, each 0700
+            SF.make(self.dir, C.HOME, exclusive=True)   # staging/ and this run's own folder (new), each 0700
         except BaseException:
             os.close(self.lock)
             raise

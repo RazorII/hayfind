@@ -9,7 +9,9 @@ folder in it 0700. Every other place that makes a folder inside it calls make(),
   0700 outright: mkdir's mode is cut by the umask, and a parents=True mkdir gives the folders above the last the
   umask's mode, which can let other accounts in;
 - sets a folder it finds on the way that lets other accounts in to 0700, and leaves the state folder itself and a
-  link as they are (chmod would follow the link).
+  link as they are (chmod would follow the link);
+- with exclusive, makes the folder asked for itself, as a plain mkdir does: a run's own folder is new, never one
+  (or a link) already in its place.
 
 A folder outside the state folder (a test's own, a plug-in's) is made as before, with its parents. The job's shell
 programs (run_job.sh, job_steps.sh, deploy.sh) do the same through their state_dir function.
@@ -51,23 +53,29 @@ def _below(path, home):
     return p[len(h):]
 
 
-def make(path, home):
+def make(path, home, exclusive=False):
     """`path` as a folder: inside the state folder `home`, each missing folder from `home` down to it made 0700 and
     set to 0700 outright, and each one found there that lets other accounts in set to 0700, a link left as it is;
-    never `home` itself (Missing without it). Outside `home`, made with its parents (mkdir 0700, exist_ok). Returns
-    `path` as a Path. Raises Missing, or OSError (FileExistsError when something there isn't a folder)."""
+    never `home` itself (Missing without it). Outside `home`, made with its parents (mkdir 0700). With `exclusive`,
+    `path` itself must not be there yet (FileExistsError when anything is, a folder or a link included, the state
+    folder too). Returns `path` as a Path. Raises Missing, or OSError (FileExistsError when something there isn't a
+    folder)."""
     path = Path(path)
     parts = _below(path, home)
     if parts is None:
-        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path.mkdir(mode=0o700, parents=True, exist_ok=not exclusive)
         return path
     require(home)
+    if exclusive and not parts:
+        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(home))
     cur = str(Path(home))
-    for part in parts:
+    for i, part in enumerate(parts):
         cur = os.path.join(cur, part)
         try:
             os.mkdir(cur, 0o700)
         except FileExistsError:
+            if exclusive and i == len(parts) - 1:
+                raise
             st = os.lstat(cur)
             if stat.S_ISDIR(st.st_mode) and stat.S_IMODE(st.st_mode) & 0o077:
                 os.chmod(cur, 0o700)

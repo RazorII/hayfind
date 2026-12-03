@@ -794,7 +794,7 @@ def _run(sources, full, limit, verify_access, deadline, allow_deletes):
             for r in C.ROOTS.get(s, []):
                 G.check_root(str(r))
         _sweep_staging()
-        SF.make(staging, C.HOME)                         # staging/ and this run's own folder, each 0700
+        SF.make(staging, C.HOME, exclusive=True)         # staging/ and this run's own folder (new), each 0700
         _private_dir(C.P.stores, make=False)            # whatever made it first, it is 0700 before a reader runs
         db = C.open_index()
         access = access_probe(sources, verify_access, stats)
