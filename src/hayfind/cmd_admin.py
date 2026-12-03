@@ -97,7 +97,8 @@ def _read_overlay(path, named_by=OVERLAY_VAR):
 
 
 def cmd_selftest(a):
-    """The package's stdlib modules compile on /usr/bin/python3, then every test file runs in its own temp tree
+    """The package's stdlib modules compile on /usr/bin/python3 (isolated, into a bytecode folder inside the
+    selftest's own temp folder, never beside the sources), then every test file runs in its own temp tree
     under its own test profile (selftest_profile: never the caller's HAYFIND_PROFILE, whose plug-in folders and
     paths belong to another home), with the values of the JSON file _HAYFIND_SELFTEST_OVERLAY names on top, else
     those of the tests' invented overlay (tests/fixtures/profile-test-overlay.json), as under pytest; unlike
@@ -128,7 +129,9 @@ def cmd_selftest(a):
         stdlib_mods += sorted(p for p in tests.glob("*.py") if not p.name.startswith("test_v_"))
         env = dict(os.environ, **common)
         env.pop("HAYFIND_PROFILE", None)
-        r = subprocess.run(["/usr/bin/python3", "-c",
+        # Isolated (-I -B: no PYTHON* variable, user site-packages or working folder on sys.path), with a bytecode
+        # folder of its own inside base, since py_compile writes bytecode even under -B.
+        r = subprocess.run(["/usr/bin/python3", "-I", "-B", "-X", "pycache_prefix=%s" % pyc, "-c",
                             "import py_compile, sys\nbad = 0\nfor f in sys.argv[1:]:\n"
                             "    try:\n        py_compile.compile(f, doraise=True)\n"
                             "    except py_compile.PyCompileError as e:\n        bad += 1; print(e.msg)\n"

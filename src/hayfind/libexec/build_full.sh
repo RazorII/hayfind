@@ -48,7 +48,7 @@ while :; do
   n=$((n+1))
   say "pass $n"
   (cd "$HOME" && HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 TOKENIZERS_PARALLELISM=false \
-     "$VENV" "$CODE/hayfind/libexec/hayfind-run" embed run --model "$KEY" --full --wait-gpu 0)
+     "$VENV" -I -B "$CODE/hayfind/libexec/hayfind-run" embed run --model "$KEY" --full --wait-gpu 0)
   rc=$?
   case "$rc" in
     0)  say "done after $n pass(es)"; exit 0 ;;

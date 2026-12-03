@@ -94,7 +94,7 @@ materialise() {
 }
 for f in "$HERE/hayfind-run" "$PKG/__init__.py" "$PKG/notify.py" "$PKG/common.py" \
          "$PKG/sources.py" "$PKG/schema.py" "$PKG/records.py" "$PKG/results.py" "$PKG/config.py" "$PKG/registry.py" \
-         "$PKG/hooks.py" "$PKG/../vendor/"*.py; do
+         "$PKG/hooks.py" "$PKG/statefolder.py" "$PKG/../vendor/"*.py; do
   materialise "$f"
 done
 while IFS= read -r d; do

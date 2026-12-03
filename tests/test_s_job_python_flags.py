@@ -13,12 +13,14 @@ sys.path, and no bytecode written.
   holds it ($PY, or any other variable set to it or to such a variable, written $NAME, "$NAME", ${NAME} or
   "${NAME}"), passes -I -B first (read from the scripts' text; comment lines aside), and the check itself sees each
   of those spellings in an invented script;
-- no script runs a launcher (libexec/hayfind or hayfind-run, by its path or through a variable set to it, such as
-  $CLI and $MODRUN) as a command of its own, directly, as the condition of if, elif, while or until, in a brace
-  group, as the first command of a case arm, behind nohup, command, env or timeout, behind nice, caffeinate,
-  taskpolicy, xargs or sudo (by name or path, with their options and an end-of-options --), or through the job's
-  `run NAME` step: its `#!/usr/bin/env python3` line would start the system Python without -I -B; the check sees
-  each such spelling, and leaves alone a launcher handed to an interpreter, in an invented script;
+- no script runs a launcher (libexec/hayfind or hayfind-run, by its path or through a variable set to it, such as $CLI
+  and $MODRUN, a default or a check in its braces included) as a command of its own, directly, as the condition of if,
+  elif, while or until, in a brace group, as the first command of a case arm (its pattern quoted or escaped, a space
+  inside included), behind nohup, command, env, timeout, exec, time, nice, caffeinate, taskpolicy, xargs, sudo or arch
+  (by name or path, with their options, long ones with their value as the next word, and an end-of-options --), or
+  through the job's `run NAME` step: its `#!/usr/bin/env python3` line would start the system Python without -I -B;
+  the check sees each such spelling, and leaves alone a launcher handed to an interpreter, in an invented script, and
+  finds each further spelling on its own in a planted one;
 - a .pth file in the user site-packages of a temp $HOME, which /usr/bin/python3 would run at start-up without -I,
   never runs when the freshness check raises an alert (its notify call), in the daily run and the job's.
 
@@ -91,28 +93,66 @@ def calls(name):
 
 
 # Where a word starts a command: a line's start, after ; & | ( then do else elif if while until exec time ! or {, an
-# unescaped ` or $(, after a case arm's pattern and its closing ), or as the command the job's `run NAME` step runs;
-# then any NAME=value words (a value with no $( or ` in it) and the prefix commands nohup, command, env,
-# /usr/bin/env and timeout N, and nice, caffeinate, taskpolicy, xargs and sudo (by name or by any path, with their
-# options, a bare -- among them), before it, in any order. A prefix's option takes the next word as its value only
-# when it is one of the options that take a value (nice -n, caffeinate -t, xargs -I, sudo -u, ...): any other is a
-# flag, so the word after it is the command.
-CASE_ARM = r"""(?:^|;;&?|;&|\bin\s)\s*\(?\s*[^\s()|;&<>]+(?:\s*\|\s*[^\s()|;&<>]+)*\s*\)"""
-PREFIX_VALUES = {"nice": "n", "caffeinate": "tw", "taskpolicy": "dgcpmjPStl", "xargs": "EIJLnPRSs",
-                 "sudo": "CDcghpRrTtUu"}            # the options that take a value
+# unescaped ` or $(, after a case arm's pattern and its closing ) (a pattern's words may be quoted or escaped, a space
+# inside included), or as the command the job's `run NAME` step runs; then any NAME=value words (a value with no $(
+# or ` in it) and the prefix commands nohup, command, env, timeout, exec, time, nice, caffeinate, taskpolicy, xargs,
+# sudo and arch (by name or by any path, with their options, a bare -- among them, and timeout's duration), before
+# it, in any order. A prefix's option takes the next word as its value only when it is one of the options that take
+# a value (nice -n, caffeinate -t, xargs -I, sudo -u or --user, env -u, timeout -s, exec -a, ...): any other is a
+# flag, so the word after it is the command. command and time take only -p, exec only -c, -l and -a NAME, and arch
+# its own: -arch NAME, -e NAME=VALUE, -d NAME and any other one-dash word (-x86_64, -arm64e, -32).
+WORD = r"""(?:"[^"]*"|'[^']*'|\\.|[^\s()|;&<>"'\\])+"""
+CASE_ARM = r"""(?:^|;;&?|;&|\bin\s)\s*\(?\s*%s(?:\s*\|\s*%s)*\s*\)""" % (WORD, WORD)
+VALUE = r"""(?:"[^"]*"|'[^']*'|[^\s;&|()]+)"""
+# name: (its short options that take a value, its long options that take a value, its short flags (None: any other
+# letter), the words it takes before the command)
+PREFIXES = {
+    "caffeinate": ("tw", (), None, 0),
+    "command": ("", (), "p", 0),
+    "env": ("CLPSUu", ("chdir", "split-string", "unset"), None, 0),
+    "exec": ("a", (), "cl", 0),
+    "nice": ("n", ("adjustment",), None, 0),
+    "nohup": ("", (), "", 0),
+    "sudo": ("CDcghpRrTtUu", ("chdir", "chroot", "close-from", "command-timeout", "group", "host", "other-user",
+                               "prompt", "role", "type", "user"), None, 0),
+    "taskpolicy": ("dgcpmjPStl", (), None, 0),
+    "time": ("", (), "p", 0),
+    "timeout": ("ks", ("kill-after", "signal"), None, 1),
+    "xargs": ("EIJLnPRSs", ("arg-file", "delimiter", "eof", "max-args", "max-chars", "max-lines", "max-procs",
+                            "process-slot-var"), None, 0),
+}
+ARCH_OPTION = r"""(?:-arch\s+%s|-[de]\s*%s|-\w+|--)""" % (VALUE, VALUE)
 
 
-def _prefix(name, values):
-    value = r"""(?:"[^"]*"|'[^']*'|[^\s;&|()]+)"""
-    return (r"""(?:[^\s"';&|()=]*/)?%s(?:\s+(?:--(?:[\w-]+(?:=\S*)?)?|-[^\s;&|()=%s-]*(?:[%s]\s*%s)?))*"""
-            % (name, values, values, value))
+def _prefix(name, values, longs, flags, operands):
+    opts = [r"""--(?:[\w-]+(?:=\S*)?)?"""]
+    if longs:
+        opts.append(r"""--(?:%s)\s+%s""" % ("|".join(re.escape(x) for x in longs), VALUE))
+    if flags is None:
+        opts.append(r"""-[^\s;&|()=%s-]*(?:[%s]\s*%s)?""" % (values, values, VALUE) if values else
+                    r"""-[^\s;&|()=-]*""")
+    else:
+        if flags:
+            opts.append(r"""-[%s]+""" % flags)
+        if values:
+            opts.append(r"""-%s[%s]\s*%s""" % ("[%s]*" % flags if flags else "", values, VALUE))
+    return (r"""(?:[^\s"';&|()=]*/)?%s(?:\s+(?:%s))*%s"""
+            % (name, "|".join(opts), r"""\s+%s""" % VALUE * operands))
 
 
-PREFIX = "(?:%s)" % "|".join(_prefix(n, v) for n, v in sorted(PREFIX_VALUES.items()))
+PREFIX = "(?:%s)" % "|".join([_prefix(n, *v) for n, v in sorted(PREFIXES.items())] +
+                             [r"""(?:[^\s"';&|()=]*/)?arch(?:\s+%s)*""" % ARCH_OPTION])
 COMMAND_START = (r"""(?:^|[;&|(]|(?<!\\)`|(?<!\\)\$\(|\b(?:then|do|else|elif|if|while|until|exec|time)\s|!\s|"""
                  r"""(?<![$\w])\{\s|\brun\s+[\w.-]+\s|""" + CASE_ARM + r""")\s*"""
-                 r"""(?:(?:[A-Za-z_]\w*=(?:(?!\$\(|`)\S)*|nohup|command|env|/usr/bin/env|timeout\s+\S+|"""
-                 + PREFIX + r""")\s+)*""")
+                 r"""(?:(?:[A-Za-z_]\w*=(?:(?!\$\(|`)\S)*|""" + PREFIX + r""")\s+)*""")
+
+
+def var_ref(names):
+    """A pattern for a variable among `names` written as a word: $NAME, ${NAME}, or ${NAME} with a default, an
+    alternative or a check in its braces (${NAME:-word}, ${NAME-word}, ${NAME:=word}, ${NAME:?}, ${NAME:+word}; the
+    word may hold one ${...} of its own)."""
+    alt = "|".join(sorted(re.escape(v) for v in names)) or "(?!)"
+    return r"""\$\{(?:%s)(?::?[-=?+](?:\$\{[^{}]*\}|[^{}])*)?\}|\$(?:%s)\b""" % (alt, alt)
 
 
 def launcher_names(*names):
@@ -128,16 +168,50 @@ def launcher_names(*names):
 
 
 def launcher_pattern(names):
-    var = "|".join(sorted(re.escape(v) for v in names)) or "(?!)"
     files = "|".join(re.escape(x) for x in LAUNCHERS)
-    return re.compile(COMMAND_START + r"""(["']?)(?:\$\{(?:%s)\}|\$(?:%s)\b|[^\s"';&|()=]*/(?:%s)|(?:%s))\1"""
-                      r"""(?=\s|;|\)|$)""" % (var, var, files, files))
+    return re.compile(COMMAND_START + r"""(["']?)(?:%s|[^\s"';&|()=]*/(?:%s)|(?:%s))\1"""
+                      r"""(?=\s|;|\)|$)""" % (var_ref(names), files, files))
 
 
 def launcher_runs(name):
     """(line number, the line) of every place a script runs a launcher as a command of its own, comments aside."""
     run = launcher_pattern(launcher_names(name))
     return [(n, line) for n, line in enumerate(_lines(name), 1) if run.search(line)]
+
+
+VENV_VALUE = re.compile(r"""HAYFIND_VENV_PYTHON|/venv/bin/python[\d.]*(?=[}"'\s]|$)""")
+
+
+def venv_python_names(*names):
+    """HAYFIND_VENV_PYTHON and every variable these scripts (and `names`) set to the model environment's Python (a
+    value naming HAYFIND_VENV_PYTHON or a .../venv/bin/python path, as VENV's default does) or to such a variable."""
+    assigned = []
+    for name in SCRIPTS + names:
+        if (LIBEXEC / name).is_file():
+            assigned += [m.group(1, 3) for m in map(ASSIGN.match, _lines(name)) if m]
+    out, grew = {"HAYFIND_VENV_PYTHON"}, True
+    while grew:
+        grew = False
+        for var, value in assigned:
+            if var not in out and (VENV_VALUE.search(value) or (value.startswith("$") and value.strip("${}") in out)):
+                out.add(var)
+                grew = True
+    return out
+
+
+def venv_calls(name):
+    """(line number, the line, what follows the call) of every place a script runs the model environment's Python
+    as a command, comments aside: through a variable that holds it (venv_python_names), written $NAME, "$NAME",
+    ${NAME} or "${NAME}", a default or a check in the braces included (var_ref), or by a .../venv/bin/python path,
+    at any place a command starts (COMMAND_START); a test such as [ -x "$VENV" ], a message naming it and an
+    assignment are not calls."""
+    call = re.compile(COMMAND_START + r"""(["']?)(?:%s|[^\s"';&|()=]*/venv/bin/python[\d.]*)\1"""
+                      r"""(?=\s|;|\)|$)""" % var_ref(venv_python_names(name)))
+    out = []
+    for n, line in enumerate(_lines(name), 1):
+        for m in call.finditer(line):
+            out.append((n, line, line[m.end():]))
+    return out
 
 
 class TestFlags(unittest.TestCase):
@@ -162,6 +236,16 @@ class TestFlags(unittest.TestCase):
                     self.assertRegex(rest, r"^\s+-I\s+-B(\s|$)", "%s:%d runs the system Python without -I -B: %s"
                                      % (name, n, line.strip()))
         self.assertGreaterEqual(seen, 20)
+
+    def test_every_model_environment_call_is_isolated(self):
+        seen = set()
+        for name in SCRIPTS:
+            for n, line, rest in venv_calls(name):
+                seen.add(name)
+                with self.subTest(script=name, line=n):
+                    self.assertRegex(rest, r"^\s+-I\s+-B(\s|$)", "%s:%d runs the model environment's Python without "
+                                     "-I -B: %s" % (name, n, line.strip()))
+        self.assertEqual(sorted(seen), ["build_full.sh", "job_steps.sh"])
 
     def test_no_launcher_runs_on_its_own_first_line(self):
         for name in SCRIPTS:
@@ -202,6 +286,36 @@ class TestCallCheck(unittest.TestCase):
         self.assertEqual([n for n, line, rest in got], list(range(4, 13)), got)
         isolated = [n for n, line, rest in got if re.match(r"^\s+-I\s+-B(\s|$)", rest)]
         self.assertEqual(isolated, [12], got)
+
+    VENV_TEXT = "\n".join([
+        'VENV="${HAYFIND_VENV_PYTHON:-$H/venv/bin/python}"',      # 1  assignments are not calls
+        'MODEL_PY="$VENV"',                                       # 2
+        '[ -x "$VENV" ] || exit 2',                               # 3  a test and a message are not calls
+        'echo "no venv at $VENV"',                                # 4
+        '"$VENV" x.py',                                           # 5  calls, none isolated
+        '(cd "$HOME" && A=1 B=2 "$VENV" "$@")',                   # 6
+        'exec "$VENV" "$@"',                                      # 7
+        'run embed "${MODEL_PY}" x',                              # 8
+        '"${HAYFIND_VENV_PYTHON}" x',                             # 9
+        '$VENV -I -B x',                                          # 10 isolated
+        '"$H/venv/bin/python" -I -B x',                           # 11
+        '"$VENV" "$CODE/hayfind/libexec/hayfind-run" embed run',  # 12 not isolated
+        'echo done  # "$VENV" in a comment',                      # 13
+        '"${HAYFIND_VENV_PYTHON:-$H/venv/bin/python}" x',         # 14 a default or a check in the braces, not isolated
+        '"${VENV:?}" x',                                          # 15
+        '${MODEL_PY-$H/venv/bin/python} -I -B x',                 # 16 isolated
+        '"${VENV:-${H}/venv/bin/python}" -I -B x',                # 17 isolated, a nested default
+        'run embed "${VENV:+$VENV}" x',                           # 18 not isolated
+        '[ -x "${VENV:-}" ] || echo "${VENV:?}"',                 # 19 a test and a message are not calls
+        '',
+    ])
+
+    def test_every_spelling_of_the_model_environment_is_a_call(self):
+        name = self.invented(self.VENV_TEXT)
+        self.assertEqual(venv_python_names(name), {"HAYFIND_VENV_PYTHON", "VENV", "MODEL_PY"})
+        got = venv_calls(name)
+        self.assertEqual([n for n, line, rest in got], [5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18], got)
+        self.assertEqual([n for n, line, rest in got if re.match(r"^\s+-I\s+-B(\s|$)", rest)], [10, 11, 16, 17], got)
 
     def invented(self, text):
         tmp = tempfile.mkdtemp(prefix="hf-jpf-")
@@ -273,6 +387,45 @@ class TestCallCheck(unittest.TestCase):
         self.assertEqual([line.strip() for line in found], [line.strip() for line in self.LAUNCHED])
         unisolated = [line for n, line, rest in calls(name) if not re.match(r"^\s+-I\s+-B(\s|$)", rest)]
         self.assertIn(self.UNISOLATED_CALL, unisolated)
+
+    # Each a launcher run as a command of its own: a case arm whose pattern is quoted or escaped with a space in it,
+    # sudo's long options with their value as the next word, the prefixes nohup, command, env, timeout, exec and
+    # time with their options, and arch with its own.
+    MORE_LAUNCHED = ('"go now") "$CLI" collect ;;', "'a b'|c) \"$MODRUN\" notify a b ;;",
+                     'case "$1" in "x y") "$CLI" gc ;; esac', '*" --retry "*) "$CLI" gc ;;', 'go\\ now) "$CLI" gc ;;',
+                     'sudo --user bob "$CLI" gc', '/usr/bin/sudo --user nobody --group staff -- "$MODRUN" notify a b',
+                     'env -i "$CLI" gc', '/usr/bin/env -i PATH=/usr/bin "$CLI" gc', 'env -u HOME "$CLI" gc',
+                     'env -i -u A -- "$MODRUN" notify a b', 'command -p "$CLI" gc', 'timeout -s KILL 5 "$CLI" gc',
+                     'timeout --signal TERM -k 2 60 "$MODRUN" notify a b', 'exec -a job "$CLI" gc',
+                     'exec -c "$MODRUN" notify a b', 'time -p "$CLI" gc', '/usr/bin/time -p "$CLI" gc',
+                     'if time -p "$CLI" x; then :; fi', 'nohup env -i "$CLI" gc &', 'arch "$CLI" gc',
+                     'arch -x86_64 "$CLI" gc', 'arch -arm64e "$CLI" gc',
+                     '/usr/bin/arch -arch arm64 "$MODRUN" notify a b', 'arch -e A=1 -arm64 "$CLI" gc',
+                     'arch -d HOME -arm64 hayfind collect', '"${CLI:-$LIBEXEC/hayfind}" gc', '${MODRUN:?} notify a b',
+                     '"${CLI-${LIBEXEC}/hayfind}" gc', 'nice -n 5 "${CLI:+$CLI}" gc')
+    MORE_NOT_LAUNCHED = ('"go now") "$PY" -I -B "$CLI" collect ;;',
+                         '*" --retry "*) "$PY" -I -B "$CLI" jobmeta set d x ;;', 'command -v "$CLI" >/dev/null',
+                         'command -V hayfind', 'sudo --user bob "$PY" -I -B "$CLI" gc', 'env -i "$PY" -I -B "$CLI" gc',
+                         'env -u HOME /usr/bin/python3 -I -B "$CLI" gc', 'timeout -s KILL 5 "$PY" -I -B "$CLI" gc',
+                         'exec -a job "$PY" -I -B "$MODRUN" notify a b', 'time -p "$PY" -I -B "$CLI" x',
+                         'arch -arm64 /usr/bin/python3 -I -B "$CLI" x', 'echo "a b) $CLI"', 'echo "arch $CLI"',
+                         '"$PY" -I -B "${CLI:-$LIBEXEC/hayfind}" gc', 'echo "${CLI:?}"', '[ -x "${MODRUN:-}" ]')
+
+    def found_in_a_planted_script(self, line):
+        tmp = tempfile.mkdtemp(prefix="hf-jpf-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        with open(os.path.join(tmp, "planted.sh"), "w") as f:
+            f.write("\n".join(['CLI="$LIBEXEC/hayfind"', 'MODRUN="$LIBEXEC/hayfind-run"', line, ""]))
+        with mock.patch(__name__ + ".LIBEXEC", Path(tmp)):
+            return [found.strip() for n, found in launcher_runs("planted.sh")]
+
+    def test_each_further_spelling_is_found_in_a_planted_script(self):
+        for line in self.MORE_LAUNCHED:
+            with self.subTest(line=line):
+                self.assertEqual(self.found_in_a_planted_script(line), [line.strip()])
+        for line in self.MORE_NOT_LAUNCHED:
+            with self.subTest(line=line):
+                self.assertEqual(self.found_in_a_planted_script(line), [])
 
 
 class TestUserSite(unittest.TestCase):

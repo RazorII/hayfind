@@ -38,6 +38,7 @@ import time
 from datetime import datetime
 
 from hayfind import common as C  # noqa: E402
+from hayfind import statefolder as SF  # noqa: E402
 
 EXIT_YIELDED = 75
 EXIT_ON_BATTERY = 76
@@ -58,10 +59,7 @@ def _gpu_dir():
             raise FileNotFoundError("the GPU lock folder %s can't be made: %s doesn't exist; `hayfind setup` makes "
                                     "the folder the profile's gpu.lock_dir names (unset: the state folder's run/)"
                                     % (d, d.parent))
-        try:
-            d.mkdir(mode=0o700)
-        except FileExistsError:
-            pass
+        SF.make(d, C.HOME)                               # 0700 outright inside the state folder (its run/)
     return d
 
 

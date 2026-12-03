@@ -20,13 +20,16 @@ encode call, so a test can interrupt an embed run between calls.
 """
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import gc
 import hashlib
 import json
 import os
 import re
+import shutil
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -624,11 +627,14 @@ def _refuse_other_repositories(snap):
     class reference "org/name--module.Class", or a name key's value (_name_refs: a repository or folder the
     library loads by that name), each of which the libraries look for as a folder relative to the working folder
     first, then in the cache at no pinned revision. Read: modules.json and every *.json with "config" in its name,
-    at any depth (dot folders aside); a file that doesn't parse is left to the library."""
+    at any depth, in a folder whose name starts with a dot too (a module loads from whatever folder modules.json
+    names), each name compared in any letter case (a case-insensitive volume finds a file named in another); a
+    file that doesn't parse is left to the library."""
     for dirpath, dirnames, filenames in os.walk(str(snap)):
-        dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+        dirnames.sort()
         for f in sorted(filenames):
-            if not f.endswith(".json") or not (f == "modules.json" or "config" in f):
+            name = f.casefold()
+            if not name.endswith(".json") or not (name == "modules.json" or "config" in name):
                 continue
             path = os.path.join(dirpath, f)
             try:
@@ -654,7 +660,119 @@ def _pinned_folder(key):
     if not snap.is_dir():
         raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(snap))
     _refuse_other_repositories(snap)
-    return str(snap)
+    # A cache named by a relative path is taken against the working folder the load starts in, as before: the
+    # library itself runs in a load folder of its own (_load_folder).
+    return str(snap) if snap.is_absolute() else os.path.join(os.getcwd(), str(snap))
+
+
+# Every model loads in a working folder of its own. The libraries look for a name a configuration gives (a
+# repository "org/name", a tokenizer's or a module's folder) as a folder relative to the working folder before
+# anything else, and the refusal above reads only the files it knows of. So each load runs in a fresh, empty folder
+# made for it in the state folder (0700, model-load-<pid>-...), never in the folder the process started in (the
+# home folder, for every job and the server), and the process goes back and the folder goes once the load has
+# ended, however it ended. A folder a killed load left is removed by the next load. When no folder can be made
+# there, the load runs in an empty folder this account can't write to (_spare_folder), which stays as it was.
+LOAD_FOLDER_PREFIX = "model-load-"
+_LOAD_FOLDER = re.compile(r"model-load-(\d+)-")
+_IN_USE = set()                             # the load folders this process's loads are running in now
+SPARE_FOLDER = "/var/empty"                 # where a load runs when none can be made (a full disk, say)
+
+
+def _spare_folder():
+    """SPARE_FOLDER when it is a folder that holds nothing and this process can't write to, so a name looked for
+    there finds nothing either; else None."""
+    try:
+        if os.path.isdir(SPARE_FOLDER) and not os.listdir(SPARE_FOLDER) and not os.access(SPARE_FOLDER, os.W_OK):
+            return SPARE_FOLDER
+    except OSError:
+        pass
+    return None
+
+
+def _pid_alive(pid):
+    """False when no process has `pid`: none is running under it, or none could (0, or a number too large for a
+    process id); True otherwise, another user's process included."""
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except (OverflowError, ValueError):     # too large for a process id
+        return False
+    except OSError:                         # another user's process, say: alive
+        return True
+    return True
+
+
+def _sweep_load_folders(state):
+    """Removes the load folders in `state` whose process is gone (a load killed before its end), and those named
+    for this process that none of its loads is running in (an earlier process's with the same id); a folder of
+    another live process, one a load is running in, and anything else stay."""
+    try:
+        names = os.listdir(state)
+    except OSError:
+        return
+    for name in names:
+        m = _LOAD_FOLDER.match(name)
+        if not m:
+            continue
+        path = os.path.join(state, name)
+        pid = int(m.group(1))
+        if path in _IN_USE or (pid != os.getpid() and _pid_alive(pid)):
+            continue
+        if os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path, ignore_errors=True)
+
+
+@contextlib.contextmanager
+def _load_folder():
+    """The body runs with a fresh, empty working folder made for it in the state folder (C.HOME, which only setup
+    makes: an OSError when it isn't there, and nothing is made); afterwards the process is back in the working
+    folder it had (by an open descriptor; when that folder can't be opened, by its path; when that can't be had
+    either, the home folder) and the folder is removed, whatever the body did. When the state folder is there but
+    no folder can be made in it (a full disk, say), the body runs in _spare_folder() instead, and the OSError
+    stands when there is none. The working folder is the process's: nothing else runs while a model loads."""
+    import errno
+    state = str(C.HOME)
+    _sweep_load_folders(state)
+    try:
+        folder = tempfile.mkdtemp(prefix="%s%d-" % (LOAD_FOLDER_PREFIX, os.getpid()), dir=state)
+    except OSError as e:
+        run_in = _spare_folder() if e.errno != errno.ENOENT else None
+        if run_in is None:
+            raise
+        folder = None
+    else:
+        run_in = folder
+        _IN_USE.add(folder)
+    try:
+        if folder is not None:
+            os.chmod(folder, 0o700)
+        back, where = None, None
+        try:
+            back = os.open(".", os.O_RDONLY)
+        except OSError:
+            try:
+                where = os.getcwd()
+            except OSError:
+                where = os.path.expanduser("~")
+        try:
+            os.chdir(run_in)
+            try:
+                yield run_in
+            finally:
+                if back is not None:
+                    os.fchdir(back)
+                else:
+                    os.chdir(where)
+        finally:
+            if back is not None:
+                os.close(back)
+    finally:
+        if folder is not None:
+            shutil.rmtree(folder, ignore_errors=True)
+            _IN_USE.discard(folder)
 
 
 class Embedder:
@@ -673,9 +791,11 @@ class Embedder:
         t0 = time.time()
         self.device = _device()
         self.dtype = lk["dtype"]
-        self.model = SentenceTransformer(_pinned_folder(key), revision=self.row["rev"], device=self.device,
-                                         local_files_only=True, trust_remote_code=bool(self.row.get("remote_code")),
-                                         model_kwargs={"dtype": _torch_dtype(self.dtype)})
+        folder, dtype = _pinned_folder(key), _torch_dtype(self.dtype)
+        with _load_folder():
+            self.model = SentenceTransformer(folder, revision=self.row["rev"], device=self.device,
+                                             local_files_only=True, trust_remote_code=bool(self.row.get("remote_code")),
+                                             model_kwargs={"dtype": dtype})
         cap = int(lk["max_tokens"])
         self.model.max_seq_length = min(cap, self.model.max_seq_length or cap)
         mod = self.model[0]
@@ -729,10 +849,12 @@ class Reranker:
         self.key, self.row = key, RERANKERS[key]
         t0 = time.time()
         self.device = _device()
-        self.model = CrossEncoder(_pinned_folder(key), revision=self.row["rev"], device=self.device,
-                                  max_length=1024, trust_remote_code=self.row.get("remote_code", False),
-                                  local_files_only=True,
-                                  model_kwargs={"dtype": _torch_dtype(DTYPE)})
+        folder, dtype = _pinned_folder(key), _torch_dtype(DTYPE)
+        with _load_folder():
+            self.model = CrossEncoder(folder, revision=self.row["rev"], device=self.device,
+                                      max_length=1024, trust_remote_code=self.row.get("remote_code", False),
+                                      local_files_only=True,
+                                      model_kwargs={"dtype": dtype})
         self.load_s = time.time() - t0
 
     def score(self, query, passages, batch_size=C.ENCODE_BATCH):

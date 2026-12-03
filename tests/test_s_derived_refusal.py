@@ -262,7 +262,7 @@ class TestDerivedRefusal(unittest.TestCase):
             self.assertEqual(r.stderr.splitlines(), ["derived: a deadline is HH:MM, got %r" % bad])
         r = self.w.derived("apply", HAYFIND_PROFILE=prof, HAYFIND_HOME=os.path.join(self.w.root, "no-state"))
         self.assertEqual(r.returncode, 3, r.stderr)
-        self.assertIn("run setup first", r.stderr)
+        self.assertIn("doesn't exist: `hayfind setup` creates it, with its Time Machine exclusion", r.stderr)
         self.assertFalse(os.path.exists(os.path.join(self.w.root, "no-state")))
 
     def test_with_the_lists_in_order_sample_reads(self):

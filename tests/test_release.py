@@ -47,7 +47,7 @@ STRICT = os.environ.get("HAYFIND_RELEASE_STRICT") == "1"
 PUBLISHER = "RazorII"
 NOREPLY = "1577315+RazorII@users.noreply.github.com"
 DOCS = ("README.md", "PRIVACY.md", "SECURITY.md", "CONTRIBUTING.md", "SUPPORT.md", "CLAUDE.md", "LICENSE",
-        "docs/benchmarks.md", "docs/other-apps.md")
+        "THIRD-PARTY.md", "docs/benchmarks.md", "docs/other-apps.md")
 # A marker that says a document isn't finished: a word, the benchmark page's placeholder for a measured value, or a
 # review mark ("[to confirm in the acceptance run]", "[needs your OK]"), which is never part of an approved text.
 UNFINISHED = ((re.compile(r"\bTBD\b"), "TBD"), (re.compile(r"\bTODO\b"), "TODO"), (re.compile(r"\bFIXME\b"), "FIXME"),

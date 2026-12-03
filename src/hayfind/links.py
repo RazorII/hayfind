@@ -278,7 +278,8 @@ def use_deploy():
         if not code or not config.deployed_plugins():
             return None
         marker = os.path.join(str(C.P.run), "code-inuse", "%s.%d" % (os.path.basename(code), os.getpid()))
-        os.makedirs(os.path.dirname(marker), mode=0o700, exist_ok=True)
+        from hayfind import statefolder as SF
+        SF.make(os.path.dirname(marker), C.HOME)          # run/ and run/code-inuse/, each 0700
         os.close(os.open(marker, os.O_WRONLY | os.O_CREAT, 0o600))
     except Exception:                                   # noqa: BLE001  (no marker; the switch stays as it is)
         return None
@@ -319,7 +320,8 @@ def _url_ok(url):
 
 
 def _where(where):
-    """The place as a front end shows it, or None when it is refused."""
+    """The place as a front end shows it, or None when it is refused: checked whole and, when it is cut, as cut,
+    since the ellipsis follows what stands at the cut."""
     if where == "":
         return ""
     if len(where) > READ_MOST * WHERE_MOST:            # far too much: nothing of it is read
@@ -331,10 +333,14 @@ def _where(where):
         if (cat == "Cc" and not ch.isspace()) or (cat == "Cf" and ch not in _JOINERS):
             return None
     text = unicodedata.normalize("NFC", " ".join(where.split()))
-    view = _view(text)
-    if _FILE_LINK.search(view) or _FILE_WORD.search(view):
-        return None
-    return text if len(text) <= WHERE_MOST else text[:WHERE_MOST - 1].rstrip() + "…"
+    shown = [text]
+    if len(text) > WHERE_MOST:
+        shown.append(text[:WHERE_MOST - 1].rstrip() + "…")
+    for each in shown:
+        view = _view(each)
+        if _FILE_LINK.search(view) or _FILE_WORD.search(view):
+            return None
+    return shown[-1]
 
 
 def check(answer):
