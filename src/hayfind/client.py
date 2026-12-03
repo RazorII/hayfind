@@ -491,8 +491,11 @@ def describe(r):
 
 
 def format_results(resp, as_json=False):
+    """The answer as the command line prints it, already filtered for a terminal, whoever prints it: the text
+    through cli.term_text, the JSON through cli.json_text (every character kept, DEL and C1 as escapes)."""
+    from hayfind.cli import json_text, term_text
     if as_json:
-        return json.dumps(resp, ensure_ascii=False, indent=1)
+        return json_text(json.dumps(resp, ensure_ascii=False, indent=1))
     res = resp.get("results") or []
     t = (resp.get("timings") or {}).get("total_ms")
     head = ["hayfind", '"%s"' % _one_line(resp.get("query") or "", 120), resp.get("mode_used") or "?",
@@ -519,4 +522,4 @@ def format_results(resp, as_json=False):
     if resp.get("search_id") is not None:
         lines.append("mark: hayfind mark %s used <n>   · or: reworded | kept-prompting | not-it [--found <doc>]"
                      % resp["search_id"])
-    return "\n".join(lines)
+    return term_text("\n".join(lines))
