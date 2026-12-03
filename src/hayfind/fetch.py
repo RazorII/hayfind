@@ -1785,7 +1785,8 @@ def main(argv=None, profile=None):
         ap.print_usage(sys.stderr)
         return 2
     if not C.HOME.is_dir():
-        print("pages: %s doesn't exist (`hayfind setup` creates it)" % C.HOME, file=sys.stderr)
+        from hayfind import statefolder as SF
+        print("pages: %s" % SF.missing_text(C.HOME), file=sys.stderr)
         return 3
     if a.cmd == "list":
         return _cmd_list(a)

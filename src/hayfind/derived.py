@@ -337,8 +337,7 @@ def open_store(readonly=False):
         con = sqlite3.connect("file:%s?mode=ro" % urllib.parse.quote(str(p)), uri=True, timeout=30)
         con.execute("PRAGMA busy_timeout=30000")
         return con
-    if not C.HOME.is_dir():
-        raise FileNotFoundError("%s doesn't exist: setup makes it" % C.HOME)
+    SF.require(C.HOME)                                   # statefolder.Missing, the one wording, without it
     if not p.exists():
         os.close(os.open(str(p), os.O_CREAT | os.O_WRONLY, 0o600))
     con = sqlite3.connect(str(p), timeout=30)
@@ -1217,7 +1216,7 @@ def main(argv=None):
         print("derived: --n must be at least 1", file=sys.stderr)
         return 2
     if a.cmd != "status" and not C.HOME.is_dir():
-        print("derived: %s doesn't exist: run setup first" % C.HOME, file=sys.stderr)
+        print("derived: %s" % SF.missing_text(C.HOME), file=sys.stderr)
         return 3
     deadline = None
     if a.cmd == "apply":                                # a bad deadline is a usage error, before any refusal

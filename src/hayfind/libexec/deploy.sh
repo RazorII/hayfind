@@ -56,7 +56,7 @@ FAKE=0; [ "${HAYFIND_FAKE_MODELS:-}" = 1 ] && FAKE=1
 say() { echo "deploy: $*"; }
 err() { echo "deploy: $*" >&2; }
 
-[ -d "$H" ] || { err "$H doesn't exist: run \`hayfind setup\` (it creates it with its Time Machine exclusion)"; exit 1; }
+[ -d "$H" ] || { err "$H doesn't exist: \`hayfind setup\` creates it, with its Time Machine exclusion"; exit 1; }
 
 # state_dir DIR...: each DIR, a folder inside the state folder ($H), made one level at a time (never with -p, so a
 # parent comes before its child) and set to 0700 outright, as `hayfind setup` leaves the state folder's own folders.

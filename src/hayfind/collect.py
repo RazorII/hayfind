@@ -773,8 +773,7 @@ def _run(sources, full, limit, verify_access, deadline, allow_deletes):
     off = sorted(s for s, v in switches.items() if v == "off")
     sources = [s for s in _order(sources or S.run_order()) if switches.get(s) != "off"]
     refused = _refusals()
-    if not C.HOME.is_dir():
-        raise FileNotFoundError("%s doesn't exist: run `hayfind setup` first" % C.HOME)
+    SF.require(C.HOME)                                   # statefolder.Missing, the one wording, without it
     lock = _lock()
     now = datetime.now(C.ZONE)
     run_id = "collect-%s-%d-%s" % (now.strftime("%Y%m%d-%H%M%S"), os.getpid(), os.urandom(3).hex())
@@ -1070,7 +1069,7 @@ def main(argv=None):
         print("collect: --limit must be at least 1", file=sys.stderr)
         return 2
     if not C.HOME.is_dir():
-        print("collect: %s doesn't exist: run `hayfind setup` first" % C.HOME, file=sys.stderr)
+        print("collect: %s" % SF.missing_text(C.HOME), file=sys.stderr)
         return 3
     if GUARD_ERROR is not None:
         print("collect: refused: %s. Nothing was read: restore the folder (or fix the plug-in), or take it out of "
