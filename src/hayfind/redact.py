@@ -17,9 +17,10 @@ the secret itself out of the report) and replaced with `[redacted: <RuleID>]`. T
   * the card rule, the one rule a TOML can't express (a card number that passes Luhn, has a card prefix and
     length, and a card word nearby; in a chunk, a line that starts with one of its reader's card_exempt_keys is
     left alone), runs in the scan over each chunk, over the text a reader's windows were cut from and over a
-    document's sections joined (below), then again over each redacted chunk, what it finds there put on every chunk
-    holding a part of it (_cards_after); it reads a document's title, extra strings, links and session-file paths
-    alone, and a number it found in the document's chunks is redacted in those too; one in the path refuses it.
+    document's sections joined (below), then once again over each redacted chunk as the scan left it, what it finds
+    there put on every chunk holding a part of it (_cards_after); it reads a document's title, extra strings, links
+    and session-file paths alone, and a number it found in the document's chunks is redacted in those too; one in
+    the path refuses it.
   * an item of FRAGMENT_MIN_BYTES or more is staged as overlapping slices, since gitleaks reads a file that
     big in fragments and never reports a secret across a cut: each slice is under that size with its prefix
     lines and canary tail, slices overlap by more than twice the longest stretch any rule needs to see whole
@@ -1125,8 +1126,8 @@ def _stage_and_scan(work, name, items, canary, probe, spare, seams=()):
 # chunk holding a part of them; its reach (a number of at most 31 characters and 40 on each side) is far under the
 # overlap, so that text holds every number a cut splits or keeps from its word. The card pass after the scan
 # (_cards_after), for a number a redaction brought within 40 characters of its word (no card by the rule on the text
-# as written), reads each redacted chunk and puts what it finds on every chunk of the run holding a part of it, round
-# after round, since a card mark holds the word "card" itself.
+# as written), reads each redacted chunk as the scan left it, once, and puts what it finds on every chunk of the run
+# holding a part of it.
 
 _Seam = collections.namedtuple("_Seam", "text pre g0 g1 n own members")
 # text: the staged text, `pre` characters of prefix lines (_slice_prefix of the run's whole text) and then the run's
@@ -1890,11 +1891,13 @@ def _card_findings(texts, runs, exempts, digits=None):
 
 
 def _cards_after(texts, keys, runs, exempts, own, more, out, redone):
-    """The card rule again over each redacted chunk of runs, for a number a redaction brought within 40 characters of
-    its card word (or that a card mark, which holds the word, did). Each number found is put, as a span of the chunk's
-    own text, on that chunk and on every other chunk of its run of windows holding a part of it (_spread), and those
-    chunks are redacted again, one rule id CARD_RULE more for each span added, until no chunk shows one more. Changes
-    more, out and redone in place (scan_and_redact's)."""
+    """The card rule again over each redacted chunk of runs, as the scan left it, for a number a redaction brought
+    within 40 characters of its card word (or that a card mark, which holds the word, did): what the card pass after
+    the scan always found, chunk by chunk. Each number found is put, as a span of the chunk's own text, on that chunk
+    and on every other chunk of its run of windows holding a part of it (_spread), and those chunks are redacted
+    again, one rule id CARD_RULE more for each span added. One pass: a number near only a mark this pass makes is no
+    card (redact_docs' last card pass doesn't read a mark's words either). Changes more, out and redone in place
+    (scan_and_redact's)."""
     for idxs, ex in zip(runs, exempts):
         line = _exempt_line(ex)
         members_of = {}
@@ -1902,39 +1905,51 @@ def _cards_after(texts, keys, runs, exempts, own, more, out, redone):
             members = _windows_of(texts, run, h)[1]
             for i in run:
                 members_of[i] = members
-        for _round in range(64):                         # each round redacts a number more: there are fewer
-            new = {}
-            for i in idxs:
-                red = out[keys[i]][0]
-                if red is None or red == texts[i]:       # stored as written: the scan's card rule read just that
-                    continue
-                hits = _card_hits(red, line)
-                if not hits:
-                    continue
-                try:
-                    _red, places, _rules = _apply_placed(texts[i], own[i][0], more.get(i) or None)
-                except _Unmappable:
-                    continue
-                spans = [_unmark(places, s, e) + (CARD_RULE,) for s, e in hits]
-                new.setdefault(i, []).extend(spans)
-                if i in members_of:
-                    for j, more_j in _spread(members_of[i], {i: spans}).items():
-                        new.setdefault(j, []).extend(more_j)
-            if not new:
-                break
-            for i, spans in new.items():
-                k = keys[i]
-                if out[k][0] is None:
-                    continue
-                more.setdefault(i, []).extend(spans)
-                fs = own[i][0]
-                try:
-                    out[k] = _apply_more(texts[i], fs, more[i])
-                except _Unmappable:
-                    out[k] = (None, len(fs), [f["rule"] for f in fs])
-                    continue
-                if i not in redone:
-                    redone.append(i)
+        new = {}
+        for i in idxs:
+            red = out[keys[i]][0]
+            if red is None or red == texts[i]:           # stored as written: the scan's card rule read just that
+                continue
+            hits = _card_hits(red, line)
+            if not hits:
+                continue
+            try:
+                _red, places, _rules = _apply_placed(texts[i], own[i][0], more.get(i) or None)
+            except _Unmappable:
+                continue
+            spans = [_unmark(places, s, e) + (CARD_RULE,) for s, e in hits]
+            new.setdefault(i, []).extend(spans)
+            if i in members_of:
+                for j, more_j in _spread(members_of[i], {i: spans}).items():
+                    new.setdefault(j, []).extend(more_j)
+        for i, spans in new.items():
+            k = keys[i]
+            if out[k][0] is None:
+                continue
+            more.setdefault(i, []).extend(spans)
+            fs = own[i][0]
+            try:
+                out[k] = _apply_more(texts[i], fs, more[i])
+            except _Unmappable:
+                out[k] = (None, len(fs), [f["rule"] for f in fs])
+                continue
+            if i not in redone:
+                redone.append(i)
+
+
+_REDACTION_MARK = re.compile(r"\[redacted: [^\]\n]*\]")
+
+
+def _cards_in_stored(text, exempt=()):
+    """(text, n): redact_cards over a chunk's stored text with the words inside its redaction marks not read (each
+    mark written over, at its length, for the check alone), so a number near only a mark's "card" stays as it is."""
+    if not text:
+        return text, 0
+    blind = _REDACTION_MARK.sub(lambda m: "[" + "." * (len(m.group(0)) - 2) + "]", text)
+    hits = _card_hits(blind, _exempt_line(exempt))
+    for s, e in reversed(hits):
+        text = text[:s] + "[redacted: %s]" % CARD_RULE + text[e:]
+    return text, len(hits)
 
 # ------------------------------------------------------------------ URLs
 
@@ -2203,7 +2218,8 @@ def redact_docs(docs, staging_dir):
     one chunk's view of a window's edge finds (scan_and_redact, "windows cut from one text"); a rule's words in one
     section and its match in the next are read together (_doc_seams); and a number a redaction brought within 40
     characters of its card word is redacted in every chunk holding a part of it (_cards_after). The card rule runs
-    once more over each kept chunk's redacted text alone, which finds nothing after those. The numbers the card rule
+    once more over each kept chunk's redacted text alone, the words inside its marks not read (_cards_in_stored),
+    which finds nothing after those. The numbers the card rule
     found in a document's chunks are redacted in its title, extra strings, links and session-file paths as well, and
     the rule reads each of those alone; one in its path refuses it (_apply_meta)."""
     unsliceable = globals().get("UNSLICEABLE")          # the slicing's rule id; None on a tree that doesn't slice
@@ -2245,7 +2261,7 @@ def redact_docs(docs, staging_dir):
                 t = withheld_line(d)
                 stats["chunks_withheld"] += 1
             else:                                        # the card rule ran in the scan, after it too (_cards_after);
-                t, nc = redact_cards(t, exempt)          # once more here, on this chunk alone, should one be left
+                t, nc = _cards_in_stored(t, exempt)      # once more here, on this chunk alone, should one be left
                 n += nc
                 rules = rules + [CARD_RULE] * nc
             stats["redactions"] += n

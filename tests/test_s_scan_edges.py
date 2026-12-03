@@ -397,6 +397,27 @@ class TestCardPassBesideAChunk(Staging, unittest.TestCase):
             self.assertNotIn(second, ch.text, ch.seq)
         self.assert_nothing_staged()
 
+    def test_one_step_past_a_card_mark_and_every_chunk_agrees(self):
+        """Three numbers 26 characters apart, a card word only before the first, 43 characters before the second:
+        the scan finds the first, and the pass after it the second, since the first's mark holds the word "card", as
+        the card pass after the scan always did. The third is a card only through the second's mark, which the pass
+        made itself, so it stays as it was, in every chunk holding it: it starts just after the third window does,
+        so the second and third chunks hold it, and the third chunk holds neither of the others."""
+        n1, n2, n3 = card_number(), card_number(), card_number()
+        gap = " then label " + "x" * 13 + " "
+        doc = placed(note_doc, "chainedge", "paid by card " + n1 + gap + n2 + gap, n3, 2 * STEP + 5)
+        self.assertEqual(X.redact_cards(window_body(doc), ())[1], 1)
+        self.assertEqual([ch.seq for ch in doc.chunks if n3 in ch.text], [1, 2])
+        self.assertEqual([ch.seq for ch in doc.chunks if n1 in ch.text or n2 in ch.text], [1])
+        kept, stats = X.redact_docs([doc], self.staging)
+        self.assertEqual(stats["chunks_withheld"], 0)
+        for ch in kept[0].chunks:
+            self.assertNotIn(n1, ch.text, ch.seq)
+            self.assertNotIn(n2, ch.text, ch.seq)
+        self.assertEqual([ch.seq for ch in kept[0].chunks if n3 in ch.text], [1, 2])
+        self.assertEqual(stats["redactions." + X.CARD_RULE], 2)
+        self.assert_nothing_staged()
+
 
 # ------------------------------------------------------------------ words and their match in two sections
 
@@ -471,6 +492,20 @@ class TestOrdinaryText(Staging, unittest.TestCase):
         self.assertEqual(stats["redactions"], 0)
         self.assertEqual([[ch.text for ch in d.chunks] for d in kept], [[ch.text for ch in d.chunks] for d in docs])
         self.assertEqual([d.title for d in kept], [d.title for d in docs])
+        self.assert_nothing_staged()
+
+    def test_numbers_after_a_card_mark_stay_as_they_were(self):
+        """Six numbers 12 characters apart after a card word: the word is within 40 characters of the first two, and
+        the third is within 40 of the second's mark, so the card pass after the scan takes it, as it always did; the
+        rest are near only the marks that pass made, and stay."""
+        nums = [card_number() for _ in range(6)]
+        body = "paid by card " + " then label ".join(nums) + " in the ledger.\n" + prose(300, 200)
+        doc = file_doc(body, "chain")
+        self.assertEqual(len(doc.chunks), 1)
+        self.assertEqual(X.redact_cards(body, ())[1], 2)
+        kept, stats = X.redact_docs([doc], self.staging)
+        self.assertEqual([n in kept[0].chunks[0].text for n in nums], [False, False, False, True, True, True])
+        self.assertEqual(stats["redactions." + X.CARD_RULE], 3)
         self.assert_nothing_staged()
 
     def test_a_card_number_with_no_word_in_either_section(self):
