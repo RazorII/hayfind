@@ -2209,7 +2209,7 @@ def redact_docs(docs, staging_dir):
         items.append(("m%d" % di, meta))
         if unsliceable and len(meta.encode("utf-8")) >= FRAGMENT_MIN_BYTES:   # should no slicing be safe for it
             items.append(("p%d" % di, _meta_lines(d)[0][2] + "\n"))           # its path line alone
-    digits = []
+    digits = [set() for _d in docs]                     # scan_and_redact fills them, one set per document
     res = scan_and_redact(items, staging_dir,
                           runs=[["c%d.%d" % (di, ci) for ci in range(len(d.chunks))]
                                 for di, d in enumerate(docs)], cards=exempts, card_digits=digits)
