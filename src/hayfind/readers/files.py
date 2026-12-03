@@ -427,11 +427,11 @@ def rederive(doc_id, staging):
     another reader, hidden or under a hidden folder, under a SKIP_DIRS folder (with the profile's exclude.dir_names;
     in any letter case and Unicode form, by the keys walk() compares with: guard.skip_names), below a symlinked
     folder (the walk never goes through one, whatever it points to), a symlink whose target leaves the root or sits
-    in such a place (guard.link_target_skipped), excluded by guard.excluded where the guard has it, or refused by
-    the guard;
-    derived.Unavailable when it is there but can't be read now (a cloud placeholder, a failing read, a refused
-    root). A later root's document (its id an absolute path) is made under that root, as _walk_root names it
-    (_root_of)."""
+    in such a place (guard.link_target_skipped) or on another volume than the root (guard.link_target_stop),
+    excluded by guard.excluded where the guard has it, or refused by the guard;
+    derived.Unavailable when it is there but can't be read now (a cloud placeholder, a symlink whose target sits in
+    an evicted folder, a failing read, a refused root). A later root's document (its id an absolute path) is made
+    under that root, as _walk_root names it (_root_of)."""
     from hayfind import derived as D
     import collections
     if not doc_id.startswith("file:"):
@@ -478,6 +478,14 @@ def rederive(doc_id, staging):
         rroot = _resolved(root)
         if not G._under(real, rroot) or G.link_target_skipped(real, rroot, skip):
             return None
+        try:
+            stop = G.link_target_stop(real, rroot, os.lstat(root).st_dev)   # the walk's root's volume
+        except OSError as e:
+            raise D.Unavailable("%s: %s" % (type(e).__name__, e))
+        if stop == "evicted":
+            raise D.Unavailable("not on disk")
+        if stop is not None:
+            return None                                  # on another volume, or gone: the walk wouldn't read it
     if C.is_dataless(st):
         raise D.Unavailable("not on disk")
     if _too_big(KIND[os.path.splitext(rel)[1].lower()], st.st_size):
