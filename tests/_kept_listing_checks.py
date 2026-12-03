@@ -30,7 +30,9 @@ What they hold the code to, each time on a user's folder 'Webkit' (read) renamed
   * a folder whose parent is swapped with another folder's parent between the folder's stat and its listing, and
     swapped back after the read: the store is refused once it is back;
   * reads under one folder on the home folder's volume list it once for each way it is spelled, and on an exFAT
-    volume every read lists it, also when HOME names that volume.
+    volume every read lists it, also when HOME names that volume; and with the account's home folder on another
+    volume than the Mac's data volume (/dev stands in for it, as for a home folder on a network share), every read
+    lists it on the data volume too.
 Every document and path here is invented.
 
 stdlib only; runs on /usr/bin/python3 3.9 and the venv.
@@ -40,6 +42,7 @@ from __future__ import annotations
 import math
 import os
 import plistlib
+import pwd
 import shutil
 import subprocess
 import threading
@@ -55,6 +58,13 @@ from hayfind import guard as G               # noqa: E402
 HDIUTIL = "/usr/bin/hdiutil"
 STORE = "browser storage (WebKit)"
 SHARE_DEV = 0x2A000005                       # an invented device number: a share, not the home folder's volume
+
+
+class _Account(object):
+    """A password-database entry whose home folder is `pw_dir`."""
+
+    def __init__(self, pw_dir):
+        self.pw_dir = pw_dir
 
 
 class _Stat(object):
@@ -504,3 +514,18 @@ class KeptListingChecks(object):
         with mock.patch.dict(os.environ, {"HOME": mnt}), mock.patch.object(G, "HOME_DIR", mnt):
             self.assertEqual(listings(os.path.join(mnt, "two")), [n, n])       # the home folder is the account's
             self.assertEqual(listings(os.path.join(home, "two")), [1, 1])
+
+    def test_with_the_account_s_home_folder_on_another_volume_than_the_data_volume_no_listing_is_kept(self):
+        # As for a home folder on a network share: the password database names a home folder on another volume (/dev
+        # stands in for it), so a folder on the data volume is listed for every read too. Every folder counts as
+        # settled.
+        base = K.mkdtemp("hf-kl-away-")
+        self.addCleanup(shutil.rmtree, base, True)
+        docs = [K.write(base, "cookies/doc-%d.md" % i) for i in range(3)]   # a user's own folder named like a store
+        G._home_volume.cache_clear()                           # found again, with the home folder on /dev
+        self.addCleanup(G._home_volume.cache_clear)
+        with mock.patch.object(pwd, "getpwuid", lambda uid: _Account("/dev")), \
+                mock.patch.object(C, "ROOTS", {"file": [Path(base)]}), K.settled(), K._Listings() as seen:
+            for p in docs:
+                self.assertEqual(G.safe_read_bytes(p), K.TEXT.encode())
+        self.assertEqual(seen.count[base], len(docs), seen.count)
