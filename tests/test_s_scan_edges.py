@@ -34,6 +34,7 @@ stdlib only; runs on /usr/bin/python3 3.9.
 from __future__ import annotations
 
 import base64
+import collections
 import os
 import random
 import re
@@ -44,6 +45,7 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from _harness import require_temp_home, temp_tree, zoned  # noqa: E402
 
@@ -139,6 +141,30 @@ def convo_doc(body, name, links=(), files=()):
     st = types.SimpleNamespace(st_mtime=1.0e9, st_mtime_ns=10 ** 18, st_size=len(body), st_birthtime=1.0e9)
     sid = "%s-2222-43de-8bfa-aa0514d4157d" % name[:8].lower().ljust(8, "0")
     return V.build_doc("-p/%s.jsonl" % sid, s, st)
+
+
+def read_file(test, rel, body):
+    """The files reader's own Doc (read_doc) for a file at rel holding body, in a temp folder."""
+    d = mkdtemp("hf-se-f-")
+    test.addCleanup(shutil.rmtree, str(d), True)
+    p = d / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(body, encoding="utf-8")
+    ctx = C.ScanCtx(full=True, known={}, stats=collections.Counter(), staging=d / "staging")
+    with mock.patch.object(C, "ROOTS", dict(C.ROOTS, file=[d])):     # the temp folder as the files reader's root
+        return F.read_doc(str(p), rel, os.stat(str(p)), ctx)
+
+
+def read_page(test, name, body):
+    """The pages reader's own Doc (_one) for a snapshot of a page at https://example.com/<name> holding body."""
+    C.P.snap.mkdir(parents=True, exist_ok=True)
+    snap = "se-%s.md" % name
+    (C.P.snap / snap).write_text("---\ntitle: %s\n---\n%s" % (name, body), encoding="utf-8")
+    test.addCleanup(lambda: (C.P.snap / snap).unlink())
+    url = "https://example.com/%s" % name
+    ctx = C.ScanCtx(full=True, known={}, stats=collections.Counter(), staging=mkdtemp("hf-se-p-"))
+    test.addCleanup(shutil.rmtree, str(ctx.staging), True)
+    return P._one(ctx, (url, url, snap, DATE + "T10:00:00Z", "link", None, DATE + "T10:00:00Z"), {}, {})
 
 
 def head_of(doc):
@@ -397,6 +423,7 @@ class TestCardPassBesideAChunk(Staging, unittest.TestCase):
             self.assertNotIn(second, ch.text, ch.seq)
         self.assert_nothing_staged()
 
+
     def test_one_step_past_a_card_mark_and_every_chunk_agrees(self):
         """Three numbers 26 characters apart, a card word only before the first, 43 characters before the second:
         the scan finds the first, and the pass after it the second, since the first's mark holds the word "card", as
@@ -435,7 +462,7 @@ class TestWordsAcrossSections(Staging, unittest.TestCase):
         self.assertEqual(stats["chunks_withheld"], 0)
         for doc, got, secret in zip(docs, kept, secrets_):
             with self.subTest(doc=doc.doc_id):
-                self.assertGreaterEqual(len(doc.chunks), 2)
+                self.assertTrue(len(doc.chunks) >= 2 or doc.gaps)      # sections, or a section and a gap
                 held = [ch.seq for ch in doc.chunks if secret in ch.text]
                 self.assertTrue(held)
                 self.assertTrue(all("## " in doc.chunks[i].text for i in held), "the secret isn't under the heading")
@@ -475,6 +502,93 @@ class TestWordsAcrossSections(Staging, unittest.TestCase):
         self.check([doc], [number])
 
 
+    def test_a_card_word_in_a_heading_too_short_to_be_a_chunk(self):
+        """A heading of under 40 characters right before another heading is a block the readers put in no chunk
+        (common.heading_chunks drops it): its card word was read nowhere near the number under the next heading."""
+        docs, numbers = [], []
+        for n, (read, sep, first) in enumerate(((read_file, "", False), (read_file, " ", False),
+                                                (read_file, "", True), (read_page, "-", False))):
+            number = card_number()
+            shown = grouped(number, sep) if sep else number
+            under = "## Credit card\n### Payment\n" + shown + " expires next year, paid in full at the shop.\n"
+            text = (under if first else prose(400, 110 + n) + "\n" + under) + prose(400, 120 + n)
+            doc = read(self, "notes/short-%d.md" % n if read is read_file else "short-%d" % n, text)
+            self.assertEqual(X.redact_cards(text, ())[1], 1)
+            self.assertEqual(sum(X.redact_cards(ch.text, ())[1] for ch in doc.chunks), 0)
+            self.assertFalse([ch.seq for ch in doc.chunks if "Credit card" in ch.text])
+            docs.append(doc)
+            numbers.append(shown)
+        self.check(docs, numbers)
+
+    def test_app_password_words_in_a_heading_too_short_to_be_a_chunk(self):
+        pw = app_password()
+        text = prose(400, 130) + "\n## App password\n### Mail\n" + pw + " is the one for the laptop mail client.\n" \
+            + prose(400, 131)
+        doc = read_file(self, "notes/short-mail.md", text)
+        self.assertFalse([ch.seq for ch in doc.chunks if "app password" in ch.text.lower()])
+        self.check([doc], [pw])
+
+    def test_long_texts_across_a_heading(self):
+        """Over 96,000 bytes, a document's sections are read joined in stretches around each join: the app password's
+        words ending one section, and in a heading too short to be a chunk, with the password under the next."""
+        pw1, pw2 = app_password(), app_password()
+        a = prose(110000, 140) + "\nHere is the new app password for the mail:\n## Mail\n" + pw1 + "\n" \
+            + prose(110000, 141)
+        b = prose(110000, 142) + "\n## App password\n### Mail\n" + pw2 + " is the one for the laptop mail client.\n" \
+            + prose(110000, 143)
+        docs = [read_file(self, "notes/long-mail.md", a), read_file(self, "notes/long-short.md", b)]
+        for text in (a, b):
+            self.assertGreater(len(text.encode("utf-8")), X.SLICE_BYTES)
+        self.check(docs, [pw1, pw2])
+
+    def test_a_document_seam_gitleaks_did_not_read_withholds_its_chunks(self):
+        pw = app_password()
+        doc = file_doc(sectioned("Here is the new app password for the mail:", "Mail", pw, 150), "unread-sections")
+        self.assertEqual(len(doc.chunks), 2)
+        n = len(doc.chunks) + 1                          # its chunks, its meta item, then its sections' seam
+        real = X._gitleaks
+
+        def drop_seam_canary(work, in_dir, *rest):
+            found = real(work, in_dir, *rest)
+            if os.path.basename(in_dir) == "chunks":
+                self.assertTrue(os.path.exists(os.path.join(in_dir, "%d.txt" % n)))
+                found[n] = [f for f in found.get(n, []) if f["rule"] != X.CANARY_RULE]
+            return found
+        with mock.patch.object(X, "_gitleaks", drop_seam_canary):
+            kept, stats = X.redact_docs([doc], self.staging)
+        self.assertEqual([ch.text for ch in kept[0].chunks], [X.withheld_line(doc)] * 2)
+        self.assertEqual(stats["chunks_withheld"], 2)
+        self.assertGreaterEqual(stats["redactions." + X.UNSCANNED], 2)
+        self.assert_nothing_staged()
+
+
+class TestReadersHandTheScanWhatTheyDrop(unittest.TestCase):
+    def test_a_heading_too_short_to_be_a_chunk(self):
+        number = card_number()
+        text = prose(400, 160) + "\n# Plan\n## Credit card\n### Payment\n" + number \
+            + " expires next year, paid in full at the shop.\n" + prose(400, 161) + "\n## End"
+        doc = read_file(self, "notes/plan.md", text)
+        self.assertEqual([ch.text for ch in doc.chunks],
+                         [ch.text for ch in F.chunks_for("notes/plan.md", "md", text, None, DATE)])
+        self.assertEqual(doc.gaps, [(1, "# Plan"), (1, "## Credit card"), (2, "## End")])
+        page = read_page(self, "plan", text)
+        self.assertEqual([ch.text for ch in page.chunks],
+                         [ch.text for ch in P.page_chunks("plan", page.path, text, DATE)])
+        self.assertEqual(page.gaps, [(1, "# Plan"), (1, "## Credit card"), (2, "## End")])
+
+    def test_none_without_headings_or_in_other_kinds(self):
+        self.assertEqual(read_file(self, "notes/plain.md", prose(5000, 162)).gaps, [])
+        html = "<html><body><h1>Card</h1><h2>Payment</h2><p>%s</p></body></html>" % prose(400, 163)
+        self.assertEqual(read_file(self, "notes/plain.html", html).gaps, [])
+
+    def test_the_counts_follow_the_windows(self):
+        text = "# Top\n## Sub\n" + prose(7000, 164) + "\n## Gap\n## Next\n" + prose(500, 165)
+        chunks = F.chunks_for("x.md", "md", text, None, DATE)
+        self.assertEqual(F.heading_gaps(text), [(0, "# Top"), (len(chunks) - 1, "## Gap")])
+        self.assertEqual(F.heading_gaps(""), [])
+        self.assertEqual(F.heading_gaps("# One\n## Two"), [(0, "# One"), (0, "## Two")])
+
+
 @unittest.skipUnless(HAVE_GITLEAKS, "the secret scan needs gitleaks")
 class TestOrdinaryText(Staging, unittest.TestCase):
     def test_sections_with_card_words_and_numbers_that_arent_cards(self):
@@ -492,6 +606,39 @@ class TestOrdinaryText(Staging, unittest.TestCase):
         self.assertEqual(stats["redactions"], 0)
         self.assertEqual([[ch.text for ch in d.chunks] for d in kept], [[ch.text for ch in d.chunks] for d in docs])
         self.assertEqual([d.title for d in kept], [d.title for d in docs])
+        self.assert_nothing_staged()
+
+    def test_a_short_heading_block_between_keeps_its_distance(self):
+        """A card word 47 characters before the number in the file, with a heading of under 40 characters and
+        another heading between them: read joined without the short heading, the two were 9 apart."""
+        number = card_number()
+        heading = "## Notes about the parcel and its lid"
+        self.assertLess(len(heading), 40)
+        text = (prose(400, 170) + "\nThe box was paid by card\n" + heading + "\n### Box\n" + number
+                + " was the parcel label on the return box, written on the lid.\n" + prose(400, 171))
+        self.assertEqual(X.redact_cards(text, ())[1], 0)
+        doc = read_file(self, "notes/parcel.md", text)
+        kept, stats = X.redact_docs([doc], self.staging)
+        self.assertEqual(stats["redactions"], 0)
+        self.assertEqual([ch.text for ch in kept[0].chunks], [ch.text for ch in doc.chunks])
+        self.assert_nothing_staged()
+
+    def test_short_heading_blocks_with_ordinary_words(self):
+        bad = card_number(luhn=False)
+        other = card_number(first="9")              # passes Luhn, no card prefix
+        unders = [
+            "## Card games\n### Results\n%s points in round 2026-10-01, a close one.\n" % bad,
+            "## Visa appointment\n### Dates\n2026-10-01, 2026-11-15 and 2027-01-09 at 10:30.\n",
+            "## Credit union\n### Phone\n+1 555 0100 2233 4455 call after 5 on weekdays.\n",
+            "## App password policy\n### Rules\nUse twelve characters and keep them in the manager.\n",
+            "## Gift card\n### Order\n%s was the order, 12 items, 4 boxes.\n" % other,
+        ]
+        docs = [read_file(self, "notes/plain-%d.md" % n, prose(400, 180 + n) + "\n" + u + prose(400, 190 + n))
+                for n, u in enumerate(unders)]
+        self.assertTrue(all(d.gaps for d in docs))
+        kept, stats = X.redact_docs(docs, self.staging)
+        self.assertEqual(stats["redactions"], 0)
+        self.assertEqual([[ch.text for ch in d.chunks] for d in kept], [[ch.text for ch in d.chunks] for d in docs])
         self.assert_nothing_staged()
 
     def test_numbers_after_a_card_mark_stay_as_they_were(self):

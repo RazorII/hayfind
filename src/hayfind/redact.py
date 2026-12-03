@@ -1278,34 +1278,56 @@ def _run_seams(texts, run, h):
     return out, sorted(withheld), 0 if pinned else len(out)
 
 
-def _plan_seams(texts, runs):
+def _plan_seams(texts, runs, gaps=None):
     """(seams, withheld, unpinned) for runs, each one document's chunks in order (indexes into texts): every run's
-    seams and every document's seams across its sections (_doc_seams), {item index: [UNSLICEABLE]} for the chunks no
-    run's seam covers, and how many seams were cut without the bounds (_run_seams, _doc_seams)."""
+    seams and every document's seams across its sections (_doc_seams; gaps: None, or one {position: [text]} for each
+    run, its document's gaps), {item index: [UNSLICEABLE]} for the chunks no run's seam covers, and how many seams
+    were cut without the bounds (_run_seams, _doc_seams)."""
     seams, withheld, unpinned = [], {}, 0
-    for idxs in runs:
+    for r, idxs in enumerate(runs):
         for run, h in _cut_runs(texts, idxs):
             got, left, u = _run_seams(texts, run, h)
             seams += got
             withheld.update((i, [UNSLICEABLE]) for i in left)
             unpinned += u
-        got, u = _doc_seams(texts, idxs)
+        got, u = _doc_seams(texts, idxs, gaps[r] if gaps else None)
         seams += got
         unpinned += u
     return seams, withheld, unpinned
 
 
-def _doc_text(texts, idxs):
+def _doc_text(texts, idxs, gaps=None):
     """(text, members, joins) for one document's chunks in order (idxs), or None when they hold fewer than two
-    sections: the text of each section (a run of windows, _cut_runs, joined back as _windows_of joins it, or one
-    chunk's text after its first line, its header), the sections joined by a line break in order; members as
-    _Seam.members holds them, each chunk's place in that text; joins, where each line break that joins two sections
-    stands. A reader that cuts a text at its headings (or into pages, or turns) keeps a section's words from the
-    next section's chunks, so a rule that needs words near its match, or anywhere, reads them only here. A chunk
-    that is a header alone adds nothing."""
+    sections, or none holds any text: the text of each section (a run of windows, _cut_runs, joined back as
+    _windows_of joins it, or one chunk's text after its first line, its header), and each of the document's gaps
+    (gaps: {position in idxs: [text]}, the text its reader read and put in no chunk, Doc.gaps) before the section
+    at its position, all joined by a line break in order; members as _Seam.members holds them, each chunk's place
+    in that text; joins, where each line break that joins two parts stands. A reader that cuts a text at its
+    headings (or into pages, or turns) keeps a section's words from the next section's chunks, and from a heading it
+    put in no chunk, so a rule that needs words near its match, or anywhere, reads them only here. A chunk that is a
+    header alone adds nothing."""
     runs = {run[0]: (run, h) for run, h in _cut_runs(texts, idxs)}
-    parts, members, joins, at, k = [], [], [], 0, 0
+    pending = sorted((gaps or {}).items())
+    parts, members, joins = [], [], []
+    state = {"at": 0, "gap": 0}
+
+    def add(body, mem):
+        if parts:
+            joins.append(state["at"])
+            parts.append("\n")
+            state["at"] += 1
+        members.extend((j, state["at"] + a, n, hh) for j, a, n, hh in mem)
+        parts.append(body)
+        state["at"] += len(body)
+
+    def gaps_to(k):                                      # the gaps at a position up to k, in order
+        while state["gap"] < len(pending) and pending[state["gap"]][0] <= k:
+            for g in pending[state["gap"]][1]:
+                add(g, ())
+            state["gap"] += 1
+    k = 0
     while k < len(idxs):
+        gaps_to(k)
         i = idxs[k]
         if i in runs:
             run, h = runs[i]
@@ -1318,32 +1340,30 @@ def _doc_text(texts, idxs):
             if h == 0 or h >= len(t):
                 continue
             body, mem = t[h:], ((i, 0, len(t) - h, h),)
-        if parts:
-            joins.append(at)
-            parts.append("\n")
-            at += 1
-        members += [(j, at + a, n, hh) for j, a, n, hh in mem]
-        parts.append(body)
-        at += len(body)
-    if not joins:
+        add(body, mem)
+    gaps_to(len(idxs))
+    if not joins or not members:
         return None
     return "".join(parts), tuple(members), joins
 
 
-def _doc_seams(texts, idxs):
-    """(seams, unpinned) for one document's chunks in order: the seams of its sections' joined text (_doc_text), cut
+def _doc_seams(texts, idxs, gaps=None):
+    """(seams, unpinned) for one document's chunks in order: the seams of its sections' joined text (_doc_text, with
+    its gaps), cut
     as _run_seams cuts a run's text: the whole text when it is SLICE_BYTES or less, else the stretch around each join
     that holds every match across it (_cut_stretches, the join's line break as the cut), the stretches of joins in a
-    row joined while they fit; their prefix lines hold the far keywords of every chunk of the document. A join whose
+    row joined while they fit; their prefix lines hold the far keywords of every chunk and gap of the document. A
+    join whose
     stretch is over SLICE_BYTES gets the bounded rules' reach around it instead, and nothing is withheld for it: the
     chunks' own scans are what a section always had. unpinned: how many seams were cut on bounds this gitleaks may not
     hold to."""
-    got = _doc_text(texts, idxs)
+    got = _doc_text(texts, idxs, gaps)
     if got is None:
         return [], 0
     body, members, joins = got
     n = len(body)
-    prefix = _slice_prefix("\n".join(texts[i] for i in idxs))
+    prefix = _slice_prefix("\n".join([texts[i] for i in idxs] + [g for _p, gs in sorted((gaps or {}).items())
+                                                                for g in gs]))
 
     def seam(g0, g1, js):
         return _Seam(prefix + body[g0:g1], len(prefix), g0, g1, n, tuple(sorted(x for j in js for x in (j, j + 1))),
@@ -1578,7 +1598,9 @@ def scan_and_redact(items, staging_dir, runs=(), cards=None):
     when a finding longer than its window bound meets a cut and no other slice's finding covers it (_item_findings),
     or when the gitleaks run isn't BOUNDS_GITLEAKS (_pinned).
 
-    runs: lists of item keys, each one document's chunks in order (redact_docs passes them). The chunks among them
+    runs: lists of item keys, each one document's chunks in order (redact_docs passes them), with a _Gap among them
+    for each text its reader read and put in no chunk (Doc.gaps), where it comes: a gap is read in the document's
+    sections' joined text alone (_doc_seams), never staged, stored or returned itself. The chunks among them
     that are windows of one text are scanned joined as well, in seams staged beside the items in both passes, and
     every finding of a seam is redacted in every chunk holding a part of it, one rule id more for each chunk it adds a
     span to that the chunk's own findings don't cover (the section "windows cut from one text"). Such a chunk comes
@@ -1611,8 +1633,17 @@ def scan_and_redact(items, staging_dir, runs=(), cards=None):
         if unpinned:
             C.log_event("scan-bounds-unpinned", items=unpinned, gitleaks=_gitleaks_version()[:40],
                         bounds=BOUNDS_GITLEAKS)
-        run_idx = [[index[k] for k in run] for run in runs]
-        seams, withheld, loose = _plan_seams(texts, run_idx)
+        run_idx, run_gaps = [], []
+        for run in runs:                                 # a run's item keys, and its gaps by their place among them
+            idxs, gaps = [], {}
+            for k in run:
+                if isinstance(k, _Gap):
+                    gaps.setdefault(len(idxs), []).append(_clean(k.text))
+                else:
+                    idxs.append(index[k])
+            run_idx.append(idxs)
+            run_gaps.append(gaps)
+        seams, withheld, loose = _plan_seams(texts, run_idx, run_gaps)
         if loose:                                        # seams cut on bounds this gitleaks may not hold to
             C.log_event("scan-bounds-unpinned", seams=loose, gitleaks=_gitleaks_version()[:40],
                         bounds=BOUNDS_GITLEAKS)
@@ -1656,7 +1687,7 @@ def scan_and_redact(items, staging_dir, runs=(), cards=None):
                 own[i] = e
                 continue
             own[i] = (_drop_far(t, _drop_twins(t, fs)), seen)
-        found_cards = _card_findings(texts, run_idx, cards) if cards is not None else {}
+        found_cards = _card_findings(texts, run_idx, cards, gaps=run_gaps) if cards is not None else {}
         for i, spans in found_cards.items():
             more.setdefault(i, []).extend(spans)
         for idxs in run_idx:                             # what one chunk keeps goes onto the chunks holding it too
@@ -1856,14 +1887,15 @@ def _card_hits(text, exempt_line):
     return hits
 
 
-def _card_findings(texts, runs, exempts, digits=None):
+def _card_findings(texts, runs, exempts, digits=None, gaps=None):
     """{item index: [(start, end, CARD_RULE)]} in characters of each item's text: the card rule (redact_cards) over
     every chunk of runs (lists of item indexes into texts, each one document's chunks in order), with that document's
     exempt keys (exempts: one tuple per run), over the text each run of windows among them was cut from (_cut_runs),
-    and over the text of a document's sections joined (_doc_text), every number found there put on each chunk
-    holding a part of it, the part it holds. A number a cut splits is whole only there, and a card word the cut left
-    in the chunk before, or the section before, is near it only there. digits: None, or one set for each run, which
-    gets the digits of every number found for it."""
+    and over the text of a document's sections joined (_doc_text, with its gaps: None, or one {position: [text]} for
+    each run), every number found there put on each chunk holding a part of it, the part it holds. A number a cut
+    splits is whole only there, and a card word the cut left in the chunk before, the section before or a heading in
+    no chunk, is near it only there. digits: None, or one set for each run, which gets the digits of every number
+    found for it."""
     out = {}
 
     def add(i, span):
@@ -1877,7 +1909,7 @@ def _card_findings(texts, runs, exempts, digits=None):
                 add(i, (s, e, CARD_RULE))
                 seen.add(re.sub(r"[ -]", "", texts[i][s:e]))
         views = [_windows_of(texts, run, h) for run, h in _cut_runs(texts, idxs)]
-        whole = _doc_text(texts, idxs)
+        whole = _doc_text(texts, idxs, gaps[r] if gaps else None)
         if whole is not None:
             views.append(whole[:2])
         for body, members in views:
@@ -2197,8 +2229,37 @@ def _doc_card_digits(docs, exempts):
         runs.append(list(range(len(texts), len(texts) + len(d.chunks))))
         texts += [_clean(ch.text) for ch in d.chunks]
     digits = [set() for _d in docs]
-    _card_findings(texts, runs, exempts, digits)
+    _card_findings(texts, runs, exempts, digits,
+                   [{p: [_clean(g) for g in gs] for p, gs in _gap_map(d).items()} for d in docs])
     return digits
+
+
+_Gap = collections.namedtuple("_Gap", "text")
+# In a run scan_and_redact gets: text a document's reader read and put in no chunk (Doc.gaps), where it comes.
+
+
+def _gap_map(doc):
+    """{position among the document's chunks: [text]} for its gaps (Doc.gaps: (seq, text), seq the chunk's it comes
+    before; past the last chunk, after it), in order; an entry that isn't an int and a text is left out."""
+    out, n = {}, len(doc.chunks)
+    for g in getattr(doc, "gaps", None) or ():
+        try:
+            seq, text = g
+        except (TypeError, ValueError):
+            continue
+        if isinstance(seq, int) and not isinstance(seq, bool) and isinstance(text, str) and text:
+            out.setdefault(min(max(seq, 0), n), []).append(text)
+    return out
+
+
+def _doc_run(di, doc):
+    """[item key or _Gap]: redact_docs' keys of one document's chunks (c<di>.<ci>) in order, each of its gaps
+    (_gap_map) before the chunk at its position, and those past the last chunk after it."""
+    at, run = _gap_map(doc), []
+    for ci in range(len(doc.chunks)):
+        run += [_Gap(t) for t in at.get(ci, ())]
+        run.append("c%d.%d" % (di, ci))
+    return run + [_Gap(t) for t in at.get(len(doc.chunks), ())]
 
 
 def redact_docs(docs, staging_dir):
@@ -2216,7 +2277,8 @@ def redact_docs(docs, staging_dir):
     Each document's chunks go to the scan as one run, in order, with its reader's card-exempt keys: a secret its
     reader's windows cut, a card number among them, is redacted in every chunk that holds a part of it, and so is what
     one chunk's view of a window's edge finds (scan_and_redact, "windows cut from one text"); a rule's words in one
-    section and its match in the next are read together (_doc_seams); and a number a redaction brought within 40
+    section and its match in the next, or in a heading its reader put in no chunk (Doc.gaps), are read together
+    (_doc_seams); and a number a redaction brought within 40
     characters of its card word is redacted in every chunk holding a part of it (_cards_after). The card rule runs
     once more over each kept chunk's redacted text alone, the words inside its marks not read (_cards_in_stored),
     which finds nothing after those. The numbers the card rule
@@ -2234,9 +2296,7 @@ def redact_docs(docs, staging_dir):
         items.append(("m%d" % di, meta))
         if unsliceable and len(meta.encode("utf-8")) >= FRAGMENT_MIN_BYTES:   # should no slicing be safe for it
             items.append(("p%d" % di, _meta_lines(d)[0][2] + "\n"))           # its path line alone
-    res = scan_and_redact(items, staging_dir,
-                          runs=[["c%d.%d" % (di, ci) for ci in range(len(d.chunks))]
-                                for di, d in enumerate(docs)], cards=exempts)
+    res = scan_and_redact(items, staging_dir, runs=[_doc_run(di, d) for di, d in enumerate(docs)], cards=exempts)
     digits = _doc_card_digits(docs, exempts)
     kept = []
     for di, d in enumerate(docs):

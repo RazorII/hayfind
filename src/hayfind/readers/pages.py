@@ -25,6 +25,7 @@ import re
 
 from hayfind import common as C
 from hayfind import guard as G
+from hayfind.readers.files import heading_gaps
 
 MAX_BYTES = 8 * 1024 * 1024                 # a page fetcher's longest pages (RFC 9110) are ~0.5 MB
 _SNAP_NAME = re.compile(r"[A-Za-z0-9._-]+\.md")
@@ -170,7 +171,8 @@ def _one(ctx, row, links, ws_of):
     return C.Doc(doc_id=doc_id, source="page", title=C.nfc(title), date=date,
                  date_last=C.zone_date(fetched_at) or date, path=url, content_hash=C.sha256_text(body),
                  source_key=key, chunks=page_chunks(C.nfc(title), url, body, date), ws=ws, sessions=sessions,
-                 extra=extra, born=born or (fetched.isoformat(timespec="seconds") if fetched else C.now_iso()))
+                 extra=extra, born=born or (fetched.isoformat(timespec="seconds") if fetched else C.now_iso()),
+                 gaps=heading_gaps(body))
 
 
 # ------------------------------------------------------------------ the reader's spec

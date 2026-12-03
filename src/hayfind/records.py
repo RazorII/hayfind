@@ -93,6 +93,8 @@ class Doc:
     links: list = field(default_factory=list)        # convo only
     files: list = field(default_factory=list)        # convo only
     born: str | None = None                   # documents.born (NOT NULL): ISO, intrinsic to the content
+    gaps: list = field(default_factory=list)  # [(seq, text)]: text in no chunk, before chunk seq; scanned, never
+                                              # stored (readers.files.heading_gaps)
 
 
 @dataclass
