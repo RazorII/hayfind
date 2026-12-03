@@ -12,8 +12,10 @@ with the test that sweeps for a name where it would decide, which must pass in t
 
 The list is checked against the code before anything runs: every code line of the guard and the files reader that
 names an earlier key (casefold, lower, _nfc_casefold, _low, the _FOLD_ lists, _DATA_CASEFOLDED, a SkipNames'
-_before, folded_too, _under_either, qf, cf) is a place, feeds a place, or is the fold itself (ACCOUNTED). A line
-neither names stops the run, so a new kept compare can't go unlisted.
+_before, folded_too, _under_either, qf, cf) is a place, feeds a place, or is the fold itself (ACCOUNTED). A place
+accounts only for the lines its own text covers, and an accounted line must be there as many times as the list
+says (once, unless TIMES says more). A line neither names, or an accounted line there more or fewer times, stops the
+run, so a new kept compare can't go unlisted, even on a line that repeats one already listed.
 
 usage: python3 tests/kept_compares.py --runner RUNNER [--tree DIR] [--work DIR] [--jobs N] [--only ID,...]
                                       [--baseline FILE] [--runner-arg ARG]... [--list]
@@ -31,7 +33,8 @@ usage: python3 tests/kept_compares.py --runner RUNNER [--tree DIR] [--work DIR] 
 
 Exit 0 when every removal is caught (a never_decides place: its sweep passed); 1 when a removal no test notices, a
 sweep that failed or didn't run, or a failing run with nothing taken out; 2 on a usage error, a place whose text
-isn't in its file exactly once, a line the list doesn't account for, or a run the runner couldn't judge.
+isn't in its file exactly once, a line the list doesn't account for, an accounted line there more or fewer times
+than listed, or a run the runner couldn't judge.
 
 stdlib only; runs on /usr/bin/python3 3.9 and later.
 """
@@ -235,6 +238,10 @@ ACCOUNTED = {
         "kind = KIND[os.path.splitext(rel)[1].lower()]": EXTENSIONS,
     },
 }
+# How many times an accounted line is there, where that is more than once.
+TIMES = {
+    GUARD: {"low = _low(name)": 2},
+}
 
 
 def stop(msg, code=2):
@@ -253,36 +260,55 @@ def earlier_lines(text):
     return hits
 
 
-def check_list(tree):
-    """Each place's text is in its file exactly once, and every line naming an earlier key is a place or is
-    accounted for. Returns the problems."""
-    problems = []
+def read_scanned(tree):
+    """{file: its text} for the files the list is checked against, in `tree`."""
     texts = {}
     for rel in SCANNED:
         with open(os.path.join(tree, rel), encoding="utf-8") as f:
             texts[rel] = f.read()
+    return texts
+
+
+def check_list(tree, texts=None):
+    """Each place's text is in its file exactly once, and every line naming an earlier key is in a place's text or
+    is accounted for, each accounted line as many times as listed. Returns the problems. `texts` ({file: text})
+    stands in for the files in `tree`."""
+    problems = []
+    if texts is None:
+        texts = read_scanned(tree)
     ids = [p.id for p in PLACES]
     if len(set(ids)) != len(ids):
         problems.append("a place id is listed twice")
-    place_lines = {rel: set() for rel in SCANNED}
+    covered = {rel: set() for rel in SCANNED}          # the line numbers a place's text covers
     for p in PLACES:
-        n = texts[p.path].count(p.old)
+        text = texts[p.path]
+        n = text.count(p.old)
         if n != 1:
             problems.append("%s: its text is in %s %d times, not once" % (p.id, p.path, n))
-        for ln in p.old.splitlines():
-            place_lines[p.path].add(ln.strip())
+        else:
+            first = text[:text.index(p.old)].count("\n") + 1
+            covered[p.path].update(range(first, first + p.old.count("\n") + 1))
         if not p.files:
             problems.append("%s: no test files" % p.id)
     for rel in SCANNED:
-        seen = set()
+        found = {}
         for n, line in sorted(earlier_lines(texts[rel]).items()):
-            if line in place_lines[rel] or line in ACCOUNTED.get(rel, {}):
-                seen.add(line)
+            if n in covered[rel]:
+                continue
+            if line in ACCOUNTED.get(rel, {}):
+                found[line] = found.get(line, 0) + 1
                 continue
             problems.append("%s:%d names an earlier key and is no place: %s" % (rel, n, line[:100]))
         for line in ACCOUNTED.get(rel, {}):
-            if line not in seen:
+            want, got = TIMES.get(rel, {}).get(line, 1), found.get(line, 0)
+            if not got:
                 problems.append("%s: an accounted line is no longer there: %s" % (rel, line[:100]))
+            elif got != want:
+                problems.append("%s: an accounted line is there %d times, not %d: %s" % (rel, got, want, line[:100]))
+    for rel, lines in sorted(TIMES.items()):
+        for line in sorted(lines):
+            if line not in ACCOUNTED.get(rel, {}):
+                problems.append("%s: a line TIMES counts is not accounted for: %s" % (rel, line[:100]))
     return problems
 
 

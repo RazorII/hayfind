@@ -1,8 +1,9 @@
-"""_kept_compare_checks.py: every earlier compare the guard keeps beside its one name fold decides for some name, and
-a test notices it gone; test_s_kept_compares and test_s_kept_compare_sweeps (/usr/bin/python3) and their test_v_
-twins (the venv) run them, each on its own interpreter, whose Unicode tables may differ: every name below is made by
-the interpreter that runs it. tests/kept_compares.py takes each kept compare out of a copy of the tree in turn and
-runs these files with the name fold and folder lookup files; it fails when no test notices one.
+"""_kept_compare_checks.py: the earlier compares the guard keeps beside its one name fold: a test notices each one
+that decides for some name gone, and the three that never decide are swept; test_s_kept_compares,
+test_s_kept_compare_sweeps and test_s_kept_compare_list (/usr/bin/python3) and their test_v_ twins (the venv) run
+them, each on its own interpreter, whose Unicode tables may differ: every name below is made by the interpreter that
+runs it. tests/kept_compares.py takes each kept compare out of a copy of the tree in turn and runs these files with
+the name fold and folder lookup files; it fails when no test notices one.
 
 What they hold the code to:
   * three kept compares never decide, and the sweeps (test_s_kept_compare_sweeps, test_v_kept_compare_sweeps) say
@@ -21,7 +22,9 @@ What they hold the code to:
     only the fold takes it off;
   * a folder's lookup whose last step keeps to the casefolded compare: a path spelling a store-folder entry as the
     fold does, in a folder holding a name the fold alone matches to it and no rule meets, is still refused as that
-    entry's browser storage.
+    entry's browser storage;
+  * tests/kept_compares.py checks its list against the code: a line naming an earlier key that repeats a line the
+    list already names, a place's or an accounted one, is refused as unlisted.
 Every name here is a Greek letter with ypogegrammeni beside a mark below, or the name its casefold spells, built with
 chr(); every document and path is invented.
 
@@ -37,6 +40,7 @@ from unittest import mock
 
 import _folder_lookup_checks as K            # noqa: E402  (sets up the test home before hayfind is imported)
 import _name_fold_checks as N                # noqa: E402
+import kept_compares as KC                   # noqa: E402  (the list check, tests/kept_compares.py)
 
 from hayfind import common as C              # noqa: E402
 from hayfind import guard as G               # noqa: E402
@@ -56,7 +60,7 @@ def nfd(s):
 def earlier_key(s):
     return N.earlier_key(s)
 
-# ====================================================================== the two that never decide
+# ==================================================================== the three that never decide
 
 class NeverDecidesChecks(object):
     def test_a_casefold_the_fold_misses_is_never_ascii(self):
@@ -252,3 +256,32 @@ class LookupLastStepChecks(object):
                 else:
                     missed.append(("safe_read_bytes", ascii(entry), "read"))
         self.assertEqual(missed, [], "of %d folders" % len(cases))
+
+
+# ====================================================================== kept_compares.py's own list check
+
+class ListCheckChecks(object):
+    def test_a_line_repeating_one_the_list_names_is_refused(self):
+        tree = os.path.dirname(os.path.dirname(os.path.abspath(KC.__file__)))
+        texts = KC.read_scanned(tree)
+        before = set(KC.check_list(tree, texts))
+        tried, missed = 0, []
+        for rel in KC.SCANNED:
+            lines = set(KC.ACCOUNTED.get(rel, {}))
+            lines.update(ln.strip() for p in KC.PLACES if p.path == rel for ln in p.old.splitlines())
+            for line in sorted(lines):
+                body = "\n\ndef _planted_by_the_test(name):\n    %s\n    return name\n" % line
+                try:
+                    compile(body, "<planted>", "exec")
+                except SyntaxError:
+                    continue                                   # a header or a piece of one: no body of its own
+                if not KC.earlier_lines(body):
+                    continue
+                tried += 1
+                planted = dict(texts)
+                planted[rel] = texts[rel] + body
+                new = set(KC.check_list(tree, planted)) - before
+                if not any(line[:100] in msg for msg in new):
+                    missed.append((rel, line))
+        self.assertGreater(tried, 20)
+        self.assertEqual(missed, [])
