@@ -29,10 +29,10 @@ as a folder (never by the file rules) and decides nothing about reading it. The 
 and its listing serves the lookups in it; a link's lookup in a folder the walk hasn't reached yet lists that folder
 at most once more for each spelling of it the links use, a walk (none when a kept listing serves), so a walk stays
 linear; and a listing is kept across safe_opens while its folder is unchanged, only on the home folder's own volume
-(on another, a change can leave a folder's times and inode as they were). A folder name the walk skips matches in
-any letter case and Unicode form, directly and through a link alike. A browser profile, found by its marker file,
-is never listed or opened; following a symlink into one may lstat the path on the way (metadata only) before the
-target is refused.
+and only when that is the Mac's data volume (on another, a change can leave a folder's times and inode as they
+were). A folder name the walk skips matches in any letter case and Unicode form, directly and through a link alike.
+A browser profile, found by its marker file, is never listed or opened; following a symlink into one may lstat the
+path on the way (metadata only) before the target is refused.
 
 Each refusal rule is one line tagged `# RULE <name>`. test_s_foundation.py removes them one at a time
 and proves the credential test then fails, so no rule is dead weight and none can quietly go missing.
@@ -396,12 +396,13 @@ def _listing(folder, seen):
     per folder as spelled in `seen`, and from the walk's own listing of it when the walk has one in hand (_WALKED),
     else from a listing kept while the folder is unchanged (_kept_listing), so however many of its names are looked
     up in one call, a folder is listed once for each way it is spelled; across calls it is listed again only when
-    no kept listing serves: on a volume other than the home folder's, once it changed, while it changed in the last
-    _SETTLED seconds, or once the kept listings were let go (_KEPT_MAX). Listing a folder only to learn how the
-    volume spells a name in it is no decision to read the folder: it is resolved and judged as a folder (never by
-    the file rules), and whether it may be read is decided where the walk, safe_open, rederive or check_root reach
-    it. It lists only a folder every folder rule lets through, and opens nothing. A lookup that comes back to this
-    folder while it is in hand can't tell."""
+    no kept listing serves: on a volume other than the home folder's, and on every volume when the home folder is
+    not on the Mac's data volume; once it changed; when its identity after it was listed differs from before; while
+    it changed in the last _SETTLED seconds; or once the kept listings were let go (_KEPT_MAX). Listing a folder
+    only to learn how the volume spells a name in it is no decision to read the folder: it is resolved and judged
+    as a folder (never by the file rules), and whether it may be read is decided where the walk, safe_open,
+    rederive or check_root reach it. It lists only a folder every folder rule lets through, and opens nothing. A
+    lookup that comes back to this folder while it is in hand can't tell."""
     key = (_LISTING, folder)
     if key in seen:
         return seen[key]
@@ -475,17 +476,18 @@ def _kept_listing(real):
     """The listing of the resolved folder `real` (_Names), _NO_FOLDER or None, as _listing says, kept across lookups
     (and so across safe_opens) while the folder is unchanged, so reads under one folder list its parent once for
     each way it is spelled rather than once a read. A listing is kept only for a folder on the home folder's own
-    volume (_home_volume): there this Mac's clock stamps a folder's times in nanoseconds and the system sets its
-    ctime itself, so adding, removing or renaming a name in it changes its mtime and ctime, and a folder made again
-    gets a new inode. A folder on any other volume (an external disk, a memory card, a share) is listed on every
-    lookup: there a change can leave its device, inode, mtime and ctime as they were (times kept in coarse steps by
-    a clock behind this one, or put back by a program where ctime is a copy of mtime, as on FAT and exFAT, and FAT
-    gives a folder made again its old inode). The folder is stat'ed before it is listed and again after, and its
-    listing is kept only when both give the same device, inode, mtime and ctime, so a folder or a parent swapped
-    while it was listed leaves no listing behind; a kept listing serves only while the folder's are still those. A
-    folder changed within the last _SETTLED seconds is listed and not kept, so a change in the same step of its
-    times can't be hidden. At most _KEPT_MAX folders are kept (each step on _KEPT is one dict operation, so threads
-    need no lock); the guard rules that let _listing reach the folder are applied on every lookup, kept or not."""
+    volume, and only when that is the Mac's data volume (_home_volume): there this Mac's clock stamps a folder's
+    times in nanoseconds and the system sets its ctime itself, so adding, removing or renaming a name in it changes
+    its mtime and ctime, and a folder made again gets a new inode. A folder on any other volume (an external disk, a
+    memory card, a share) is listed on every lookup: there a change can leave its device, inode, mtime and ctime as
+    they were (times kept in coarse steps by a clock behind this one, or put back by a program where ctime is a copy
+    of mtime, as on FAT and exFAT, and FAT gives a folder made again its old inode). The folder is stat'ed before it
+    is listed and again after, and its listing is kept only when both give the same device, inode, mtime and ctime,
+    so a folder or a parent swapped while it was listed, and still swapped when it is stat'ed again, leaves no
+    listing behind; a kept listing serves only while the folder's are still those. A folder changed within the last
+    _SETTLED seconds is listed and not kept, so a change in the same step of its times can't be hidden. At most
+    _KEPT_MAX folders are kept (each step on _KEPT is one dict operation, so threads need no lock); the guard rules
+    that let _listing reach the folder are applied on every lookup, kept or not."""
     try:
         st = os.stat(real)
     except OSError as e:
@@ -846,8 +848,9 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
     reason) replaces the default, which logs each refusal. The walk lists each folder once itself, and a name in it
     the rules look up is found in that listing (_listing). When a link's target needs a name looked up in a folder
     the walk hasn't reached yet, that folder is listed for the lookup first, unless a kept listing serves
-    (_kept_listing: only on the home folder's own volume, and never one changed in the last _SETTLED seconds),
-    and then by the walk itself: at most one more listing for each spelling of it, a walk, so a walk stays linear.
+    (_kept_listing: only on the home folder's own volume when that is the Mac's data volume, and never one changed
+    in the last _SETTLED seconds), and then by the walk itself: at most one more listing for each spelling of it, a
+    walk, so a walk stays linear.
 
     The user's exclusions (exclusions()) are skipped here, once for every reader that lists through this walk: a
     folder holding the exclude.marker_file (lexists, never opened) is not entered, and nothing at or below an
