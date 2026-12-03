@@ -20,6 +20,12 @@ TestCardPassBesideAChunk, with gitleaks: the card pass after the scan, for a num
 characters of its card word, read each chunk alone, so the chunk beside it, which holds the same number in the
 overlap, stored it. It now puts what it finds on every chunk of the text holding a part of it, as the scan does.
 
+TestWordsAcrossSections, with gitleaks: a reader that splits a text at its headings keeps each section's chunks
+apart, so a card word or an app password's words ending one section were never near the secret under the next
+heading. A document's chunks are now scanned joined across their sections as well. TestOrdinaryText: ordinary
+sectioned text with card words, dates, short numbers and numbers that fail Luhn is stored as it is, and so is a card
+number with no card word in either section.
+
 The classes that run gitleaks skip without it, as the other gitleaks tests do. The texts are invented and the numbers
 and passwords random: never a real secret.
 
@@ -370,6 +376,92 @@ class TestCardPassBesideAChunk(Staging, unittest.TestCase):
             self.assertNotIn(first, ch.text, ch.seq)
             self.assertNotIn(second, ch.text, ch.seq)
         self.assert_nothing_staged()
+
+
+# ------------------------------------------------------------------ words and their match in two sections
+
+def sectioned(first, heading, second, seed):
+    """A markdown text of two sections: prose then `first` (its last line), and under `heading` the line `second`
+    then prose."""
+    return (prose(400, seed) + "\n" + first + "\n## " + heading + "\n" + second + "\n" + prose(400, seed + 1))
+
+
+@unittest.skipUnless(HAVE_GITLEAKS, "the secret scan needs gitleaks")
+class TestWordsAcrossSections(Staging, unittest.TestCase):
+    def check(self, docs, secrets_):
+        kept, stats = X.redact_docs(docs, self.staging)
+        self.assertEqual([d.doc_id for d in kept], [d.doc_id for d in docs])
+        self.assertEqual(stats["chunks_withheld"], 0)
+        for doc, got, secret in zip(docs, kept, secrets_):
+            with self.subTest(doc=doc.doc_id):
+                self.assertGreaterEqual(len(doc.chunks), 2)
+                held = [ch.seq for ch in doc.chunks if secret in ch.text]
+                self.assertTrue(held)
+                self.assertTrue(all("## " in doc.chunks[i].text for i in held), "the secret isn't under the heading")
+                for ch in got.chunks:
+                    self.assertNotIn(secret, ch.text, ch.seq)
+        self.assert_nothing_staged()
+        return kept, stats
+
+    def test_a_card_word_ending_the_section_before(self):
+        docs, numbers = [], []
+        for n, (make, sep) in enumerate(((file_doc, ""), (file_doc, " "), (page_doc, ""), (page_doc, "-"))):
+            number = card_number()
+            shown = grouped(number, sep) if sep else number
+            text = sectioned("Paid with this card:", "Payment", shown + " expires next year.", 30 + n)
+            doc = make(text, "split-%d" % n)
+            self.assertEqual(X.redact_cards(text, ())[1], 1)
+            self.assertEqual(sum(X.redact_cards(ch.text, ())[1] for ch in doc.chunks), 0)
+            docs.append(doc)
+            numbers.append(shown)
+        self.check(docs, numbers)
+
+    def test_app_password_words_ending_the_section_before(self):
+        pw = app_password()
+        text = sectioned("Here is the new app password for the mail:", "Mail", pw, 40)
+        doc = file_doc(text, "split-mail")
+        self.assertNotIn("app password", doc.chunks[-1].text.lower())
+        self.assertNotIn("app-password", doc.chunks[-1].text.lower())
+        self.check([doc], [pw])
+
+    def test_a_window_run_then_a_section(self):
+        """The first section long enough to be cut into windows, the card word at its end, the number under the
+        next heading."""
+        number = card_number()
+        text = prose(5000, 50) + "\nPaid with this card:\n## Payment\n" + number + " expires.\n" + prose(400, 51)
+        doc = file_doc(text, "long-then-short")
+        self.assertGreaterEqual(len(doc.chunks), 3)
+        self.check([doc], [number])
+
+
+@unittest.skipUnless(HAVE_GITLEAKS, "the secret scan needs gitleaks")
+class TestOrdinaryText(Staging, unittest.TestCase):
+    def test_sections_with_card_words_and_numbers_that_arent_cards(self):
+        bad = card_number(luhn=False)
+        other = card_number(first="9")              # passes Luhn, no card prefix
+        texts = [
+            sectioned("The card game ends at nine:", "Results", "%s points in round 2026-10-01." % bad, 70),
+            sectioned("Gift card balance below:", "Balance", "%s was the order, 12 items, 4 boxes." % other, 71),
+            sectioned("We need a new credit union branch:", "Phone", "+1 555 0100 2233 4455 call after 5.", 72),
+            sectioned("Visa appointment notes:", "Dates", "2026-10-01, 2026-11-15 and 2027-01-09 at 10:30.", 73),
+            sectioned("The app password policy changed:", "Words", "Use the manager to keep it safe.", 74),
+        ]
+        docs = [file_doc(t, "plain-%d" % n) for n, t in enumerate(texts)]
+        kept, stats = X.redact_docs(docs, self.staging)
+        self.assertEqual(stats["redactions"], 0)
+        self.assertEqual([[ch.text for ch in d.chunks] for d in kept], [[ch.text for ch in d.chunks] for d in docs])
+        self.assertEqual([d.title for d in kept], [d.title for d in docs])
+        self.assert_nothing_staged()
+
+    def test_a_card_number_with_no_word_in_either_section(self):
+        number = card_number()
+        text = sectioned("The river was high this week:", "Garden", number + " was the label on the box.", 80)
+        doc = file_doc(text, "no-word")
+        kept, stats = X.redact_docs([doc], self.staging)
+        self.assertEqual(stats["redactions"], 0)
+        self.assertEqual([ch.text for ch in kept[0].chunks], [ch.text for ch in doc.chunks])
+        self.assert_nothing_staged()
+
 
 if __name__ == "__main__":
     unittest.main()

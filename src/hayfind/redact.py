@@ -16,10 +16,10 @@ the secret itself out of the report) and replaced with `[redacted: <RuleID>]`. T
     "meta item" of tagged lines; a finding in `path:` refuses the document (the path is also its id);
   * the card rule, the one rule a TOML can't express (a card number that passes Luhn, has a card prefix and
     length, and a card word nearby; in a chunk, a line that starts with one of its reader's card_exempt_keys is
-    left alone), runs in the scan over each chunk and over the text a reader's windows were cut from (below), then
-    again over each redacted chunk, what it finds there put on every chunk holding a part of it (_cards_after); it
-    reads a document's title, extra strings, links and session-file paths alone, and a number it found in the
-    document's chunks is redacted in those too; one in the path refuses it.
+    left alone), runs in the scan over each chunk, over the text a reader's windows were cut from and over a
+    document's sections joined (below), then again over each redacted chunk, what it finds there put on every chunk
+    holding a part of it (_cards_after); it reads a document's title, extra strings, links and session-file paths
+    alone, and a number it found in the document's chunks is redacted in those too; one in the path refuses it.
   * an item of FRAGMENT_MIN_BYTES or more is staged as overlapping slices, since gitleaks reads a file that
     big in fragments and never reports a secret across a cut: each slice is under that size with its prefix
     lines and canary tail, slices overlap by more than twice the longest stretch any rule needs to see whole
@@ -35,6 +35,10 @@ the secret itself out of the report) and replaced with `[redacted: <RuleID>]`. T
     it needs around it are withheld (ls-unsliceable). A chunk sees its window's edges another way than the text
     does (its header before the window, nothing after it), so every finding one chunk keeps is redacted in every
     other chunk of that text holding a part of it too, and the card rule reads the joined text as well.
+  * a reader that cuts a text at its headings (or into pages or turns) keeps a rule's words in one section from
+    its match in the next: a document's sections are joined back by a line break and scanned again around each
+    join, every finding redacted in every chunk holding a part of it (_doc_seams), and the card rule reads that
+    text too.
 
 Fail closed: a missing binary, a crash, a timeout or an unreadable report raises SecretScanError, and the
 collector stores nothing from that batch. The staged files are deleted in a finally block.
@@ -1275,8 +1279,8 @@ def _run_seams(texts, run, h):
 
 def _plan_seams(texts, runs):
     """(seams, withheld, unpinned) for runs, each one document's chunks in order (indexes into texts): every run's
-    seams, {item index: [UNSLICEABLE]} for the chunks no seam covers, and how many seams were cut without the bounds
-    (_run_seams)."""
+    seams and every document's seams across its sections (_doc_seams), {item index: [UNSLICEABLE]} for the chunks no
+    run's seam covers, and how many seams were cut without the bounds (_run_seams, _doc_seams)."""
     seams, withheld, unpinned = [], {}, 0
     for idxs in runs:
         for run, h in _cut_runs(texts, idxs):
@@ -1284,7 +1288,88 @@ def _plan_seams(texts, runs):
             seams += got
             withheld.update((i, [UNSLICEABLE]) for i in left)
             unpinned += u
+        got, u = _doc_seams(texts, idxs)
+        seams += got
+        unpinned += u
     return seams, withheld, unpinned
+
+
+def _doc_text(texts, idxs):
+    """(text, members, joins) for one document's chunks in order (idxs), or None when they hold fewer than two
+    sections: the text of each section (a run of windows, _cut_runs, joined back as _windows_of joins it, or one
+    chunk's text after its first line, its header), the sections joined by a line break in order; members as
+    _Seam.members holds them, each chunk's place in that text; joins, where each line break that joins two sections
+    stands. A reader that cuts a text at its headings (or into pages, or turns) keeps a section's words from the
+    next section's chunks, so a rule that needs words near its match, or anywhere, reads them only here. A chunk
+    that is a header alone adds nothing."""
+    runs = {run[0]: (run, h) for run, h in _cut_runs(texts, idxs)}
+    parts, members, joins, at, k = [], [], [], 0, 0
+    while k < len(idxs):
+        i = idxs[k]
+        if i in runs:
+            run, h = runs[i]
+            body, mem = _windows_of(texts, run, h)
+            k += len(run)
+        else:
+            t = texts[i]
+            h = t.find("\n") + 1
+            k += 1
+            if h == 0 or h >= len(t):
+                continue
+            body, mem = t[h:], ((i, 0, len(t) - h, h),)
+        if parts:
+            joins.append(at)
+            parts.append("\n")
+            at += 1
+        members += [(j, at + a, n, hh) for j, a, n, hh in mem]
+        parts.append(body)
+        at += len(body)
+    if not joins:
+        return None
+    return "".join(parts), tuple(members), joins
+
+
+def _doc_seams(texts, idxs):
+    """(seams, unpinned) for one document's chunks in order: the seams of its sections' joined text (_doc_text), cut
+    as _run_seams cuts a run's text: the whole text when it is SLICE_BYTES or less, else the stretch around each join
+    that holds every match across it (_cut_stretches, the join's line break as the cut), the stretches of joins in a
+    row joined while they fit; their prefix lines hold the far keywords of every chunk of the document. A join whose
+    stretch is over SLICE_BYTES gets the bounded rules' reach around it instead, and nothing is withheld for it: the
+    chunks' own scans are what a section always had. unpinned: how many seams were cut on bounds this gitleaks may not
+    hold to."""
+    got = _doc_text(texts, idxs)
+    if got is None:
+        return [], 0
+    body, members, joins = got
+    n = len(body)
+    prefix = _slice_prefix("\n".join(texts[i] for i in idxs))
+
+    def seam(g0, g1, js):
+        return _Seam(prefix + body[g0:g1], len(prefix), g0, g1, n, tuple(sorted(x for j in js for x in (j, j + 1))),
+                     tuple(m for m in members if m[1] < g1 and m[1] + m[2] > g0))
+
+    if len(body.encode("utf-8")) <= SLICE_BYTES:
+        return [seam(0, n, joins)], 0
+    lb = 3 * LONGEST_BOUNDED_MATCH
+    stretch = _cut_stretches(body, [(j, j + 1) for j in joins])
+    at = _byte_offsets(body, [x for span in stretch for x in span])
+    for m, j in enumerate(joins):
+        lo, hi = stretch[m]
+        if at[hi] - at[lo] > SLICE_BYTES:                # the bounded rules' reach: at most 4 bytes a character
+            stretch[m] = (max(0, j - lb - 1), min(n, j + 1 + lb + 1))
+    at = _byte_offsets(body, [x for span in stretch for x in span])
+    out, m = [], 0
+    while m < len(joins):
+        lo, hi = stretch[m]
+        last = m
+        while last + 1 < len(joins):
+            lo2, hi2 = min(lo, stretch[last + 1][0]), max(hi, stretch[last + 1][1])
+            if at[hi2] - at[lo2] > SLICE_BYTES:
+                break
+            lo, hi, last = lo2, hi2, last + 1
+        out.append(seam(lo, hi, joins[m:last + 1]))
+        m = last + 1
+    return out, 0 if _gitleaks_version() == BOUNDS_GITLEAKS else len(out)
 
 
 def _char_spans(t, fs):
@@ -1778,10 +1863,11 @@ def _card_hits(text, exempt_line):
 def _card_findings(texts, runs, exempts, digits=None):
     """{item index: [(start, end, CARD_RULE)]} in characters of each item's text: the card rule (redact_cards) over
     every chunk of runs (lists of item indexes into texts, each one document's chunks in order), with that document's
-    exempt keys (exempts: one tuple per run), and over the text each run of windows among them was cut from
-    (_cut_runs), every number found there put on each chunk holding a part of it, the part it holds. A number a cut
-    splits is whole only there, and a card word the cut left in the chunk before is near it only there. digits: None,
-    or one set for each run, which gets the digits of every number found for it."""
+    exempt keys (exempts: one tuple per run), over the text each run of windows among them was cut from (_cut_runs),
+    and over the text of a document's sections joined (_doc_text), every number found there put on each chunk
+    holding a part of it, the part it holds. A number a cut splits is whole only there, and a card word the cut left
+    in the chunk before, or the section before, is near it only there. digits: None, or one set for each run, which
+    gets the digits of every number found for it."""
     out = {}
 
     def add(i, span):
@@ -1794,8 +1880,11 @@ def _card_findings(texts, runs, exempts, digits=None):
             for s, e in _card_hits(texts[i], line):
                 add(i, (s, e, CARD_RULE))
                 seen.add(re.sub(r"[ -]", "", texts[i][s:e]))
-        for run, h in _cut_runs(texts, idxs):
-            body, members = _windows_of(texts, run, h)
+        views = [_windows_of(texts, run, h) for run, h in _cut_runs(texts, idxs)]
+        whole = _doc_text(texts, idxs)
+        if whole is not None:
+            views.append(whole[:2])
+        for body, members in views:
             for s, e in _card_hits(body, line):
                 seen.add(re.sub(r"[ -]", "", body[s:e]))
                 for i, a, n, hh in members:
@@ -2102,11 +2191,12 @@ def redact_docs(docs, staging_dir):
 
     Each document's chunks go to the scan as one run, in order, with its reader's card-exempt keys: a secret its
     reader's windows cut, a card number among them, is redacted in every chunk that holds a part of it, and so is what
-    one chunk's view of a window's edge finds (scan_and_redact, "windows cut from one text"); and a number a redaction
-    brought within 40 characters of its card word is redacted in every chunk holding a part of it (_cards_after). The
-    card rule runs once more over each kept chunk's redacted text alone, which finds nothing after those. The numbers
-    the card rule found in a document's chunks are redacted in its title, extra strings, links and session-file paths
-    as well, and the rule reads each of those alone; one in its path refuses it (_apply_meta)."""
+    one chunk's view of a window's edge finds (scan_and_redact, "windows cut from one text"); a rule's words in one
+    section and its match in the next are read together (_doc_seams); and a number a redaction brought within 40
+    characters of its card word is redacted in every chunk holding a part of it (_cards_after). The card rule runs
+    once more over each kept chunk's redacted text alone, which finds nothing after those. The numbers the card rule
+    found in a document's chunks are redacted in its title, extra strings, links and session-file paths as well, and
+    the rule reads each of those alone; one in its path refuses it (_apply_meta)."""
     unsliceable = globals().get("UNSLICEABLE")          # the slicing's rule id; None on a tree that doesn't slice
     stats = collections.Counter()
     specs = [_spec(d.source) for d in docs]
