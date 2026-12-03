@@ -20,13 +20,16 @@ encode call, so a test can interrupt an embed run between calls.
 """
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import gc
 import hashlib
 import json
 import os
 import re
+import shutil
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -654,7 +657,81 @@ def _pinned_folder(key):
     if not snap.is_dir():
         raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(snap))
     _refuse_other_repositories(snap)
-    return str(snap)
+    # A cache named by a relative path is taken against the working folder the load starts in, as before: the
+    # library itself runs in a load folder of its own (_load_folder).
+    return str(snap) if snap.is_absolute() else os.path.join(os.getcwd(), str(snap))
+
+
+# Every model loads in a working folder of its own. The libraries look for a name a configuration gives (a
+# repository "org/name", a tokenizer's or a module's folder) as a folder relative to the working folder before
+# anything else, and the refusal above reads only the usual files. So each load runs in a fresh, empty folder made
+# for it in the state folder (0700, model-load-<pid>-...), never in the folder the process started in (the home
+# folder, for every job and the server), and the process goes back and the folder goes once the load has ended,
+# however it ended. A folder a killed load left is removed by the next load.
+LOAD_FOLDER_PREFIX = "model-load-"
+_LOAD_FOLDER = re.compile(r"model-load-(\d+)-")
+
+
+def _pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:                         # another user's process, say: alive
+        return True
+    return True
+
+
+def _sweep_load_folders(state):
+    """Removes the load folders in `state` whose process is gone (a load killed before its end); a folder of a
+    live process, this one's, and anything else stay."""
+    try:
+        names = os.listdir(state)
+    except OSError:
+        return
+    for name in names:
+        m = _LOAD_FOLDER.match(name)
+        if not m or int(m.group(1)) == os.getpid() or _pid_alive(int(m.group(1))):
+            continue
+        path = os.path.join(state, name)
+        if os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path, ignore_errors=True)
+
+
+@contextlib.contextmanager
+def _load_folder():
+    """The body runs with a fresh, empty working folder made for it in the state folder (C.HOME, which only setup
+    makes: an OSError when it isn't there, and nothing is made); afterwards the process is back in the working
+    folder it had (by an open descriptor; when that folder can't be opened, by its path; when that can't be had
+    either, the home folder) and the folder is removed, whatever the body did. The working folder is the
+    process's: nothing else runs while a model loads."""
+    state = str(C.HOME)
+    _sweep_load_folders(state)
+    folder = tempfile.mkdtemp(prefix="%s%d-" % (LOAD_FOLDER_PREFIX, os.getpid()), dir=state)
+    try:
+        os.chmod(folder, 0o700)
+        back, where = None, None
+        try:
+            back = os.open(".", os.O_RDONLY)
+        except OSError:
+            try:
+                where = os.getcwd()
+            except OSError:
+                where = os.path.expanduser("~")
+        try:
+            os.chdir(folder)
+            try:
+                yield folder
+            finally:
+                if back is not None:
+                    os.fchdir(back)
+                else:
+                    os.chdir(where)
+        finally:
+            if back is not None:
+                os.close(back)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 class Embedder:
@@ -673,9 +750,11 @@ class Embedder:
         t0 = time.time()
         self.device = _device()
         self.dtype = lk["dtype"]
-        self.model = SentenceTransformer(_pinned_folder(key), revision=self.row["rev"], device=self.device,
-                                         local_files_only=True, trust_remote_code=bool(self.row.get("remote_code")),
-                                         model_kwargs={"dtype": _torch_dtype(self.dtype)})
+        folder, dtype = _pinned_folder(key), _torch_dtype(self.dtype)
+        with _load_folder():
+            self.model = SentenceTransformer(folder, revision=self.row["rev"], device=self.device,
+                                             local_files_only=True, trust_remote_code=bool(self.row.get("remote_code")),
+                                             model_kwargs={"dtype": dtype})
         cap = int(lk["max_tokens"])
         self.model.max_seq_length = min(cap, self.model.max_seq_length or cap)
         mod = self.model[0]
@@ -729,10 +808,12 @@ class Reranker:
         self.key, self.row = key, RERANKERS[key]
         t0 = time.time()
         self.device = _device()
-        self.model = CrossEncoder(_pinned_folder(key), revision=self.row["rev"], device=self.device,
-                                  max_length=1024, trust_remote_code=self.row.get("remote_code", False),
-                                  local_files_only=True,
-                                  model_kwargs={"dtype": _torch_dtype(DTYPE)})
+        folder, dtype = _pinned_folder(key), _torch_dtype(DTYPE)
+        with _load_folder():
+            self.model = CrossEncoder(folder, revision=self.row["rev"], device=self.device,
+                                      max_length=1024, trust_remote_code=self.row.get("remote_code", False),
+                                      local_files_only=True,
+                                      model_kwargs={"dtype": dtype})
         self.load_s = time.time() - t0
 
     def score(self, query, passages, batch_size=C.ENCODE_BATCH):
