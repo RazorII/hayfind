@@ -140,6 +140,7 @@ class StandIn(object):
         self.late_headers = False       # the headers go out only with the first delta, after the first-token delay
         self.reasoning_tokens = None    # usage's completion_tokens_details.reasoning_tokens, when it sends them
         self.tps = None                 # usage's tokens_per_second, when it sends one (as Osaurus does)
+        self.repeat_tps = None          # set: the tokens_per_second of an answer to a prompt seen before
         self.fail_after = None          # chat requests answered before every later one gets a 500
         self.key = None                 # Osaurus's access key, when it wants one
         self.version = "0.0.0-standin"
@@ -301,7 +302,7 @@ class StandIn(object):
             if self.reasoning_tokens is not None:
                 usage["completion_tokens_details"] = {"reasoning_tokens": self.reasoning_tokens}
             if self.tps is not None and not warm:
-                usage["tokens_per_second"] = self.tps
+                usage["tokens_per_second"] = self.repeat_tps if seen and self.repeat_tps is not None else self.tps
             chunk({"choices": [], "usage": usage})
         h.wfile.write(b"data: [DONE]\n\n")
 
@@ -2871,11 +2872,91 @@ class TestKitRecords(CombineCase):
         code, _o, err = main_of(["combine", "--out", str(self.tmp / "4b.json"), self.put(run_doc()),
                                  self.put(drafting)])
         self.assertEqual(code, 1, err)
-        # the 27B NVFP4 pair with both drafting alike holds every check: comparable, exit 0
+        # the 27B NVFP4 pair with both drafting alike holds every check: comparable, exit 0, and nothing planned
         alike = run_doc("osaurus", NVFP4_27B[1], draft_head=dict(MTP_HEAD), speculative__value="on")
         code, _o, err = main_of(["combine", "--out", str(self.tmp / "alike.json"), self.put(ollama),
                                  self.put(alike)])
         self.assertEqual(code, 0, err)
+        doc = json.loads((self.tmp / "alike.json").read_text(encoding="utf-8"))
+        self.assertEqual((self.failed(doc), doc["planned_prefill_only"]), ([], None))
+        self.assertNotIn("as planned", B.table(doc))
+        # on a stream like Osaurus's the checks on its deltas and its answers' length fail as well, as on the rerun's
+        # files: both touch decode only, so still as planned, exit 4
+        grouped = run_doc("osaurus", NVFP4_27B[1])
+        for r in grouped["results"]:
+            r["completion_tokens"]["uncached"] = [40] * 3          # under half of --max-tokens
+        grouped = old_file(grouped, short=8)                       # 32 deltas for 40 tokens an answer
+        grouped["settings"].update(prompt="story", repeat_max_tokens=32)
+        doc = self.pair(a=ollama, b=grouped)
+        self.assertEqual(self.failed(doc), ["same_draft_head", "same_speculative", "every_delta", "long_answers"])
+        self.assertEqual(doc["planned_prefill_only"], "qwen3.8-27b-nvfp4")
+        self.assertTrue([w for w in doc["warnings"] if "could be up to" in w], doc["warnings"])  # bounded: read
+        code, _o, err = main_of(["combine", "--out", str(self.tmp / "grouped.json"), self.put(ollama),
+                                 self.put(grouped)])
+        self.assertEqual(code, 4, err)
+
+    def test_a_planned_prefill_only_pair_whose_prefill_cant_be_read_exits_1(self):
+        # the 27B NVFP4 pair where every failed check touches decode only, but a held-back stream leaves Osaurus's
+        # prefill at the 1024-token size with no reading: its warning says so, and the pair isn't as planned
+        ollama = run_doc(model=NVFP4_27B[0], draft_head=dict(MTP_HEAD), speculative__value="on")
+        in_hold = run_doc("osaurus", NVFP4_27B[1], results__0__repeat_in_hold=1)   # held back as far as the repeat
+        past_ttft = run_doc("osaurus", NVFP4_27B[1])           # 120 tokens held back at 50 tok/s: past its 0.5 s
+        setp(past_ttft, "results.0.span_ms.uncached", [160.0] * 3)
+        setp(past_ttft, "results.0.deltas.uncached", [8] * 3)
+        unbounded = run_doc("osaurus", NVFP4_27B[1])           # a file from before the two answers, whose repeat
+        unbounded = old_file(unbounded, short=8)                # came no sooner than the first answer
+        unbounded["settings"].update(prompt="story", repeat_max_tokens=32)
+        setp(unbounded, "results.0.cached_ttft_ms.median", 600.0)
+        for name, osaurus, failed, words in (
+                ("in-hold", in_hold, ["same_draft_head", "same_speculative", "every_delta"], "can't be read"),
+                ("past-ttft", past_ttft, ["same_draft_head", "same_speculative"], "can't be read"),
+                ("unbounded", unbounded, ["same_draft_head", "same_speculative", "every_delta"],
+                 "can't be bounded")):
+            doc = self.pair(a=ollama, b=osaurus)
+            self.assertEqual(self.failed(doc), failed, name)
+            self.assertTrue(any(words in w and w.startswith("at 1024 tokens the second") for w in doc["warnings"]),
+                            (name, doc["warnings"]))
+            self.assertIsNone(doc["planned_prefill_only"], name)
+            self.assertNotIn("as planned", B.table(doc), name)
+            self.assertTrue(B.prefill_unreadable(osaurus["results"][0]), name)
+            self.assertFalse(B.prefill_unreadable(osaurus["results"][1]), name)
+            code, _o, err = main_of(["combine", "--out", str(self.tmp / ("%s.json" % name)), self.put(ollama),
+                                     self.put(osaurus)])
+            self.assertEqual(code, 1, (name, err))
+            self.assertNotIn("exit 4", err, name)
+        # prefill_unreadable says what prefill_flag's words say, for every size of every run file in this class
+        for res in [r for d in (ollama, in_hold, past_ttft, unbounded) for r in d["results"]]:
+            flag = B.prefill_flag("second", res) or ""
+            self.assertEqual(B.prefill_unreadable(res), "can't be read" in flag or "can't be bounded" in flag, flag)
+
+    def test_the_27b_nvfp4_pair_held_back_as_far_as_the_repeat_exits_1(self):
+        # a review's replay, by stand-ins: Ollama's 27B drafts with its MTP head, the plain Osaurus holds back the
+        # first 30 tokens of its answers, past the repeat's whole answer of 20, then sends them a millisecond apart.
+        # Every failed check touches decode only, but Osaurus's prefill can't be read: exit 1, not 4
+        extra = ["--prompt-tokens", "64", "--runs", "1", "--max-tokens", "80"]
+        mtp = [{"name": "mtp.layers.0.mlp.down_proj.weight", "type": "nvfp4", "shape": [8, 8]},
+               {"name": "model.layers.0.mlp.down_proj.weight", "type": "nvfp4", "shape": [8, 8]}]
+        oll = StandIn("ollama", model=NVFP4_27B[0], tensors=mtp, completion=10 ** 6, step_s=0.005, first_s=0.2)
+        osa = StandIn("osaurus", model=NVFP4_27B[1], completion=10 ** 6, step_s=0.01, first_s=0.2, hold=30,
+                      burst_s=0.001, group=2, settings={"generation": {"streamInterval": 1}, "mtp": {"mode": "off"}},
+                      root=self.osaurus_folder(org="mlx-community", repo="Qwen3.8-27B-nvfp4"))
+        ob, sb = self.net.add(oll), self.net.add(osa)
+        first, second, pair = (self.tmp / n for n in ("ollama.json", "osaurus.json", "pair.json"))
+        code, a, err = self.run_speed("ollama", NVFP4_27B[0], ollama=ob, osaurus=sb, out=first, extra=extra)
+        self.assertEqual(code, 0, err)
+        self.assertEqual((a["draft_head"]["kind"], a["speculative"]["value"]), ("mtp", "on"))
+        oll.ps = []
+        code, b, err = self.run_speed("osaurus", NVFP4_27B[1], ollama=ob, osaurus=sb, out=second, extra=extra)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(b["results"][0]["repeat_in_hold"], 1)
+        code, _o, err = main_of(["combine", "--out", str(pair), str(first), str(second)])
+        doc = json.loads(pair.read_text(encoding="utf-8"))
+        self.assertEqual(self.failed(doc), ["same_draft_head", "same_speculative", "every_delta"])
+        self.assertTrue([w for w in doc["warnings"] if "second run held back the start of its answers" in w and
+                         "can't be read" in w], doc["warnings"])
+        self.assertIsNone(doc["planned_prefill_only"])
+        self.assertEqual(code, 1, err)
+        self.assertNotIn("exit 4", err)
 
     # -------------------------------------------------------------- free disk
     def test_too_little_free_disk_is_refused_before_anything_is_sent(self):
@@ -2928,12 +3009,47 @@ class TestKitRecords(CombineCase):
         self.assertNotIn("Clear SSD Cache", err)
         self.assertFalse(any("fell by" in n for n in doc["notes"]))
 
+    def test_an_osaurus_run_that_fails_once_it_has_sent_still_says_how_to_clear_its_ssd_cache(self):
+        # the warm-up answered, then every request failed: what was sent may be cached on disk, so the line comes
+        # all the same, before the failure; a run refused before anything was sent gets none
+        self.free_gb[:] = [72, 70]
+        st = self.osaurus(fail_after=1)
+        code, doc, err = self.run_speed("osaurus", OSA_MODEL, osaurus=self.net.add(st))
+        self.assertEqual((code, doc), (1, None), err)
+        self.assertIn("failed: no run gave a measurement", err)
+        notes = [line for line in err.splitlines() if "Clear SSD Cache" in line]
+        self.assertEqual(len(notes), 1, err)
+        self.assertIn("free disk went from 72 to 70 GB during this run", notes[0])
+        self.free_gb[:] = [B.DISK_FREE_FLOOR_GB - 1]
+        st = self.osaurus()
+        code, doc, err = self.run_speed("osaurus", OSA_MODEL, osaurus=self.net.add(st), out=self.tmp / "r2.json")
+        self.assertEqual((code, doc), (3, None), err)
+        self.assertEqual(st.chat_bodies(), [])
+        self.assertNotIn("Clear SSD Cache", err)
+
     def test_free_disk_is_read_from_the_volume_in_whole_gb(self):
-        st = os.statvfs(str(self.tmp))
+        st = os.statvfs(str(self.tmp))                      # the real reading, once
         got = FREE_DISK_GB(str(self.tmp))
         self.assertIsInstance(got, int)
         self.assertLessEqual(abs(got - st.f_bavail * st.f_frsize // 10 ** 9), 1)
+        # by a stand-in statvfs: the volume of the path given (the account's home by default), the blocks free to
+        # the account (f_bavail, not f_bfree, which counts the root's reserve), in fragments, in whole GB
+        asked = []
+
+        def statvfs(path):
+            asked.append(path)
+            if path.endswith("not-there"):
+                raise FileNotFoundError(path)
+            return SimpleNamespace(f_bavail=7 * 10 ** 6, f_bfree=9 * 10 ** 6, f_frsize=4096, f_bsize=1 << 20,
+                                   f_blocks=10 ** 8)
+        self.patch("account_home", lambda: "/stand-in/home")
+        real = os.statvfs
+        os.statvfs = statvfs
+        self.addCleanup(setattr, os, "statvfs", real)
+        self.assertEqual(FREE_DISK_GB("/stand-in/volume"), 28)    # 7e6 x 4096 bytes = 28.7 GB
+        self.assertEqual(FREE_DISK_GB(), 28)
         self.assertIsNone(FREE_DISK_GB(str(self.tmp / "not-there")))
+        self.assertEqual(asked, ["/stand-in/volume", "/stand-in/home", str(self.tmp / "not-there")])
 
     # -------------------------------------------------------------- the drafter Osaurus's settings name
     def test_the_drafter_by_repo_revision_and_weights_never_its_path(self):
@@ -2986,7 +3102,7 @@ class TestKitRecords(CombineCase):
 
     # -------------------------------------------------------------- Osaurus's own speed figure
     def test_osauruss_own_speed_figure_is_kept_beside_the_kits(self):
-        st = self.osaurus(tps=96.5)
+        st = self.osaurus(tps=96.5, repeat_tps=12.0)        # the repeat's figure is another: each first answer's kept
         code, doc, err = self.run_speed("osaurus", OSA_MODEL, osaurus=self.net.add(st),
                                         extra=["--prompt-tokens", "64", "--runs", "2"])
         self.assertEqual(code, 0, err)
@@ -3014,7 +3130,7 @@ class TestKitRecords(CombineCase):
     def test_the_docstring_and_the_help_say_it(self):
         for phrase in ("tokens_per_second", "UNVERIFIED", "runner_tps", "Free disk", "DISK_FREE_FLOOR_GB",
                        "Clear SSD Cache", "drafter_identity", "weights_conflict", "planned_prefill_only",
-                       "4, from combine only"):
+                       "4, from combine only", "prefill_unreadable"):
             self.assertIn(phrase, B.__doc__)
         top = B.build_parser().format_help()
         self.assertIn("4, from combine only", top)

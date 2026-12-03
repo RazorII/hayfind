@@ -97,7 +97,8 @@ cache keeps what it cached of every prompt on disk, by default up to 30% of the 
 settings' Automatic size, in 1.0.15; about 20 GB over a 27B run with prompts up to 32k tokens). An Osaurus run whose
 SSD cache isn't off (Disk Cache, in its settings) ends with a note that gives the free disk at its start and its end
 and how to clear that cache in Osaurus (Settings, Server, Server Settings, Cache: Clear SSD Cache, which keeps chats
-and models), and its run file records a note when free disk fell by a GB or more.
+and models), a run that fails after its warm-up was answered too, since the prompts it sent may be cached (go); and
+a run file records a note when free disk fell by a GB or more.
 
 What it records. The run file (contract "hayfind-bench-runner-speed", version 1) holds what the run can see about the
 Mac and the runner, and nothing that identifies the person: the Mac's model id, chip, memory in GB and macOS version,
@@ -188,17 +189,20 @@ the only ones that fail. One such outcome is planned, and told apart from a fail
 MATCHED_PAIRS judges prefill only (the 27B NVFP4 pair, where Ollama's copy drafts with Qwen's MTP head and the MLX
 copy has none), where every check that failed touches decode only, is that pair as it was meant to run
 (planned_prefill_only): prefill judged, decode not, the pair file's planned_prefill_only names the matched pair, and
-combine exits 4, so a script running the kit can tell it from a pair that went wrong (exit 1), and a pair of it that
-fails any other check exits 1 as before. A held-back start is in the time to the first token as well, so prefill on
-such a stream reads low, by the time those tokens took: a warning gives it, from decode by two answers and the first
-answer's span (an answer of c tokens whose span is s began about c - R * s tokens before its first delta, at R tokens
-a second; held_back), bounded by the answer's own counts (one that sent a delta a token held nothing back, and one
-that sent d deltas had at most c - d + 1 in its first, so a rate that drifts along the answer can't raise a warning
-on its own), or, in a run file from before the two answers whose answers sent fewer deltas than tokens, as the most
-the repeat's time to the first token allows; where a start reached the repeat's answer, the warning says its prefill
-can't be read. Warnings say what can skew a pair without failing it: a thermal state that isn't known, pmset
-powermodes that differ, short answers, a size's samples that spread widely, prefill that a held-back start makes read
-more than STREAM_MARGIN low, and prompts more than PROMPT_SIZE_MARGIN off their size.
+combine exits 4, so a script running the kit can tell it from a pair that went wrong (exit 1). On a stream like
+Osaurus's, checks 9 and 13 can fail there beside the two drafting checks, and it is still as planned. A pair of it
+exits 1 as before when a check that touches prefill fails, or when a held-back start leaves a run's prefill at some
+size with no reading (prefill_unreadable: the warning below says it can't be read or can't be bounded), since then
+the measure it is meant to compare isn't there. A held-back start is in the time to the first token as well, so
+prefill on such a stream reads low, by the time those tokens took: a warning gives it, from decode by two answers and
+the first answer's span (an answer of c tokens whose span is s began about c - R * s tokens before its first delta,
+at R tokens a second; held_back), bounded by the answer's own counts (one that sent a delta a token held nothing
+back, and one that sent d deltas had at most c - d + 1 in its first, so a rate that drifts along the answer can't
+raise a warning on its own), or, in a run file from before the two answers whose answers sent fewer deltas than
+tokens, as the most the repeat's time to the first token allows; where a start reached the repeat's answer, the
+warning says its prefill can't be read. Warnings say what can skew a pair without failing it: a thermal state that
+isn't known, pmset powermodes that differ, short answers, a size's samples that spread widely, prefill that a
+held-back start makes read more than STREAM_MARGIN low, and prompts more than PROMPT_SIZE_MARGIN off their size.
 
 The verdict. Per prompt size and overall, for decode and prefill apart, from the medians: the second runner's rate
 over the first's (the ratio), and "faster", "about as fast" or "slower". About as fast means each runner reaches at
@@ -1428,6 +1432,9 @@ class SpeedRun(object):
         self.secret = key
         self.auth = {"Authorization": "Bearer %s" % key} if key else {}
         self.thinking = a.thinking_off or THINKING_DEFAULT[a.runner]
+        self.sent = False               # a request has gone to the runner under test (the warm-up's, first)
+        self.disk = {"start": None, "end": None}
+        self.settings_read = None       # the runner's settings as probe read them
 
     def tag(self, msg):
         say("[%s] %s" % (self.runner_name(), msg))
@@ -1753,10 +1760,25 @@ class SpeedRun(object):
         return note, CLEAR_SSD_CACHE % ("-" if start is None else start, "-" if end is None else end)
 
     def go(self):
+        """The run (_go). One that fails after the runner answered its warm-up still ends with the line on Osaurus's
+        SSD cache (closing_disk_note), since the prompts it sent after that may be cached on disk; one refused
+        before that, or whose warm-up failed, doesn't."""
+        try:
+            return self._go()
+        except BaseException:
+            if self.sent:
+                if self.disk["end"] is None:
+                    self.disk["end"] = free_disk_gb()
+                closing = self.closing_disk_note(self.disk, self.settings_read)[1]
+                if closing:
+                    self.tag("note: %s" % closing)
+            raise
+
+    def _go(self):
         a = self.a
         check_out(a.out)
         machine = read_machine()
-        disk = {"start": free_disk_gb(), "end": None}
+        disk = self.disk = {"start": free_disk_gb(), "end": None}
         self.check_disk(disk["start"])
         sizes = tuple(a.sizes) if a.sizes else default_sizes(machine.get("memory_gb"))
         if machine["power_source"] != "ac" or machine["low_power_mode"] is not False:
@@ -1765,6 +1787,7 @@ class SpeedRun(object):
                         "" if machine["low_power_mode"] is False else ", Low Power Mode unknown"))
         others = self.check_others()
         runner, model, head, settings = self.probe()
+        self.settings_read = settings
         request = {"endpoint": CHAT_PATH, "temperature": 0, "presence_penalty": 0, "frequency_penalty": 0,
                    "stream_usage": True, "thinking_off": self.thinking,
                    "thinking_fields": copy.deepcopy(THINKING_OFF[self.thinking])}
@@ -1792,6 +1815,7 @@ class SpeedRun(object):
         except (SampleError, OSError, http.client.HTTPException) as e:
             raise CheckFailed("the warm-up request failed: %s" % _why(e))
         warm_s = monotonic() - t
+        self.sent = True              # the runner answered: from here on its prompts may be cached
         thoughts["reasoning_deltas"] += warm["reasoning_deltas"]
         spec, head = self.after_warm_up(model, head)
         self.tag("speculative decoding: %s (%s)" % (spec["value"], spec["source"]))
@@ -2368,8 +2392,7 @@ def prefill_flag(label, res):
     sc = stream_counts(res)
     if sc is None or not sc[2]:
         return None
-    tu, tc = _get(res, "uncached", "ttft_ms", "median"), _get(res, "cached_ttft_ms", "median")
-    bound = tu / (tu - tc) - 1 if _num(tu) and _num(tc) and tc >= 0 and tu > tc else None
+    bound = _repeat_bound(res)
     if bound is not None and bound <= STREAM_MARGIN:
         return None
     if sc[3]:
@@ -2383,6 +2406,28 @@ def prefill_flag(label, res):
     return "at %s tokens the %s run%s: its time to the first token includes their writing, and its prefill %s" % (
         size, label, counts, "can't be bounded" if bound is None else
         "could be up to %d%% higher than it reads (the most the repeat's time to the first token allows)" % pct(bound))
+
+
+def _repeat_bound(res):
+    """The most a held-back start can make one run's prefill at one size read low, by the repeat's time to the first
+    token, which holds the same start and its cached prefill: uncached / (uncached - cached) - 1, from the medians,
+    or None where that bounds nothing (the repeat came no sooner, or a time isn't known)."""
+    tu, tc = _get(res, "uncached", "ttft_ms", "median"), _get(res, "cached_ttft_ms", "median")
+    return tu / (tu - tc) - 1 if _num(tu) and _num(tc) and tc >= 0 and tu > tc else None
+
+
+def prefill_unreadable(res):
+    """Whether a held-back stream leaves one run's prefill at one size with no reading, where prefill_flag's warning
+    says it can't be read or can't be bounded: a start held back as far as the repeat's answer (repeat_in_hold), a
+    start held_back puts at the whole time to the first token or past it, or, without decode by two answers, a stream
+    that sent fewer deltas than tokens whose repeat bounds nothing (_repeat_bound)."""
+    if _int(res.get("repeat_in_hold")):
+        return True
+    hb = held_back(res)
+    if hb is not None:
+        return hb["prefill_low"] is None
+    sc = stream_counts(res)
+    return sc is not None and bool(sc[2]) and _repeat_bound(res) is None
 
 
 def _same_draft(a, b):
@@ -2606,14 +2651,19 @@ def verdicts(a, b, checks):
 
 def planned_prefill_only(a, b, checks):
     """The key of the matched pair when the pair is one MATCHED_PAIRS marks as judging prefill only ("judges"), and
-    checks failed, every one of them touching decode only (DECODE_ONLY_CHECKS): that pair as it was meant to run,
-    prefill judged and decode not, which combine tells apart from a failure (exit 4). None otherwise: a pair whose
-    checks all held, one that failed a check touching prefill, or any other pair."""
+    checks failed, every one of them touching decode only (DECODE_ONLY_CHECKS), and the prefill it is meant to
+    compare can be read at every size of both runs: that pair as it was meant to run, prefill judged and decode not,
+    which combine tells apart from a failure (exit 4). None otherwise: a pair whose checks all held, one that failed
+    a check touching prefill, one where a held-back stream leaves a run's prefill at some size with no reading
+    (prefill_unreadable, which the pair's warnings name), or any other pair. Both runs have the same sizes here, since
+    a size only one measured fails check 8, which touches prefill."""
     key = matched_pair(a, b)
     failed = [c.get("check") for c in checks if not c.get("held")]
     if key is None or tuple(MATCHED_PAIRS[key].get("judges") or MEASURES) != ("prefill",) or not failed:
         return None
-    return key if all(c in DECODE_ONLY_CHECKS for c in failed) else None
+    if not all(c in DECODE_ONLY_CHECKS for c in failed):
+        return None
+    return None if any(prefill_unreadable(res) for run in (a, b) for res in _results(run)) else key
 
 
 def combine(paths, out, same=None, refuse=(), home=None, names=None):
