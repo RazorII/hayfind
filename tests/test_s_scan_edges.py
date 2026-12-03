@@ -7,6 +7,15 @@ belongs to the value of the parameter before it, so redact.redact_url read its n
 where the chunk rule (ls-url-credential) takes it at that ?. redact_url now redacts it there, a link's key no longer
 carries it and the page fetcher refuses the link; a ? in an ordinary value changes nothing.
 
+TestMetaCardRule, without gitleaks: the card rule read a document's title and extra strings, never its links or its
+session-file paths, so a card number after a card word in a link's query was stored in the link while the same text in
+a chunk was redacted. It now reads every link and session-file path too, and a card number in the document's own
+path (also its id) refuses the document, as any finding there does. A number that fails the card checks, or has no
+card word near it, is kept. TestTitleCardFromChunks, with gitleaks: a note titled with a card number in a folder
+named for cards had it redacted in every chunk's header (the folder's name is the card word there) but stored in its
+title; a number the card rule finds in a document's chunks is now redacted in its title, extra strings, links and
+session-file paths too.
+
 The classes that run gitleaks skip without it, as the other gitleaks tests do. The texts are invented and the numbers
 and passwords random: never a real secret.
 
@@ -224,6 +233,87 @@ class TestUrlSecondQuestionMark(unittest.TestCase):
         got, had = X.redact_url(url)
         self.assertTrue(had)
         self.assertEqual(got, "https://app.example.com/cb?token=[redacted]")
+
+
+# ------------------------------------------------------------------ the card rule over links and paths
+
+class TestMetaCardRule(unittest.TestCase):
+    def test_a_card_number_in_a_link(self):
+        number = card_number()
+        link = "https://shop.example.com/pay?cardnumber=%s&exp=1227" % number
+        doc = convo_doc("Paid at the shop, the receipt is in the folder.", "linkcard", links=[link])
+        self.assertEqual(len(doc.links), 1)
+        got, withheld = X._apply_meta(doc, X.meta_item(doc))
+        self.assertFalse(withheld)
+        self.assertNotIn(number, got.links[0].url_norm)
+        self.assertIn(MARK, got.links[0].url_norm)
+
+    def test_a_card_number_in_a_session_file_path(self):
+        number = card_number()
+        path = "/tmp/payments/card %s.txt" % grouped(number)
+        doc = convo_doc("Read the payment file.", "filecard", files=[path])
+        self.assertEqual(len(doc.files), 1)
+        got, _w = X._apply_meta(doc, X.meta_item(doc))
+        self.assertNotIn(grouped(number), got.files[0].path)
+        self.assertIn(MARK, got.files[0].path)
+
+    def test_a_card_number_in_the_documents_own_path_refuses_it(self):
+        number = card_number()
+        doc = file_doc("Nothing in here but " + prose(300, 3), number, folder="cards")
+        self.assertEqual(X._apply_meta(doc, X.meta_item(doc)), (None, False))
+        self.assertIsNone(X.apply_meta(doc, X.meta_item(doc), 0))
+
+    def test_numbers_that_arent_cards_stay(self):
+        bad = card_number(luhn=False)
+        far = card_number()
+        links = ["https://shop.example.com/pay?cardnumber=%s&exp=1227" % bad,
+                 "https://shop.example.com/orders/%s?view=full" % far,
+                 "https://shop.example.com/card?id=12345&qty=4"]
+        files = ["/tmp/cards/%s.txt" % bad, "/tmp/orders/%s.txt" % far]
+        doc = convo_doc("An order without a card.", "nocards", links=links, files=files)
+        got, _w = X._apply_meta(doc, X.meta_item(doc))
+        self.assertEqual([l.url_norm for l in got.links], [l.url_norm for l in doc.links])
+        self.assertEqual([f.path for f in got.files], [f.path for f in doc.files])
+        plain = file_doc("Nothing here " + prose(300, 4), "order-%s" % far, folder="receipts")
+        self.assertEqual(X._apply_meta(plain, X.meta_item(plain))[0].path, plain.path)
+
+    def test_a_number_a_chunk_judged_a_card_is_redacted_in_the_title(self):
+        number = card_number()
+        doc = note_doc("sum " + prose(400, 5), "ledger", folder="Cards", title=grouped(number))
+        got, _w = X._apply_meta(doc, X.meta_item(doc), {number})
+        self.assertNotIn(grouped(number), got.title)
+        self.assertIn(MARK, got.title)
+        other = card_number()
+        got, _w = X._apply_meta(doc, X.meta_item(doc), {other})
+        self.assertEqual(got.title, doc.title)
+
+
+@unittest.skipUnless(HAVE_GITLEAKS, "the secret scan needs gitleaks")
+class TestTitleCardFromChunks(Staging, unittest.TestCase):
+    def test_a_note_titled_with_a_card_number_in_a_card_folder(self):
+        number = card_number()
+        title = grouped(number)
+        doc = note_doc("sum of the month " + prose(400, 60), "titled", folder="Cards", title=title)
+        self.assertEqual(X.redact_cards(doc.title, ())[1], 0)
+        self.assertEqual(X.redact_cards(doc.chunks[0].text, ())[1], 1)
+        kept, _stats = X.redact_docs([doc], self.staging)
+        self.assertEqual(len(kept), 1)
+        self.assertNotIn(title, kept[0].title)
+        self.assertNotIn(number, kept[0].title)
+        self.assertIn(MARK, kept[0].title)
+        for ch in kept[0].chunks:
+            self.assertNotIn(title, ch.text)
+        self.assert_nothing_staged()
+
+    def test_a_link_and_its_number_in_the_reply(self):
+        number = card_number()
+        link = "https://shop.example.com/pay?cardnumber=%s&exp=1227" % number
+        doc = convo_doc("Opened %s to pay." % link, "replylink", links=[link])
+        kept, _stats = X.redact_docs([doc], self.staging)
+        self.assertNotIn(number, kept[0].links[0].url_norm)
+        for ch in kept[0].chunks:
+            self.assertNotIn(number, ch.text)
+        self.assert_nothing_staged()
 
 if __name__ == "__main__":
     unittest.main()

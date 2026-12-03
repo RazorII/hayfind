@@ -17,7 +17,9 @@ the secret itself out of the report) and replaced with `[redacted: <RuleID>]`. T
   * the card rule, the one rule a TOML can't express (a card number that passes Luhn, has a card prefix and
     length, and a card word nearby; in a chunk, a line that starts with one of its reader's card_exempt_keys is
     left alone), runs in the scan over each chunk and over the text a reader's windows were cut from (below), and
-    redact_cards() runs again over the redacted chunk text, titles and extra strings.
+    redact_cards() runs again over the redacted chunk text; it reads a document's title, extra strings, links and
+    session-file paths alone, and a number it found in the document's chunks is redacted in those too; one in the
+    path refuses it.
   * an item of FRAGMENT_MIN_BYTES or more is staged as overlapping slices, since gitleaks reads a file that
     big in fragments and never reports a secret across a cut: each slice is under that size with its prefix
     lines and canary tail, slices overlap by more than twice the longest stretch any rule needs to see whole
@@ -1450,7 +1452,7 @@ def _apply_more(text, findings, more):
     return b"".join(out).decode("utf-8"), len(merged), [f["rule"] for f in findings] + [r for _s, _e, r in added]
 
 
-def scan_and_redact(items, staging_dir, runs=(), cards=None):
+def scan_and_redact(items, staging_dir, runs=(), cards=None, card_digits=None):
     """items = [(key, text)] → {key: (redacted_text, n_redactions, rule_ids)}.
 
     redacted_text is None when the item had a finding that couldn't be located, or still had one after
@@ -1485,7 +1487,10 @@ def scan_and_redact(items, staging_dir, runs=(), cards=None):
     cards: None, or one tuple of card-exempt keys for each of runs (its document's reader's): the card rule
     (redact_cards) then runs on every chunk of runs and on the text each run of windows was cut from (_card_findings),
     and its findings are redacted like the scan's, rule id card-number, one per span added; a chunk with nothing
-    else to redact then goes through the second pass too."""
+    else to redact then goes through the second pass too.
+
+    card_digits: None, or a list it fills with one set for each of runs: the digits of every number the card rule
+    found in that run's chunks (redact_docs redacts them in the document's meta values too, _apply_meta)."""
     keys = [k for k, _ in items]
     if len(set(keys)) != len(keys):
         raise ValueError("scan_and_redact: duplicate item keys")
@@ -1549,7 +1554,9 @@ def scan_and_redact(items, staging_dir, runs=(), cards=None):
                 own[i] = e
                 continue
             own[i] = (_drop_far(t, _drop_twins(t, fs)), seen)
-        found_cards = _card_findings(texts, run_idx, cards) if cards is not None else {}
+        if card_digits is not None:
+            card_digits[:] = [set() for _r in run_idx]
+        found_cards = _card_findings(texts, run_idx, cards, card_digits) if cards is not None else {}
         for i, spans in found_cards.items():
             more.setdefault(i, []).extend(spans)
         for idxs in run_idx:                             # what one chunk keeps goes onto the chunks holding it too
@@ -1747,25 +1754,29 @@ def _card_hits(text, exempt_line):
     return hits
 
 
-def _card_findings(texts, runs, exempts):
+def _card_findings(texts, runs, exempts, digits=None):
     """{item index: [(start, end, CARD_RULE)]} in characters of each item's text: the card rule (redact_cards) over
     every chunk of runs (lists of item indexes into texts, each one document's chunks in order), with that document's
     exempt keys (exempts: one tuple per run), and over the text each run of windows among them was cut from
     (_cut_runs), every number found there put on each chunk holding a part of it, the part it holds. A number a cut
-    splits is whole only there, and a card word the cut left in the chunk before is near it only there."""
+    splits is whole only there, and a card word the cut left in the chunk before is near it only there. digits: None,
+    or one set for each run, which gets the digits of every number found for it."""
     out = {}
 
     def add(i, span):
         if span not in out.setdefault(i, []):
             out[i].append(span)
-    for idxs, keys in zip(runs, exempts):
+    for r, (idxs, keys) in enumerate(zip(runs, exempts)):
         line = _exempt_line(keys)
+        seen = digits[r] if digits is not None else set()
         for i in idxs:
             for s, e in _card_hits(texts[i], line):
                 add(i, (s, e, CARD_RULE))
+                seen.add(re.sub(r"[ -]", "", texts[i][s:e]))
         for run, h in _cut_runs(texts, idxs):
             body, members = _windows_of(texts, run, h)
             for s, e in _card_hits(body, line):
+                seen.add(re.sub(r"[ -]", "", body[s:e]))
                 for i, a, n, hh in members:
                     lo, hi = max(s, a), min(e, a + n)
                     if lo < hi:
@@ -1919,10 +1930,33 @@ def _withheld(doc):
         extra={k: v for k, v in doc.extra.items() if not isinstance(v, str)}, links=[], files=[])
 
 
-def _apply_meta(doc, redacted):
-    """(doc or None, withheld?)."""
+def _known_cards(text, digits):
+    """(text, n): each number in text of a card's shape (_CARD) whose digits are among `digits` (numbers the card
+    rule found in the document's chunks) becomes [redacted: card-number]."""
+    if not text or not digits:
+        return text, 0
+    hits = [m.span(1) for m in _CARD.finditer(text) if re.sub(r"[ -]", "", m.group(1)) in digits]
+    for s, e in reversed(hits):
+        text = text[:s] + "[redacted: %s]" % CARD_RULE + text[e:]
+    return text, len(hits)
+
+
+def _meta_cards(text, digits):
+    """(text, n): the card rule over one meta value alone (redact_cards), then the numbers its chunks showed to be
+    cards (_known_cards)."""
+    text, n = redact_cards(text)
+    text, m = _known_cards(text, digits)
+    return text, n + m
+
+
+def _apply_meta(doc, redacted, digits=()):
+    """(doc or None, withheld?). digits: the numbers the card rule found in the document's chunks (scan_and_redact's
+    card_digits); the card rule runs over the title, every extra string, link and session-file path alone, and a
+    number of digits is redacted in them too. A card number in the path (also the document's id) refuses it."""
     if redacted is None:
         return None, False                               # can't tell where the secret was: it may be the path
+    if doc.path and (_card_hits(doc.path, None) or _known_cards(doc.path, digits)[1]):
+        return None, False                               # a card number in the path: refuse it, as any finding there
     lines = _meta_lines(doc)
     new = redacted.split("\n")
     if new and new[-1] == "":
@@ -1950,10 +1984,18 @@ def _apply_meta(doc, redacted):
             links[key] = dataclasses.replace(links[key], url_norm=value)
         elif kind == "file":
             files[key] = dataclasses.replace(files[key], path=value)
-    title, _ = redact_cards(title)
+    title, _ = _meta_cards(title, digits)
     for k, v in list(extra.items()):
         if isinstance(v, str):
-            extra[k], _ = redact_cards(v)
+            extra[k], _ = _meta_cards(v, digits)
+    for j, link in enumerate(links):
+        url, n = _meta_cards(link.url_norm, digits)
+        if n:
+            links[j] = dataclasses.replace(link, url_norm=url)
+    for j, f in enumerate(files):
+        path, n = _meta_cards(f.path, digits)
+        if n:
+            files[j] = dataclasses.replace(f, path=path)
     return dataclasses.replace(doc, title=title, extra=extra, links=links, files=files), False
 
 
@@ -1991,7 +2033,9 @@ def redact_docs(docs, staging_dir):
     reader's windows cut, a card number among them, is redacted in every chunk that holds a part of it, and so is what
     one chunk's view of a window's edge finds (scan_and_redact, "windows cut from one text"). The card rule then runs
     again over each kept chunk's redacted text alone, for a number a redaction brought within 40 characters of its
-    word; what it finds there is redacted in that chunk only."""
+    word; what it finds there is redacted in that chunk only. The numbers the card rule found in a document's chunks
+    are redacted in its title, extra strings, links and session-file paths as well, and the rule reads each of those
+    alone; one in its path refuses it (_apply_meta)."""
     unsliceable = globals().get("UNSLICEABLE")          # the slicing's rule id; None on a tree that doesn't slice
     stats = collections.Counter()
     specs = [_spec(d.source) for d in docs]
@@ -2004,14 +2048,15 @@ def redact_docs(docs, staging_dir):
         items.append(("m%d" % di, meta))
         if unsliceable and len(meta.encode("utf-8")) >= FRAGMENT_MIN_BYTES:   # should no slicing be safe for it
             items.append(("p%d" % di, _meta_lines(d)[0][2] + "\n"))           # its path line alone
+    digits = []
     res = scan_and_redact(items, staging_dir,
                           runs=[["c%d.%d" % (di, ci) for ci in range(len(d.chunks))]
-                                for di, d in enumerate(docs)], cards=exempts)
+                                for di, d in enumerate(docs)], cards=exempts, card_digits=digits)
     kept = []
     for di, d in enumerate(docs):
         exempt = exempts[di]
         red, mn, mrules = res["m%d" % di]
-        nd, withheld = _apply_meta(d, red)
+        nd, withheld = _apply_meta(d, red, digits[di])
         if nd is None and unsliceable and unsliceable in mrules \
                 and res.get("p%d" % di, (None, 1, []))[1:] == (0, []):
             nd, withheld = _withheld(d), True            # the path is clean: keep the document, its meta withheld
