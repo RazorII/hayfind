@@ -40,6 +40,9 @@ the secret itself out of the report) and replaced with `[redacted: <RuleID>]`. T
     its match in the next: a document's sections are joined back by a line break and scanned again around each
     join, every finding redacted in every chunk holding a part of it (_doc_seams), and the card rule reads that
     text too.
+  * a document's title, extra strings, links and session-file paths, and each chunk's header line, can repeat a
+    heading or other text of its chunks: the text of every finding in a document's chunks or in its sections joined
+    (a heading in no chunk included) is redacted in those too, and one in its path refuses it (redact_docs).
 
 Fail closed: a missing binary, a crash, a timeout or an unreadable report raises SecretScanError, and the
 collector stores nothing from that batch. The staged files are deleted in a finally block.
@@ -1278,13 +1281,15 @@ def _run_seams(texts, run, h):
     return out, sorted(withheld), 0 if pinned else len(out)
 
 
-def _plan_seams(texts, runs, gaps=None):
+def _plan_seams(texts, runs, gaps=None, owners=None):
     """(seams, withheld, unpinned) for runs, each one document's chunks in order (indexes into texts): every run's
     seams and every document's seams across its sections (_doc_seams; gaps: None, or one {position: [text]} for each
     run, its document's gaps), {item index: [UNSLICEABLE]} for the chunks no run's seam covers, and how many seams
-    were cut without the bounds (_run_seams, _doc_seams)."""
+    were cut without the bounds (_run_seams, _doc_seams). owners: None, or a list each seam's run (its index in
+    runs) is appended to, in the seams' order."""
     seams, withheld, unpinned = [], {}, 0
     for r, idxs in enumerate(runs):
+        at = len(seams)
         for run, h in _cut_runs(texts, idxs):
             got, left, u = _run_seams(texts, run, h)
             seams += got
@@ -1293,6 +1298,8 @@ def _plan_seams(texts, runs, gaps=None):
         got, u = _doc_seams(texts, idxs, gaps[r] if gaps else None)
         seams += got
         unpinned += u
+        if owners is not None:
+            owners += [r] * (len(seams) - at)
     return seams, withheld, unpinned
 
 
@@ -1577,6 +1584,13 @@ def _apply_placed(text, findings, more):
     return "".join(out), places, [f["rule"] for f in findings] + [r for _s, _e, r in added]
 
 
+class _Found(dict):
+    """scan_and_redact's result, {key: (redacted_text, n_redactions, rule_ids)}, and as `found` one dict for each of
+    its runs, {text: [rule ids]}: the text of every finding the scan kept in the run's chunks and in its seams (one
+    in a gap among them), as the scan read it."""
+    found = ()
+
+
 def scan_and_redact(items, staging_dir, runs=(), cards=None):
     """items = [(key, text)] → {key: (redacted_text, n_redactions, rule_ids)}.
 
@@ -1614,7 +1628,11 @@ def scan_and_redact(items, staging_dir, runs=(), cards=None):
     cards: None, or one tuple of card-exempt keys for each of runs (its document's reader's): the card rule
     (redact_cards) then runs on every chunk of runs and on the text each run of windows was cut from (_card_findings),
     and its findings are redacted like the scan's, rule id card-number, one per span added; a chunk with nothing
-    else to redact then goes through the second pass too."""
+    else to redact then goes through the second pass too.
+
+    The result's `found` (_Found) holds, for each of runs, the text of every finding a chunk of it kept and every
+    finding of its seams, a finding in a gap included, with its rule ids (redact_docs redacts it elsewhere in the
+    document); the card rule's are not among them."""
     keys = [k for k, _ in items]
     if len(set(keys)) != len(keys):
         raise ValueError("scan_and_redact: duplicate item keys")
@@ -1643,7 +1661,14 @@ def scan_and_redact(items, staging_dir, runs=(), cards=None):
                     idxs.append(index[k])
             run_idx.append(idxs)
             run_gaps.append(gaps)
-        seams, withheld, loose = _plan_seams(texts, run_idx, run_gaps)
+        owner = []                                       # each seam's run
+        seams, withheld, loose = _plan_seams(texts, run_idx, run_gaps, owner)
+        finds = [{} for _r in run_idx]                   # each run's finding texts (_Found.found)
+
+        def note(r, text, rule):                         # a finding's text, for _Found.found
+            rules = finds[r].setdefault(text, [])
+            if rule not in rules:
+                rules.append(rule)
         if loose:                                        # seams cut on bounds this gitleaks may not hold to
             C.log_event("scan-bounds-unpinned", seams=loose, gitleaks=_gitleaks_version()[:40],
                         bounds=BOUNDS_GITLEAKS)
@@ -1673,6 +1698,8 @@ def scan_and_redact(items, staging_dir, runs=(), cards=None):
             except _Unmappable:
                 withhold(s, rules)
                 continue
+            for a, z, rule in kept:                      # one wholly in a gap included: no chunk holds it
+                note(owner[j], s.text[s.pre + a - s.g0:s.pre + z - s.g0], rule)
             if kept:
                 for i, spans in _onto_chunks(s, kept).items():
                     more.setdefault(i, []).extend(spans)
@@ -1687,6 +1714,15 @@ def scan_and_redact(items, staging_dir, runs=(), cards=None):
                 own[i] = e
                 continue
             own[i] = (_drop_far(t, _drop_twins(t, fs)), seen)
+        for r, idxs in enumerate(run_idx):               # each run's chunks' own findings, for _Found.found
+            for i in idxs:
+                got = own.get(i)
+                if isinstance(got, tuple) and got[0] and got[1]:
+                    try:
+                        for a, z, rule in _char_spans(texts[i], got[0]):
+                            note(r, texts[i][a:z], rule)
+                    except _Unmappable:
+                        pass                             # that chunk is withheld below (_apply)
         found_cards = _card_findings(texts, run_idx, cards, gaps=run_gaps) if cards is not None else {}
         for i, spans in found_cards.items():
             more.setdefault(i, []).extend(spans)
@@ -1705,7 +1741,8 @@ def scan_and_redact(items, staging_dir, runs=(), cards=None):
                         kept[i] = spans
                 for i, spans in _spread(members, kept).items():
                     more.setdefault(i, []).extend(spans)
-        out = {}
+        out = _Found()
+        out.found = finds
         redone = []
         skipped = unsliceable = 0
         for i, (k, t) in enumerate(zip(keys, texts)):
@@ -2262,6 +2299,68 @@ def _doc_run(di, doc):
     return run + [_Gap(t) for t in at.get(len(doc.chunks), ())]
 
 
+FOUND_TEXT_MIN = 8
+# The shortest finding text redact_docs looks for in the rest of its document (_known_texts): a shorter one could be
+# an ordinary word there.
+
+
+def _known_texts(found):
+    """(pattern, {text: rule ids}) for one document's finding texts (_Found.found: {text: [rule ids]}) of
+    FOUND_TEXT_MIN characters or more, the longest first, or None when it has none."""
+    by = {t: list(r) for t, r in (found or {}).items() if len(t.strip()) >= FOUND_TEXT_MIN}
+    if not by:
+        return None
+    return re.compile("|".join(re.escape(t) for t in sorted(by, key=len, reverse=True))), by
+
+
+def _redact_known(text, known):
+    """(text, n, rule ids): each of a document's finding texts (_known_texts) where it stands in text becomes
+    [redacted: <its rule ids>], n the number of them, their rule ids one each."""
+    if not text or known is None:
+        return text, 0, []
+    pattern, by = known
+    got = []
+
+    def mark(m):
+        got.append(by[m.group(0)])
+        return "[redacted: %s]" % "+".join(by[m.group(0)])
+    text = pattern.sub(mark, text)
+    return text, len(got), [r for rules in got for r in rules]
+
+
+def _meta_known(doc, known):
+    """(doc, n, rule ids): a document's finding texts (_known_texts) redacted in its title, extra strings, links and
+    session-file paths (_redact_known)."""
+    if known is None:
+        return doc, 0, []
+    n, rules = 0, []
+
+    def red(text):
+        out, k, r = _redact_known(text, known)
+        rules.extend(r)
+        return out, k
+    title, n = red(doc.title)
+    extra = dict(doc.extra)
+    for key, v in doc.extra.items():
+        if isinstance(v, str):
+            extra[key], k = red(v)
+            n += k
+    links, files = list(doc.links), list(doc.files)
+    for j, link in enumerate(links):
+        url, k = red(link.url_norm)
+        if k:
+            links[j] = dataclasses.replace(link, url_norm=url)
+            n += k
+    for j, f in enumerate(files):
+        path, k = red(f.path)
+        if k:
+            files[j] = dataclasses.replace(f, path=path)
+            n += k
+    if not n:
+        return doc, 0, []
+    return dataclasses.replace(doc, title=title, extra=extra, links=links, files=files), n, rules
+
+
 def redact_docs(docs, staging_dir):
     """The secret-scan pass for one batch of Docs: their chunks and meta items through gitleaks, cards over chunk
     text, withheld lines, withheld meta, refused paths. Returns (docs to store, counters): refused documents
@@ -2283,8 +2382,11 @@ def redact_docs(docs, staging_dir):
     once more over each kept chunk's redacted text alone, the words inside its marks not read (_cards_in_stored),
     which finds nothing after those. The numbers the card rule
     found in a document's chunks are redacted in its title, extra strings, links and session-file paths as well, and
-    the rule reads each of those alone; one in its path refuses it (_apply_meta). Every Doc returned has empty gaps:
-    the scan reads them and nothing after it gets their text."""
+    the rule reads each of those alone; one in its path refuses it (_apply_meta). The text of every other finding the
+    scan kept in a document's chunks, or in its sections read joined (a heading in no chunk included), of
+    FOUND_TEXT_MIN characters or more, is redacted where it stands in its title, extra strings, links, session-file
+    paths and each kept chunk's first line (its header) too (_meta_known, _redact_known); one in its path refuses it.
+    Every Doc returned has empty gaps."""
     unsliceable = globals().get("UNSLICEABLE")          # the slicing's rule id; None on a tree that doesn't slice
     stats = collections.Counter()
     specs = [_spec(d.source) for d in docs]
@@ -2298,22 +2400,28 @@ def redact_docs(docs, staging_dir):
         if unsliceable and len(meta.encode("utf-8")) >= FRAGMENT_MIN_BYTES:   # should no slicing be safe for it
             items.append(("p%d" % di, _meta_lines(d)[0][2] + "\n"))           # its path line alone
     res = scan_and_redact(items, staging_dir, runs=[_doc_run(di, d) for di, d in enumerate(docs)], cards=exempts)
+    found = getattr(res, "found", None) or [{} for _d in docs]   # a stand-in scan may give none
     digits = _doc_card_digits(docs, exempts)
     kept = []
     for di, d in enumerate(docs):
         exempt = exempts[di]
+        known = _known_texts(found[di])
         red, mn, mrules = res["m%d" % di]
         nd, withheld = _apply_meta(d, red, digits[di])
         if nd is None and unsliceable and unsliceable in mrules \
                 and res.get("p%d" % di, (None, 1, []))[1:] == (0, []):
             nd, withheld = _withheld(d), True            # the path is clean: keep the document, its meta withheld
+        if nd is not None and d.path and (_card_hits(d.path, None) or _known_cards(d.path, digits[di])[1]
+                                          or _redact_known(d.path, known)[1]):
+            nd = None                                    # what the scan found in its text is in its path, also its id
         if nd is None:
             stats["refused_secret_path"] += 1
             continue
         if withheld:
             stats["meta_withheld"] += 1
-        stats["redactions"] += mn
-        for r in mrules:
+        nd, fn, frules = _meta_known(nd, known)
+        stats["redactions"] += mn + fn
+        for r in mrules + frules:
             stats["redactions." + r] += 1
         chunks = []
         for ci, ch in enumerate(d.chunks):
@@ -2323,8 +2431,11 @@ def redact_docs(docs, staging_dir):
                 stats["chunks_withheld"] += 1
             else:                                        # the card rule ran in the scan, after it too (_cards_after);
                 t, nc = _cards_in_stored(t, exempt)      # once more here, on this chunk alone, should one be left
-                n += nc
-                rules = rules + [CARD_RULE] * nc
+                head = t.find("\n") + 1 or len(t)        # its header: a heading or path a finding text may be in
+                h, nk, kr = _redact_known(t[:head], known)
+                t = h + t[head:]
+                n += nc + nk
+                rules = rules + [CARD_RULE] * nc + kr
             stats["redactions"] += n
             for r in rules:
                 stats["redactions." + r] += 1
