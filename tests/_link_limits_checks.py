@@ -11,8 +11,10 @@ What they hold the code to:
   * a target that is itself evicted is yielded with its flag, as the walk yields an evicted file;
   * a target in a folder on another volume than the root isn't read: the link's path goes into ctx.unlisted with an
     "other-volume" event, as the walk records a folder it doesn't cross;
-  * the first folder on the way that stops the walk decides, in the walk's order for one folder (depth, then
-    evicted, then volume);
+  * the first folder on the way that stops the walk decides, in the walk's order for one folder (a lookup that
+    says EDEADLK, then depth, then evicted, then volume): a folder both too deep and evicted, or too deep and on
+    another volume, is too deep; one both evicted and on another volume is evicted; one whose own lookup says
+    EDEADLK is evicted, however deep;
   * the files reader's rederive never makes again a link the walk doesn't read for these reasons: None for one on
     another volume, derived.Unavailable for one in an evicted folder.
 An evicted folder and another volume are stood in for as the foundation tests do: os.lstat and os.scandir give the
@@ -138,11 +140,12 @@ class Disk(object):
 
     def fake(self, p, st):
         p = os.fsdecode(p)
+        given = {}
         if p in self.dataless or p in self.deadlock:
-            return FakeStat(st, st_flags=st.st_flags | C.SF_DATALESS)
+            given["st_flags"] = st.st_flags | C.SF_DATALESS
         if p in self.other:
-            return FakeStat(st, st_dev=st.st_dev + 1)
-        return st
+            given["st_dev"] = st.st_dev + 1                       # a folder may be both: evicted and elsewhere
+        return FakeStat(st, **given) if given else st
 
     def lstat(self, p, *a, **k):
         self.check(p)
@@ -265,6 +268,23 @@ class LinkEvictedChecks(object):
         self.assertEqual(w.ctx.evicted_dirs, {"ok/locked.md", "docs/to_locked.md"})  # as the walk keeps the file
         self.assertEqual(w.ctx.stats["evicted_dirs"], 0)
 
+    def test_a_link_through_a_folder_whose_own_lookup_says_edeadlk_is_kept_as_evicted(self):
+        # The folder's own lookup fails while every folder above it reads: the walk keeps the folder as evicted (its
+        # entry's stat says EDEADLK, before the walk knows it is a folder, so at any depth), and the link with it.
+        write(self.root, "x/f.md")
+        write(self.root, "y/locked/f.md")
+        link(self.root, "docs/to_x.md", "../x/f.md")
+        link(self.root, "docs/to_y.md", "../y/locked/f.md")
+        disk = Disk(locked={self.root + "/x", self.root + "/y/locked"})
+        for max_depth in (None, 2):
+            with self.subTest(max_depth=max_depth):
+                w = walk(self.root, disk, max_depth=max_depth)
+                self.assertNotIn("docs/to_x.md", w.paths)
+                self.assertNotIn("docs/to_y.md", w.paths)
+                self.assertEqual(w.ctx.evicted_dirs, {"x", "y/locked", "docs/to_x.md", "docs/to_y.md"})
+                self.assertEqual(w.ctx.unlisted, set())
+                self.assertEqual(w.ctx.stats["evicted_dirs"], 0)  # an entry's EDEADLK isn't counted, nor its link
+
     def test_a_link_to_an_evicted_file_is_yielded_with_its_flag(self):
         w = walk(self.root, self.disk)
         self.assertTrue(C.is_dataless(w.found["docs/to_evicted_file.md"]))
@@ -332,6 +352,19 @@ class LinkOrderChecks(object):
         self.assertEqual(w.ctx.evicted_dirs, {"cloud", "evicted_above_deep.md"})
         self.assertEqual(w.ctx.unlisted, {"mnt4", "volume_above_evicted.md"})
 
+    def test_a_folder_both_evicted_and_on_another_volume_is_evicted(self):
+        # One folder that stops the walk two ways: the walk judges the dataless flag before the device, so the link
+        # is kept as evicted, not recorded as another volume.
+        write(self.root, "both/f5.md")
+        link(self.root, "to_both.md", "both/f5.md")
+        disk = Disk(dataless={self.root + "/both"}, other={self.root + "/both"})
+        w = walk(self.root, disk)
+        self.assertNotIn("to_both.md", w.paths)
+        self.assertEqual(w.ctx.evicted_dirs, {"both", "to_both.md"})
+        self.assertEqual(w.ctx.stats["evicted_dirs"], 1)          # the folder, met by the walk itself
+        self.assertEqual(w.ctx.unlisted, set())
+        self.assertEqual([e for e in w.events if e[0] == "other-volume"], [])
+
     def test_a_too_deep_folder_is_never_judged_further(self):
         w = walk(self.root, self.disk, max_depth=2)
         for name in ("deep_evicted.md", "deep_volume.md"):
@@ -371,6 +404,14 @@ class RederiveLimitsChecks(object):
             with self.subTest(link=name):
                 with self.assertRaises(D.Unavailable):
                     self.rederive(name)
+
+    def test_a_link_through_a_folder_whose_own_lookup_says_edeadlk_is_unavailable(self):
+        write(self.root, "x/f.md")
+        link(self.root, "docs/to_x.md", "../x/f.md")
+        self.disk = Disk(locked={self.root + "/x"})
+        with self.assertRaises(D.Unavailable):
+            self.rederive("to_x.md")
+        self.assertIn("docs/to_x.md", walk(self.root, self.disk, skip_dirs=F.SKIP_DIRS, want=F._want).ctx.evicted_dirs)
 
     def test_a_link_the_walk_reads_is_made_again(self):
         doc = self.rederive("to_plain.md")
