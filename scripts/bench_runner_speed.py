@@ -21,7 +21,10 @@ From the two it takes:
     tokenising included);
   - decode tok/s by two answers: the first answer's extra tokens over the extra time between its first and last
     deltas (decode_between). The two answers begin alike, so whatever a stream does before its first delta, such as
-    holding back the first tokens or sending them in a group, is in both and drops out, and prefill is left out;
+    holding back the first tokens or sending them in a group, is in both and drops out, and prefill is left out, as
+    long as the repeat's answer runs past it. Where the start the two answers infer reaches half the repeat's answer
+    (HOLD_SHARE, repeat_in_hold), the repeat may have come out all within a held-back start, and the run withholds
+    decode by two answers there, with a note;
   - decode from the first delta to the last, as osaurus bench takes it ((completion_tokens - 1) over the uncached
     answer's time from its first delta to its last), kept beside it: a stream that holds back its first delta makes
     this one read high, and a pair judges decode by it only for run files from before the two answers.
@@ -45,9 +48,14 @@ they are more than PROMPT_SIZE_MARGIN off it, so it never claims a size that was
 
 Draft warm-up. A runner that drafts (speculative decoding on) can learn how deep to draft as it goes: Ollama's MTP
 head starts shallow after a load and drafts deeper over the requests that follow. So before its samples such a
-runner gets warm-up requests at the smallest size, each with the samples' --max-tokens, until two in a row decode
-within DRAFT_SETTLE_SHARE of each other (at least DRAFT_WARMUP_MIN requests and at most DRAFT_WARMUP_MAX); the run
-file records how many it took, their decode rates and whether they settled. A runner that doesn't draft gets none.
+runner gets warm-up requests at the smallest size, each with the samples' --max-tokens, until its decode rate has
+settled: its last DRAFT_SETTLE_WINDOW rates within DRAFT_SETTLE_SHARE of their median, and the later half of them no
+more than DRAFT_RISE_SHARE faster than the earlier half (draft_settled; two in a row that agree aren't enough, since a
+rate that climbs a few per cent a request agrees with the one before at every step), at most DRAFT_WARMUP_MAX
+requests. The run file records how many it took, their decode rates and whether they settled, and a note says when
+they didn't. A size whose decode then still rose run after run (decode_rising) gets a note too. A runner that
+doesn't draft gets none, and one whose drafting isn't known (speculative decoding unknown) none either, with a note,
+and drafting recorded as null.
 
 Thinking off. Each runner takes its own field, and the run records which it sent: Ollama `reasoning_effort: "none"`
 (it ignores enable_thinking), Osaurus `enable_thinking: false` (Ollama's field doesn't reach it), another runner
@@ -130,10 +138,12 @@ It checks that the pair is fair, and records each check, held or not:
   9. every delta streamed: decode isn't inflated by how a stream sent its tokens. A runner that holds back its
      first delta, or sends several tokens in one (Osaurus 1.0.16 with thinking off sent 8 deltas for 16 tokens),
      starts the clock from the first delta to the last late, so decode taken that way reads high. Decode by two
-     answers can't be moved so, and a size judged by it passes. A size judged from the first delta to the last (a
-     run file from before the two answers) passes when every answer of both runs there sent a delta a token
-     (STREAM_SLACK aside; the counts are always read) and Osaurus's settings, when they could be read, don't group
-     its deltas (generation.streamInterval above 1);
+     answers can't be moved so, and a size judged by it passes, unless either run held back the start of an
+     answer as far as its repeat's answer (repeat_in_hold), which no decode figure reads past. A size judged from
+     the first delta to the last (a run file from before the two answers) passes when every answer of both runs
+     there sent a delta a token (STREAM_SLACK aside; the counts are always read, and deltas not known fail it) and
+     Osaurus's settings, when they could be read, don't group its deltas (generation.streamInterval above 1);
+     thinking text among the deltas is named, since a runner sends no delta for the tokens that open and close it;
   10. same prompt tokens: at each size the two prompts' token counts (their medians) within PROMPT_TOKENS_MARGIN of
      each other, so a prompt a runner cut to its context size shows;
   11. runner idle: no run's runner busy with anything else when the run began (Osaurus's /health says it);
@@ -148,8 +158,11 @@ sends its tokens and the answer's length don't change how fast a prompt is read)
 they are the only ones that fail. A held-back start is in the time to the first token as well, so prefill on such
 a stream reads low, by the time those tokens took: a warning gives it, from decode by two answers and the first
 answer's span (an answer of c tokens whose span is s began about c - R * s tokens before its first delta, at R
-tokens a second; held_back), or, in a run file from before the two answers whose answers sent fewer deltas than
-tokens, as the most the repeat's time to the first token allows. Warnings say what can skew a pair without failing
+tokens a second; held_back), bounded by the answer's own counts (one that sent a delta a token held nothing back,
+and one that sent d deltas had at most c - d + 1 in its first, so a rate that drifts along the answer can't raise a
+warning on its own), or, in a run file from before the two answers whose answers sent fewer deltas than tokens, as
+the most the repeat's time to the first token allows; where a start reached the repeat's answer, the warning says
+its prefill can't be read. Warnings say what can skew a pair without failing
 it: a thermal state that isn't known, pmset powermodes that differ, short answers, a size's samples that spread
 widely, prefill that a held-back start makes read more than STREAM_MARGIN low, and prompts more than
 PROMPT_SIZE_MARGIN off their size.
@@ -221,10 +234,12 @@ WARMUP_PROMPT, WARMUP_TOKENS = "Say hello.", 8
 CALIBRATION_CHARS = (2048, 8192)
 CALIBRATION_TOKENS = 2
 CHARS_PER_TOKEN_GUESS = 4
-# The draft warm-up of a runner that drafts: until two requests in a row decode within DRAFT_SETTLE_SHARE of each
-# other, at least DRAFT_WARMUP_MIN requests and at most DRAFT_WARMUP_MAX.
-DRAFT_WARMUP_MIN, DRAFT_WARMUP_MAX = 3, 8
+# The draft warm-up of a runner that drafts: until its last DRAFT_SETTLE_WINDOW decode rates lie within
+# DRAFT_SETTLE_SHARE of their median and the later half of them decodes no more than DRAFT_RISE_SHARE faster than the
+# earlier half (draft_settled), at most DRAFT_WARMUP_MAX requests.
+DRAFT_SETTLE_WINDOW, DRAFT_WARMUP_MAX = 4, 12
 DRAFT_SETTLE_SHARE = 0.10
+DRAFT_RISE_SHARE = 0.05
 REQUEST_TIMEOUT_S = 1800
 PROBE_TIMEOUT_S = 10
 SHOW_TIMEOUT_S = 60
@@ -251,6 +266,10 @@ RUNS_MAX = 50
 SHORT_ANSWER_SHARE = 0.5      # a sample whose completion_tokens is under this share of --max-tokens is short
 STREAM_MARGIN = 0.05          # prefill that a held-back stream makes read more than this share low gets a warning
 STREAM_SLACK = 1              # tokens an answer may have beyond its deltas (an end token carries no text)
+# Decode by two answers is withheld where a held-back start may have swallowed the repeat's answer: the start the two
+# answers infer reaches HOLD_SHARE of the repeat's answer beyond its first token, and HOLD_MIN_TOKENS (repeat_in_hold)
+HOLD_SHARE = 0.5
+HOLD_MIN_TOKENS = 3
 BY_TWO_ANSWERS, FIRST_TO_LAST = "two answers", "first to last delta"     # what decode is judged by (decode_basis)
 SPREAD_SHARE = 0.20           # a size's samples spread widely when one lies more than this share from their median
 PROMPT_SIZE_MARGIN = 0.05     # a size is labelled by the counts sent when one is more than this share off it
@@ -370,13 +389,20 @@ NOTE_UNCALIBRATED = ("the runner's own prompt token counts couldn't size the pro
                      "the counts didn't grow with the prompt's length), so they were sized at %d characters a token")
 NOTE_DRAFT_UNSETTLED = ("the draft warm-up's decode rate hadn't settled after %d requests: the first samples may be "
                         "slower than the last")
+NOTE_DRAFT_UNKNOWN = ("whether the runner drafts isn't known (speculative decoding unknown), so it got no draft "
+                      "warm-up: a draft that deepens over requests would make the first samples slower")
+NOTE_DECODE_RISING = ("at %d tokens decode rose run after run, by %d%% from the first run to the last: a draft still "
+                      "learning how deep to draft makes the median depend on how many requests came before")
+NOTE_REPEAT_IN_HOLD = ("at %d tokens the runner held back the start of its answers as far as the repeat's answer of %d "
+                       "tokens or further, so decode by two answers can't be read there")
 NOTE_SPREAD_PREFILL = ("at %d tokens a prefill sample lies %d%% from the median (more than %d%%), which the median "
                        "hides")
 NOTE_SPREAD_DECODE = ("at %d tokens a decode sample lies %d%% from the median (more than %d%%), which the median "
                       "hides")
 SPREAD_NOTES = (NOTE_SPREAD_PREFILL, NOTE_SPREAD_DECODE)
 NOTES = (NOTE_DECLARED_HEAD, NOTE_NO_THINKING_OFF, NOTE_BUSY, NOTE_GROUPED, NOTE_SPEC_OLLAMA, NOTE_SPEC_OSAURUS,
-         NOTE_UNUSED_MTP, NOTE_DRAFTER_REPLACES, NOTE_UNCALIBRATED, NOTE_DRAFT_UNSETTLED) + SPREAD_NOTES
+         NOTE_UNUSED_MTP, NOTE_DRAFTER_REPLACES, NOTE_UNCALIBRATED, NOTE_DRAFT_UNSETTLED, NOTE_DRAFT_UNKNOWN,
+         NOTE_DECODE_RISING, NOTE_REPEAT_IN_HOLD) + SPREAD_NOTES
 _WORD = "(?:%s)" % "|".join(sorted(set(HEAD_KINDS + SPECULATIVE)))
 
 
@@ -697,16 +723,41 @@ def repeat_tokens(max_tokens):
     return max(MAX_TOKENS_MIN, max_tokens // REPEAT_DIVISOR)
 
 
-def decode_between(long, short):
-    """Decode by two answers of one prompt: the long answer's extra tokens over the extra time between its first and
-    last deltas. The two begin alike (the same prompt, greedy), so whatever a stream does before its first delta (a
-    held-back start, a first group of tokens) is in both spans and drops out of their difference. None when the two
+def _two_answer_rate(long, short):
+    """The long answer's extra tokens over the extra time between its first and last deltas, or None when the two
     don't differ in tokens and time, or either came in fewer than two deltas."""
     dc = long["completion_tokens"] - short["completion_tokens"]
     ds = (long["span_ms"] - short["span_ms"]) / 1000.0
     if dc <= 0 or ds <= 0 or min(s["content_deltas"] + s["reasoning_deltas"] for s in (long, short)) < 2:
         return None
     return dc / ds
+
+
+def repeat_in_hold(long, short, rate=None):
+    """Whether the repeat's answer may have come all within a held-back start. A runner that holds back the start of
+    an answer and then sends it in a burst sends a repeat shorter than that start inside the burst, so the repeat's
+    span holds no decode and the two answers' difference reads high (30 tokens held back of 80, against a repeat of
+    20, read 122 tok/s for 100). By the two answers' rate R the long answer's first delta came about
+    h = c - R * s - 1 tokens after its first token (c its tokens, s its span; held_back reads the same), and where the
+    repeat sat inside the burst h comes to most of the repeat's answer. So the repeat is taken to have sat inside
+    it where h reaches HOLD_SHARE of the repeat's tokens beyond its first, and HOLD_MIN_TOKENS (a repeat of a few
+    tokens is too short to tell by). A start shorter than the repeat's answer leaves the difference exact, so this
+    withholds a little more than it must, never less, unless a burst came out at under twice the decode rate."""
+    rate = _two_answer_rate(long, short) if rate is None else rate
+    if rate is None:
+        return False
+    h = long["completion_tokens"] - rate * long["span_ms"] / 1000.0 - 1
+    return h >= max(HOLD_MIN_TOKENS, HOLD_SHARE * (short["completion_tokens"] - 1))
+
+
+def decode_between(long, short):
+    """Decode by two answers of one prompt: the long answer's extra tokens over the extra time between its first and
+    last deltas. The two begin alike (the same prompt, greedy), so whatever a stream does before its first delta (a
+    held-back start, a first group of tokens) is in both spans and drops out of their difference, as long as the
+    repeat's answer runs past it. None when the two don't differ in tokens and time, either came in fewer than two
+    deltas, or the repeat's answer may have come all within a held-back start (repeat_in_hold)."""
+    rate = _two_answer_rate(long, short)
+    return None if rate is None or repeat_in_hold(long, short, rate) else rate
 
 
 def size_result(size, unc, cac, failed, max_tokens, repeat_max=None):
@@ -737,6 +788,7 @@ def size_result(size, unc, cac, failed, max_tokens, repeat_max=None):
             "content_deltas": sum(s["content_deltas"] for s in unc + cac),
             "reasoning_deltas": sum(s["reasoning_deltas"] for s in unc + cac),
             "reasoning_tokens": sum(rt) if rt else None,
+            "repeat_in_hold": sum(1 for u, c in zip(unc, cac) if repeat_in_hold(u, c)),
             "short_answers": short, "runs_done": len(unc), "runs_failed": failed}
 
 
@@ -748,9 +800,32 @@ def pct(share):
     return int(-(-(100.0 * share - 1e-9) // 1))     # less a hair, so 0.46 (46.00000000000001) reads 46
 
 
-def settled(x, y):
-    """Whether two decode rates in a row are within DRAFT_SETTLE_SHARE of each other (of the larger)."""
-    return _num(x) and _num(y) and x > 0 and y > 0 and abs(y - x) <= DRAFT_SETTLE_SHARE * max(x, y)
+def draft_settled(rates):
+    """Whether a draft warm-up's decode rates have settled: its last DRAFT_SETTLE_WINDOW rates each within
+    DRAFT_SETTLE_SHARE of their median, and the later half of them no more than DRAFT_RISE_SHARE faster than the
+    earlier half. Two rates in a row that agree aren't enough: a rate that climbs a few per cent a request agrees
+    with the one before it at every step."""
+    w = list(rates or [])[-DRAFT_SETTLE_WINDOW:]
+    if len(w) < DRAFT_SETTLE_WINDOW or not all(_num(x) and x > 0 for x in w):
+        return False
+    m = med(w)
+    if any(abs(x - m) > DRAFT_SETTLE_SHARE * m for x in w):
+        return False
+    half = DRAFT_SETTLE_WINDOW // 2
+    return sum(w[-half:]) <= (1 + DRAFT_RISE_SHARE) * sum(w[:half])
+
+
+def decode_rising(samples):
+    """How much a size's decode rose from its first run to its last, as a share, when it rose run after run: at least
+    DRAFT_SETTLE_WINDOW - 1 runs, each faster than the one before, and the last more than DRAFT_SETTLE_SHARE faster
+    than the first (a draft still deepening); else None."""
+    xs = samples if isinstance(samples, list) else []
+    if len(xs) < DRAFT_SETTLE_WINDOW - 1 or not all(_num(x) and x > 0 for x in xs):
+        return None
+    if any(y <= x for x, y in zip(xs, xs[1:])):
+        return None
+    share = xs[-1] / xs[0] - 1
+    return share if share > DRAFT_SETTLE_SHARE else None
 
 
 def spread_of(samples):
@@ -1459,10 +1534,16 @@ class SpeedRun(object):
 
     def draft_warm_up(self, spec, sizing, size, thoughts):
         """For a runner that drafts (speculative decoding on), warm-up requests at `size` with the samples'
-        --max-tokens until two in a row decode within DRAFT_SETTLE_SHARE of each other (DRAFT_WARMUP_MIN to
-        DRAFT_WARMUP_MAX requests), so a draft that deepens over requests has settled before any sample counts.
+        --max-tokens until their decode rate has settled (draft_settled; at most DRAFT_WARMUP_MAX requests), so a
+        draft that deepens over requests has settled before any sample counts. One that doesn't (off) gets none,
+        and one whose drafting isn't known (unknown) none either, with a note, and drafting null in the run file.
         Returns what was done, for the run file."""
-        out = {"drafting": spec.get("value") == "on", "requests": 0, "decode_tps": [], "settled": None}
+        value = spec.get("value")
+        out = {"drafting": True if value == "on" else False if value == "off" else None, "requests": 0,
+               "decode_tps": [], "settled": None}
+        if out["drafting"] is None:
+            self.notes.append(NOTE_DRAFT_UNKNOWN)
+            self.tag("note: %s" % NOTE_DRAFT_UNKNOWN)
         if not out["drafting"]:
             return out
         self.tag("draft warm-up: the runner drafts, so requests of %d tokens come first, until its decode rate "
@@ -1476,7 +1557,7 @@ class SpeedRun(object):
                 raise CheckFailed("a draft warm-up request failed: %s" % _why(e))
             thoughts["reasoning_deltas"] += s["reasoning_deltas"]
             rates.append(s["decode_tps"])
-            done = len(rates) >= DRAFT_WARMUP_MIN and settled(rates[-2], rates[-1])
+            done = draft_settled(rates)
         out.update(requests=len(rates), decode_tps=[_r(x) for x in rates], settled=done)
         self.tag("draft warm-up: %d requests, decode %s tok/s: %s" % (
             len(rates), ", ".join("%.1f" % x for x in rates), "settled" if done else "not settled"))
@@ -1556,7 +1637,13 @@ class SpeedRun(object):
             thoughts["reasoning_deltas"] += r["reasoning_deltas"]
             if r["reasoning_tokens"] is not None:
                 thoughts["reasoning_tokens"] = (thoughts["reasoning_tokens"] or 0) + r["reasoning_tokens"]
-            for note in spread_notes(r):
+            notes = spread_notes(r)
+            if r["repeat_in_hold"]:
+                notes.append(NOTE_REPEAT_IN_HOLD % (size, repeat_max))
+            rising = decode_rising(judged_samples(r, "decode_tps")) if draft["drafting"] is not False else None
+            if rising is not None:
+                notes.append(NOTE_DECODE_RISING % (size, pct(rising)))
+            for note in notes:
                 self.notes.append(note)
                 self.tag("note: %s" % note)
             results.append(r)
@@ -1718,7 +1805,7 @@ RUN_FIELDS = {
                          "cached_ttft_ms": _STAT, "decode_diff_tps": _STAT, "span_ms": _PER_REQUEST_NUM,
                          "completion_tokens": _PER_REQUEST, "cached_tokens": _PER_REQUEST,
                          "deltas": _PER_REQUEST, "content_deltas": _is_int, "reasoning_deltas": _is_int,
-                         "reasoning_tokens": _is_int,
+                         "reasoning_tokens": _is_int, "repeat_in_hold": _is_int,
                          "short_answers": _is_int, "runs_done": _is_int, "runs_failed": _is_int}),
     "notes": ("notes",),
     "runner_busy_at_start": {"chat_active": _is_int, "http_inflight": _is_int, "inflight": _is_int,
@@ -1910,8 +1997,8 @@ def decode_basis(ra, rb):
 
 
 def stream_counts(res):
-    """(median tokens, median deltas, short) for a size's uncached answers, or None without answers: short when an
-    answer sent fewer deltas than its tokens less STREAM_SLACK (or its deltas aren't known)."""
+    """(median tokens, median deltas, short, unknown) for a size's uncached answers, or None without answers: short
+    when an answer sent fewer deltas than its tokens less STREAM_SLACK, or its deltas aren't known (unknown)."""
     ct = _get(res, "completion_tokens", "uncached")
     if not isinstance(ct, list):
         return None
@@ -1919,8 +2006,20 @@ def stream_counts(res):
     if not pairs:
         return None
     known = [(c, d) for c, d in pairs if _num(d)]
-    short = len(known) < len(pairs) or any(d < c - STREAM_SLACK for c, d in known)
-    return med([c for c, _d in pairs]), med([d for _c, d in known]), short
+    unknown = len(known) < len(pairs)
+    short = unknown or any(d < c - STREAM_SLACK for c, d in known)
+    return med([c for c, _d in pairs]), med([d for _c, d in known]), short, unknown
+
+
+def _thinking_at(res):
+    """Whether a size's answers sent thinking text (reasoning deltas)."""
+    return (_int(res.get("reasoning_deltas")) or 0) > 0
+
+
+def _repeat_tokens(res):
+    """The median of a size's repeated answers' tokens."""
+    return med([c for c in _get(res, "completion_tokens", "cached") or [] if _int(c) is not None]
+               if isinstance(_get(res, "completion_tokens", "cached"), list) else [])
 
 
 def _osaurus_groups(run):
@@ -1931,16 +2030,28 @@ def _osaurus_groups(run):
 
 
 def stream_check(a, b):
-    """Check 9: (held, detail). Decode by two answers can't be moved by a stream that holds back or groups its
-    tokens, so a size judged that way passes. A size judged from the first delta to the last passes only when every
-    answer of both runs there sent a delta a token (STREAM_SLACK aside) and neither run's Osaurus settings group its
-    deltas: the delta counts are always read, whatever the settings say."""
+    """Check 9: (held, detail). A size fails where either run held back the start of an answer as far as its
+    repeat's answer (repeat_in_hold): neither decode by two answers nor from the first delta to the last reads its
+    decode there. Otherwise decode by two answers can't be moved by a stream that holds back or groups its tokens,
+    so a size judged that way passes. A size judged from the first delta to the last passes only when every answer
+    of both runs there sent a delta a token (STREAM_SLACK aside) and neither run's Osaurus settings group its
+    deltas: the delta counts are always read, whatever the settings say, and an answer whose deltas aren't known
+    fails it. Thinking text is named where it is among the deltas, since a runner sends no delta for the tokens that
+    open and close it."""
     problems, bases = [], []
     by_b = {r.get("target_prompt_tokens"): r for r in _results(b)}
     for ra in _results(a):
         rb = by_b.get(ra.get("target_prompt_tokens"))
         if rb is None:
             continue
+        for label, res in (("first", ra), ("second", rb)):
+            n = _int(res.get("repeat_in_hold")) or 0
+            if n:
+                problems.append("the %s run at %s tokens held back the start of %d of its %s answers as far as its "
+                                "repeat's answer (%s tokens) or further, so neither decode by two answers nor from its "
+                                "first delta to its last reads its decode there" % (
+                                    label, res.get("target_prompt_tokens"), n, _count(res.get("runs_done")),
+                                    _count(_repeat_tokens(res))))
         bases.append(decode_basis(ra, rb))
         if bases[-1] == BY_TWO_ANSWERS:
             continue
@@ -1951,7 +2062,16 @@ def stream_check(a, b):
             if grouped and grouped not in problems:
                 problems.append(grouped)
             sc = stream_counts(res)
-            if sc is not None and sc[2]:
+            if sc is not None and sc[3]:
+                problems.append("the %s run at %s tokens: its answers' deltas aren't known, so its stream can't be "
+                                "shown to have sent a delta a token" % (label, res.get("target_prompt_tokens")))
+            elif sc is not None and sc[2] and _thinking_at(res):
+                problems.append("the %s run at %s tokens: %s deltas for %s tokens an answer, thinking text among them "
+                                "(medians): a runner sends no delta for the tokens that open and close its thinking, "
+                                "so the counts can't tell those from a held-back start, and decode from its first "
+                                "delta to its last can't be trusted" % (label, res.get("target_prompt_tokens"),
+                                                                        _count(sc[1]), _count(sc[0])))
+            elif sc is not None and sc[2]:
                 problems.append("the %s run at %s tokens: %s deltas for %s tokens an answer (medians), so its stream "
                                 "grouped or held back tokens, and decode from its first delta to its last reads high"
                                 % (label, res.get("target_prompt_tokens"), _count(sc[1]), _count(sc[0])))
@@ -1967,16 +2087,25 @@ def held_back(res):
     answer's span s: an answer of c tokens began about k = c - R * s tokens before its first delta, written in
     (k - 1) / R of its time to the first token. {"tokens": k, "seconds": that time, "prefill_low": the share prefill
     reads low by it (None: no bound)}, medians over the runs, or None without decode by two answers. It takes decode
-    to run at R from the first token."""
+    to run at R from the first token, so a rate that drifts along the answer moves k too (a head written a few per
+    cent faster than the tail reads as tokens held back): the answer's own counts bound it. An answer that sent a
+    delta a token (STREAM_SLACK aside) held nothing back, and one that sent d deltas for c tokens had at most
+    c - d + 1 in its first delta. That bound takes a held-back start to come out in as few deltas as tokens or fewer,
+    as every runner seen does (Osaurus 1.0.16 about one delta per two tokens); a start sent as a burst of a delta a
+    token would pass under it, and is caught only where it reaches the repeat's answer (repeat_in_hold)."""
     rs, cs = _get(res, "decode_diff_tps", "samples"), _get(res, "completion_tokens", "uncached")
     ss, ts = _get(res, "span_ms", "uncached"), _get(res, "uncached", "ttft_ms", "samples")
     if not all(isinstance(x, list) for x in (rs, cs, ss, ts)):
         return None
+    ds = _get(res, "deltas", "uncached")
+    ds = ds if isinstance(ds, list) and len(ds) == len(cs) else [None] * len(cs)
     ks, helds, lows = [], [], []
-    for r, c, s, t in zip(rs, cs, ss, ts):
+    for r, c, s, t, d in zip(rs, cs, ss, ts, ds):
         if not all(_num(v) for v in (r, c, s, t)) or r <= 0 or t <= 0:
             continue
         k = c - r * s / 1000.0
+        if _num(d):
+            k = 1.0 if d >= c - STREAM_SLACK else min(k, c - d + 1.0)
         held, secs = max(0.0, (k - 1) / r), t / 1000.0
         ks.append(k)
         helds.append(held)
@@ -1993,6 +2122,10 @@ def prefill_flag(label, res):
     sent fewer deltas than tokens, by the most the repeat's time to the first token allows (it holds the same
     held-back start, and its cached prefill)."""
     size, hb = res.get("target_prompt_tokens"), held_back(res)
+    if _int(res.get("repeat_in_hold")):
+        return "at %s tokens the %s run held back the start of its answers as far as its repeat's answer or further: " \
+            "its time to the first token holds at least that answer's writing, so its prefill can't be read" % (
+                size, label)
     if hb is not None:
         if hb["prefill_low"] is not None and hb["prefill_low"] <= STREAM_MARGIN:
             return None
@@ -2008,11 +2141,17 @@ def prefill_flag(label, res):
     bound = tu / (tu - tc) - 1 if _num(tu) and _num(tc) and tc >= 0 and tu > tc else None
     if bound is not None and bound <= STREAM_MARGIN:
         return None
-    return "at %s tokens the %s run sent %s deltas for %s tokens an answer, so its first delta came some tokens in: " \
-        "its time to the first token includes their writing, and its prefill %s" % (
-            size, label, _count(sc[1]), _count(sc[0]), "can't be bounded" if bound is None else
-            "could be up to %d%% higher than it reads (the most the repeat's time to the first token allows)"
-            % pct(bound))
+    if sc[3]:
+        counts = "'s answers' deltas aren't known, so its first delta may have come some tokens in"
+    elif _thinking_at(res):
+        counts = " sent %s deltas for %s tokens an answer, thinking text among them, so its first delta may have " \
+            "come some tokens in" % (_count(sc[1]), _count(sc[0]))
+    else:
+        counts = " sent %s deltas for %s tokens an answer, so its first delta came some tokens in" % (
+            _count(sc[1]), _count(sc[0]))
+    return "at %s tokens the %s run%s: its time to the first token includes their writing, and its prefill %s" % (
+        size, label, counts, "can't be bounded" if bound is None else
+        "could be up to %d%% higher than it reads (the most the repeat's time to the first token allows)" % pct(bound))
 
 
 def _same_draft(a, b):
@@ -2320,11 +2459,15 @@ def _size_label(row):
 
 
 def _draft_cell(r):
+    """The table's Draft warm-up cell: none, unknown (whether the runner drafts isn't known), or how many requests
+    and whether they settled; "-" for a run file without a draft warm-up."""
     dw = r.get("draft_warmup") if isinstance(r.get("draft_warmup"), dict) else {}
+    if "drafting" not in dw:
+        return "-"
     if dw.get("drafting") is False:
         return "none (no drafting)"
     if dw.get("drafting") is not True:
-        return "-"
+        return "unknown (no warm-up)"
     n = _int(dw.get("requests"))
     return "%s request%s, %s" % ("-" if n is None else n, "" if n == 1 else "s",
                                  {True: "settled", False: "not settled"}.get(dw.get("settled"), "-"))

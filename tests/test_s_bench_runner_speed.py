@@ -122,13 +122,18 @@ class StandIn(object):
         self.completion = 9             # tokens per answer (completion_tokens), at most max_tokens
         self.group = 1                  # tokens per delta (Osaurus's streamInterval above 1 groups them)
         self.hold = None                # tokens held back into the first delta (Osaurus 1.0.16 with thinking off)
+        self.burst_s = None             # set: the held-back tokens go out as deltas of a group each, this far apart
+        self.head = None                # (tokens, step_s): an answer's first tokens are written at this step instead
         self.prompt_tokens = 1000       # usage.prompt_tokens of a test prompt; the warm-up's is 12
         self.chars_per_token = None     # set: a prompt's tokens follow its length (overhead + characters / this)
         self.overhead = 30              # the template's tokens, with chars_per_token
         self.climb = []                 # step_s of the first answers that decode (a draft that deepens), then step_s
         self.outlier = None             # (n, factor): the n-th new prompt that decodes waits factor times first_s
+        self.slow = None                # (n, factor): the n-th new prompt that decodes, and its repeat, decode factor
+        #                                 times slower
         self.decodes = 0                # answers of more than 2 tokens to a test prompt so far
         self.new_decodes = 0            # of them, to a prompt not seen before
+        self.order = {}                 # each prompt that decoded: its place among the new ones
         self.first_s = 0.0              # before the first delta of a new prompt
         self.cached_first_s = 0.0       # before the first delta of a prompt seen before
         self.step_s = 0.0               # between deltas
@@ -241,9 +246,14 @@ class StandIn(object):
                 self.decodes += 1
                 self.new_decodes += 0 if seen else 1
                 k, fresh = self.decodes, self.new_decodes
+                if not seen:
+                    self.order[prompt] = fresh
+                place = self.order.get(prompt)
             step = self.climb[k - 1] if k <= len(self.climb) else self.step_s
             if self.outlier and not seen and fresh == self.outlier[0]:
                 delay *= self.outlier[1]
+            if self.slow and place == self.slow[0]:
+                step *= self.slow[1]
         if self.late_headers:
             time.sleep(delay)
         h.send_response(200)
@@ -261,15 +271,25 @@ class StandIn(object):
         key = "reasoning_content" if self.kind == "osaurus" else "reasoning"
         group = max(1, int(self.group))
         # a delta goes out as its last token is written, a token every `step` from the first (by the clock, so a
-        # sleep's own overhead doesn't add up over the deltas): the first delta carries `hold` tokens (or a group),
-        # each later one a group
-        ends = [min(n, int(self.hold or group))] if n > 0 else []
+        # sleep's own overhead doesn't add up over the deltas; an answer's first `head` tokens at the head's own
+        # step): the first delta carries `hold` tokens (or a group), each later one a group. With burst_s the
+        # held-back tokens go out once the last of them is written, as deltas of a group each, burst_s apart
+        head_n, head_s = self.head or (0, step)
+
+        def written(j):                             # when token j (from 1) is written, after the first
+            if j <= head_n:
+                return head_s * (j - 1)
+            return (head_s * (head_n - 1) if head_n else -step) + step * (j - max(head_n, 0))
+        held = min(n, int(self.hold)) if self.hold and n > 0 else 0
+        burst = held and self.burst_s is not None
+        ends = (list(range(group, held, group)) + [held]) if burst else [min(n, held or group)] if n > 0 else []
         while ends and ends[-1] < n:
             ends.append(min(n, ends[-1] + group))
-        t0 = time.monotonic() - (0 if self.hold else step * (ends[0] - 1) if ends else 0)
+        t0 = time.monotonic() - (0 if held else written(ends[0]) if ends else 0)
         for i, end in enumerate(ends):
+            due = written(held) + i * self.burst_s if burst and end <= held else written(end)
             if not warm:
-                time.sleep(max(0.0, t0 + step * (end - 1) - time.monotonic()))
+                time.sleep(max(0.0, t0 + due - time.monotonic()))
             chunk({"choices": [{"index": 0, "delta": {key: "hmm "} if i < self.reasoning else {"content": "w "}}]})
         chunk({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
         if self.kind == "osaurus":
@@ -1576,6 +1596,46 @@ class TestCombine(CombineCase):
         self.assertIn("generation.streamInterval 2", self.check(doc, "every_delta")["detail"])
         self.assertEqual(self.failed(doc), ["every_delta"])
 
+    def test_a_run_file_with_the_older_prompt_fails_same_settings(self):
+        # a review's case: the same sizes, runs and --max-tokens, but one file from before the story prompt (it
+        # asked for one short sentence, and names no prompt): check 2 fails on the prompt, both ways round
+        for a, b in ((old_file(run_doc()), run_doc("osaurus", OSA_MODEL)),
+                     (run_doc(), old_file(run_doc("osaurus", OSA_MODEL)))):
+            doc = self.pair(a=a, b=b)
+            self.assertEqual(self.failed(doc), ["same_settings"])
+            self.assertEqual(self.check(doc, "same_settings")["detail"], "these differ: prompt")
+
+    def test_an_answer_whose_deltas_arent_known_fails_every_delta(self):
+        # a review's case: a file from before the two answers whose delta counts are gone can't show that its
+        # stream sent a delta a token, so a size judged from its first delta to its last fails check 9, and says so
+        b = old_file(run_doc("osaurus", OSA_MODEL))
+        b["results"][0]["content_deltas"] = None
+        doc = self.pair(a=old_file(run_doc()), b=b)
+        self.assertEqual(self.failed(doc), ["every_delta"])
+        self.assertIn("the second run at 1024 tokens: its answers' deltas aren't known, so its stream can't be shown "
+                      "to have sent a delta a token", self.check(doc, "every_delta")["detail"])
+        self.assertEqual(doc["comparable"], {"decode": False, "prefill": True})
+
+    def test_thinking_text_is_named_where_a_stream_sent_fewer_deltas_than_tokens(self):
+        # a review's case: the rerun's thinking-on Ollama runs, judged from the first delta to the last, sent 109
+        # deltas for 128 tokens, since a runner sends no delta for the tokens that open and close its thinking.
+        # Check 9 still fails, as it can't tell those from a held-back start, but it names thinking as a cause, and
+        # so does the prefill warning
+        a = old_file(run_doc(), short=19)
+        for r in a["results"]:
+            r["reasoning_deltas"], r["content_deltas"] = 300, r["content_deltas"] - 300
+        a["thinking"] = {"seen": True, "reasoning_deltas": 600, "reasoning_tokens": None}
+        doc = self.pair(a=a, b=old_file(run_doc("osaurus", OSA_MODEL)))
+        self.assertEqual(self.failed(doc), ["thinking_off", "every_delta"])
+        detail = self.check(doc, "every_delta")["detail"]
+        self.assertIn("the first run at 1024 tokens: 109 deltas for 128 tokens an answer, thinking text among them",
+                      detail)
+        self.assertIn("a runner sends no delta for the tokens that open and close its thinking", detail)
+        flags = [w for w in doc["warnings"] if "could be up to" in w]
+        self.assertEqual(len(flags), 1, doc["warnings"])                  # at 8192 the bound is under 5%
+        self.assertIn("at 1024 tokens the first run sent 109 deltas for 128 tokens an answer, thinking text among "
+                      "them, so its first delta may have come some tokens in", flags[0])
+
     def test_what_can_skew_a_pair_but_doesnt_fail_it_is_a_warning(self):
         doc = self.pair()
         self.assertEqual(doc["warnings"], [])
@@ -2357,7 +2417,7 @@ class TestStreamsDraftsSpreadAndSizes(CombineCase):
     delta held back, then a delta a token or one per two, while its settings say every delta), Ollama's delta a
     token, short answers, a draft whose rate climbs over requests, an outlier sample, and prompts that undershoot the
     size asked for."""
-    EXTRA = ["--prompt-tokens", "64", "--runs", "2", "--max-tokens", "40"]      # answers of 40 and 10 tokens
+    EXTRA = ["--prompt-tokens", "64", "--runs", "2", "--max-tokens", "80"]      # answers of 80 and 20 tokens
 
     def standins(self, **osa):
         # both write a token every 10 ms (100 tok/s) after a 200 ms prompt; Osaurus's first delta carries 8 tokens
@@ -2368,9 +2428,9 @@ class TestStreamsDraftsSpreadAndSizes(CombineCase):
         kw.update(osa)
         return oll, StandIn("osaurus", **kw)
 
-    def measured(self, oll, osa, extra=None):
+    def measured(self, oll, osa, extra=None, name=""):
         ob, sb = self.net.add(oll), self.net.add(osa)
-        first, second, pair = (self.tmp / n for n in ("ollama.json", "osaurus.json", "pair.json"))
+        first, second, pair = (self.tmp / (name + n) for n in ("ollama.json", "osaurus.json", "pair.json"))
         code, a, err = self.run_speed("ollama", "qwen3.5:4b-nvfp4", ollama=ob, osaurus=sb, out=first,
                                       extra=extra or self.EXTRA)
         self.assertEqual(code, 0, err)
@@ -2385,16 +2445,17 @@ class TestStreamsDraftsSpreadAndSizes(CombineCase):
         return [c for c in doc["checks"] if c["check"] == name][0]
 
     def test_a_held_back_first_delta_doesnt_make_decode_look_faster(self):
-        # finding 1: the same rate on both. From the first delta to the last, Osaurus reads 39 / 0.32 s = 122
-        # against Ollama's 39 / 0.39 s = 100, "faster"; by two answers both read 100, "about as fast"
+        # finding 1: the same rate on both. From the first delta to the last, Osaurus reads 79 / 0.72 s = 110
+        # against Ollama's 79 / 0.79 s = 100; by two answers both read 100, "about as fast"
         oll, osa = self.standins()
         code, doc, a, b, err = self.measured(oll, osa)
         self.assertEqual(code, 0, err)
         ra, rb = a["results"][0], b["results"][0]
-        self.assertEqual(rb["deltas"], {"uncached": [33, 33], "cached": [3, 3]})   # 40 and 10 tokens, 8 in one
-        self.assertEqual(ra["deltas"], {"uncached": [40, 40], "cached": [10, 10]})
+        self.assertEqual(rb["deltas"], {"uncached": [73, 73], "cached": [13, 13]})  # 80 and 20 tokens, 8 in one
+        self.assertEqual(ra["deltas"], {"uncached": [80, 80], "cached": [20, 20]})
+        self.assertEqual((ra["repeat_in_hold"], rb["repeat_in_hold"]), (0, 0))   # 8 tokens: under half the repeat
         for v in rb["uncached"]["decode_tps"]["samples"]:
-            self.assertTrue(122 * 0.85 <= v <= 122 * 1.1, v)                     # osaurus bench's figure, high
+            self.assertTrue(110 * 0.9 <= v <= 110 * 1.1, v)                     # osaurus bench's figure, high
         for r in (ra, rb):
             self.assertTrue(100 * 0.85 <= r["decode_diff_tps"]["median"] <= 100 * 1.12, r["decode_diff_tps"])
         row = doc["results"]["by_size"][0]
@@ -2420,6 +2481,87 @@ class TestStreamsDraftsSpreadAndSizes(CombineCase):
         self.assertEqual(doc["comparable"]["prefill"], True)
         self.assertIn(flags[0], B.table(doc))
 
+    def test_a_runner_that_sends_every_delta_gets_no_prefill_warning_when_its_rate_drifts(self):
+        # finding 2, a review's case: a delta a token and nothing held back, but its first 16 tokens come a little
+        # faster than the rest (8 ms against 10). Decode by two answers reads the rest (100 tok/s), so the start it
+        # infers, c - R * s, comes to about 4 tokens, which would say prefill reads about 40% low. A stream that
+        # sent a delta a token held nothing back: its counts bound the start, and no warning is given
+        st = StandIn("ollama", model="qwen3.5:4b-nvfp4", completion=10 ** 6, first_s=0.1, step_s=0.01,
+                     head=(16, 0.008))
+        code, doc, err = self.run_speed("ollama", "qwen3.5:4b-nvfp4", ollama=self.net.add(st), extra=self.EXTRA)
+        self.assertEqual(code, 0, err)
+        r = doc["results"][0]
+        self.assertEqual(r["deltas"], {"uncached": [80, 80], "cached": [20, 20]})
+        for rate, c, s in zip(r["decode_diff_tps"]["samples"], r["completion_tokens"]["uncached"],
+                              r["span_ms"]["uncached"]):
+            self.assertTrue(100 * 0.85 <= rate <= 100 * 1.12, r["decode_diff_tps"])
+            self.assertTrue(2.5 <= c - rate * s / 1000.0 <= 5.5, (c, rate, s))     # the inferred start: about 4
+        self.assertIsNone(B.prefill_flag("first", r))
+        self.assertEqual(B.held_back(r)["tokens"], 1)
+        pair = self.pair(a=doc, b=copy.deepcopy(doc))
+        self.assertEqual([w for w in pair["warnings"] if "first delta" in w], [], pair["warnings"])
+
+    def test_a_held_back_start_as_long_as_the_repeat_gets_no_decode_verdict(self):
+        # finding 1, a review's case: a runner holds back 30 tokens, more than the repeat's whole answer of 20,
+        # and then sends them in a burst (a delta a token, or one per two, a millisecond apart). Both answers start
+        # inside the burst, so their difference reads about 122 tok/s where the runner writes 100 ("faster"). Where
+        # the start the two answers infer reaches half the repeat's answer, decode by two answers is withheld, and
+        # decode from the first delta to the last too: every_delta fails at that size, prefill is still judged and
+        # its warning says it can't be read
+        extra = ["--prompt-tokens", "64", "--runs", "1", "--max-tokens", "80"]
+        for group in (1, 2):
+            oll, osa = self.standins(hold=30, burst_s=0.001, group=group)
+            code, doc, a, b, err = self.measured(oll, osa, extra=extra, name="g%d-" % group)
+            self.assertEqual(code, 1, err)
+            rb = b["results"][0]
+            self.assertEqual((rb["repeat_in_hold"], rb["decode_diff_tps"]["samples"]), (1, [None]), group)
+            self.assertIn(B.NOTE_REPEAT_IN_HOLD % (64, 20), b["notes"])
+            self.assertEqual(a["results"][0]["repeat_in_hold"], 0)
+            self.assertEqual(self.failed(doc), ["every_delta"], group)
+            c = self.check_of(doc, "every_delta")
+            self.assertIn("the second run at 64 tokens held back the start of 1 of its 1 answers as far as its "
+                          "repeat's answer (20 tokens) or further", c["detail"])
+            row = doc["results"]["by_size"][0]
+            self.assertEqual(row["decode"]["verdict"], "not comparable", row)
+            self.assertEqual(row["prefill"]["verdict"], "slower", row)
+            self.assertEqual(doc["comparable"], {"decode": False, "prefill": True})
+            flags = [w for w in doc["warnings"] if "can't be read" in w]
+            self.assertEqual(len(flags), 1, doc["warnings"])
+            self.assertTrue(flags[0].startswith("at 64 tokens the second run held back the start of its answers as "
+                                                "far as its repeat's answer or further"), flags[0])
+
+    def test_a_decode_outlier_is_warned_too(self):
+        # finding 7, a review's case: the third run decodes twice as slowly (both its answers), so its decode by
+        # two answers lies about half below the others; the run notes it, the pair warns once, the table says it
+        # once, among the warnings
+        st = StandIn("ollama", model="qwen3.5:4b-nvfp4", completion=10 ** 6, first_s=0.05, step_s=0.004,
+                     slow=(3, 2.0))
+        osa_st = StandIn("osaurus", model=OSA_MODEL, completion=10 ** 6, first_s=0.05, step_s=0.004,
+                         root=self.osaurus_folder(org="mlx-community", repo="Qwen3.5-4B-nvfp4"))
+        oll, osa = self.net.add(st), self.net.add(osa_st)
+        extra = ["--prompt-tokens", "64", "--runs", "3", "--max-tokens", "24"]
+        code, a, err = self.run_speed("ollama", "qwen3.5:4b-nvfp4", ollama=oll, osaurus=osa,
+                                      out=self.tmp / "o.json", extra=extra)
+        self.assertEqual(code, 0, err)
+        samples = a["results"][0]["decode_diff_tps"]["samples"]
+        self.assertLess(samples[2], 0.6 * min(samples[:2]), samples)
+        spread = [n for n in a["notes"] if B.SPREAD_PATTERNS[1].fullmatch(n)]
+        self.assertEqual(len(spread), 1, a["notes"])
+        self.assertTrue(spread[0].startswith("at 64 tokens a decode sample lies "), spread)
+        self.assertIn("note: " + spread[0], err)
+        st.ps = []
+        code, b, err = self.run_speed("osaurus", OSA_MODEL, ollama=oll, osaurus=osa, out=self.tmp / "s.json",
+                                      extra=extra)
+        self.assertEqual(code, 0, err)
+        doc = self.pair(a=a, b=b)
+        warned = [w for w in doc["warnings"] if "a decode sample of the first run lies" in w]
+        self.assertEqual(len(warned), 1, doc["warnings"])
+        self.assertIn("(more than 20%), which the median hides", warned[0])
+        self.assertFalse([w for w in doc["warnings"] if "a decode sample of the second run" in w], doc["warnings"])
+        text = B.table(doc)
+        self.assertEqual(text.count("a decode sample of the first run lies"), 1)
+        self.assertNotIn("the first run: at 64 tokens a decode sample", text)
+
     def test_one_delta_per_two_tokens_gets_no_decode_verdict_from_its_first_and_last_deltas(self):
         # finding 1, the counts: the rerun's Osaurus sent 8 deltas for 16 tokens while its settings said every
         # delta (streamInterval 1). By two answers its decode is still right; a file without them (as the rerun's)
@@ -2429,7 +2571,7 @@ class TestStreamsDraftsSpreadAndSizes(CombineCase):
         code, doc, a, b, err = self.measured(oll, osa)
         self.assertEqual(code, 0, err)
         rb = b["results"][0]
-        self.assertEqual(rb["deltas"], {"uncached": [17, 17], "cached": [2, 2]})
+        self.assertEqual(rb["deltas"], {"uncached": [37, 37], "cached": [7, 7]})
         self.assertEqual(b["runner_settings"]["stream_interval"], 1)
         self.assertTrue(100 * 0.85 <= rb["decode_diff_tps"]["median"] <= 100 * 1.12, rb["decode_diff_tps"])
         self.assertTrue(self.check_of(doc, "every_delta")["held"])
@@ -2443,14 +2585,14 @@ class TestStreamsDraftsSpreadAndSizes(CombineCase):
         doc = json.loads(out.read_text(encoding="utf-8"))
         c = self.check_of(doc, "every_delta")
         self.assertFalse(c["held"], c)
-        self.assertIn("the second run at 64 tokens: 17 deltas for 40 tokens an answer", c["detail"])
+        self.assertIn("the second run at 64 tokens: 37 deltas for 80 tokens an answer", c["detail"])
         self.assertEqual(c["affects"], ["decode"])
         self.assertEqual(self.failed(doc), ["every_delta"])
         row = doc["results"]["by_size"][0]
         self.assertEqual((row["decode_by"], row["decode"]["verdict"]), (B.FIRST_TO_LAST, "not comparable"))
         self.assertEqual(row["prefill"]["verdict"], "slower")
         self.assertEqual(doc["comparable"], {"decode": False, "prefill": True})
-        self.assertTrue(any("sent 17 deltas for 40 tokens" in w and "could be up to" in w for w in doc["warnings"]),
+        self.assertTrue(any("sent 37 deltas for 80 tokens" in w and "could be up to" in w for w in doc["warnings"]),
                         doc["warnings"])
         self.assertIn("decode at 64 tokens is from the first delta to the last", B.table(doc))
 
@@ -2483,9 +2625,9 @@ class TestStreamsDraftsSpreadAndSizes(CombineCase):
         self.assertIn("| 6073 / 6072 (asked for 8192) | Prefill |", text)
 
     def test_most_answers_short_withholds_decode(self):
-        # finding 3: answers of 16 tokens of 40 (the rerun's ran 16 to 31 of 128) are timed over too few tokens
-        oll, osa = self.standins(completion=16)
-        oll.completion = 16
+        # finding 3: answers of 30 tokens of 80 (the rerun's ran 16 to 31 of 128) are timed over too few tokens
+        oll, osa = self.standins(completion=30)
+        oll.completion = 30
         code, doc, a, b, err = self.measured(oll, osa)
         self.assertEqual(code, 1, err)
         self.assertEqual(self.failed(doc), ["long_answers"])
@@ -2499,7 +2641,8 @@ class TestStreamsDraftsSpreadAndSizes(CombineCase):
 
     def test_a_drafting_runner_warms_up_until_its_rate_settles(self):
         # finding 5: a draft that deepens over the first answers after a load (25, 40, 62 tok/s, then 125): the
-        # samples come only once two warm-up answers in a row agree, so neither depends on the order
+        # samples come only once the last four warm-up answers agree and no longer climb, so none depends on the
+        # order
         mtp = [{"name": "mtp.fc.weight"}, {"name": "model.layers.0.mlp.weight"}]
         st = StandIn("ollama", tensors=mtp, completion=10 ** 6, climb=[0.04, 0.025, 0.016], step_s=0.008)
         code, doc, err = self.run_speed("ollama", "tiny-model:1b", ollama=self.net.add(st),
@@ -2507,8 +2650,8 @@ class TestStreamsDraftsSpreadAndSizes(CombineCase):
         self.assertEqual(code, 0, err)
         dw = doc["draft_warmup"]
         self.assertEqual((dw["drafting"], dw["settled"]), (True, True), dw)
-        self.assertIn(dw["requests"], (5, 6), dw)                     # 5, or one more if the clock hiccuped
-        for got, want in zip(dw["decode_tps"], (25.0, 40.0, 62.5, 125.0, 125.0)):
+        self.assertIn(dw["requests"], (7, 8), dw)                     # 7, or one more if the clock hiccuped
+        for got, want in zip(dw["decode_tps"], (25.0, 40.0, 62.5, 125.0, 125.0, 125.0, 125.0)):
             self.assertTrue(want * 0.75 <= got <= want * 1.2, dw)
         r = doc["results"][0]
         for v in r["decode_diff_tps"]["samples"]:
@@ -2518,6 +2661,7 @@ class TestStreamsDraftsSpreadAndSizes(CombineCase):
         self.assertEqual([bd["max_tokens"] for bd in bodies[3:3 + dw["requests"]]], [24] * dw["requests"])
         self.assertEqual(len(bodies), 1 + 2 + dw["requests"] + 4)
         self.assertEqual(B._draft_cell(doc), "%d requests, settled" % dw["requests"])
+        self.assertFalse([n for n in doc["notes"] if B._note_pattern(B.NOTE_DECODE_RISING).fullmatch(n)], doc["notes"])
         # a runner that doesn't draft gets none
         st = StandIn("ollama", completion=10 ** 6, step_s=0.002)
         code, doc, err = self.run_speed("ollama", "tiny-model:1b", ollama=self.net.add(st), out=self.tmp / "p.json",
@@ -2526,14 +2670,54 @@ class TestStreamsDraftsSpreadAndSizes(CombineCase):
         self.assertEqual(doc["draft_warmup"], {"drafting": False, "requests": 0, "decode_tps": [], "settled": None})
         self.assertEqual(len(st.chat_bodies()), 1 + 2 + 4)
         self.assertEqual(B._draft_cell(doc), "none (no drafting)")
-        # one that never settles stops at the most, says so, and the table shows it
-        st = StandIn("ollama", tensors=mtp, completion=10 ** 6, climb=[0.002 * 1.5 ** (9 - i) for i in range(9)])
-        code, doc, err = self.run_speed("ollama", "tiny-model:1b", ollama=self.net.add(st), out=self.tmp / "q.json",
-                                        extra=["--prompt-tokens", "64", "--runs", "1", "--max-tokens", "8"])
+
+    def test_a_draft_that_keeps_climbing_isnt_called_settled(self):
+        # finding 5, a review's case: a draft whose rate climbs 7.5% a request. Two answers in a row are within 10%
+        # of each other from the start, so a rule that stops there stops at the third with the rate still climbing.
+        # Settled means the last four agree and the later two are no faster than the earlier two: this one never
+        # is, so the warm-up runs to its most, says so, and the samples' own climb is noted as well
+        mtp = [{"name": "mtp.fc.weight"}, {"name": "model.layers.0.mlp.weight"}]
+        st = StandIn("ollama", tensors=mtp, completion=10 ** 6, climb=[0.01 * 0.93 ** i for i in range(40)])
+        code, doc, err = self.run_speed("ollama", "tiny-model:1b", ollama=self.net.add(st),
+                                        extra=["--prompt-tokens", "64", "--runs", "3", "--max-tokens", "24"])
         self.assertEqual(code, 0, err)
-        self.assertEqual((doc["draft_warmup"]["requests"], doc["draft_warmup"]["settled"]), (8, False))
-        self.assertIn(B.NOTE_DRAFT_UNSETTLED % 8, doc["notes"])
-        self.assertEqual(B._draft_cell(doc), "8 requests, not settled")
+        dw = doc["draft_warmup"]
+        self.assertEqual((dw["drafting"], dw["requests"], dw["settled"]), (True, B.DRAFT_WARMUP_MAX, False), dw)
+        self.assertIn(B.NOTE_DRAFT_UNSETTLED % B.DRAFT_WARMUP_MAX, doc["notes"])
+        self.assertEqual(B._draft_cell(doc), "%d requests, not settled" % B.DRAFT_WARMUP_MAX)
+        rising = [n for n in doc["notes"] if B._note_pattern(B.NOTE_DECODE_RISING).fullmatch(n)]
+        self.assertEqual(len(rising), 1, doc["notes"])
+        self.assertTrue(rising[0].startswith("at 64 tokens decode rose run after run, by "), rising)
+        self.assertIn("note: " + rising[0], err)
+        # the rule itself: the rerun's Ollama rates in the order it measured them never settle (it stopped at the
+        # third under two in a row), a slow climb never does, a step settles once four agree, and noise settles
+        rerun = (35.7, 49.7, 51.5, 45.3, 51.8, 58.0, 47.0, 52.8, 66.1)
+        self.assertEqual([n for n in range(1, len(rerun) + 1) if B.draft_settled(list(rerun[:n]))], [])
+        for share in (1.03, 1.075):
+            ramp = [100 * share ** i for i in range(12)]
+            self.assertEqual([n for n in range(1, 13) if B.draft_settled(ramp[:n])], [], share)
+        step = [25.0, 40.0, 62.5, 125.0, 125.0, 125.0, 125.0]
+        self.assertEqual([n for n in range(1, 8) if B.draft_settled(step[:n])], [7])
+        self.assertTrue(B.draft_settled([100.0, 104.0, 97.0, 102.0]))
+        self.assertFalse(B.draft_settled([100.0, 104.0, 0.0, 102.0]))
+        self.assertFalse(B.draft_settled([100.0, 104.0, None, 102.0]))
+
+    def test_a_runner_whose_drafting_isnt_known_gets_no_warm_up_and_says_so(self):
+        # a review's case: speculative decoding unknown is neither on nor off, so the run gets no draft warm-up, a
+        # note says why, and the table doesn't claim there was no drafting
+        st = StandIn("plain", completion=10 ** 6, step_s=0.002)
+        code, doc, err = self.run_speed("other", "tiny-model:1b", base=self.net.add(st), extra=[
+            "--prompt-tokens", "64", "--runs", "1", "--max-tokens", "24", "--speculative", "unknown"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(doc["speculative"]["value"], "unknown")
+        self.assertEqual(doc["draft_warmup"], {"drafting": None, "requests": 0, "decode_tps": [], "settled": None})
+        self.assertIn(B.NOTE_DRAFT_UNKNOWN, doc["notes"])
+        self.assertEqual(len(st.chat_bodies()), 1 + 2 + 2)
+        self.assertEqual(B._draft_cell(doc), "unknown (no warm-up)")
+        self.assertEqual(B._draft_cell({}), "-")                                 # a run file from before the warm-up
+        pair = self.pair(a=doc, b=copy.deepcopy(doc))
+        self.assertIn("| Draft warm-up | unknown (no warm-up) | unknown (no warm-up) |", B.table(pair))
+        self.assertIn("the first run: " + B.NOTE_DRAFT_UNKNOWN, B.table(pair))
 
     def test_an_outlier_sample_is_warned_in_the_run_the_pair_and_the_table(self):
         # finding 7: the third run's prompt took six times as long; its median hides it, the rule names it
