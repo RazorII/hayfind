@@ -139,6 +139,7 @@ class StandIn(object):
         self.step_s = 0.0               # between deltas
         self.late_headers = False       # the headers go out only with the first delta, after the first-token delay
         self.reasoning_tokens = None    # usage's completion_tokens_details.reasoning_tokens, when it sends them
+        self.tps = None                 # usage's tokens_per_second, when it sends one (as Osaurus does)
         self.fail_after = None          # chat requests answered before every later one gets a 500
         self.key = None                 # Osaurus's access key, when it wants one
         self.version = "0.0.0-standin"
@@ -299,6 +300,8 @@ class StandIn(object):
                      "prompt_tokens_details": {"cached_tokens": ptoks - 1 if seen else 0}}
             if self.reasoning_tokens is not None:
                 usage["completion_tokens_details"] = {"reasoning_tokens": self.reasoning_tokens}
+            if self.tps is not None and not warm:
+                usage["tokens_per_second"] = self.tps
             chunk({"choices": [], "usage": usage})
         h.wfile.write(b"data: [DONE]\n\n")
 
@@ -425,6 +428,8 @@ class Case(unittest.TestCase):
         self.mac = dict(MAC)
         self.patch("read_machine", lambda: dict(self.mac))
         self.patch("read_thermal", lambda: "nominal")
+        self.free_gb = [500]                # the free disk a run reads, at its start and its end (the last repeats)
+        self.patch("free_disk_gb", lambda path=None: self.free_gb.pop(0) if len(self.free_gb) > 1 else self.free_gb[0])
         self.patch("own_names", lambda: list(NAMES))
         plist = self.tmp / "Info.plist"
         plist.write_bytes(plistlib.dumps({"CFBundleShortVersionString": "0.0.1-standin"}))
@@ -1069,7 +1074,8 @@ class TestOsaurusRun(Case):
         code, doc, err = self.run_speed("osaurus", self.MODEL, osaurus=self.net.add(st))
         self.assertEqual(code, 0, err)
         self.assertEqual(doc["runner_settings"], {"readable": True, "mtp_mode": "auto", "drafter_folder_set": True,
-                                                  "stream_interval": 2})
+                                                  "stream_interval": 2, "ssd_cache": None, "drafter": dict(
+                                                      B.drafter_identity(None))})
         self.assertNotIn("/opt/drafters", (self.tmp / "run.json").read_text(encoding="utf-8"))
         self.assertTrue(any("streamInterval 2" in n for n in doc["notes"]))
 
@@ -1485,7 +1491,9 @@ class TestCombine(CombineCase):
         self.assertEqual(self.failed(self.pair(b=b, same="no")), ["same_weights"])
         self.assertIn("give --same-weights", self.pair(b=b)["checks"][4]["detail"])
         other_pair = run_doc("osaurus", "mlx-community/qwen3.8-27b-nvfp4")
-        self.assertEqual(self.failed(self.pair(b=other_pair, same="yes")), ["same_weights"])   # the table wins
+        self.assertEqual(self.failed(self.pair(b=other_pair)), ["same_weights"])   # the table knows them apart
+        with self.assertRaises(B.Usage):                    # and a yes against it is refused, not overridden
+            self.pair(b=other_pair, same="yes")
         for oll, osa in (("qwen3.8:27b-mlx", "mlx-community/Qwen3.8-27B-nvfp4"),
                          ("QWEN3.8:27B-NVFP4", "mlx-community/qwen3.8-27b-nvfp4"),
                          ("qwen3.8:27b-mxfp8", "OsaurusAI/Qwen3.8-27B-MXFP8"),
@@ -2779,6 +2787,238 @@ class TestStreamsDraftsSpreadAndSizes(CombineCase):
 
 
 # ------------------------------------------------------------------ the command line and the grammar
+
+
+# ------------------------------------------------------------------ the kit's records: the weights flag, free disk, a
+# pair planned for prefill only, the drafter Osaurus's settings name, and Osaurus's own speed figure
+
+FREE_DISK_GB = B.free_disk_gb if B else None        # the real reading, taken before any test patches it
+REVISION = "0123456789abcdef0123456789abcdef01234567"
+WEIGHTS = "ab" * 32
+NVFP4_27B = ("qwen3.8:27b-mlx", "mlx-community/Qwen3.8-27B-nvfp4")
+MTP_HEAD = {"kind": "mtp", "count": 15, "source": "mtp tensors in Ollama's /api/show"}
+
+
+@needs_script
+class TestKitRecords(CombineCase):
+    def osaurus(self, **kw):
+        return StandIn("osaurus", model=OSA_MODEL,
+                       root=self.osaurus_folder(org="mlx-community", repo="Qwen3.5-4B-nvfp4"), **kw)
+
+    def drafter_config(self, folder, **extra):
+        cfg = dict({"architectures": ["DFlash2DraftModel"], "dtype": "bfloat16", "model_type": "standin"}, **extra)
+        (folder / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+
+    # -------------------------------------------------------------- --same-weights against what the script knows
+    def test_a_same_weights_flag_against_what_the_script_knows_is_refused(self):
+        matched = run_doc("osaurus", OSA_MODEL)            # with run_doc()'s Ollama tag: the 4B matched pair
+        other = run_doc("osaurus", NVFP4_27B[1])           # from another matched pair
+        digest = {"model__digest": "abcdef012345"}
+        for a, b, same, why in ((run_doc(), matched, "no", "a matched pair, qwen3.5-4b-nvfp4"),
+                                (run_doc(), other, "yes", "different matched pairs"),
+                                (run_doc(), run_doc(), "no", "the same model id on the same runner"),
+                                (run_doc(model="x:1", **digest), run_doc(model="y:1", **digest), "no",
+                                 "the same Ollama digest")):
+            with self.assertRaises(B.Usage) as cm:
+                self.pair(a=a, b=b, same=same)
+            self.assertIn("--same-weights %s contradicts" % same, str(cm.exception))
+            self.assertIn(why, str(cm.exception))
+        agree = self.pair(b=matched, same="yes")           # a flag that agrees is taken, and recorded
+        self.assertEqual((self.failed(agree), agree["same_weights_declared"]), ([], "yes"))
+        unknown = run_doc("osaurus", "org/unknown-model")  # and it decides for models the script can't tell
+        self.assertEqual(self.failed(self.pair(b=unknown, same="no")), ["same_weights"])
+        out = self.tmp / "cli.json"
+        code, _o, err = main_of(["combine", "--same-weights", "no", "--out", str(out), self.put(run_doc()),
+                                 self.put(matched)])
+        self.assertEqual(code, 2, err)
+        self.assertIn("usage: --same-weights no contradicts", err)
+        self.assertFalse(out.exists())
+        # a pair file from before, holding the contradiction: still tabled, and the table says so
+        doc = self.pair(b=matched)
+        old = self.tmp / "old-pair.json"
+        old.write_text(json.dumps(dict(doc, same_weights_declared="no")), encoding="utf-8")
+        code, text, err = main_of(["table", str(old)])
+        self.assertEqual(code, 0, err)
+        self.assertIn("combined with --same-weights no, which this script's own rules contradict", text)
+        self.assertNotIn("own rules contradict", B.table(doc))
+
+    # -------------------------------------------------------------- a pair planned for prefill only
+    def test_the_27b_nvfp4_pair_is_prefill_only_as_planned_and_exits_4(self):
+        # as the 27B NVFP4 pair runs: Ollama's copy drafts with its MTP head, the MLX copy has none
+        ollama = run_doc(model=NVFP4_27B[0], draft_head=dict(MTP_HEAD), speculative__value="on")
+        osaurus = run_doc("osaurus", NVFP4_27B[1])
+        doc = self.pair(a=ollama, b=osaurus)
+        self.assertEqual(self.failed(doc), ["same_draft_head", "same_speculative"])
+        self.assertEqual(doc["planned_prefill_only"], "qwen3.8-27b-nvfp4")
+        self.assertEqual((doc["verdict"], doc["comparable"]), ("not comparable", {"decode": False, "prefill": True}))
+        self.assertIn(doc["results"]["overall"]["prefill"]["verdict"], ("faster", "about as fast", "slower"))
+        self.assertIn("prefill only, as planned: the matched pair qwen3.8-27b-nvfp4", B.table(doc))
+        out = self.tmp / "planned.json"
+        code, _o, err = main_of(["combine", "--out", str(out), self.put(ollama), self.put(osaurus)])
+        self.assertEqual(code, 4, err)
+        self.assertIn("prefill only, as the matched pair qwen3.8-27b-nvfp4 plans (exit 4)", err)
+        self.assertTrue(out.exists())
+        # a check that touches prefill failed as well (thinking, as a run with thinking on fails it): a failure
+        thought = run_doc("osaurus", NVFP4_27B[1], thinking__seen=True)
+        self.assertIsNone(self.pair(a=ollama, b=thought)["planned_prefill_only"])
+        code, _o, err = main_of(["combine", "--out", str(self.tmp / "thought.json"), self.put(ollama),
+                                 self.put(thought)])
+        self.assertEqual(code, 1, err)
+        self.assertNotIn("exit 4", err)
+        # a pair meant to compare both measures, with a draft mismatch: a failure
+        drafting = run_doc("osaurus", OSA_MODEL, draft_head=dict(MTP_HEAD), speculative__value="on")
+        self.assertIsNone(self.pair(b=drafting)["planned_prefill_only"])
+        code, _o, err = main_of(["combine", "--out", str(self.tmp / "4b.json"), self.put(run_doc()),
+                                 self.put(drafting)])
+        self.assertEqual(code, 1, err)
+        # the 27B NVFP4 pair with both drafting alike holds every check: comparable, exit 0
+        alike = run_doc("osaurus", NVFP4_27B[1], draft_head=dict(MTP_HEAD), speculative__value="on")
+        code, _o, err = main_of(["combine", "--out", str(self.tmp / "alike.json"), self.put(ollama),
+                                 self.put(alike)])
+        self.assertEqual(code, 0, err)
+
+    # -------------------------------------------------------------- free disk
+    def test_too_little_free_disk_is_refused_before_anything_is_sent(self):
+        st = StandIn("ollama")
+        self.free_gb[:] = [B.DISK_FREE_FLOOR_GB - 1]
+        code, doc, err = self.run_speed("ollama", "tiny-model:1b", ollama=self.net.add(st))
+        self.assertEqual((code, doc), (3, None), err)
+        self.assertIn("refused: this Mac has %d GB of free disk" % (B.DISK_FREE_FLOOR_GB - 1), err)
+        self.assertIn("nothing was sent", err)
+        self.assertEqual(st.requests, [])
+        for free, noted in ((B.DISK_FREE_FLOOR_GB, True), (B.DISK_FREE_WARN_GB - 1, True),
+                            (B.DISK_FREE_WARN_GB, False), (None, False)):
+            self.free_gb[:] = [free]
+            code, doc, err = self.run_speed("ollama", "tiny-model:1b", ollama=self.net.add(st),
+                                            out=self.tmp / ("run-%s.json" % free))
+            self.assertEqual(code, 0, err)
+            self.assertEqual(doc["disk_free_gb"], {"start": free, "end": free})
+            self.assertEqual(any(n.startswith("the Mac had %s GB of free disk" % free) for n in doc["notes"]), noted,
+                             free)
+            self.assertNotIn("Clear SSD Cache", err)         # an Ollama run gets no word about Osaurus's cache
+
+    def test_an_osaurus_run_ends_saying_how_to_clear_its_ssd_cache(self):
+        self.free_gb[:] = [72, 50]                         # settings that can't be read: the cache may be on
+        code, doc, err = self.run_speed("osaurus", OSA_MODEL, osaurus=self.net.add(self.osaurus()))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(doc["disk_free_gb"], {"start": 72, "end": 50})
+        fell = [n for n in doc["notes"] if "fell by" in n]
+        self.assertEqual(fell, ["free disk fell by 22 GB during the run; Osaurus's SSD cache keeps what it cached "
+                                "of each prompt on disk"])
+        self.assertTrue(B.known_note(fell[0]))
+        last = err.strip().splitlines()[-1]
+        self.assertIn("note: Osaurus keeps what it caches of each prompt on disk", last)
+        self.assertIn("free disk went from 72 to 50 GB during this run", last)
+        self.assertIn("Server Settings, and under Cache click Clear SSD Cache", last)
+        self.assertIn("the second run: free disk fell by 22 GB", B.table(self.pair(b=doc)))
+        # the cache on and free disk that didn't fall: the closing line, no note
+        self.free_gb[:] = [80]
+        on = self.osaurus(settings={"cache": {"blockDisk": {"enabled": True}}})
+        code, doc, err = self.run_speed("osaurus", OSA_MODEL, osaurus=self.net.add(on), out=self.tmp / "r2.json")
+        self.assertEqual(code, 0, err)
+        self.assertIs(doc["runner_settings"]["ssd_cache"], True)
+        self.assertIn("Clear SSD Cache", err.strip().splitlines()[-1])
+        self.assertFalse(any("fell by" in n for n in doc["notes"]))
+        # the cache off: neither
+        self.free_gb[:] = [72, 50]
+        off = self.osaurus(settings={"cache": {"blockDisk": {"enabled": False}}})
+        code, doc, err = self.run_speed("osaurus", OSA_MODEL, osaurus=self.net.add(off), out=self.tmp / "r3.json")
+        self.assertEqual(code, 0, err)
+        self.assertIs(doc["runner_settings"]["ssd_cache"], False)
+        self.assertNotIn("Clear SSD Cache", err)
+        self.assertFalse(any("fell by" in n for n in doc["notes"]))
+
+    def test_free_disk_is_read_from_the_volume_in_whole_gb(self):
+        st = os.statvfs(str(self.tmp))
+        got = FREE_DISK_GB(str(self.tmp))
+        self.assertIsInstance(got, int)
+        self.assertLessEqual(abs(got - st.f_bavail * st.f_frsize // 10 ** 9), 1)
+        self.assertIsNone(FREE_DISK_GB(str(self.tmp / "not-there")))
+
+    # -------------------------------------------------------------- the drafter Osaurus's settings name
+    def test_the_drafter_by_repo_revision_and_weights_never_its_path(self):
+        repo = self.tmp / "hub" / "models--org-x--Drafter-X"
+        snap = repo / "snapshots" / REVISION
+        (repo / "blobs").mkdir(parents=True)
+        snap.mkdir(parents=True)
+        (repo / "blobs" / WEIGHTS).write_bytes(b"\0" * 64)
+        os.symlink(os.path.join("..", "..", "blobs", WEIGHTS), str(snap / "model.safetensors"))
+        self.drafter_config(snap)
+        self.assertEqual(B.drafter_identity(str(snap)), {
+            "found": True, "repo": "org-x/Drafter-X", "revision": REVISION[:12], "weights_sha256": WEIGHTS[:12],
+            "size_bytes": 64, "architecture": "DFlash2DraftModel", "dtype": "bfloat16", "config_name": None})
+        # a folder `hf download --local-dir` filled: the first two lines of its .metadata (the third is a time)
+        local = self.tmp / "drafters" / "Drafter-X"
+        meta = local / ".cache" / "huggingface" / "download"
+        meta.mkdir(parents=True)
+        (local / "model.safetensors").write_bytes(b"\0" * 32)
+        (meta / "model.safetensors.metadata").write_text("%s\n%s\n1764733800.25\n" % (REVISION, WEIGHTS),
+                                                         encoding="utf-8")
+        self.drafter_config(local, dtype=None, torch_dtype="float16", _name_or_path=str(self.tmp / "train" / "out"))
+        self.assertEqual(B.drafter_identity("file://" + str(local)), {
+            "found": True, "repo": None, "revision": REVISION[:12], "weights_sha256": WEIGHTS[:12],
+            "size_bytes": 32, "architecture": "DFlash2DraftModel", "dtype": "float16", "config_name": None})
+        self.drafter_config(local, _name_or_path="org-x/Drafter-X")
+        self.assertEqual(B.drafter_identity(str(local))["config_name"], "org-x/Drafter-X")
+        # only config.json's own .metadata: the revision, and no weights hash from a regular file's etag
+        (meta / "model.safetensors.metadata").unlink()
+        (meta / "config.json.metadata").write_text("%s\n%s\n1.0\n" % (REVISION, "c" * 40), encoding="utf-8")
+        got = B.drafter_identity(str(local))
+        self.assertEqual((got["revision"], got["weights_sha256"]), (REVISION[:12], None))
+        for bad in (str(self.tmp / "gone"), "drafters/Drafter-X", "", None, 7, "file://drafters/x"):
+            self.assertEqual(B.drafter_identity(bad), B.drafter_identity(None), bad)
+        self.assertFalse(B.drafter_identity(None)["found"])
+        # a run whose Osaurus names the snapshot: the drafter recorded, its path nowhere
+        st = self.osaurus(strategy="dflash2", settings={"mtp": {"mode": "auto", "dflash2DrafterPath": str(snap)},
+                                                        "cache": {"blockDisk": {"enabled": True}}})
+        code, doc, err = self.run_speed("osaurus", OSA_MODEL, osaurus=self.net.add(st))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(doc["runner_settings"]["drafter"], B.drafter_identity(str(snap)))
+        written = (self.tmp / "run.json").read_text(encoding="utf-8")
+        for part in (str(self.tmp), "snapshots", "models--"):
+            self.assertNotIn(part, written)
+        self.assertIn("the second run: Osaurus's DFlash 2 drafter: org-x/Drafter-X, revision 0123456789ab, weights "
+                      "SHA-256 abababababab (DFlash2DraftModel, bfloat16, 0.0 GB)", B.table(self.pair(b=doc)))
+        gone = run_doc("osaurus", OSA_MODEL, runner_settings={
+            "readable": True, "mtp_mode": "auto", "drafter_folder_set": True, "stream_interval": 1,
+            "ssd_cache": True, "drafter": B.drafter_identity(None)})
+        self.assertIn("a DFlash 2 drafter folder that wasn't there to read", B.table(self.pair(b=gone)))
+
+    # -------------------------------------------------------------- Osaurus's own speed figure
+    def test_osauruss_own_speed_figure_is_kept_beside_the_kits(self):
+        st = self.osaurus(tps=96.5)
+        code, doc, err = self.run_speed("osaurus", OSA_MODEL, osaurus=self.net.add(st),
+                                        extra=["--prompt-tokens", "64", "--runs", "2"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(doc["results"][0]["runner_tps"], {"median": 96.5, "samples": [96.5, 96.5]})
+        self.assertIn("the runner's own figure 96.5 tok/s", err)
+        oll = StandIn("ollama")
+        code, plain, err = self.run_speed("ollama", "tiny-model:1b", ollama=self.net.add(oll), out=self.tmp / "r2.json")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(plain["results"][0]["runner_tps"], {"median": None, "samples": [None]})
+        self.assertNotIn("own figure", err)
+
+        def walk(rate):
+            usage = {"prompt_tokens": 5, "completion_tokens": 1}
+            if rate is not None:
+                usage["tokens_per_second"] = rate
+            return B.read_stream(sse({"choices": [{"delta": {"content": "w"}}]}, {"choices": [], "usage": usage},
+                                     "[DONE]"), clock=FakeClock([1.0]))["runner_tps"]
+        self.assertEqual(walk(41.5), 41.5)
+        for bad in (0, -1, "41.5", True, None):             # a number above 0 only
+            self.assertIsNone(walk(bad), bad)
+        pair = self.pair(b=doc)                             # kept through combine into the pair
+        self.assertEqual(pair["second"]["results"][0]["runner_tps"]["samples"], [96.5, 96.5])
+        self.assertEqual(pair["left_out"], {"first": 0, "second": 0})
+
+    def test_the_docstring_and_the_help_say_it(self):
+        for phrase in ("tokens_per_second", "UNVERIFIED", "runner_tps", "Free disk", "DISK_FREE_FLOOR_GB",
+                       "Clear SSD Cache", "drafter_identity", "weights_conflict", "planned_prefill_only",
+                       "4, from combine only"):
+            self.assertIn(phrase, B.__doc__)
+        top = B.build_parser().format_help()
+        self.assertIn("4, from combine only", top)
+        self.assertIn("less than %d GB of free disk" % B.DISK_FREE_FLOOR_GB, top)
 
 
 @needs_script

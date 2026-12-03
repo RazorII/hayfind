@@ -29,15 +29,20 @@ From the two it takes:
     answer's time from its first delta to its last), kept beside it: a stream that holds back its first delta makes
     this one read high, and a pair judges decode by it only for run files from before the two answers.
 Token counts come from the server's usage block (stream_options.include_usage); a server that sends none can't be
-measured. Sampling is greedy (temperature 0, presence and frequency penalties 0, sent explicitly since a model's own
-defaults can set them). A reasoning delta (thinking text) counts as a generated token, as in `osaurus bench`, and is
-counted apart from the content deltas, so a run where thinking stayed on shows; each answer keeps its own count of
-deltas beside its tokens, and its time from the first delta to the last. A short warm-up request comes first, so
-loading the model isn't measured. Three runs per size by default, and the medians are what is compared: each median
-is taken over the measured values, and the run file keeps the medians and the samples rounded to 3 decimals. An
-answer that ends well before its --max-tokens (under SHORT_ANSWER_SHARE of it) is counted as short: decode over a
-handful of tokens is noisy. A size whose samples spread widely (one more than SPREAD_SHARE above or below their
-median) gets a note, since the median would hide it.
+measured. Osaurus's usage block also carries a figure of its own, tokens_per_second, which the run keeps beside its
+decode figures as runner_tps (each first answer's, and their median) and never judges; a runner that sends none gets
+null there. It is believed to be the engine's decode rate on its own clock: the tokens it generated over the time
+from its first generated token to its last, as mlx-swift's GenerateCompletionInfo (which Osaurus's engine builds on)
+defines tokensPerSecond, so a stream that holds back its first delta wouldn't move it. UNVERIFIED: that wasn't read
+in the engine's source at the version a run used, nor checked by a run. Sampling is greedy (temperature 0, presence
+and frequency penalties 0, sent explicitly since a model's own defaults can set them). A reasoning delta (thinking
+text) counts as a generated token, as in `osaurus bench`, and is counted apart from the content deltas, so a run
+where thinking stayed on shows; each answer keeps its own count of deltas beside its tokens, and its time from the
+first delta to the last. A short warm-up request comes first, so loading the model isn't measured. Three runs per
+size by default, and the medians are what is compared: each median is taken over the measured values, and the run
+file keeps the medians and the samples rounded to 3 decimals. An answer that ends well before its --max-tokens
+(under SHORT_ANSWER_SHARE of it) is counted as short: decode over a handful of tokens is noisy. A size whose samples
+spread widely (one more than SPREAD_SHARE above or below their median) gets a note, since the median would hide it.
 
 Prompt sizes. A size is the prompt's length in the runner's own tokens. After the warm-up, two calibration requests
 (prompts of CALIBRATION_CHARS characters, answers of CALIBRATION_TOKENS tokens) give the runner's own count for two
@@ -65,28 +70,47 @@ delta.reasoning_content (Osaurus); either counts as reasoning.
 Speculative decoding. "The same model" must mean the same draft head. Some models carry one (Qwen's MTP layers) or
 come with a separate drafter (DFlash 2), which lets a runner propose several tokens and check them in one pass:
 decode gets faster, and more so on this test's repetitive filler than in real chat, so read decode with a draft as a
-ceiling. Ollama uses any draft a model ships, on every request, with no setting, and a separate drafter ahead of
-the model's own MTP head: the run reads the tensors /api/show lists, and draft tensors (or a dflash2 tag name) mean
-a DFlash 2 drafter, else mtp tensors an MTP head (a DFlash 2 tag that carries both is recorded as dflash2, with a
-note that its MTP head goes unused). Osaurus uses a draft only as its Speculative Decoding setting says (Server,
-Server Settings: Off, Default or On (Adaptive), or a DFlash 2 drafter folder; on Default most models, a Qwen3.8 27B
-among them, run without), and its /health names the loaded model's draft strategy: "none" is plain decoding, and any
-other strategy is speculative decoding with a draft (native_mtp the model's MTP head, dflash2 a DFlash 2 drafter in
-the head's place, any other, such as autoregressive, another drafter, recorded as "other" with its name). The run
-also counts the mtp entries in the model's weight index in the models folder Osaurus reports, and never writes that
-folder's path. For another runner, give --speculative, and --draft-head when you know it.
+ceiling. Ollama uses any draft a model ships, on every request, with no setting, and a separate drafter ahead of the
+model's own MTP head: the run reads the tensors /api/show lists, and draft tensors (or a dflash2 tag name) mean a
+DFlash 2 drafter, else mtp tensors an MTP head (a DFlash 2 tag that carries both is recorded as dflash2, with a note
+that its MTP head goes unused). Osaurus uses a draft only as its Speculative Decoding setting says (Server, Server
+Settings: Off, Default or On (Adaptive), or a DFlash 2 drafter folder; on Default most models, a Qwen3.8 27B among
+them, run without), and its /health names the loaded model's draft strategy: "none" is plain decoding, and any other
+strategy is speculative decoding with a draft (native_mtp the model's MTP head, dflash2 a DFlash 2 drafter in the
+head's place, any other, such as autoregressive, another drafter, recorded as "other" with its name). The run also
+counts the mtp entries in the model's weight index in the models folder Osaurus reports, and never writes that
+folder's path. Where Osaurus's settings name a DFlash 2 drafter folder (the run reads them from
+/admin/runtime-settings, with the access key when one is given, and goes on without them when they don't answer), the
+run records which drafter it holds as runner_settings.drafter (drafter_identity), again without its path: the
+repository and revision where the folder is a snapshot in the Hugging Face cache
+(models--ORG--REPO/snapshots/REVISION), else the revision and the weights' SHA-256 that `hf download --local-dir`
+keeps in the folder's .cache/huggingface/download/ (the first two lines of a file's .metadata; the third, a time, is
+never read), the weights file's size, and its config.json's architecture, dtype and _name_or_path where that reads as
+an org/repo id (a path there is never taken), the revision and the hash cut to 12 characters. For another runner,
+give --speculative, and --draft-head when you know it.
 
-What it records. The run file (contract "hayfind-bench-runner-speed", version 1) holds what the run can see about
-the Mac and the runner, and nothing that identifies the person: the Mac's model id, chip, memory in GB and macOS
-version, the power source and Low Power Mode (and pmset's powermode and the thermal state at the start and the
-end); the runner's name and version (Ollama's /api/version, Osaurus's app bundle, another runner's as
---runner-version declares it); the model id, its quantisation and size where the runner or its model folder says;
-the draft head, the speculative decoding setting and where it came from; the thinking field sent and the reasoning
-seen anyway; how the prompts were sized (the calibration's characters and the runner's counts) and the draft
-warm-up; the run's date (UTC, no time of day); and every sample with the medians (each answer's tokens, deltas and
-time from its first delta to its last among them). It prints progress on stderr and writes nothing but the --out
-file. A run file without decode by two answers (from before it) still combines: decode is then judged from the
-first delta to the last, and its delta counts decide check 9.
+Free disk. A run reads the free space on the volume of the account's home folder before it sends anything and
+again at its end (free_disk_gb: whole GB of 10^9 bytes, as statvfs gives it, so space macOS could purge doesn't
+count; macOS purging it during a run would disturb the run). It refuses (exit 3) to start with less than
+DISK_FREE_FLOOR_GB, and notes less than DISK_FREE_WARN_GB: a runner's caches and swap need room, and Osaurus's SSD
+cache keeps what it cached of every prompt on disk, by default up to 30% of the free space plus its own size (its
+settings' Automatic size, in 1.0.15; about 20 GB over a 27B run with prompts up to 32k tokens). An Osaurus run whose
+SSD cache isn't off (Disk Cache, in its settings) ends with a note that gives the free disk at its start and its end
+and how to clear that cache in Osaurus (Settings, Server, Server Settings, Cache: Clear SSD Cache, which keeps chats
+and models), and its run file records a note when free disk fell by a GB or more.
+
+What it records. The run file (contract "hayfind-bench-runner-speed", version 1) holds what the run can see about the
+Mac and the runner, and nothing that identifies the person: the Mac's model id, chip, memory in GB and macOS version,
+the power source and Low Power Mode (and pmset's powermode and the thermal state at the start and the end); the
+runner's name and version (Ollama's /api/version, Osaurus's app bundle, another runner's as --runner-version declares
+it); the model id, its quantisation and size where the runner or its model folder says; the draft head, the
+speculative decoding setting and where it came from (with Osaurus's SSD cache setting and the DFlash 2 drafter its
+settings name); the thinking field sent and the reasoning seen anyway; how the prompts were sized (the calibration's
+characters and the runner's counts) and the draft warm-up; the free disk at the start and the end, in whole GB; the
+run's date (UTC, no time of day); and every sample with the medians (each answer's tokens, deltas and time from its
+first delta to its last among them, and the runner's own speed figure where it sends one). It prints progress on
+stderr and writes nothing but the --out file. A run file without decode by two answers (from before it) still
+combines: decode is then judged from the first delta to the last, and its delta counts decide check 9.
 
 What it refuses, and why (exit 3):
   - Any address off this Mac. Only 127.0.0.1, ::1 and localhost are taken (localhost is reached as 127.0.0.1, so no
@@ -100,6 +124,7 @@ What it refuses, and why (exit 3):
     nothing else: it never unloads the runner under test (an address on this Mac with the runner's own port is
     that runner, whichever of the three names it uses), and Osaurus has no unload request (it unloads a model after
     it has been idle for its Unload After time, 30 s by default).
+  - Less free disk than DISK_FREE_FLOOR_GB (Free disk, above), before anything is sent.
   - An Ollama cloud model (it runs off the Mac), an --out file that is there already, and a --model,
     --runner-name or --runner-version holding a path (a model id may hold one slash, as org/repo, or two in
     Ollama's hf.co/org/repo form; a name or version none, and none of them may start with / ~ or .), the account's
@@ -131,7 +156,11 @@ It checks that the pair is fair, and records each check, held or not:
   4. thinking off: no reasoning seen in either run;
   5. same weights: the two model ids are a matched pair of MATCHED_PAIRS (the same model and quantisation; no
      pair there is byte for byte the same), the same id on the same runner, or the same Ollama digest; else as
-     --same-weights says;
+     --same-weights says. A --same-weights that contradicts what those rules know (weights_conflict) is a usage
+     error (exit 2), and nothing is written: the table and the rules were checked against the models' repositories
+     and Ollama's registry, so a flag against them is most likely a slip (the flag is for models the table doesn't
+     know), and were it to win, a "no" would throw a fair pair away and a "yes" would judge an unfair one on a claim
+     the script knows to be wrong. Running combine again without it costs no measurement;
   6. same draft head: mtp, dflash2 or none, known in both runs (or the same other drafter, by its strategy);
   7. same speculative decoding: on or off, known in both runs;
   8. complete: every run of every prompt size measured in both;
@@ -153,19 +182,23 @@ It checks that the pair is fair, and records each check, held or not:
      SHORT_ANSWER_SHARE of --max-tokens, since decode over a handful of tokens is noisy, and decode by two answers
      needs the first to run longer than the repeat.
 A pair that fails a check is still combined, with the failed checks listed, the verdict "not comparable" and exit 1,
-since a report of what went wrong helps too. Checks 6, 7, 9 and 13 touch decode only (a draft, the way a stream
-sends its tokens and the answer's length don't change how fast a prompt is read), so prefill is still judged when
-they are the only ones that fail. A held-back start is in the time to the first token as well, so prefill on such
-a stream reads low, by the time those tokens took: a warning gives it, from decode by two answers and the first
-answer's span (an answer of c tokens whose span is s began about c - R * s tokens before its first delta, at R
-tokens a second; held_back), bounded by the answer's own counts (one that sent a delta a token held nothing back,
-and one that sent d deltas had at most c - d + 1 in its first, so a rate that drifts along the answer can't raise a
-warning on its own), or, in a run file from before the two answers whose answers sent fewer deltas than tokens, as
-the most the repeat's time to the first token allows; where a start reached the repeat's answer, the warning says
-its prefill can't be read. Warnings say what can skew a pair without failing
-it: a thermal state that isn't known, pmset powermodes that differ, short answers, a size's samples that spread
-widely, prefill that a held-back start makes read more than STREAM_MARGIN low, and prompts more than
-PROMPT_SIZE_MARGIN off their size.
+since a report of what went wrong helps too. Checks 6, 7, 9 and 13 touch decode only (a draft, the way a stream sends
+its tokens and the answer's length don't change how fast a prompt is read), so prefill is still judged when they are
+the only ones that fail. One such outcome is planned, and told apart from a failure: a matched pair whose entry in
+MATCHED_PAIRS judges prefill only (the 27B NVFP4 pair, where Ollama's copy drafts with Qwen's MTP head and the MLX
+copy has none), where every check that failed touches decode only, is that pair as it was meant to run
+(planned_prefill_only): prefill judged, decode not, the pair file's planned_prefill_only names the matched pair, and
+combine exits 4, so a script running the kit can tell it from a pair that went wrong (exit 1), and a pair of it that
+fails any other check exits 1 as before. A held-back start is in the time to the first token as well, so prefill on
+such a stream reads low, by the time those tokens took: a warning gives it, from decode by two answers and the first
+answer's span (an answer of c tokens whose span is s began about c - R * s tokens before its first delta, at R tokens
+a second; held_back), bounded by the answer's own counts (one that sent a delta a token held nothing back, and one
+that sent d deltas had at most c - d + 1 in its first, so a rate that drifts along the answer can't raise a warning
+on its own), or, in a run file from before the two answers whose answers sent fewer deltas than tokens, as the most
+the repeat's time to the first token allows; where a start reached the repeat's answer, the warning says its prefill
+can't be read. Warnings say what can skew a pair without failing it: a thermal state that isn't known, pmset
+powermodes that differ, short answers, a size's samples that spread widely, prefill that a held-back start makes read
+more than STREAM_MARGIN low, and prompts more than PROMPT_SIZE_MARGIN off their size.
 
 The verdict. Per prompt size and overall, for decode and prefill apart, from the medians: the second runner's rate
 over the first's (the ratio), and "faster", "about as fast" or "slower". About as fast means each runner reaches at
@@ -173,14 +206,17 @@ least ABOUT_AS_FAST (0.90, a proposal kept in this one constant) of the other's 
 sizes' ratios. The time to the first token and the repeated (cached) prompt are reported, not judged.
 
 `table` prints a pair file as a Markdown table to paste into the issue, with the notes that decide how to read it
-(the matched pair's caveat, each run's notes, the short answers, the draft warm-up, what was left out) and the
-warnings. Each row is labelled by the size asked for, with each run's own count of the prompt's tokens, or by those
-counts alone ("797 / 793 (asked for 1024)") where one is more than PROMPT_SIZE_MARGIN off the size. It holds no path
-and no time of day, and a file holding private text is refused, as combine refuses it.
+(the matched pair's caveat, a prefill-only outcome as planned, each run's notes, the DFlash 2 drafter Osaurus's
+settings named, the short answers, the draft warm-up, what was left out) and the warnings. Each row is labelled by
+the size asked for, with each run's own count of the prompt's tokens, or by those counts alone ("797 / 793 (asked for
+1024)") where one is more than PROMPT_SIZE_MARGIN off the size. It holds no path and no time of day, and a file
+holding private text is refused, as combine refuses it.
 
 Exit codes: 0 done; 1 a check failed (a measurement or a request the runner refused, an input combine can't read,
-or a pair that isn't comparable); 2 usage; 3 refused (an address off this Mac, a model loaded elsewhere, an out
-file that is there already, a cloud model, or private text).
+or a pair that isn't comparable); 2 usage (a --same-weights that contradicts what the script knows among them); 3
+refused (an address off this Mac, a model loaded elsewhere, an out file that is there already, a cloud model,
+private text, or less free disk than DISK_FREE_FLOOR_GB); 4, from combine only, a pair compared on prefill only, as
+its matched pair plans (planned_prefill_only), whose file is written like any other.
 
 Standard library only; Python 3.9 and later (the Mac's /usr/bin/python3 runs it). It needs no hayfind.
 """
@@ -274,6 +310,13 @@ BY_TWO_ANSWERS, FIRST_TO_LAST = "two answers", "first to last delta"     # what 
 SPREAD_SHARE = 0.20           # a size's samples spread widely when one lies more than this share from their median
 PROMPT_SIZE_MARGIN = 0.05     # a size is labelled by the counts sent when one is more than this share off it
 PROMPT_TOKENS_MARGIN = 0.1    # the two runs' prompts at a size are the same size when within this share of each other
+# Free disk (free_disk_gb, whole GB): a run refuses to start with less than DISK_FREE_FLOOR_GB, where macOS is already
+# purging and swapping (a run on a Mac 95% full, with 11 to 16 GB free, was disturbed by it), and notes less than
+# DISK_FREE_WARN_GB, since Osaurus's SSD cache can take 30% of the free space (about 20 GB over a 27B run with prompts
+# up to 32k tokens) and swap needs room too. An Osaurus run whose free disk fell by DISK_FELL_GB or more gets a note.
+DISK_FREE_FLOOR_GB = 10
+DISK_FREE_WARN_GB = 30
+DISK_FELL_GB = 1
 OSAURUS_APP_PLISTS = ("/Applications/Osaurus.app/Contents/Info.plist",)
 OSAURUS_MTP_MODES = ("off", "family_default", "auto", "force_on")
 # The draft strategies Osaurus's /health names that decode plainly. Every other one drafts: autoregressive is classic
@@ -296,12 +339,13 @@ DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 # Models known to be the same model and quantisation in Ollama and in Osaurus (from the Hugging Face repos and
 # Ollama's registry, read 2026-11-30). None of them holds the same weights byte for byte: Ollama's 27B NVFP4 copies
 # are quantised by another tool than the MLX ones, and every Ollama copy keeps the embeddings in BF16. Ids in lower
-# case.
+# case. "judges" names what a pair is meant to compare when it isn't both measures (planned_prefill_only).
 MATCHED_PAIRS = {
     "qwen3.8-27b-nvfp4": {
         "ollama": ("qwen3.8:27b-mlx", "qwen3.8:27b-nvfp4"),
         "osaurus": ("mlx-community/qwen3.8-27b-nvfp4",),
-        "note": "Ollama's copy carries Qwen's MTP head and always uses it, the MLX copy has none: compare prefill"},
+        "note": "Ollama's copy carries Qwen's MTP head and always uses it, the MLX copy has none: compare prefill",
+        "judges": ("prefill",)},
     "qwen3.8-27b-mxfp8": {
         "ollama": ("qwen3.8:27b-mxfp8",),
         "osaurus": ("osaurusai/qwen3.8-27b-mxfp8",),
@@ -399,10 +443,18 @@ NOTE_SPREAD_PREFILL = ("at %d tokens a prefill sample lies %d%% from the median 
                        "hides")
 NOTE_SPREAD_DECODE = ("at %d tokens a decode sample lies %d%% from the median (more than %d%%), which the median "
                       "hides")
+NOTE_DISK_LOW = ("the Mac had %d GB of free disk when the run began, under %d GB: a runner's caches and swap can fill "
+                 "it, and macOS frees space while the run measures")
+NOTE_DISK_FELL = ("free disk fell by %d GB during the run; Osaurus's SSD cache keeps what it cached of each prompt on "
+                  "disk")
 SPREAD_NOTES = (NOTE_SPREAD_PREFILL, NOTE_SPREAD_DECODE)
 NOTES = (NOTE_DECLARED_HEAD, NOTE_NO_THINKING_OFF, NOTE_BUSY, NOTE_GROUPED, NOTE_SPEC_OLLAMA, NOTE_SPEC_OSAURUS,
          NOTE_UNUSED_MTP, NOTE_DRAFTER_REPLACES, NOTE_UNCALIBRATED, NOTE_DRAFT_UNSETTLED, NOTE_DRAFT_UNKNOWN,
-         NOTE_DECODE_RISING, NOTE_REPEAT_IN_HOLD) + SPREAD_NOTES
+         NOTE_DECODE_RISING, NOTE_REPEAT_IN_HOLD, NOTE_DISK_LOW, NOTE_DISK_FELL) + SPREAD_NOTES
+# What an Osaurus run prints last while its SSD cache isn't off (Disk Cache in its settings; Osaurus 1.0.15's names).
+CLEAR_SSD_CACHE = ("Osaurus keeps what it caches of each prompt on disk, in its SSD cache: free disk went from %s to "
+                   "%s GB during this run. To give that space back, open Osaurus's Settings, then Server, Server "
+                   "Settings, and under Cache click Clear SSD Cache (chats and models stay)")
 _WORD = "(?:%s)" % "|".join(sorted(set(HEAD_KINDS + SPECULATIVE)))
 
 
@@ -614,7 +666,7 @@ def read_stream(lines, clock=None):
     completion_tokens."""
     clock = clock or monotonic
     first = last = None
-    usage = cached = reasoning_tokens = None
+    usage = cached = reasoning_tokens = runner_tps = None
     content = reasoning = 0
     for raw in lines:
         line = (raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)).strip()
@@ -638,6 +690,8 @@ def read_stream(lines, clock=None):
                 cached = _int(details.get("cached_tokens")) if isinstance(details, dict) else None
                 done = u.get("completion_tokens_details")
                 reasoning_tokens = _int(done.get("reasoning_tokens")) if isinstance(done, dict) else None
+                rate = u.get("tokens_per_second")             # Osaurus's own figure, kept beside the kit's
+                runner_tps = float(rate) if _num(rate) and rate > 0 else None
         for choice in obj.get("choices") or []:
             delta = (choice.get("delta") if isinstance(choice, dict) else None) or {}
             if not isinstance(delta, dict):
@@ -653,7 +707,8 @@ def read_stream(lines, clock=None):
                 reasoning += 1 if thought else 0
             break
     return {"first": first, "last": last, "usage": usage, "cached_tokens": cached,
-            "reasoning_tokens": reasoning_tokens, "content_deltas": content, "reasoning_deltas": reasoning}
+            "reasoning_tokens": reasoning_tokens, "content_deltas": content, "reasoning_deltas": reasoning,
+            "runner_tps": runner_tps}
 
 
 def measure(start, seen):
@@ -670,7 +725,8 @@ def measure(start, seen):
             "prefill_tps": prompt_tokens / (ttft / 1000) if ttft > 0 else 0.0,
             "prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens,
             "cached_tokens": seen["cached_tokens"], "reasoning_tokens": seen["reasoning_tokens"],
-            "content_deltas": seen["content_deltas"], "reasoning_deltas": seen["reasoning_deltas"]}
+            "content_deltas": seen["content_deltas"], "reasoning_deltas": seen["reasoning_deltas"],
+            "runner_tps": seen.get("runner_tps")}
 
 
 def _problem(resp):
@@ -763,7 +819,8 @@ def decode_between(long, short):
 def size_result(size, unc, cac, failed, max_tokens, repeat_max=None):
     """One prompt size's record: speed.py's keys (the medians and their samples), and what each sample said. Each
     median is of the measured values, as speed.py takes it; the record keeps it and the samples rounded. An answer
-    is short against its own request's --max-tokens (the repeat's is `repeat_max`)."""
+    is short against its own request's --max-tokens (the repeat's is `repeat_max`). runner_tps keeps the runner's
+    own figure for each first answer (Osaurus's tokens_per_second; null where none was sent) beside the kit's."""
     def stat(samples, key):
         vals = [s[key] for s in samples]
         return {"median": _r(med(vals)), "samples": [_r(v) for v in vals]}
@@ -772,12 +829,14 @@ def size_result(size, unc, cac, failed, max_tokens, repeat_max=None):
         sum(1 for s in cac if s["completion_tokens"] < SHORT_ANSWER_SHARE * repeat_max)
     rt = [s["reasoning_tokens"] for s in unc + cac if s["reasoning_tokens"] is not None]
     between = [decode_between(u, c) for u, c in zip(unc, cac)]
+    own = [s.get("runner_tps") for s in unc]          # the runner's own figure (Osaurus's tokens_per_second)
     return {"target_prompt_tokens": size,
             "actual_prompt_tokens": [s["prompt_tokens"] for s in unc],
             "uncached": {k: stat(unc, k) for k in ("ttft_ms", "decode_tps", "prefill_tps")},
             "cached_ttft_ms": stat(cac, "ttft_ms"),
             "decode_diff_tps": {"median": _r(med([v for v in between if v is not None])),
                                 "samples": [_r(v) for v in between]},
+            "runner_tps": {"median": _r(med([v for v in own if _num(v)])), "samples": [_r(v) for v in own]},
             "span_ms": {"uncached": [_r(s["span_ms"]) for s in unc], "cached": [_r(s["span_ms"]) for s in cac]},
             "completion_tokens": {"uncached": [s["completion_tokens"] for s in unc],
                                   "cached": [s["completion_tokens"] for s in cac]},
@@ -1258,6 +1317,100 @@ def osaurus_folder(root, model):
     return out
 
 
+HF_COMMIT = re.compile(r"[0-9a-f]{40}")
+SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
+def _drafter_folder(text):
+    """The absolute folder Osaurus's settings name as its DFlash 2 drafter (a path, a ~/ path or a file:// URL), or
+    None for anything else."""
+    if not isinstance(text, str) or not text.strip():
+        return None
+    p = text.strip()
+    if p.startswith("file://"):
+        p = urllib.parse.unquote(urllib.parse.urlsplit(p).path)
+    if p == "~" or p.startswith("~/"):
+        p = account_home() + p[1:]
+    return os.path.normpath(p) if os.path.isabs(p) else None
+
+
+def _first_lines(path, n=2):
+    """The first `n` lines of a small text file, stripped (a line cut at 200 characters), or [] when it can't be
+    read. Nothing after them is read."""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return [f.readline(200).strip() for _ in range(n)]
+    except (OSError, UnicodeDecodeError):
+        return []
+
+
+def drafter_identity(text):
+    """Which drafter the DFlash 2 drafter folder Osaurus's settings name holds, read without its path ever being
+    returned: {"found": whether the folder is there, "repo" and "revision": the Hugging Face repository and revision
+    where the folder is a snapshot in the Hugging Face cache (models--ORG--REPO/snapshots/REVISION), else the
+    revision `hf download --local-dir` recorded in the folder (the first line of
+    .cache/huggingface/download/model.safetensors.metadata or config.json.metadata), "weights_sha256": the weights
+    file's SHA-256 (the cache's blob it links to, or the second line of that .metadata, the file's etag, which is its
+    SHA-256 for a file stored in Git LFS), "size_bytes": the weights file's size (or its index's total), and from
+    config.json "architecture", "dtype" and "config_name" (_name_or_path where it reads as an org/repo id, never a
+    path)}. The revision and the hash are cut to 12 characters; the .metadata's third line, a time, is never read."""
+    out = {"found": False, "repo": None, "revision": None, "weights_sha256": None, "size_bytes": None,
+           "architecture": None, "dtype": None, "config_name": None}
+    folder = _drafter_folder(text)
+    if folder is None or not os.path.isdir(folder):
+        return out
+    out["found"] = True
+    parts = folder.split(os.sep)
+    for i, p in enumerate(parts[:-2]):
+        names = p[len("models--"):].split("--") if p.startswith("models--") else []
+        if (len(names) == 2 and all(MODEL_PART.match(x) for x in names) and parts[i + 1] == "snapshots"
+                and HF_COMMIT.fullmatch(parts[i + 2])):
+            out["repo"], out["revision"] = "/".join(names), parts[i + 2][:12]
+    weights = os.path.join(folder, "model.safetensors")
+    try:
+        blob = os.path.basename(os.readlink(weights))
+        out["weights_sha256"] = blob[:12] if SHA256.fullmatch(blob) else None
+    except OSError:
+        pass
+    meta = os.path.join(folder, ".cache", "huggingface", "download")
+    for name in ("model.safetensors.metadata", "config.json.metadata"):
+        lines = _first_lines(os.path.join(meta, name))
+        if lines and out["revision"] is None and HF_COMMIT.fullmatch(lines[0]):
+            out["revision"] = lines[0][:12]
+        if name.startswith("model.") and len(lines) > 1 and out["weights_sha256"] is None and \
+                SHA256.fullmatch(lines[1]):
+            out["weights_sha256"] = lines[1][:12]
+    try:
+        out["size_bytes"] = os.path.getsize(weights) if os.path.isfile(weights) else _int(
+            (_read_json(os.path.join(folder, "model.safetensors.index.json"), 4 << 20).get("metadata") or {}).get(
+                "total_size"))
+    except (OSError, ValueError, UnicodeDecodeError, AttributeError):
+        pass
+    try:
+        cfg = _read_json(os.path.join(folder, "config.json"), 4 << 20)
+    except (OSError, ValueError, UnicodeDecodeError):
+        cfg = None
+    if isinstance(cfg, dict):
+        arch = cfg.get("architectures")
+        out["architecture"] = _token(arch[0]) if isinstance(arch, list) and arch else None
+        out["dtype"] = _token(cfg.get("dtype")) or _token(cfg.get("torch_dtype"))
+        name = cfg.get("_name_or_path")
+        if isinstance(name, str) and name.count("/") == 1 and MODEL_ID.fullmatch(name) and not path_like(name, 1):
+            out["config_name"] = name
+    return out
+
+
+def free_disk_gb(path=None):
+    """Whole GB (10^9 bytes) free on the volume of `path`, by default the account's home folder (where Osaurus keeps
+    its SSD cache and Ollama its models unless told otherwise), as statvfs gives it: space macOS could purge isn't
+    counted. None when it can't be read."""
+    try:
+        st = os.statvfs(path or account_home())
+    except (OSError, KeyError):
+        return None
+    return int(st.f_bavail * st.f_frsize // 10 ** 9)
+
+
 class SpeedRun(object):
     """One `run`: the checks before it, the runner's probes, the warm-up, the samples and the run file."""
 
@@ -1421,17 +1574,25 @@ class SpeedRun(object):
         source = "the app bundle" if version else None
         if not version and self.a.runner_version:
             version, source = self.a.runner_version, "declared"
-        settings = {"readable": False, "mtp_mode": None, "drafter_folder_set": None, "stream_interval": None}
+        settings = {"readable": False, "mtp_mode": None, "drafter_folder_set": None, "stream_interval": None,
+                    "ssd_cache": None, "drafter": None}
         st, s = answers(addr, "GET", "/admin/runtime-settings", headers=self.auth)
         doc = s.get("settings") if st == 200 and isinstance(s, dict) else None
         if isinstance(doc, dict):
             mtp = doc.get("mtp") if isinstance(doc.get("mtp"), dict) else {}
             gen = doc.get("generation") if isinstance(doc.get("generation"), dict) else {}
+            cache = doc.get("cache") if isinstance(doc.get("cache"), dict) else {}
+            disk = cache.get("blockDisk") if isinstance(cache.get("blockDisk"), dict) else {}
             mode = mtp.get("mode")
+            drafter = mtp.get("dflash2DrafterPath")
             settings = {"readable": True,
                         "mtp_mode": mode if mode in OSAURUS_MTP_MODES else ("other" if mode is not None else None),
-                        "drafter_folder_set": bool(mtp.get("dflash2DrafterPath")),
-                        "stream_interval": _int(gen.get("streamInterval"))}
+                        "drafter_folder_set": bool(drafter),
+                        "stream_interval": _int(gen.get("streamInterval")),
+                        # the SSD cache (Disk Cache): cache.blockDisk.enabled
+                        "ssd_cache": disk.get("enabled") if isinstance(disk.get("enabled"), bool) else None,
+                        # which drafter the folder holds, never the folder's path
+                        "drafter": drafter_identity(drafter) if drafter else None}
             if (settings["stream_interval"] or 1) > 1:
                 self.notes.append(NOTE_GROUPED % settings["stream_interval"])
         scan = h.get("local_model_scan") if isinstance(h.get("local_model_scan"), dict) else {}
@@ -1567,10 +1728,36 @@ class SpeedRun(object):
         return out
 
     # -------------------------------------------------------------- the run
+    def check_disk(self, free):
+        """Refuse (exit 3) a run on a Mac with less free disk than DISK_FREE_FLOOR_GB, and note less than
+        DISK_FREE_WARN_GB. A free space that can't be read is neither."""
+        if free is None:
+            return
+        if free < DISK_FREE_FLOOR_GB:
+            raise Refused("this Mac has %d GB of free disk, under the %d GB a run needs before it starts: macOS is "
+                          "freeing space and swapping at that point, which disturbs a run, and a runner's caches need "
+                          "room as well (Osaurus's SSD cache can take 30%% of the free space). Free some disk and run "
+                          "this again; nothing was sent" % (free, DISK_FREE_FLOOR_GB))
+        if free < DISK_FREE_WARN_GB:
+            self.notes.append(NOTE_DISK_LOW % (free, DISK_FREE_WARN_GB))
+            self.tag("note: %s" % self.notes[-1])
+
+    def closing_disk_note(self, disk, settings):
+        """For an Osaurus run whose SSD cache isn't off: the note to record when free disk fell by DISK_FELL_GB or
+        more (None otherwise), and the line printed last, saying how to clear that cache."""
+        if self.runner != "osaurus" or (settings or {}).get("ssd_cache") is False:
+            return None, None
+        start, end = disk.get("start"), disk.get("end")
+        fell = start - end if _int(start) is not None and _int(end) is not None else None
+        note = NOTE_DISK_FELL % fell if fell is not None and fell >= DISK_FELL_GB else None
+        return note, CLEAR_SSD_CACHE % ("-" if start is None else start, "-" if end is None else end)
+
     def go(self):
         a = self.a
         check_out(a.out)
         machine = read_machine()
+        disk = {"start": free_disk_gb(), "end": None}
+        self.check_disk(disk["start"])
         sizes = tuple(a.sizes) if a.sizes else default_sizes(machine.get("memory_gb"))
         if machine["power_source"] != "ac" or machine["low_power_mode"] is not False:
             self.tag("note: the Mac is on %s power%s; combine will call such a pair not comparable"
@@ -1589,7 +1776,7 @@ class SpeedRun(object):
         # measured, so a name there costs no run
         self.check_written({"contract": CONTRACT, "version": SCRIPT_VERSION, "machine": machine, "runner": runner,
                             "model": model, "draft_head": head, "runner_settings": settings, "other_runners": others,
-                            "request": request, "settings": run_settings, "notes": self.notes},
+                            "request": request, "settings": run_settings, "disk_free_gb": disk, "notes": self.notes},
                            "refused before anything was measured")
         self.tag("draft head: %s (%s)" % (head["kind"], head["source"]))
         self.tag("thinking off with: %s" % self.thinking)
@@ -1626,12 +1813,13 @@ class SpeedRun(object):
                 cac.append(s2)
                 between = decode_between(s1, s2)
                 say("  size %d run %d: %d prompt tokens, uncached TTFT %.0f ms -> cached %.0f ms, decode %s tok/s "
-                    "(first to last delta %.1f; %d tokens in %d deltas)%s"
+                    "(first to last delta %.1f; %d tokens in %d deltas)%s%s"
                     % (size, run + 1, s1["prompt_tokens"], s1["ttft_ms"], s2["ttft_ms"],
                        "-" if between is None else "%.1f" % between, s1["decode_tps"], s1["completion_tokens"],
                        s1["content_deltas"] + s1["reasoning_deltas"],
                        ", %d reasoning deltas" % (s1["reasoning_deltas"] + s2["reasoning_deltas"])
-                       if s1["reasoning_deltas"] + s2["reasoning_deltas"] else ""))
+                       if s1["reasoning_deltas"] + s2["reasoning_deltas"] else "",
+                       "; the runner's own figure %.1f tok/s" % s1["runner_tps"] if s1.get("runner_tps") else ""))
             failed_total += failed
             r = size_result(size, unc, cac, failed, a.max_tokens, repeat_max)
             thoughts["reasoning_deltas"] += r["reasoning_deltas"]
@@ -1650,6 +1838,10 @@ class SpeedRun(object):
         if not any(r["runs_done"] for r in results):
             raise CheckFailed("no run gave a measurement; nothing written")
         machine["thermal_state_end"] = read_thermal()
+        disk["end"] = free_disk_gb()
+        fell, closing = self.closing_disk_note(disk, settings)
+        if fell:
+            self.notes.append(fell)
         thoughts["warmup_reasoning_deltas"] = warm["reasoning_deltas"]
         thoughts["seen"] = bool(thoughts["reasoning_deltas"] or thoughts["reasoning_tokens"])
         if thoughts["seen"]:
@@ -1660,7 +1852,8 @@ class SpeedRun(object):
                   "runner": runner, "model": model, "draft_head": head, "speculative": spec,
                   "runner_settings": settings, "other_runners": others, "request": request,
                   "settings": run_settings, "warmup_seconds": _r(warm_s), "prompt_sizing": sizing.record(),
-                  "draft_warmup": draft, "thinking": thoughts, "results": results, "notes": self.notes}
+                  "draft_warmup": draft, "thinking": thoughts, "disk_free_gb": disk, "results": results,
+                  "notes": self.notes}
         if self.runner == "osaurus":
             report["runner_busy_at_start"] = self.osaurus_busy
         report, left = clean_run(report)               # what combine takes, and nothing else
@@ -1670,6 +1863,8 @@ class SpeedRun(object):
         self.check_written(report, "not written")
         write_new(a.out, dump(report))
         say("wrote %s" % os.path.basename(a.out))
+        if closing:
+            self.tag("note: %s" % closing)
         if failed_total:
             say("failed: %d run(s) gave no measurement; the file says which sizes" % failed_total)
             return 1
@@ -1788,7 +1983,11 @@ RUN_FIELDS = {
     "speculative": {"value": _one_of(*SPECULATIVE), "source": _one_of(*SOURCES), "strategy": _written(STRATEGY),
                     "depth": _is_int, "declared": _one_of(*SPECULATIVE)},
     "runner_settings": {"readable": _is_bool, "mtp_mode": _one_of(*(OSAURUS_MTP_MODES + ("other",))),
-                        "drafter_folder_set": _is_bool, "stream_interval": _is_int},
+                        "drafter_folder_set": _is_bool, "stream_interval": _is_int, "ssd_cache": _is_bool,
+                        "drafter": {"found": _is_bool, "repo": _model_id, "revision": _written(DIGEST),
+                                    "weights_sha256": _written(DIGEST), "size_bytes": _is_int,
+                                    "architecture": _written(TOKEN), "dtype": _written(TOKEN),
+                                    "config_name": _model_id}},
     "other_runners": ("map", KNOWN_RUNNERS, {"answered": _is_bool, "unloaded": _is_int}),
     "request": {"endpoint": _one_of(CHAT_PATH), "temperature": _is_num, "presence_penalty": _is_num,
                 "frequency_penalty": _is_num, "stream_usage": _is_bool, "thinking_off": _one_of(*THINKING_OFF),
@@ -1800,9 +1999,11 @@ RUN_FIELDS = {
     "draft_warmup": {"drafting": _is_bool, "requests": _is_int, "decode_tps": ("list", _is_num), "settled": _is_bool},
     "thinking": {"reasoning_deltas": _is_int, "reasoning_tokens": _is_int, "warmup_reasoning_deltas": _is_int,
                  "seen": _is_bool},
+    "disk_free_gb": {"start": _is_int, "end": _is_int},
     "results": ("list", {"target_prompt_tokens": _is_int, "actual_prompt_tokens": ("list", _is_int),
                          "uncached": {"ttft_ms": _STAT, "decode_tps": _STAT, "prefill_tps": _STAT},
-                         "cached_ttft_ms": _STAT, "decode_diff_tps": _STAT, "span_ms": _PER_REQUEST_NUM,
+                         "cached_ttft_ms": _STAT, "decode_diff_tps": _STAT, "runner_tps": _STAT,
+                         "span_ms": _PER_REQUEST_NUM,
                          "completion_tokens": _PER_REQUEST, "cached_tokens": _PER_REQUEST,
                          "deltas": _PER_REQUEST, "content_deltas": _is_int, "reasoning_deltas": _is_int,
                          "reasoning_tokens": _is_int, "repeat_in_hold": _is_int,
@@ -1873,6 +2074,7 @@ PAIR_FIELDS = {
                                      "cached_ttft_ms": _SIDES}),
                 "overall": {m: _OVERALL for m in MEASURES}},
     "same_weights_declared": _one_of("yes", "no"),
+    "planned_prefill_only": _one_of(*MATCHED_PAIRS),
 }
 
 
@@ -1936,8 +2138,17 @@ def pairs_of(runner, model_id):
     return {k for k, p in MATCHED_PAIRS.items() if m in p.get(runner, ())}
 
 
-def same_weights(a, b, declared):
-    """(held, how) for check 5."""
+def matched_pair(a, b):
+    """The key of MATCHED_PAIRS the two runs' models are, each on its runner, or None."""
+    common = sorted(pairs_of(_get(a, "runner", "name"), _get(a, "model", "id"))
+                    & pairs_of(_get(b, "runner", "name"), _get(b, "model", "id")))
+    return common[0] if common else None
+
+
+def known_weights(a, b):
+    """(held, how) for check 5 where this script knows the answer itself: the same model id on the same runner, the
+    same Ollama digest, or the table of matched pairs (both models in it: the same pair or two different ones). None
+    where it doesn't, and only --same-weights can say."""
     ra, rb = _get(a, "runner", "name"), _get(b, "runner", "name")
     ma, mb = _get(a, "model", "id"), _get(b, "model", "id")
     if ra == rb and isinstance(ma, str) and ma.lower() == (mb or "").lower():
@@ -1947,12 +2158,32 @@ def same_weights(a, b, declared):
         return True, "the same Ollama digest"
     pa, pb = pairs_of(ra, ma), pairs_of(rb, mb)
     if pa and pb:
-        common = sorted(pa & pb)
+        common = matched_pair(a, b)
         if common:
             return True, "a matched pair, %s: the same model and quantisation, not the same bytes (%s)" % (
-                common[0], MATCHED_PAIRS[common[0]]["note"])
+                common, MATCHED_PAIRS[common]["note"])
         return False, "the two models are from different matched pairs (%s against %s)" % (
             ", ".join(sorted(pa)), ", ".join(sorted(pb)))
+    return None
+
+
+def weights_conflict(a, b, declared):
+    """Why --same-weights (yes or no) contradicts what this script knows of the two models (known_weights), or None
+    where it doesn't. combine refuses such a flag (exit 2): see check 5 in the docstring."""
+    known = known_weights(a, b)
+    if declared not in ("yes", "no") or known is None or known[0] == (declared == "yes"):
+        return None
+    return ("--same-weights %s contradicts what this script knows of the two models: %s. Leave --same-weights out "
+            "(it is for models the table of matched pairs doesn't know); nothing was written" % (declared, known[1]))
+
+
+def same_weights(a, b, declared):
+    """(held, how) for check 5: known_weights where this script knows, else as --same-weights declares (combine
+    refuses a declaration that contradicts what it knows, weights_conflict; a pair file from before that keeps the
+    check its rules gave)."""
+    known = known_weights(a, b)
+    if known is not None:
+        return known
     if declared == "yes":
         return True, "declared the same with --same-weights yes (not in the table of matched pairs)"
     if declared == "no":
@@ -2373,6 +2604,18 @@ def verdicts(a, b, checks):
     return rows, overall
 
 
+def planned_prefill_only(a, b, checks):
+    """The key of the matched pair when the pair is one MATCHED_PAIRS marks as judging prefill only ("judges"), and
+    checks failed, every one of them touching decode only (DECODE_ONLY_CHECKS): that pair as it was meant to run,
+    prefill judged and decode not, which combine tells apart from a failure (exit 4). None otherwise: a pair whose
+    checks all held, one that failed a check touching prefill, or any other pair."""
+    key = matched_pair(a, b)
+    failed = [c.get("check") for c in checks if not c.get("held")]
+    if key is None or tuple(MATCHED_PAIRS[key].get("judges") or MEASURES) != ("prefill",) or not failed:
+        return None
+    return key if all(c in DECODE_ONLY_CHECKS for c in failed) else None
+
+
 def combine(paths, out, same=None, refuse=(), home=None, names=None):
     """Write the pair file for two run files (the first runner's, then the second's). Returns the pair."""
     if len(paths) != 2:
@@ -2396,6 +2639,9 @@ def combine(paths, out, same=None, refuse=(), home=None, names=None):
         runs.append(doc)
         left.append(n)
     a, b = runs
+    conflict = weights_conflict(a, b, same)
+    if conflict:
+        raise Usage(conflict)
     checks = fairness(a, b, same)
     rows, overall = verdicts(a, b, checks)
     warnings = warnings_of(a, b)
@@ -2406,7 +2652,7 @@ def combine(paths, out, same=None, refuse=(), home=None, names=None):
             "comparable": {m: not overall[m]["not_comparable_because"] for m in MEASURES},
             "verdict": "comparable" if comparable else "not comparable",
             "results": {"by_size": rows, "overall": overall},
-            "same_weights_declared": same}
+            "same_weights_declared": same, "planned_prefill_only": planned_prefill_only(a, b, checks)}
     # the pair as it would be written, checked again: a name among the runs' values (what combine composed around
     # them, its own words, is no name), any other kind anywhere in it
     kinds = private_in(pair, home, names, composed=composed_strings(checks, warnings, rows, overall))
@@ -2473,6 +2719,21 @@ def _draft_cell(r):
                                  {True: "settled", False: "not settled"}.get(dw.get("settled"), "-"))
 
 
+def _drafter_line(d):
+    """A table note on the DFlash 2 drafter a run's Osaurus settings named (drafter_identity), or None without one."""
+    if not isinstance(d, dict):
+        return None
+    if d.get("found") is not True:
+        return "Osaurus's settings name a DFlash 2 drafter folder that wasn't there to read"
+    what = [x for x in (d.get("architecture"), d.get("dtype"),
+                        _gb(d.get("size_bytes")) if _num(d.get("size_bytes")) else None) if x]
+    return "Osaurus's DFlash 2 drafter: %s, revision %s, weights %s%s" % (
+        d.get("repo") or ("named %s in its config" % d["config_name"] if d.get("config_name") else
+                          "a repository that isn't known"),
+        d.get("revision") or "not known", "SHA-256 %s" % d["weights_sha256"] if d.get("weights_sha256") else
+        "not known", " (%s)" % ", ".join(what) if what else "")
+
+
 def table(pair):
     """The pair as Markdown: what ran, the checks, and a row per prompt size and measure."""
     a, b = pair["first"], pair["second"]
@@ -2510,7 +2771,17 @@ def table(pair):
         len(checks) - len(failed), len(checks),
         (" Failed: " + "; ".join("%s (%s)" % (str(c.get("check")).replace("_", " "), c.get("detail"))
                                  for c in failed)) if failed else "")]
-    notes = ["same weights: %s" % c.get("detail") for c in checks if c.get("check") == "same_weights" and c.get("held")]
+    planned = pair.get("planned_prefill_only")
+    notes = ["prefill only, as planned: the matched pair %s is meant to compare prefill, and every check that failed "
+             "touches decode only, so prefill is judged and decode isn't" % planned] if planned in MATCHED_PAIRS else []
+    notes += ["same weights: %s" % c.get("detail") for c in checks if c.get("check") == "same_weights" and
+              c.get("held")]
+    sw = [c for c in checks if c.get("check") == "same_weights"]
+    declared = pair.get("same_weights_declared")
+    if sw and declared in ("yes", "no") and bool(sw[0].get("held")) != (declared == "yes"):
+        notes.append("the pair was combined with --same-weights %s, which this script's own rules contradict; they "
+                     "decided the same weights check (an earlier version of this script took such a flag without a "
+                     "word, where combine now refuses it)" % declared)
     old = [_cell(row.get("target_prompt_tokens")) for row in (pair.get("results") or {}).get("by_size") or []
            if isinstance(row, dict) and row.get("decode_by") == FIRST_TO_LAST]
     if old:
@@ -2520,6 +2791,9 @@ def table(pair):
         # a run's spread notes are the pair's warnings too (warnings_of), so they are printed there once
         notes += ["the %s run: %s" % (label, n) for n in r.get("notes") or []
                   if known_note(n) and not any(p.fullmatch(n) for p in SPREAD_PATTERNS)]
+        drafter = _drafter_line(_get(r, "runner_settings", "drafter"))
+        if drafter:
+            notes.append("the %s run: %s" % (label, drafter))
         n = _int((pair.get("left_out") or {}).get(label))
         if n:
             notes.append("%d %s this script doesn't write %s left out of the %s run" % (
@@ -2608,7 +2882,8 @@ def build_parser():
                     "two runners are as fast. The script's docstring says what it measures and refuses.",
         epilog="Exit codes: 0 done; 1 a check failed (a measurement, a refused request, an unreadable input, or a "
                "pair that isn't comparable); 2 usage; 3 refused (an address off this Mac, a model loaded elsewhere, "
-               "an out file that is there already, a cloud model, or private text).")
+               "an out file that is there already, a cloud model, private text, or less than %d GB of free disk); 4, "
+               "from combine only, a pair compared on prefill only, as its matched pair plans." % DISK_FREE_FLOOR_GB)
     sub = ap.add_subparsers(dest="cmd", metavar="run|combine|table")
     p = sub.add_parser("run", help="measure one model behind one runner and write a run file",
                        description="Measure one model behind one runner and write a run file.")
@@ -2664,7 +2939,8 @@ def build_parser():
                    help="the pair file to write; refused if it is there already")
     p.add_argument("--same-weights", choices=("yes", "no"),
                    help="whether the two models hold the same weights, for models the table of matched pairs "
-                        "doesn't know")
+                        "doesn't know; refused (exit 2) where it contradicts what this script knows (a matched "
+                        "pair, the same model id on the same runner, or the same Ollama digest)")
     p.add_argument("--refuse", action="append", default=[], metavar="NAME",
                    help="another name the pair must not hold, such as another Mac's host name (repeatable; at least "
                         "%d characters; matched as a whole word in any letter case)" % NAME_MIN)
@@ -2747,10 +3023,13 @@ def main(argv=None):
             pair = combine(a.runs, a.out, same=a.same_weights, refuse=a.refuse)
             failed = [c["check"] for c in pair["checks"] if not c["held"]]
             left = sum(pair["left_out"].values())
-            say("wrote %s: %s%s%s" % (os.path.basename(a.out), pair["verdict"],
-                                      " (failed: %s)" % ", ".join(failed) if failed else "",
-                                      "; %d value(s) of a kind run doesn't write left out" % left if left else ""))
-            return 0 if not failed else 1
+            planned = pair.get("planned_prefill_only")
+            say("wrote %s: %s%s%s%s" % (os.path.basename(a.out), pair["verdict"],
+                                        " (failed: %s)" % ", ".join(failed) if failed else "",
+                                        "; %d value(s) of a kind run doesn't write left out" % left if left else "",
+                                        "; prefill only, as the matched pair %s plans (exit 4)" % planned
+                                        if failed and planned else ""))
+            return 0 if not failed else 4 if planned else 1
         check_run_args(ap, a)
         run = SpeedRun(a)              # the addresses: a host off this Mac is refused here, before any connection
         check_given_text(a)
