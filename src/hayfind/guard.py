@@ -23,7 +23,8 @@ the name its folder's listing holds for it. A user's own folder named like a sto
 a spelling a listing can't settle, or one checked by name only, is matched folded and refused wherever it may
 reach a store. Every case-insensitive name compare here and in the readers folds a name with folded(), a canonical
 caseless match that a second fold never changes, and keeps the casefolded compare it replaced beside it where a
-name could otherwise stop matching. Listing a folder to learn how the volume spells a name in it judges that folder
+name could otherwise stop matching; the files reader's extension checks use plain lower case, which gives the same
+result for its list of extensions. Listing a folder to learn how the volume spells a name in it judges that folder
 as a folder (never by the file rules) and decides nothing about reading it. The walk lists each folder once itself
 and its listing serves the lookups in it; a link's lookup in a folder the walk hasn't reached yet lists that folder
 at most once more for each spelling of it the links use, a walk (none when a kept listing serves), so a walk stays
@@ -827,7 +828,7 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
     (under the delete cap), and a probe can tell "excluded" from "missing"."""
     root = os.path.normpath(os.path.abspath(C.nfc(str(root))))
     check_root(root)
-    seen = {}                                            # the names the volume holds, found once a walk (_listing)
+    seen = {}                    # the names the volume holds, found at most once more for each spelling (_listing)
     rroot = _resolve(root, seen)
     skip = skip_names(skip_dirs)                         # folded once; a link's target is compared by the same keys
     ex_paths, ex_keys, marker = exclusions()
