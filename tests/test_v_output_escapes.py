@@ -25,5 +25,17 @@ class TestCommandText(K.CommandTextChecks, unittest.TestCase):
     pass
 
 
+class TestCollectLine(K.CollectLineChecks, unittest.TestCase):
+    pass
+
+
+class TestPagesLine(K.PagesLineChecks, unittest.TestCase):
+    pass
+
+
+class TestDerivedLine(K.DerivedLineChecks, unittest.TestCase):
+    pass
+
+
 if __name__ == "__main__":
     unittest.main()

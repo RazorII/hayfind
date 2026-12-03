@@ -1039,6 +1039,7 @@ def _parse_sources(values):
 
 
 def main(argv=None):
+    from hayfind.cli import term_text                   # every line below that names what a user or a file gave
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "collect":
         argv = argv[1:]
@@ -1049,7 +1050,7 @@ def main(argv=None):
     try:
         readers = ", ".join(S.run_order())
     except (ValueError, R.RegistryError) as e:          # config.ProfileError is a ValueError
-        print("collect: %s" % e, file=sys.stderr)
+        print(term_text("collect: %s" % e), file=sys.stderr)
         return 2
     ap.add_argument("--source", action="append", default=[], help=readers)
     ap.add_argument("--limit", type=int, help="a sample: at most N new documents per source; nothing deleted")
@@ -1065,7 +1066,7 @@ def main(argv=None):
         sources = _parse_sources(a.source)
         deadline = C.parse_deadline(a.deadline)
     except ValueError as e:
-        print("collect: %s" % e, file=sys.stderr)
+        print(term_text("collect: %s" % e), file=sys.stderr)
         return 2
     if a.limit is not None and a.limit < 1:
         print("collect: --limit must be at least 1", file=sys.stderr)
@@ -1074,8 +1075,8 @@ def main(argv=None):
         print("collect: %s doesn't exist: run `hayfind setup` first" % C.HOME, file=sys.stderr)
         return 3
     if GUARD_ERROR is not None:
-        print("collect: refused: %s. Nothing was read: restore the folder (or fix the plug-in), or take it out of "
-              "the profile's plugin_paths" % _one_line(GUARD_ERROR).rstrip("."), file=sys.stderr)
+        print(term_text("collect: refused: %s. Nothing was read: restore the folder (or fix the plug-in), or take it "
+                        "out of the profile's plugin_paths" % _one_line(GUARD_ERROR).rstrip(".")), file=sys.stderr)
         return 5
     try:
         res = run(sources, full=a.all, limit=a.limit, verify_access=a.verify_access, deadline=deadline,
@@ -1084,27 +1085,27 @@ def main(argv=None):
         print("collect: already running", file=sys.stderr)
         return 0
     except G.Refused as e:
-        print("collect: refused: %s" % e, file=sys.stderr)
+        print(term_text("collect: refused: %s" % e), file=sys.stderr)
         return 5
     except schema.SchemaError as e:
-        print("collect: refused: %s" % _one_line(e), file=sys.stderr)
+        print(term_text("collect: refused: %s" % _one_line(e)), file=sys.stderr)
         return 5
     except X.SecretScanError as e:
-        print("collect: secret scan failed, nothing from that batch was stored: %s" % e, file=sys.stderr)
+        print(term_text("collect: secret scan failed, nothing from that batch was stored: %s" % e), file=sys.stderr)
         return 1
     if a.json:
         print(json.dumps(res, ensure_ascii=False, sort_keys=True))
     else:
         keys = [k for k in C.STAT_KEYS["collect"] if res.get(k)]
-        print("collect %s: %s" % ("ok" if res["ok"] else "FAILED",
-                                  ", ".join("%s %s" % (k, res[k]) for k in keys) or "nothing changed"))
+        print(term_text("collect %s: %s" % ("ok" if res["ok"] else "FAILED",
+                                            ", ".join("%s %s" % (k, res[k]) for k in keys) or "nothing changed")))
         acc = ["%s=%s" % (k[7:], v) for k, v in sorted(res.items()) if k.startswith("access.")]
         if acc:
-            print("access: " + ", ".join(acc))
+            print(term_text("access: " + ", ".join(acc)))
         if res["incomplete"]:
-            print("incomplete (nothing deleted): " + ", ".join(res["incomplete"]))
+            print(term_text("incomplete (nothing deleted): " + ", ".join(res["incomplete"])))
         if res.get("off"):
-            print("off (the profile's sources switches; not read): " + ", ".join(res["off"]))
+            print(term_text("off (the profile's sources switches; not read): " + ", ".join(res["off"])))
     return 0 if res["ok"] else 1
 
 

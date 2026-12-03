@@ -201,3 +201,189 @@ class CommandTextChecks(object):
             self.assertEqual(cli.die(5, "refused: " + MIXED), 5)
         escaped(self, e.getvalue())
         self.assertTrue(e.getvalue().startswith("hayfind: refused: report ]0;window title" + esc(0x202E)))
+
+
+# ====================================================================== collect
+
+class CollectLineChecks(object):
+    def collect(self, *argv, **patches):
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(L, "GUARD_ERROR", patches.pop("guard_error", None)))
+            for name, value in patches.items():
+                stack.enter_context(mock.patch.object(L, name, value))
+            return run_main(L.main, list(argv))
+
+    def raising(self, exc):
+        def run(*a, **k):
+            raise exc
+        return run
+
+    def test_a_refusal_escapes_them(self):
+        for exc in (G.Refused("/tmp/invented/a" + RLO + "b" + OSC_TITLE, "a store folder"),
+                    schema.SchemaError("busy", "the index " + MIXED + " is busy")):
+            rc, out, err = self.collect(run=self.raising(exc))
+            self.assertEqual(rc, 5)
+            escaped(self, err, (0x202E,))
+            self.assertTrue(err.startswith("collect: refused: "), err)
+
+    def test_the_guards_refusal_escapes_them(self):
+        rc, out, err = self.collect(guard_error="a deny-list in /tmp/invented/x" + RLO + OSC_TITLE + " can't load")
+        self.assertEqual(rc, 5)
+        escaped(self, err, (0x202E,))
+        self.assertIn("Nothing was read", err)
+
+    def test_the_secret_scan_and_setup_errors_escape_them(self):
+        rc, out, err = self.collect(run=self.raising(X.SecretScanError("scanner said " + MIXED)))
+        self.assertEqual(rc, 1)
+        escaped(self, err)
+        rc, out, err = self.collect(_parse_sources=self.raising(ValueError("no reader " + MIXED)))
+        self.assertEqual(rc, 2)
+        escaped(self, err)
+
+    def test_the_summary_lines_escape_them(self):
+        res = {"ok": False, "incomplete": ["notes" + RLO], "off": ["mail" + BOM]}
+        rc, out, err = self.collect(run=lambda *a, **k: dict(res))
+        self.assertEqual(rc, 1)
+        escaped(self, out, (0x202E, 0xFEFF))
+        self.assertIn("incomplete (nothing deleted): notes" + esc(0x202E), out)
+
+
+# ====================================================================== pages
+
+class PagesLineChecks(object):
+    URL = "https://example.org/a" + RLO + "b" + OSC_TITLE
+
+    def pages(self, argv, **patches):
+        with contextlib.ExitStack() as stack:
+            for name, value in patches.items():
+                stack.enter_context(mock.patch.object(F, name, value))
+            return run_main(F.main, argv)
+
+    def test_a_refetch_of_a_bad_url_escapes_it(self):
+        rc, out, err = self.pages(["refetch", "ftp:" + RLO + "x" + OSC_TITLE])
+        self.assertEqual(rc, 2)
+        escaped(self, err, (0x202E,))
+        self.assertIn("pages: not an http(s) URL: ftp:" + esc(0x202E) + "x", err)
+
+    def test_a_settings_error_and_a_plugin_refusal_escape_them(self):
+        def bad_settings(profile=None):
+            raise F.SettingsError("pages.fetcher " + MIXED)
+        rc, out, err = self.pages(["fetch"], load_settings=bad_settings)
+        self.assertEqual(rc, 1)
+        escaped(self, err)
+
+        @contextlib.contextmanager
+        def refused(st):
+            yield SimpleNamespace(refused=["/tmp/invented/plug" + RLO + "ins: " + MIXED])
+        rc, out, err = self.pages(["sync"], load_settings=bad_settings, activated=refused, _lock=lambda: None)
+        self.assertEqual(rc, 0)
+        escaped(self, err)
+        self.assertIn("pages: plug-in refused: /tmp/invented/plug" + esc(0x202E) + "ins", err)
+
+    def test_an_index_error_escapes_it(self):
+        st = SimpleNamespace(fetch=True, plugin_paths=[])
+
+        @contextlib.contextmanager
+        def none_refused(s):
+            yield SimpleNamespace(refused=[])
+        for exc, code in ((OSError("can't open /tmp/invented/i" + RLO + "x" + OSC_TITLE), 3),
+                          (schema.SchemaError("newer", "index " + MIXED), 5)):
+            def open_index(readonly=False, exc=exc):
+                raise exc
+            with mock.patch.object(C, "open_index", open_index):
+                rc, out, err = self.pages(["sync"], load_settings=lambda profile=None: st, activated=none_refused,
+                                          _lock=lambda: os.open(os.devnull, os.O_RDONLY))
+            self.assertEqual(rc, code)
+            escaped(self, err, (0x202E,))
+        with mock.patch.object(C, "open_index", lambda readonly=False: (_ for _ in ()).throw(
+                FileNotFoundError("no index at /tmp/invented/i" + RLO))):
+            rc, out, err = self.pages(["list"])
+        self.assertEqual(rc, 3)
+        escaped(self, err, (0x202E,))
+
+    def test_a_refetch_that_never_fetches_escapes_the_url(self):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(F, "_forgotten", lambda db, t: True), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            self.assertEqual(F._cmd(SimpleNamespace(cmd="refetch"), None, None, self.URL), 5)
+        escaped(self, err.getvalue(), (0x202E,))
+        self.assertIn("was forgotten", err.getvalue())
+        err = io.StringIO()
+        with mock.patch.object(F, "_forgotten", lambda db, t: False), mock.patch.object(F, "_row", lambda db, t: None), \
+                mock.patch.object(F, "links_of", lambda db, t: ([], None)), contextlib.redirect_stderr(err):
+            self.assertEqual(F._cmd(SimpleNamespace(cmd="refetch"), None, None, self.URL), 5)
+        escaped(self, err.getvalue(), (0x202E,))
+        self.assertIn("no session linked", err.getvalue())
+
+    def test_a_skipped_or_routed_refetch_escapes_the_url_and_the_rule(self):
+        st = SimpleNamespace(fetch=True, plugin_paths=[])
+
+        @contextlib.contextmanager
+        def none_refused(s):
+            yield SimpleNamespace(refused=[])
+        with mock.patch.object(C, "normalize_url", lambda u: u):
+            rc, out, err = self.pages(["refetch", self.URL], load_settings=lambda profile=None: st,
+                                      activated=none_refused, classify=lambda u: ("skip", "a rule " + BOM))
+        self.assertEqual(rc, 5)
+        escaped(self, err, (0x202E, 0xFEFF))
+        self.assertIn("never fetched", err)
+
+
+# ====================================================================== derived
+
+class DerivedLineChecks(object):
+    def test_every_step_prints_through_the_filter_by_default(self):
+        for fn in (D.check, D.sample, D.decide, D.gate, D.apply):
+            self.assertIs(inspect.signature(fn).parameters["out"].default, D.say, fn.__name__)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            D.say("derived: pdf producer " + MIXED)
+        escaped(self, out.getvalue())
+        self.assertTrue(out.getvalue().startswith("derived: pdf producer report ]0;window title"))
+
+    def test_check_with_its_default_prints_filtered(self):
+        mod = SimpleNamespace(current_producers=lambda: {"pdf": {"tool": "conv" + RLO}})
+        out = io.StringIO()
+        with mock.patch.object(D, "REDERIVERS", {"pdf": "invented.module"}), \
+                mock.patch.object(D.importlib, "import_module", lambda name: mod), \
+                mock.patch.object(D, "_store", lambda con: (None, False)), \
+                mock.patch.object(D, "note", lambda kind, producer, index=None, con=None: "moved " + MIXED), \
+                mock.patch.object(D, "prune", lambda con, index=None: None), \
+                mock.patch.object(D, "forget", lambda con=None: 0), contextlib.redirect_stdout(out):
+            D.check()
+        escaped(self, out.getvalue())
+        self.assertIn("derived: pdf producer moved report", out.getvalue())
+
+    def test_the_commands_errors_and_status_escape_them(self):
+        def raising(exc):
+            def fn(*a, **k):
+                raise exc
+            return fn
+        for exc, code in ((ValueError("a value " + MIXED), 2), (OSError("can't read /tmp/invented/" + MIXED), 1),
+                          (X.SecretScanError("scanner said " + MIXED), 1)):
+            with mock.patch.object(D, "check", raising(exc)):
+                rc, out, err = run_main(D.main, ["check"])
+            self.assertEqual(rc, code)
+            escaped(self, err)
+        deferred = RuntimeError("deferred")
+        deferred.code, deferred.why = 5, "the GPU lock is held by " + MIXED
+        with mock.patch.object(D, "decide", raising(deferred)):
+            rc, out, err = run_main(D.main, ["decide"])
+        self.assertEqual(rc, 5)
+        escaped(self, err)
+        st = {"kinds": {"pdf": {"current": {"tool": "conv" + RLO, "tool_version": "1.0" + OSC_TITLE + BOM,
+                                            "key": "0123456789ab"}, "queue": {"queued": 1},
+                                "verdict": ["skip", "worse" + LRI]}},
+              "derived_text": {"rows": 1, "stale": 0}, "seen_paths": 2}
+        with mock.patch.object(D, "status", lambda: st):
+            rc, out, err = run_main(D.main, ["status"])
+        self.assertEqual(rc, 0)
+        escaped(self, out, (0x202E, 0xFEFF, 0x2066))
+        self.assertIn("pdf: conv" + esc(0x202E) + " 1.0]0;window title" + esc(0xFEFF), out)
+
+    def test_the_guards_refusal_escapes_them(self):
+        with mock.patch.object(L, "GUARD_ERROR", "a deny-list in /tmp/invented/x" + RLO + OSC_TITLE + " can't load"):
+            rc, out, err = run_main(D.main, ["sample"])
+        self.assertEqual(rc, 5)
+        escaped(self, err, (0x202E,))
+        self.assertTrue(err.startswith("derived: refused: "), err)
