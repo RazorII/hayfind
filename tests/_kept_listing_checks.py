@@ -15,7 +15,10 @@ What they hold the code to, each time on a user's folder 'Webkit' (read) renamed
     clock runs behind gives them), so a folder changed just now counts as settled: the store is refused at once,
     even when the folder changed in the same second before the read;
   * under many threads at once, more folders than are kept so the kept listings are let go while others read: every
-    read answers as one thread alone does, and once a rename lands, the next read sees it.
+    read answers as one thread alone does, and once a rename lands, the next read sees it;
+  * with many threads reading one folder while it is renamed, on a volume slow to list it (a stand-in for os.scandir
+    that hands over the names a moment after it read them), each rename landing while a thread holds a listing from
+    before it: every read made once a rename has landed sees it.
 Every document and path here is invented.
 
 stdlib only; runs on /usr/bin/python3 3.9 and the venv.
@@ -68,6 +71,49 @@ def stand_in_stat(folder, behind, whole):
             cut = [t - behind * 10 ** 9 for t in (st.st_mtime_ns, st.st_ctime_ns)]
         return _Stat(st, cut[0], cut[1])
     return mock.patch.object(os, "stat", fake)
+
+
+class _Listed(object):
+    """What os.scandir gives for a folder on a slow volume: the entries it read, handed over later."""
+
+    def __init__(self, entries):
+        self._entries = entries
+
+    def __enter__(self):
+        return iter(self._entries)
+
+    def __exit__(self, *exc):
+        return False
+
+    def __iter__(self):
+        return iter(self._entries)
+
+    def close(self):
+        pass
+
+
+def slow_scandir(folder, delay, listed):
+    """os.scandir as it lists `folder` on a volume that hands over the names `delay` seconds after it read them,
+    setting the event `listed` once it has read them; any other folder as it is."""
+    real_scandir = os.scandir
+    folder = os.path.realpath(folder)
+
+    def fake(p=".", *a, **kw):
+        if isinstance(p, int) or os.path.realpath(os.fsdecode(p)) != folder:
+            return real_scandir(p, *a, **kw)
+        with real_scandir(p, *a, **kw) as it:
+            entries = list(it)
+        listed.set()
+        time.sleep(delay)
+        return _Listed(entries)
+    return mock.patch.object(os, "scandir", fake)
+
+
+def detach_at(mnt):
+    """Detaches the disk image mounted at the folder `mnt`, if one is mounted there."""
+    if os.path.ismount(mnt):
+        subprocess.run([HDIUTIL, "detach", mnt, "-force"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=120)
 
 
 def wait_settled(folder):
@@ -125,7 +171,8 @@ class KeptListingChecks(object):
             self.skipTest("hdiutil can't attach the image here: %s" % e)
         if out.returncode != 0:
             self.skipTest("hdiutil can't attach the image here (exit %d)" % out.returncode)
-        devs = [e["dev-entry"] for e in plistlib.loads(out.stdout).get("system-entities", ()) if "dev-entry" in e]
+        self.addCleanup(detach_at, mnt)                        # before anything below can fail
+        devs =[e["dev-entry"] for e in plistlib.loads(out.stdout).get("system-entities", ()) if "dev-entry" in e]
         whole = sorted(devs, key=len)[0]
         self.addCleanup(subprocess.run, [HDIUTIL, "detach", whole, "-force"], stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL, timeout=120)
@@ -222,3 +269,66 @@ class KeptListingChecks(object):
         self.assertEqual(errors, [])
         self.assertEqual(wrong, [])
         self.assertEqual(seen, [STORE, "read"] * 20)
+
+    def test_many_threads_reading_a_folder_while_it_is_renamed_see_each_rename_once_it_has_landed(self):
+        # The volume is slow to list the folder, and each rename lands while a thread holds a listing from before
+        # it: a listing kept from then on must not answer for the folder as the rename left it.
+        base = K.mkdtemp("hf-kl-contended-")
+        self.addCleanup(shutil.rmtree, base, True)
+        if not K.case_insensitive(base):
+            self.skipTest("the temp volume is case-sensitive")
+        d = self.folder(base)
+        path = os.path.join(d, "webkit", "a.md")
+        lock, listed, stop = threading.Lock(), threading.Event(), threading.Event()
+        state = {"renames": 0, "renaming": False}
+        errors, wrong, seen = [], [], []
+
+        def answer(renames):
+            return "read" if renames % 2 == 0 else STORE
+
+        def outcome():
+            try:
+                return "read" if G.safe_read_bytes(path) == K.TEXT.encode() else "wrong"
+            except G.Refused as e:
+                return e.reason
+
+        def reader():
+            while not stop.is_set():
+                with lock:
+                    before = (state["renames"], state["renaming"])
+                try:
+                    got = outcome()
+                except Exception as e:                         # noqa: BLE001 (any other error is the finding)
+                    errors.append(repr(e))
+                    continue
+                with lock:
+                    after = (state["renames"], state["renaming"])
+                if before == after and not before[1] and got != answer(before[0]):   # no rename during the read
+                    wrong.append((before[0], got))
+        with mock.patch.object(C, "ROOTS", {"file": [Path(base)]}), mock.patch.object(G, "_SETTLED", 0.0), \
+                slow_scandir(d, 0.01, listed):
+            self.assertEqual(outcome(), "read")
+            threads = [threading.Thread(target=reader) for _ in range(6)]
+            for t in threads:
+                t.start()
+            try:
+                for i in range(30):
+                    listed.clear()
+                    K.write(d, "other%d.md" % i)               # a change: the next reads list the folder again
+                    self.assertTrue(listed.wait(10), "no thread listed the folder")
+                    with lock:
+                        state["renaming"] = True
+                    a, b = ("Webkit", "WebKit") if i % 2 == 0 else ("WebKit", "Webkit")
+                    os.rename(os.path.join(d, a), os.path.join(d, b))   # while a listing from before is in hand
+                    with lock:
+                        state["renames"] += 1
+                        state["renaming"] = False
+                    time.sleep(0.04)                            # the reads in hand when it landed are over
+                    seen.append(outcome())
+            finally:
+                stop.set()
+                for t in threads:
+                    t.join(60)
+        self.assertEqual(errors, [])
+        self.assertEqual(wrong, [])
+        self.assertEqual(seen, [STORE, "read"] * 15)

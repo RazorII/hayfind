@@ -1,7 +1,8 @@
 """test_v_kept_listing.py: the kept folder listing where a folder's times are coarse or behind, and under many threads,
 on the venv's Python, the interpreter the server runs on: a user's folder renamed to a browser store's right after a
 read kept the listing is refused at once on an exFAT volume (an image the test makes and detaches), with times in
-whole seconds, and with exact times 5 seconds behind the clock; and many threads at once read as one does.
+whole seconds, and with exact times 5 seconds behind the clock; many threads at once read as one does; and
+threads reading a folder while it is renamed see each rename once it has landed.
 
     scripts/run-tests.sh test_v_kept_listing
 
