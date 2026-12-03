@@ -674,6 +674,18 @@ def _pinned_folder(key):
 LOAD_FOLDER_PREFIX = "model-load-"
 _LOAD_FOLDER = re.compile(r"model-load-(\d+)-")
 _IN_USE = set()                             # the load folders this process's loads are running in now
+SPARE_FOLDER = "/var/empty"                 # where a load runs when none can be made (a full disk, say)
+
+
+def _spare_folder():
+    """SPARE_FOLDER when it is a folder that holds nothing and this process can't write to, so a name looked for
+    there finds nothing either; else None."""
+    try:
+        if os.path.isdir(SPARE_FOLDER) and not os.listdir(SPARE_FOLDER) and not os.access(SPARE_FOLDER, os.W_OK):
+            return SPARE_FOLDER
+    except OSError:
+        pass
+    return None
 
 
 def _pid_alive(pid):
@@ -717,14 +729,25 @@ def _load_folder():
     """The body runs with a fresh, empty working folder made for it in the state folder (C.HOME, which only setup
     makes: an OSError when it isn't there, and nothing is made); afterwards the process is back in the working
     folder it had (by an open descriptor; when that folder can't be opened, by its path; when that can't be had
-    either, the home folder) and the folder is removed, whatever the body did. The working folder is the
-    process's: nothing else runs while a model loads."""
+    either, the home folder) and the folder is removed, whatever the body did. When the state folder is there but
+    no folder can be made in it (a full disk, say), the body runs in _spare_folder() instead, and the OSError
+    stands when there is none. The working folder is the process's: nothing else runs while a model loads."""
+    import errno
     state = str(C.HOME)
     _sweep_load_folders(state)
-    folder = tempfile.mkdtemp(prefix="%s%d-" % (LOAD_FOLDER_PREFIX, os.getpid()), dir=state)
-    _IN_USE.add(folder)
     try:
-        os.chmod(folder, 0o700)
+        folder = tempfile.mkdtemp(prefix="%s%d-" % (LOAD_FOLDER_PREFIX, os.getpid()), dir=state)
+    except OSError as e:
+        run_in = _spare_folder() if e.errno != errno.ENOENT else None
+        if run_in is None:
+            raise
+        folder = None
+    else:
+        run_in = folder
+        _IN_USE.add(folder)
+    try:
+        if folder is not None:
+            os.chmod(folder, 0o700)
         back, where = None, None
         try:
             back = os.open(".", os.O_RDONLY)
@@ -734,9 +757,9 @@ def _load_folder():
             except OSError:
                 where = os.path.expanduser("~")
         try:
-            os.chdir(folder)
+            os.chdir(run_in)
             try:
-                yield folder
+                yield run_in
             finally:
                 if back is not None:
                     os.fchdir(back)
@@ -746,8 +769,9 @@ def _load_folder():
             if back is not None:
                 os.close(back)
     finally:
-        shutil.rmtree(folder, ignore_errors=True)
-        _IN_USE.discard(folder)
+        if folder is not None:
+            shutil.rmtree(folder, ignore_errors=True)
+            _IN_USE.discard(folder)
 
 
 class Embedder:

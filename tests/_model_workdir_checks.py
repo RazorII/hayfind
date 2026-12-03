@@ -344,6 +344,20 @@ class ModelWorkdirChecks(object):
                 self.assertTrue(self.seen[0]["kept"], self.seen)
                 self.assertEqual(self.load_folders(), [])
 
+    def test_a_state_folder_nothing_can_be_made_in_still_loads_in_an_empty_folder(self):
+        os.chmod(self.state, 0o500)                         # as a full disk would: no load folder can be made
+        self.addCleanup(os.chmod, self.state, 0o700)
+        for what, key, row, load in self.loaders():
+            with self.subTest(loader=what):
+                self.fresh()
+                self.snapshot(row["id"], row["rev"])
+                load(key)
+                got = self.seen[0]
+                self.assertEqual(got["id"], _ident("/var/empty"))
+                self.assertEqual(got["listing"], [])
+                self.assertEqual(_ident("."), _ident(self.here))
+                self.assertEqual(os.listdir(self.state), [])
+
     def test_without_a_state_folder_the_load_stops_before_the_library_is_asked(self):
         missing = os.path.join(self.tmp, "no-state")
         key = "f2llm-v2-0.6b"
