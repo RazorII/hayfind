@@ -244,8 +244,8 @@ def maybe_autodeploy(cmd):
     r = subprocess.run(["/bin/bash", str(LIBEXEC / "deploy.sh")], capture_output=True, text=True,
                        env=dict(os.environ, _HAYFIND_DEPLOY_GIT="1"))   # a terminal run: record the commit
     if r.returncode != 0:
-        print("hayfind: deploy failed (%d); the deployed copy may be stale: %s"
-              % (r.returncode, (r.stderr or r.stdout).strip()[-300:]), file=sys.stderr)
+        print(term_text("hayfind: deploy failed (%d); the deployed copy may be stale: %s"
+                        % (r.returncode, (r.stderr or r.stdout).strip()[-300:])), file=sys.stderr)
 
 
 def exec_venv(name, args):

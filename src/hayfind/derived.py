@@ -1195,7 +1195,7 @@ def status():
 
 
 def main(argv=None):
-    from hayfind.cli import term_text                   # every line below that names what a user or a file gave
+    from hayfind.cli import json_text, term_text        # every line below that names what a user or a file gave
     ap = argparse.ArgumentParser(prog="derived", description="The derived-text store and the re-derive gate.")
     sub = ap.add_subparsers(dest="cmd")
     sub.add_parser("check", help="read the installed producers' versions and queue the documents of a moved one")
@@ -1226,7 +1226,7 @@ def main(argv=None):
         print("derived: --n must be at least 1", file=sys.stderr)
         return 2
     if a.cmd != "status" and not C.HOME.is_dir():
-        print("derived: %s doesn't exist: run setup first" % C.HOME, file=sys.stderr)
+        print(term_text("derived: %s doesn't exist: run setup first" % C.HOME), file=sys.stderr)
         return 3
     deadline = None
     if a.cmd == "apply":                                # a bad deadline is a usage error, before any refusal
@@ -1269,7 +1269,7 @@ def main(argv=None):
         else:
             st = status()
             if a.json:
-                print(json.dumps(st, ensure_ascii=False, sort_keys=True))
+                print(json_text(json.dumps(st, ensure_ascii=False, sort_keys=True)))
             elif not st:
                 print("derived: no store yet")
             else:

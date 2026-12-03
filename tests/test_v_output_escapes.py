@@ -2,8 +2,8 @@
 around or breaks it where it can't be seen, on the venv's Python, the interpreter the server
 runs on: text output escapes the direction overrides and
 isolates, the line and paragraph separators and a byte-order mark, leaves the zero-width characters and direction
-marks as they are, and so do format_results, collect's refusals and other lines, the pages lines and the derived
-lines.
+marks as they are, and so do format_results, collect's refusals and other lines, the pages lines, the derived
+lines and a failed automatic deploy's line.
 
     scripts/run-tests.sh test_v_output_escapes
 
@@ -38,6 +38,10 @@ class TestPagesLine(K.PagesLineChecks, unittest.TestCase):
 
 
 class TestDerivedLine(K.DerivedLineChecks, unittest.TestCase):
+    pass
+
+
+class TestDeployLine(K.DeployLineChecks, unittest.TestCase):
     pass
 
 

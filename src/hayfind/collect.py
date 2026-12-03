@@ -1039,7 +1039,7 @@ def _parse_sources(values):
 
 
 def main(argv=None):
-    from hayfind.cli import term_text                   # every line below that names what a user or a file gave
+    from hayfind.cli import json_text, term_text        # every line below that names what a user or a file gave
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "collect":
         argv = argv[1:]
@@ -1072,7 +1072,7 @@ def main(argv=None):
         print("collect: --limit must be at least 1", file=sys.stderr)
         return 2
     if not C.HOME.is_dir():
-        print("collect: %s doesn't exist: run `hayfind setup` first" % C.HOME, file=sys.stderr)
+        print(term_text("collect: %s doesn't exist: run `hayfind setup` first" % C.HOME), file=sys.stderr)
         return 3
     if GUARD_ERROR is not None:
         print(term_text("collect: refused: %s. Nothing was read: restore the folder (or fix the plug-in), or take it "
@@ -1094,7 +1094,7 @@ def main(argv=None):
         print(term_text("collect: secret scan failed, nothing from that batch was stored: %s" % e), file=sys.stderr)
         return 1
     if a.json:
-        print(json.dumps(res, ensure_ascii=False, sort_keys=True))
+        print(json_text(json.dumps(res, ensure_ascii=False, sort_keys=True)))
     else:
         keys = [k for k in C.STAT_KEYS["collect"] if res.get(k)]
         print(term_text("collect %s: %s" % ("ok" if res["ok"] else "FAILED",

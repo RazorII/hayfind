@@ -12,8 +12,10 @@ What they hold the code to:
   * client.format_results gives text output already filtered, and JSON with DEL and the C1 controls as escapes,
     for any caller that prints it;
   * collect's refusals and its other error and summary lines, the `pages:` lines and the `derived:` lines (the
-    re-derive steps' own lines and the command's errors and status) go through the same filter;
-  * --json output keeps every character of the answer, as before.
+    re-derive steps' own lines and the command's errors and status), a missing state folder's line among them, and
+    the line a failed automatic deploy prints, go through the same filter;
+  * --json output keeps every character of the answer, as before, and collect's and derived status's --json write
+    DEL and the C1 controls as escapes, as search's does.
 Every document, path, page and query here is invented.
 
 stdlib only; runs on /usr/bin/python3 3.9 and the venv.
@@ -52,6 +54,8 @@ os.environ["HAYFIND_NO_LAUNCHD"] = "1"
 require_temp_home("_output_escape_checks")
 os.makedirs(os.environ["HAYFIND_HOME"], mode=0o700, exist_ok=True)
 
+from pathlib import Path                   # noqa: E402
+
 from hayfind import cli                    # noqa: E402
 from hayfind import client                 # noqa: E402
 from hayfind import collect as L           # noqa: E402
@@ -60,7 +64,9 @@ from hayfind import derived as D           # noqa: E402
 from hayfind import fetch as F             # noqa: E402
 from hayfind import guard as G             # noqa: E402
 from hayfind import redact as X            # noqa: E402
+from hayfind import registry as R          # noqa: E402
 from hayfind import schema                 # noqa: E402
+from hayfind import sources as S           # noqa: E402
 
 BACKSLASH = chr(92)
 ESC, BEL, TAB = chr(27), chr(7), chr(9)
@@ -126,6 +132,17 @@ def refused_run(test, which, why):
     test.assertEqual(r.returncode, 5, r.stdout + r.stderr)
     test.assertEqual(r.stdout, "")
     return r.stderr
+
+
+# A state folder that isn't there, named with an override and a control sequence.
+MISSING_HOME = Path("/tmp/invented/st" + RLO + "ate" + OSC_TITLE)
+# A --deadline that isn't HH:MM.
+BAD_DEADLINE = "9" + RLO + ":00" + OSC_TITLE
+
+
+def no_controls(test, text):
+    """No control character raw but tab and newline: what --json leaves a terminal."""
+    test.assertEqual(sorted({"%04x" % ord(ch) for ch in text if ch in CONTROLS}), [])
 
 
 def run_main(fn, argv):
@@ -303,6 +320,39 @@ class CollectLineChecks(object):
         escaped(self, out, (0x202E, 0xFEFF))
         self.assertIn("incomplete (nothing deleted): notes" + esc(0x202E), out)
 
+    def test_a_registry_or_profile_error_escapes_them(self):
+        for exc in (ValueError("the profile names /tmp/invented/plug" + RLO + "ins " + MIXED),
+                    R.RegistryError("bad_spec", "a reader in /tmp/invented/r" + RLO + " " + MIXED)):
+            def refuse(*a, **k):
+                raise exc
+            with mock.patch.object(S, "run_order", refuse):
+                rc, out, err = run_main(L.main, [])
+            self.assertEqual(rc, 2)
+            self.assertEqual(out, "")
+            escaped(self, err)
+            self.assertTrue(err.startswith("collect: "), err)
+            self.assertIn("/tmp/invented/", err)
+
+    def test_a_missing_state_folder_escapes_its_path(self):
+        with mock.patch.object(C, "HOME", MISSING_HOME):
+            rc, out, err = self.collect()
+        self.assertEqual(rc, 3)
+        escaped(self, err, (0x202E,))
+        self.assertTrue(err.startswith("collect: /tmp/invented/st" + esc(0x202E) + "ate]0;window title"), err)
+
+    def test_a_bad_deadline_is_escaped(self):
+        rc, out, err = self.collect("--deadline", BAD_DEADLINE)
+        self.assertEqual(rc, 2)
+        escaped(self, err, (0x202E,))
+        self.assertTrue(err.startswith("collect: "), err)
+
+    def test_its_json_writes_del_and_c1_as_escapes_and_keeps_every_character(self):
+        res = {"ok": True, "incomplete": [], "off": ["mail" + MIXED], "files": 2}
+        rc, out, err = self.collect("--json", run=lambda *a, **k: dict(res))
+        self.assertEqual(rc, 0)
+        no_controls(self, out)
+        self.assertEqual(json.loads(out), res)
+
 
 # ====================================================================== pages
 
@@ -371,6 +421,19 @@ class PagesLineChecks(object):
         escaped(self, err.getvalue(), (0x202E,))
         self.assertIn("no session linked", err.getvalue())
 
+    def test_a_missing_state_folder_escapes_its_path(self):
+        with mock.patch.object(C, "HOME", MISSING_HOME):
+            rc, out, err = self.pages(["sync"])
+        self.assertEqual(rc, 3)
+        escaped(self, err, (0x202E,))
+        self.assertTrue(err.startswith("pages: /tmp/invented/st" + esc(0x202E) + "ate]0;window title"), err)
+
+    def test_a_bad_deadline_is_escaped(self):
+        rc, out, err = self.pages(["fetch", "--deadline", BAD_DEADLINE])
+        self.assertEqual(rc, 2)
+        escaped(self, err, (0x202E,))
+        self.assertTrue(err.startswith("pages: "), err)
+
     def test_a_skipped_or_routed_refetch_escapes_the_url_and_the_rule(self):
         st = SimpleNamespace(fetch=True, plugin_paths=[])
 
@@ -437,7 +500,56 @@ class DerivedLineChecks(object):
         escaped(self, out, (0x202E, 0xFEFF, 0x2066))
         self.assertIn("pdf: conv" + esc(0x202E) + " 1.0]0;window title" + esc(0xFEFF), out)
 
+    def test_a_missing_state_folder_escapes_its_path(self):
+        with mock.patch.object(C, "HOME", MISSING_HOME):
+            rc, out, err = run_main(D.main, ["check"])
+        self.assertEqual(rc, 3)
+        escaped(self, err, (0x202E,))
+        self.assertTrue(err.startswith("derived: /tmp/invented/st" + esc(0x202E) + "ate]0;window title"), err)
+
+    def test_a_bad_deadline_is_escaped(self):
+        rc, out, err = run_main(D.main, ["apply", "--deadline", BAD_DEADLINE])
+        self.assertEqual(rc, 2)
+        escaped(self, err, (0x202E,))
+        self.assertTrue(err.startswith("derived: "), err)
+
+    def test_status_json_writes_del_and_c1_as_escapes_and_keeps_every_character(self):
+        st = {"kinds": {"pdf": {"current": {"tool": "conv" + MIXED, "tool_version": "1.0", "key": "0123456789ab"},
+                                "queue": {"queued": 1}, "verdict": None}},
+              "derived_text": {"rows": 1, "stale": 0}, "seen_paths": 2}
+        with mock.patch.object(D, "status", lambda: st):
+            rc, out, err = run_main(D.main, ["status", "--json"])
+        self.assertEqual(rc, 0)
+        no_controls(self, out)
+        self.assertEqual(json.loads(out), st)
+
     def test_the_guards_refusal_escapes_them(self):
         err = refused_run(self, "derived", "a deny-list in /tmp/invented/x" + RLO + OSC_TITLE + " can't load")
         escaped(self, err, (0x202E,))
         self.assertTrue(err.startswith("derived: refused: a deny-list in /tmp/invented/x" + esc(0x202E)), err)
+
+
+# ====================================================================== the automatic deploy
+
+class DeployLineChecks(object):
+    def test_a_failed_deploy_escapes_what_deploy_printed(self):
+        root = Path(tempfile.mkdtemp(prefix="hf-oe-dep-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, str(root), True)
+        (root / "code").mkdir()
+        calls = []
+
+        def failed(argv, *a, **kw):
+            calls.append([str(x) for x in argv])
+            return subprocess.CompletedProcess(argv, 1, "", "deploy.sh: can't copy /tmp/invented/p" + RLO + " "
+                                               + MIXED)
+
+        env = dict((k, v) for k, v in os.environ.items() if k != "HAYFIND_NO_AUTODEPLOY")
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(C.P, "code", root / "code"), \
+                mock.patch.object(cli, "running_from_deploy", lambda: False), \
+                mock.patch.object(cli.subprocess, "run", failed), contextlib.redirect_stderr(err):
+            cli.maybe_autodeploy("gc")
+        self.assertEqual(len([c for c in calls if c[-1].endswith("deploy.sh")]), 1, calls)
+        escaped(self, err.getvalue())
+        self.assertTrue(err.getvalue().startswith("hayfind: deploy failed (1); "), err.getvalue())
+        self.assertIn("/tmp/invented/p" + esc(0x202E), err.getvalue())
