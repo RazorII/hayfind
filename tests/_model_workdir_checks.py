@@ -18,6 +18,10 @@ What they hold the code to:
     by the next load, and so is one named for this process that no load of this process is using (an earlier
     process's with the same id); a live process's, the one a load is using and any other entry stay;
   * with no state folder the load stops with an OSError before the library is asked, and nothing is made;
+  * when the state folder is there but no load folder can be made in it (it can't be written to, a full disk, a
+    read-only volume), the load runs in the spare folder (/var/empty) only if that is a folder that holds nothing
+    and this account can't write to, and leaves it as it was; when it is writable, holds something or is missing,
+    the error stands and the library isn't asked;
   * the way back is an open descriptor; when the working folder can't be opened, its path; when that can't be had
     either, the home folder.
 
@@ -27,6 +31,7 @@ model loads, and every folder and file here is invented. stdlib only; runs on /u
 """
 from __future__ import annotations
 
+import errno
 import json
 import os
 import shutil
@@ -357,6 +362,58 @@ class ModelWorkdirChecks(object):
                 self.assertEqual(got["listing"], [])
                 self.assertEqual(_ident("."), _ident(self.here))
                 self.assertEqual(os.listdir(self.state), [])
+
+    def test_a_full_disk_or_a_read_only_volume_also_loads_in_the_empty_folder(self):
+        for code in (errno.ENOSPC, errno.EROFS):
+            for what, key, row, load in self.loaders():
+                with self.subTest(error=errno.errorcode[code], loader=what):
+                    self.fresh()
+                    self.snapshot(row["id"], row["rev"])
+                    with mock.patch.object(M.tempfile, "mkdtemp", side_effect=OSError(code, os.strerror(code))):
+                        load(key)
+                    got = self.seen[0]
+                    self.assertEqual(got["id"], _ident("/var/empty"))
+                    self.assertEqual(got["listing"], [])
+                    self.assertEqual(_ident("."), _ident(self.here))
+                    self.assertEqual(M._IN_USE, set())
+                    self.assertEqual(self.load_folders(), [])
+
+    def test_only_an_empty_folder_this_account_cant_write_to_is_used_and_it_is_left_as_it_was(self):
+        os.chmod(self.state, 0o500)                         # no load folder can be made
+        self.addCleanup(os.chmod, self.state, 0o700)
+        writable = os.path.join(self.tmp, "spare-writable")
+        os.mkdir(writable, 0o700)
+        holding = os.path.join(self.tmp, "spare-holding")   # holds a folder named like a configured name
+        os.makedirs(os.path.join(holding, *NAMED[0].split("/")))
+        os.chmod(holding, 0o500)
+        self.addCleanup(os.chmod, holding, 0o700)
+        good = os.path.join(self.tmp, "spare-good")
+        os.mkdir(good, 0o500)
+        self.addCleanup(os.chmod, good, 0o700)
+        for spare in (writable, holding, os.path.join(self.tmp, "spare-missing")):
+            for what, key, row, load in self.loaders():
+                with self.subTest(spare=os.path.basename(spare), loader=what):
+                    self.fresh()
+                    self.snapshot(row["id"], row["rev"])
+                    with mock.patch.object(M, "SPARE_FOLDER", spare):
+                        with self.assertRaises(PermissionError):
+                            load(key)
+                    self.assertEqual(self.seen, [])                # the library isn't asked
+                    self.assertEqual(_ident("."), _ident(self.here))
+                    self.assertEqual(os.listdir(self.state), [])
+        self.behaviour["fail"] = True                        # a failed load leaves the spare folder too
+        for what, key, row, load in self.loaders():
+            with self.subTest(spare="spare-good", loader=what):
+                self.fresh()
+                self.snapshot(row["id"], row["rev"])
+                with mock.patch.object(M, "SPARE_FOLDER", good):
+                    with self.assertRaises(RuntimeError):
+                        load(key)
+                self.assertTrue(os.path.isdir(good))
+                self.assertEqual(os.listdir(good), [])
+                self.assertEqual(self.seen[0]["id"], _ident(good))
+                self.assertEqual(self.seen[0]["listing"], [])
+                self.assertEqual(_ident("."), _ident(self.here))
 
     def test_without_a_state_folder_the_load_stops_before_the_library_is_asked(self):
         missing = os.path.join(self.tmp, "no-state")

@@ -670,7 +670,8 @@ def _pinned_folder(key):
 # anything else, and the refusal above reads only the files it knows of. So each load runs in a fresh, empty folder
 # made for it in the state folder (0700, model-load-<pid>-...), never in the folder the process started in (the
 # home folder, for every job and the server), and the process goes back and the folder goes once the load has
-# ended, however it ended. A folder a killed load left is removed by the next load.
+# ended, however it ended. A folder a killed load left is removed by the next load. When no folder can be made
+# there, the load runs in an empty folder this account can't write to (_spare_folder), which stays as it was.
 LOAD_FOLDER_PREFIX = "model-load-"
 _LOAD_FOLDER = re.compile(r"model-load-(\d+)-")
 _IN_USE = set()                             # the load folders this process's loads are running in now
