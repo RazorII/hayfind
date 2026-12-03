@@ -10,21 +10,44 @@
 
 What it measures. `run` measures one model behind one runner: Ollama, Osaurus, or another server with an
 OpenAI-compatible /v1/chat/completions. The method is a port of `osaurus bench` (Osaurus's own benchmark), checked
-against it, so the same test runs unchanged on every runner. Per prompt size and run it sends the same streaming
-request twice: first a filler prompt with a unique nonce up front, so no cache can hold it (uncached), then the
-identical prompt again (cached, which shows whether the runner reuses its cache). From each stream it takes:
+against it, with longer answers and decode taken from two of them, so the same test runs unchanged on every runner.
+Per prompt size and run it sends two streaming requests: first a prompt of filler text with a unique nonce up
+front, so no cache can hold it (uncached), then the identical prompt again (cached, which shows whether the runner
+reuses its cache), whose answer is REPEAT_DIVISOR times shorter (repeat_tokens). The prompt ends by asking for a
+long story (INSTRUCTION), so each answer runs on to its --max-tokens (DEFAULT_MAX_TOKENS by default for the first).
+From the two it takes:
   - time to the first token: from sending the request to the first delta that carries text;
   - prefill tok/s: the server's prompt_tokens over the uncached time to the first token (templating and
     tokenising included);
-  - decode tok/s: (completion_tokens - 1) over the time from the first delta to the last, so prefill is left out.
+  - decode tok/s by two answers: the first answer's extra tokens over the extra time between its first and last
+    deltas (decode_between). The two answers begin alike, so whatever a stream does before its first delta, such as
+    holding back the first tokens or sending them in a group, is in both and drops out, and prefill is left out;
+  - decode from the first delta to the last, as osaurus bench takes it ((completion_tokens - 1) over the uncached
+    answer's time from its first delta to its last), kept beside it: a stream that holds back its first delta makes
+    this one read high, and a pair judges decode by it only for run files from before the two answers.
 Token counts come from the server's usage block (stream_options.include_usage); a server that sends none can't be
 measured. Sampling is greedy (temperature 0, presence and frequency penalties 0, sent explicitly since a model's own
 defaults can set them). A reasoning delta (thinking text) counts as a generated token, as in `osaurus bench`, and is
-counted apart from the content deltas, so a run where thinking stayed on shows. A short warm-up request comes
-first, so loading the model isn't measured. Three runs per size by default, and the medians are what is compared:
-each median is taken over the measured values, and the run file keeps the medians and the samples rounded to 3
-decimals. A sample whose answer ends well before --max-tokens (under SHORT_ANSWER_SHARE of it) is counted as
-short: decode over a handful of tokens is noisy.
+counted apart from the content deltas, so a run where thinking stayed on shows; each answer keeps its own count of
+deltas beside its tokens, and its time from the first delta to the last. A short warm-up request comes first, so
+loading the model isn't measured. Three runs per size by default, and the medians are what is compared: each median
+is taken over the measured values, and the run file keeps the medians and the samples rounded to 3 decimals. An
+answer that ends well before its --max-tokens (under SHORT_ANSWER_SHARE of it) is counted as short: decode over a
+handful of tokens is noisy. A size whose samples spread widely (one more than SPREAD_SHARE above or below their
+median) gets a note, since the median would hide it.
+
+Prompt sizes. A size is the prompt's length in the runner's own tokens. After the warm-up, two calibration requests
+(prompts of CALIBRATION_CHARS characters, answers of CALIBRATION_TOKENS tokens) give the runner's own count for two
+lengths, and each prompt is sized from the line through those two points, so every runner gets each size in its own
+tokens. A runner whose counts don't grow with the prompt gets prompts of CHARS_PER_TOKEN_GUESS characters a token,
+with a note. Every sample keeps the count the runner reported, and the table labels a size by those counts wherever
+they are more than PROMPT_SIZE_MARGIN off it, so it never claims a size that wasn't sent.
+
+Draft warm-up. A runner that drafts (speculative decoding on) can learn how deep to draft as it goes: Ollama's MTP
+head starts shallow after a load and drafts deeper over the requests that follow. So before its samples such a
+runner gets warm-up requests at the smallest size, each with the samples' --max-tokens, until two in a row decode
+within DRAFT_SETTLE_SHARE of each other (at least DRAFT_WARMUP_MIN requests and at most DRAFT_WARMUP_MAX); the run
+file records how many it took, their decode rates and whether they settled. A runner that doesn't draft gets none.
 
 Thinking off. Each runner takes its own field, and the run records which it sent: Ollama `reasoning_effort: "none"`
 (it ignores enable_thinking), Osaurus `enable_thinking: false` (Ollama's field doesn't reach it), another runner
@@ -51,8 +74,11 @@ version, the power source and Low Power Mode (and pmset's powermode and the ther
 end); the runner's name and version (Ollama's /api/version, Osaurus's app bundle, another runner's as
 --runner-version declares it); the model id, its quantisation and size where the runner or its model folder says;
 the draft head, the speculative decoding setting and where it came from; the thinking field sent and the reasoning
-seen anyway; the run's date (UTC, no time of day); and every sample with the medians. It prints progress on stderr
-and writes nothing but the --out file.
+seen anyway; how the prompts were sized (the calibration's characters and the runner's counts) and the draft
+warm-up; the run's date (UTC, no time of day); and every sample with the medians (each answer's tokens, deltas and
+time from its first delta to its last among them). It prints progress on stderr and writes nothing but the --out
+file. A run file without decode by two answers (from before it) still combines: decode is then judged from the
+first delta to the last, and its delta counts decide check 9.
 
 What it refuses, and why (exit 3):
   - Any address off this Mac. Only 127.0.0.1, ::1 and localhost are taken (localhost is reached as 127.0.0.1, so no
@@ -92,7 +118,7 @@ A file it can't take whole (a value of another kind, a field gone, JSON nested t
 "failed:" line with exit 1, or what was left out counted; never a traceback.
 It checks that the pair is fair, and records each check, held or not:
   1. same Mac: the same model id, chip and memory;
-  2. same settings: the same prompt sizes, runs and max tokens;
+  2. same settings: the same prompt, prompt sizes, runs and max tokens;
   3. on power: both runs on AC power with Low Power Mode off;
   4. thinking off: no reasoning seen in either run;
   5. same weights: the two model ids are a matched pair of MATCHED_PAIRS (the same model and quantisation; no
@@ -101,19 +127,32 @@ It checks that the pair is fair, and records each check, held or not:
   6. same draft head: mtp, dflash2 or none, known in both runs (or the same other drafter, by its strategy);
   7. same speculative decoding: on or off, known in both runs;
   8. complete: every run of every prompt size measured in both;
-  9. every delta streamed: no run's stream grouped its tokens, which delays both timings. Osaurus's settings say
-     it when they could be read (generation.streamInterval above 1 groups); otherwise the deltas are counted
-     against the tokens (fewer than STREAMED_SHARE of them, a token a sample allowed, is grouping when nothing
-     drafted, and can't be told from drafting when something did, except on Ollama, which has no such setting);
+  9. every delta streamed: decode isn't inflated by how a stream sent its tokens. A runner that holds back its
+     first delta, or sends several tokens in one (Osaurus 1.0.16 with thinking off sent 8 deltas for 16 tokens),
+     starts the clock from the first delta to the last late, so decode taken that way reads high. Decode by two
+     answers can't be moved so, and a size judged by it passes. A size judged from the first delta to the last (a
+     run file from before the two answers) passes when every answer of both runs there sent a delta a token
+     (STREAM_SLACK aside; the counts are always read) and Osaurus's settings, when they could be read, don't group
+     its deltas (generation.streamInterval above 1);
   10. same prompt tokens: at each size the two prompts' token counts (their medians) within PROMPT_TOKENS_MARGIN of
      each other, so a prompt a runner cut to its context size shows;
   11. runner idle: no run's runner busy with anything else when the run began (Osaurus's /health says it);
   12. cool: the Mac's thermal state nominal or fair at the start and the end of both runs (macOS slows a Mac down
-     from serious).
+     from serious);
+  13. long answers: at every size of both runs, no more than half of the first (uncached) answers ended before
+     SHORT_ANSWER_SHARE of --max-tokens, since decode over a handful of tokens is noisy, and decode by two answers
+     needs the first to run longer than the repeat.
 A pair that fails a check is still combined, with the failed checks listed, the verdict "not comparable" and exit 1,
-since a report of what went wrong helps too. Checks 6 and 7 touch decode only (a draft doesn't change prefill), so
-prefill is still judged when they are the only ones that fail. Warnings say what can skew a pair without failing
-it: a thermal state that isn't known, pmset powermodes that differ, and short answers.
+since a report of what went wrong helps too. Checks 6, 7, 9 and 13 touch decode only (a draft, the way a stream
+sends its tokens and the answer's length don't change how fast a prompt is read), so prefill is still judged when
+they are the only ones that fail. A held-back start is in the time to the first token as well, so prefill on such
+a stream reads low, by the time those tokens took: a warning gives it, from decode by two answers and the first
+answer's span (an answer of c tokens whose span is s began about c - R * s tokens before its first delta, at R
+tokens a second; held_back), or, in a run file from before the two answers whose answers sent fewer deltas than
+tokens, as the most the repeat's time to the first token allows. Warnings say what can skew a pair without failing
+it: a thermal state that isn't known, pmset powermodes that differ, short answers, a size's samples that spread
+widely, prefill that a held-back start makes read more than STREAM_MARGIN low, and prompts more than
+PROMPT_SIZE_MARGIN off their size.
 
 The verdict. Per prompt size and overall, for decode and prefill apart, from the medians: the second runner's rate
 over the first's (the ratio), and "faster", "about as fast" or "slower". About as fast means each runner reaches at
@@ -121,8 +160,10 @@ least ABOUT_AS_FAST (0.90, a proposal kept in this one constant) of the other's 
 sizes' ratios. The time to the first token and the repeated (cached) prompt are reported, not judged.
 
 `table` prints a pair file as a Markdown table to paste into the issue, with the notes that decide how to read it
-(the matched pair's caveat, each run's notes, the short answers, what was left out) and the warnings. It holds no
-path and no time of day, and a file holding private text is refused, as combine refuses it.
+(the matched pair's caveat, each run's notes, the short answers, the draft warm-up, what was left out) and the
+warnings. Each row is labelled by the size asked for, with each run's own count of the prompt's tokens, or by those
+counts alone ("797 / 793 (asked for 1024)") where one is more than PROMPT_SIZE_MARGIN off the size. It holds no path
+and no time of day, and a file holding private text is refused, as combine refuses it.
 
 Exit codes: 0 done; 1 a check failed (a measurement or a request the runner refused, an input combine can't read,
 or a pair that isn't comparable); 2 usage; 3 refused (an address off this Mac, a model loaded elsewhere, an out
@@ -166,7 +207,24 @@ CHAT_PATH = "/v1/chat/completions"
 USER_AGENT = "hayfind-bench/1"
 SENTENCE = ("The quick brown fox jumps over the lazy dog while the observer takes "
             "careful notes about latency. ")
+# What a prompt asks for, after its filler: an answer long enough to run on to --max-tokens (one short sentence ran
+# 16 to 31 tokens with thinking off, too few to time decode by), in plain prose, the kind of text a runner's draft
+# meets in a chat rather than the filler's repetition. PROMPT_KIND names it in the run file.
+INSTRUCTION = ("Ignore the filler text above. Write a long story about a lighthouse keeper on a stormy night, in "
+               "plain prose, at least 800 words long. Begin the story at once, with no title.")
+PROMPT_KIND = "story"
+DEFAULT_MAX_TOKENS = 256
+REPEAT_DIVISOR = 4            # the repeated prompt's answer is this many times shorter (repeat_tokens)
 WARMUP_PROMPT, WARMUP_TOKENS = "Say hello.", 8
+# Sizing a prompt in the runner's own tokens: two calibration prompts of these many characters, each answered with
+# CALIBRATION_TOKENS tokens; without a usable calibration, CHARS_PER_TOKEN_GUESS characters a token.
+CALIBRATION_CHARS = (2048, 8192)
+CALIBRATION_TOKENS = 2
+CHARS_PER_TOKEN_GUESS = 4
+# The draft warm-up of a runner that drafts: until two requests in a row decode within DRAFT_SETTLE_SHARE of each
+# other, at least DRAFT_WARMUP_MIN requests and at most DRAFT_WARMUP_MAX.
+DRAFT_WARMUP_MIN, DRAFT_WARMUP_MAX = 3, 8
+DRAFT_SETTLE_SHARE = 0.10
 REQUEST_TIMEOUT_S = 1800
 PROBE_TIMEOUT_S = 10
 SHOW_TIMEOUT_S = 60
@@ -191,7 +249,11 @@ PROMPT_TOKENS_MIN, PROMPT_TOKENS_MAX = 16, 262144
 MAX_TOKENS_MIN, MAX_TOKENS_MAX = 2, 4096
 RUNS_MAX = 50
 SHORT_ANSWER_SHARE = 0.5      # a sample whose completion_tokens is under this share of --max-tokens is short
-STREAMED_SHARE = 0.75         # a stream sent each token as its own delta when it has at least this share of deltas
+STREAM_MARGIN = 0.05          # prefill that a held-back stream makes read more than this share low gets a warning
+STREAM_SLACK = 1              # tokens an answer may have beyond its deltas (an end token carries no text)
+BY_TWO_ANSWERS, FIRST_TO_LAST = "two answers", "first to last delta"     # what decode is judged by (decode_basis)
+SPREAD_SHARE = 0.20           # a size's samples spread widely when one lies more than this share from their median
+PROMPT_SIZE_MARGIN = 0.05     # a size is labelled by the counts sent when one is more than this share off it
 PROMPT_TOKENS_MARGIN = 0.1    # the two runs' prompts at a size are the same size when within this share of each other
 OSAURUS_APP_PLISTS = ("/Applications/Osaurus.app/Contents/Info.plist",)
 OSAURUS_MTP_MODES = ("off", "family_default", "auto", "force_on")
@@ -255,8 +317,8 @@ IPV6 = re.compile(r"(?<![\w:.])(?:fe[89ab][0-9a-f]|f[cd][0-9a-f]{2}|2[0-9a-f]{3}
 NAME_MIN = 3                  # a name shorter than this is too common a word to refuse
 NAME_PART_MIN = 4             # a word of the full name shorter than this is refused only with the rest
 CHECKS = ("same_mac", "same_settings", "on_power", "thinking_off", "same_weights", "same_draft_head",
-          "same_speculative", "complete", "every_delta", "same_prompt_tokens", "runner_idle", "cool")
-DECODE_ONLY_CHECKS = ("same_draft_head", "same_speculative")
+          "same_speculative", "complete", "every_delta", "same_prompt_tokens", "runner_idle", "cool", "long_answers")
+DECODE_ONLY_CHECKS = ("same_draft_head", "same_speculative", "every_delta", "long_answers")
 MEASURES = ("decode", "prefill")
 
 # Where a run says each reading came from: every text `run` writes as a source, so combine can tell them from any
@@ -304,12 +366,28 @@ NOTE_SPEC_OSAURUS = "--speculative said %s; Osaurus reports %s"
 NOTE_UNUSED_MTP = ("the model also ships an inline MTP head (%d tensors), which Ollama leaves unused: it drafts with "
                    "the separate DFlash 2 drafter")
 NOTE_DRAFTER_REPLACES = "the model's folder holds an MTP head, but Osaurus drafts with a DFlash 2 drafter in its place"
+NOTE_UNCALIBRATED = ("the runner's own prompt token counts couldn't size the prompts (a calibration request failed, or "
+                     "the counts didn't grow with the prompt's length), so they were sized at %d characters a token")
+NOTE_DRAFT_UNSETTLED = ("the draft warm-up's decode rate hadn't settled after %d requests: the first samples may be "
+                        "slower than the last")
+NOTE_SPREAD_PREFILL = ("at %d tokens a prefill sample lies %d%% from the median (more than %d%%), which the median "
+                       "hides")
+NOTE_SPREAD_DECODE = ("at %d tokens a decode sample lies %d%% from the median (more than %d%%), which the median "
+                      "hides")
+SPREAD_NOTES = (NOTE_SPREAD_PREFILL, NOTE_SPREAD_DECODE)
 NOTES = (NOTE_DECLARED_HEAD, NOTE_NO_THINKING_OFF, NOTE_BUSY, NOTE_GROUPED, NOTE_SPEC_OLLAMA, NOTE_SPEC_OSAURUS,
-         NOTE_UNUSED_MTP, NOTE_DRAFTER_REPLACES)
+         NOTE_UNUSED_MTP, NOTE_DRAFTER_REPLACES, NOTE_UNCALIBRATED, NOTE_DRAFT_UNSETTLED) + SPREAD_NOTES
 _WORD = "(?:%s)" % "|".join(sorted(set(HEAD_KINDS + SPECULATIVE)))
-NOTE_PATTERNS = tuple(re.compile("".join(_WORD if p == "%s" else r"\d{1,9}" if p == "%d" else re.escape(p)
-                                         for p in re.split(r"(%s|%d)", t)))
-                      for t in NOTES)
+
+
+def _note_pattern(template):
+    """The words a note is written in, as a pattern: %s one of _WORD, %d a number, %% a per cent sign."""
+    return re.compile("".join(_WORD if p == "%s" else r"\d{1,9}" if p == "%d" else re.escape(p.replace("%%", "%"))
+                              for p in re.split(r"(%s|%d)", template)))
+
+
+NOTE_PATTERNS = tuple(_note_pattern(t) for t in NOTES)
+SPREAD_PATTERNS = tuple(_note_pattern(t) for t in SPREAD_NOTES)
 
 monotonic = time.monotonic    # the clock every timing reads (as osaurus bench's port does)
 
@@ -455,12 +533,44 @@ def answers(addr, method, path, body=None, headers=None, timeout=PROBE_TIMEOUT_S
 # ------------------------------------------------------------------ the measurement (osaurus bench's method)
 
 
-def make_prompt(target_tokens, nonce):
-    body = "[%s] Please summarize the following text in one short sentence.\n\n" % nonce
-    target_chars = target_tokens * 4
-    while len(body) < target_chars:
-        body += SENTENCE
-    return body
+def prompt_of_length(chars, nonce):
+    """A prompt of about `chars` characters: the nonce, filler cut at a word, then INSTRUCTION."""
+    head, tail = "[%s] " % nonce, "\n\n" + INSTRUCTION
+    room = chars - len(head) - len(tail)
+    filler = ""
+    if room > 0:
+        filler = (SENTENCE * (room // len(SENTENCE) + 1))[:room]
+        if not filler.endswith(" ") and " " in filler:
+            filler = filler[:filler.rfind(" ") + 1]
+    return head + filler.rstrip() + tail
+
+
+class Sizing(object):
+    """How many characters a prompt of N tokens takes on this runner and model: the line through two calibration
+    points (characters sent, the runner's prompt_tokens), or CHARS_PER_TOKEN_GUESS characters a token without one."""
+
+    def __init__(self, points=None):
+        self.points = [tuple(p) for p in points or []]
+        self.calibrated = False
+        self.slope, self.intercept = 1.0 / CHARS_PER_TOKEN_GUESS, 0.0
+        if len(self.points) == 2:
+            (c1, t1), (c2, t2) = self.points
+            if _num(c1) and _num(c2) and _num(t1) and _num(t2) and c2 > c1 and t2 > t1 > 0:
+                slope = float(t2 - t1) / (c2 - c1)
+                if 0.02 <= slope <= 2.0:              # between 50 characters a token and two tokens a character
+                    self.slope, self.intercept, self.calibrated = slope, t1 - slope * c1, True
+
+    def chars_for(self, tokens):
+        return max(0, int(round((tokens - self.intercept) / self.slope)))
+
+    def record(self):
+        return {"calibrated": self.calibrated, "chars": [p[0] for p in self.points],
+                "tokens": [p[1] for p in self.points]}
+
+
+def make_prompt(target_tokens, nonce, sizing=None):
+    """A prompt of about `target_tokens` of the runner's tokens (Sizing), with `nonce` up front."""
+    return prompt_of_length((sizing or Sizing()).chars_for(target_tokens), nonce)
 
 
 def chat_request(model, prompt, max_tokens, thinking):
@@ -529,7 +639,7 @@ def measure(start, seen):
     prompt_tokens, completion_tokens = seen["usage"]
     ttft = (seen["first"] - start) * 1000
     decode_s = seen["last"] - seen["first"]
-    return {"ttft_ms": ttft,
+    return {"ttft_ms": ttft, "span_ms": decode_s * 1000,
             "decode_tps": (completion_tokens - 1) / decode_s if decode_s > 0 else 0.0,
             "prefill_tps": prompt_tokens / (ttft / 1000) if ttft > 0 else 0.0,
             "prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens,
@@ -549,8 +659,8 @@ def _problem(resp):
     return "HTTP %d%s" % (resp.status, (": " + " ".join(msg.split())[:160]) if isinstance(msg, str) else "")
 
 
-def sample(addr, body, headers=None):
-    """Send one streaming chat request and measure it."""
+def send(addr, body, headers=None):
+    """Send one streaming chat request: (when it was sent, read_stream's walk of the answer)."""
     payload = json.dumps(body).encode("utf-8")
     hdrs = {"Content-Type": "application/json", "Accept": "text/event-stream", "User-Agent": USER_AGENT}
     hdrs.update(headers or {})
@@ -566,7 +676,12 @@ def sample(addr, body, headers=None):
         seen = read_stream(resp)
     finally:
         conn.close()
-    return measure(start, seen)
+    return start, seen
+
+
+def sample(addr, body, headers=None):
+    """Send one streaming chat request and measure it."""
+    return measure(*send(addr, body, headers))
 
 
 def med(xs):
@@ -577,26 +692,93 @@ def _r(v, n=3):
     return round(v, n) if _num(v) else v
 
 
-def size_result(size, unc, cac, failed, max_tokens):
+def repeat_tokens(max_tokens):
+    """The repeat's --max-tokens: REPEAT_DIVISOR times shorter than the first answer's, and at least two."""
+    return max(MAX_TOKENS_MIN, max_tokens // REPEAT_DIVISOR)
+
+
+def decode_between(long, short):
+    """Decode by two answers of one prompt: the long answer's extra tokens over the extra time between its first and
+    last deltas. The two begin alike (the same prompt, greedy), so whatever a stream does before its first delta (a
+    held-back start, a first group of tokens) is in both spans and drops out of their difference. None when the two
+    don't differ in tokens and time, or either came in fewer than two deltas."""
+    dc = long["completion_tokens"] - short["completion_tokens"]
+    ds = (long["span_ms"] - short["span_ms"]) / 1000.0
+    if dc <= 0 or ds <= 0 or min(s["content_deltas"] + s["reasoning_deltas"] for s in (long, short)) < 2:
+        return None
+    return dc / ds
+
+
+def size_result(size, unc, cac, failed, max_tokens, repeat_max=None):
     """One prompt size's record: speed.py's keys (the medians and their samples), and what each sample said. Each
-    median is of the measured values, as speed.py takes it; the record keeps it and the samples rounded."""
+    median is of the measured values, as speed.py takes it; the record keeps it and the samples rounded. An answer
+    is short against its own request's --max-tokens (the repeat's is `repeat_max`)."""
     def stat(samples, key):
         vals = [s[key] for s in samples]
         return {"median": _r(med(vals)), "samples": [_r(v) for v in vals]}
-    short = sum(1 for s in unc + cac if s["completion_tokens"] < SHORT_ANSWER_SHARE * max_tokens)
+    repeat_max = max_tokens if repeat_max is None else repeat_max
+    short = sum(1 for s in unc if s["completion_tokens"] < SHORT_ANSWER_SHARE * max_tokens) + \
+        sum(1 for s in cac if s["completion_tokens"] < SHORT_ANSWER_SHARE * repeat_max)
     rt = [s["reasoning_tokens"] for s in unc + cac if s["reasoning_tokens"] is not None]
+    between = [decode_between(u, c) for u, c in zip(unc, cac)]
     return {"target_prompt_tokens": size,
             "actual_prompt_tokens": [s["prompt_tokens"] for s in unc],
             "uncached": {k: stat(unc, k) for k in ("ttft_ms", "decode_tps", "prefill_tps")},
             "cached_ttft_ms": stat(cac, "ttft_ms"),
+            "decode_diff_tps": {"median": _r(med([v for v in between if v is not None])),
+                                "samples": [_r(v) for v in between]},
+            "span_ms": {"uncached": [_r(s["span_ms"]) for s in unc], "cached": [_r(s["span_ms"]) for s in cac]},
             "completion_tokens": {"uncached": [s["completion_tokens"] for s in unc],
                                   "cached": [s["completion_tokens"] for s in cac]},
             "cached_tokens": {"uncached": [s["cached_tokens"] for s in unc],
                               "cached": [s["cached_tokens"] for s in cac]},
+            "deltas": {"uncached": [s["content_deltas"] + s["reasoning_deltas"] for s in unc],
+                       "cached": [s["content_deltas"] + s["reasoning_deltas"] for s in cac]},
             "content_deltas": sum(s["content_deltas"] for s in unc + cac),
             "reasoning_deltas": sum(s["reasoning_deltas"] for s in unc + cac),
             "reasoning_tokens": sum(rt) if rt else None,
             "short_answers": short, "runs_done": len(unc), "runs_failed": failed}
+
+
+def pct(share):
+    """A share as a whole per cent, rounded up (an "up to" or "more than" figure never reads smaller than it is)."""
+    if share != share:                              # NaN, from a file edited by hand
+        return 0
+    share = max(-1e6, min(1e6, share))              # inf // 1 is NaN: a share past this many is past saying
+    return int(-(-(100.0 * share - 1e-9) // 1))     # less a hair, so 0.46 (46.00000000000001) reads 46
+
+
+def settled(x, y):
+    """Whether two decode rates in a row are within DRAFT_SETTLE_SHARE of each other (of the larger)."""
+    return _num(x) and _num(y) and x > 0 and y > 0 and abs(y - x) <= DRAFT_SETTLE_SHARE * max(x, y)
+
+
+def spread_of(samples):
+    """How far a size's samples spread: the largest distance of one from their median, as a share of the median
+    (None for fewer than two numbers or a median of 0)."""
+    xs = [x for x in samples or [] if _num(x)] if isinstance(samples, list) else []
+    m = med(xs)
+    if len(xs) < 2 or not m or m <= 0:
+        return None
+    return max(abs(x - m) for x in xs) / m
+
+
+def judged_samples(result, key):
+    """A size's samples of what is judged: prefill_tps's, and for decode_tps decode by two answers (decode_between)
+    where the run has it, else from the first delta to the last."""
+    if key == "decode_tps" and _num(_get(result, "decode_diff_tps", "median")):
+        return _get(result, "decode_diff_tps", "samples")
+    return _get(result, "uncached", key, "samples")
+
+
+def spread_notes(result):
+    """The notes for a size whose prefill or decode samples spread more than SPREAD_SHARE (spread_of)."""
+    out = []
+    for key, note in (("prefill_tps", NOTE_SPREAD_PREFILL), ("decode_tps", NOTE_SPREAD_DECODE)):
+        share = spread_of(judged_samples(result, key))
+        if share is not None and share > SPREAD_SHARE and _int(result.get("target_prompt_tokens")) is not None:
+            out.append(note % (result["target_prompt_tokens"], pct(share), round(100 * SPREAD_SHARE)))
+    return out
 
 
 def default_sizes(memory_gb):
@@ -1247,6 +1429,62 @@ class SpeedRun(object):
             return {"kind": "dflash2", "count": None, "source": SRC_HEALTH_DFLASH2}
         return {"kind": "other", "count": None, "source": SRC_HEALTH_OTHER, "strategy": strategy}
 
+    # -------------------------------------------------------------- after the warm-up: sizing, and a draft's warm-up
+    def calibrate(self, thoughts):
+        """The Sizing every prompt of the run is made by: two calibration prompts (CALIBRATION_CHARS characters,
+        CALIBRATION_TOKENS tokens of answer each) and the runner's own prompt_tokens for each. Without both counts,
+        or with counts that don't grow with the prompt, the prompts are sized by CHARS_PER_TOKEN_GUESS, with a note."""
+        points = []
+        for i, chars in enumerate(CALIBRATION_CHARS):
+            prompt = prompt_of_length(chars, "size%d-%s" % (i, uuid.uuid4()))
+            try:
+                _start, seen = send(self.addr, chat_request(self.model, prompt, CALIBRATION_TOKENS, self.thinking),
+                                    self.auth)
+            except (SampleError, OSError, http.client.HTTPException) as e:
+                self.tag("note: a calibration request failed: %s" % _why(e))
+                break
+            thoughts["reasoning_deltas"] += seen["reasoning_deltas"]
+            if seen["usage"] is None:
+                self.tag("note: a calibration request's answer had no usage block")
+                break
+            points.append((len(prompt), seen["usage"][0]))
+        sizing = Sizing(points)
+        if sizing.calibrated:
+            self.tag("prompt sizing: %s characters were %s tokens" % (
+                " and ".join(str(c) for c, _t in points), " and ".join(str(t) for _c, t in points)))
+        else:
+            self.notes.append(NOTE_UNCALIBRATED % CHARS_PER_TOKEN_GUESS)
+            self.tag("note: %s" % self.notes[-1])
+        return sizing
+
+    def draft_warm_up(self, spec, sizing, size, thoughts):
+        """For a runner that drafts (speculative decoding on), warm-up requests at `size` with the samples'
+        --max-tokens until two in a row decode within DRAFT_SETTLE_SHARE of each other (DRAFT_WARMUP_MIN to
+        DRAFT_WARMUP_MAX requests), so a draft that deepens over requests has settled before any sample counts.
+        Returns what was done, for the run file."""
+        out = {"drafting": spec.get("value") == "on", "requests": 0, "decode_tps": [], "settled": None}
+        if not out["drafting"]:
+            return out
+        self.tag("draft warm-up: the runner drafts, so requests of %d tokens come first, until its decode rate "
+                 "settles" % self.a.max_tokens)
+        rates, done = [], False
+        while len(rates) < DRAFT_WARMUP_MAX and not done:
+            prompt = make_prompt(size, "warm%d-%s" % (len(rates), uuid.uuid4()), sizing)
+            try:
+                s = sample(self.addr, chat_request(self.model, prompt, self.a.max_tokens, self.thinking), self.auth)
+            except (SampleError, OSError, http.client.HTTPException) as e:
+                raise CheckFailed("a draft warm-up request failed: %s" % _why(e))
+            thoughts["reasoning_deltas"] += s["reasoning_deltas"]
+            rates.append(s["decode_tps"])
+            done = len(rates) >= DRAFT_WARMUP_MIN and settled(rates[-2], rates[-1])
+        out.update(requests=len(rates), decode_tps=[_r(x) for x in rates], settled=done)
+        self.tag("draft warm-up: %d requests, decode %s tok/s: %s" % (
+            len(rates), ", ".join("%.1f" % x for x in rates), "settled" if done else "not settled"))
+        if not done:
+            self.notes.append(NOTE_DRAFT_UNSETTLED % len(rates))
+            self.tag("note: %s" % self.notes[-1])
+        return out
+
     # -------------------------------------------------------------- the run
     def go(self):
         a = self.a
@@ -1262,8 +1500,10 @@ class SpeedRun(object):
         request = {"endpoint": CHAT_PATH, "temperature": 0, "presence_penalty": 0, "frequency_penalty": 0,
                    "stream_usage": True, "thinking_off": self.thinking,
                    "thinking_fields": copy.deepcopy(THINKING_OFF[self.thinking])}
+        repeat_max = repeat_tokens(a.max_tokens)
         run_settings = {"prompt_tokens": list(sizes), "prompt_tokens_from": "--prompt-tokens" if a.sizes else
-                        "the Mac's memory", "runs": a.runs, "max_tokens": a.max_tokens}
+                        "the Mac's memory", "runs": a.runs, "max_tokens": a.max_tokens, "prompt": PROMPT_KIND,
+                        "repeat_max_tokens": repeat_max}
         # what the file will hold of the Mac, the runner and the model is known now: checked before anything is
         # measured, so a name there costs no run
         self.check_written({"contract": CONTRACT, "version": SCRIPT_VERSION, "machine": machine, "runner": runner,
@@ -1287,30 +1527,38 @@ class SpeedRun(object):
         thoughts["reasoning_deltas"] += warm["reasoning_deltas"]
         spec, head = self.after_warm_up(model, head)
         self.tag("speculative decoding: %s (%s)" % (spec["value"], spec["source"]))
+        sizing = self.calibrate(thoughts)
+        draft = self.draft_warm_up(spec, sizing, min(sizes), thoughts)
         results, failed_total = [], 0
         for size in sizes:
             unc, cac, failed = [], [], 0
             for run in range(a.runs):
-                prompt = make_prompt(size, "run%d-%s" % (run, uuid.uuid4()))
-                body = chat_request(self.model, prompt, a.max_tokens, self.thinking)
+                prompt = make_prompt(size, "run%d-%s" % (run, uuid.uuid4()), sizing)
                 try:
-                    s1 = sample(self.addr, body, self.auth)
-                    s2 = sample(self.addr, body, self.auth)
+                    s1 = sample(self.addr, chat_request(self.model, prompt, a.max_tokens, self.thinking), self.auth)
+                    s2 = sample(self.addr, chat_request(self.model, prompt, repeat_max, self.thinking), self.auth)
                 except (SampleError, OSError, http.client.HTTPException) as e:   # reported, and the run goes on
-                    say("  prompt~%d run %d failed: %s" % (size, run + 1, _why(e)))
+                    say("  size %d run %d failed: %s" % (size, run + 1, _why(e)))
                     failed += 1
                     continue
                 unc.append(s1)
                 cac.append(s2)
-                say("  prompt~%d run %d: uncached TTFT %.0f ms -> cached %.0f ms, decode %.1f tok/s%s"
-                    % (size, run + 1, s1["ttft_ms"], s2["ttft_ms"], s1["decode_tps"],
+                between = decode_between(s1, s2)
+                say("  size %d run %d: %d prompt tokens, uncached TTFT %.0f ms -> cached %.0f ms, decode %s tok/s "
+                    "(first to last delta %.1f; %d tokens in %d deltas)%s"
+                    % (size, run + 1, s1["prompt_tokens"], s1["ttft_ms"], s2["ttft_ms"],
+                       "-" if between is None else "%.1f" % between, s1["decode_tps"], s1["completion_tokens"],
+                       s1["content_deltas"] + s1["reasoning_deltas"],
                        ", %d reasoning deltas" % (s1["reasoning_deltas"] + s2["reasoning_deltas"])
                        if s1["reasoning_deltas"] + s2["reasoning_deltas"] else ""))
             failed_total += failed
-            r = size_result(size, unc, cac, failed, a.max_tokens)
+            r = size_result(size, unc, cac, failed, a.max_tokens, repeat_max)
             thoughts["reasoning_deltas"] += r["reasoning_deltas"]
             if r["reasoning_tokens"] is not None:
                 thoughts["reasoning_tokens"] = (thoughts["reasoning_tokens"] or 0) + r["reasoning_tokens"]
+            for note in spread_notes(r):
+                self.notes.append(note)
+                self.tag("note: %s" % note)
             results.append(r)
         if not any(r["runs_done"] for r in results):
             raise CheckFailed("no run gave a measurement; nothing written")
@@ -1324,8 +1572,8 @@ class SpeedRun(object):
         report = {"contract": CONTRACT, "version": SCRIPT_VERSION, "date": utc_date(), "machine": machine,
                   "runner": runner, "model": model, "draft_head": head, "speculative": spec,
                   "runner_settings": settings, "other_runners": others, "request": request,
-                  "settings": run_settings, "warmup_seconds": _r(warm_s), "thinking": thoughts, "results": results,
-                  "notes": self.notes}
+                  "settings": run_settings, "warmup_seconds": _r(warm_s), "prompt_sizing": sizing.record(),
+                  "draft_warmup": draft, "thinking": thoughts, "results": results, "notes": self.notes}
         if self.runner == "osaurus":
             report["runner_busy_at_start"] = self.osaurus_busy
         report, left = clean_run(report)               # what combine takes, and nothing else
@@ -1435,6 +1683,7 @@ def _thinking_value(v):
 
 _STAT = {"median": _is_num, "samples": ("list", _is_num)}
 _PER_REQUEST = {"uncached": ("list", _is_int), "cached": ("list", _is_int)}
+_PER_REQUEST_NUM = {"uncached": ("list", _is_num), "cached": ("list", _is_num)}
 RUN_FIELDS = {
     "contract": _one_of(CONTRACT), "version": _is_int, "date": _written(DATE),
     "machine": {"model": _written(MAC_MODEL), "chip": _written(CHIP), "memory_gb": _is_int, "macos": _written(MACOS),
@@ -1458,14 +1707,18 @@ RUN_FIELDS = {
                 "frequency_penalty": _is_num, "stream_usage": _is_bool, "thinking_off": _one_of(*THINKING_OFF),
                 "thinking_fields": _thinking_fields},
     "settings": {"prompt_tokens": ("list", _is_int), "prompt_tokens_from": _one_of(*SIZES_FROM), "runs": _is_int,
-                 "max_tokens": _is_int},
+                 "max_tokens": _is_int, "prompt": _one_of(PROMPT_KIND), "repeat_max_tokens": _is_int},
     "warmup_seconds": _is_num,
+    "prompt_sizing": {"calibrated": _is_bool, "chars": ("list", _is_int), "tokens": ("list", _is_int)},
+    "draft_warmup": {"drafting": _is_bool, "requests": _is_int, "decode_tps": ("list", _is_num), "settled": _is_bool},
     "thinking": {"reasoning_deltas": _is_int, "reasoning_tokens": _is_int, "warmup_reasoning_deltas": _is_int,
                  "seen": _is_bool},
     "results": ("list", {"target_prompt_tokens": _is_int, "actual_prompt_tokens": ("list", _is_int),
                          "uncached": {"ttft_ms": _STAT, "decode_tps": _STAT, "prefill_tps": _STAT},
-                         "cached_ttft_ms": _STAT, "completion_tokens": _PER_REQUEST, "cached_tokens": _PER_REQUEST,
-                         "content_deltas": _is_int, "reasoning_deltas": _is_int, "reasoning_tokens": _is_int,
+                         "cached_ttft_ms": _STAT, "decode_diff_tps": _STAT, "span_ms": _PER_REQUEST_NUM,
+                         "completion_tokens": _PER_REQUEST, "cached_tokens": _PER_REQUEST,
+                         "deltas": _PER_REQUEST, "content_deltas": _is_int, "reasoning_deltas": _is_int,
+                         "reasoning_tokens": _is_int,
                          "short_answers": _is_int, "runs_done": _is_int, "runs_failed": _is_int}),
     "notes": ("notes",),
     "runner_busy_at_start": {"chat_active": _is_int, "http_inflight": _is_int, "inflight": _is_int,
@@ -1528,6 +1781,7 @@ PAIR_FIELDS = {
     "comparable": {m: _is_bool for m in MEASURES}, "verdict": _one_of("comparable", "not comparable"),
     "results": {"by_size": ("list", {"target_prompt_tokens": _is_int,
                                      "actual_prompt_tokens": {"first": _is_num, "second": _is_num},
+                                     "decode_by": _one_of(BY_TWO_ANSWERS, FIRST_TO_LAST),
                                      "decode": _SIDES, "prefill": _SIDES, "ttft_ms": _SIDES,
                                      "cached_ttft_ms": _SIDES}),
                 "overall": {m: _OVERALL for m in MEASURES}},
@@ -1633,40 +1887,132 @@ def _answers(res):
     return [t for k in ("uncached", "cached") for t in ct.get(k) or [] if _int(t) is not None]
 
 
-def stream_kind(label, run):
-    """("every", "grouped" or "unknown", how it was told) for one run's stream: did each token come as its own
-    delta? Osaurus's settings say it when they could be read; otherwise the deltas are counted against the tokens.
-    Fewer than STREAMED_SHARE of them (a token a request allowed, for the one an answer can end on) is grouping when
-    nothing drafted, and can't be told from drafting when something did, except on Ollama, which has no setting that
-    groups deltas."""
-    name = _get(run, "runner", "name")
+def _deltas_by_answer(res, tokens):
+    """Each uncached answer's deltas: the run's own count per answer, or, in a file that keeps only the size's
+    totals, each answer's tokens less the size's shortfall shared evenly over its answers (None where not known)."""
+    dl = _get(res, "deltas", "uncached")
+    if isinstance(dl, list) and len(dl) == len(tokens) and all(_int(x) is not None for x in dl):
+        return dl
+    answers = _answers(res)
+    totals = (_int(res.get("content_deltas")), _int(res.get("reasoning_deltas")))
+    if not answers or None in totals:
+        return [None] * len(tokens)
+    short = max(0.0, (sum(answers) - sum(totals)) / float(len(answers)))
+    return [t - short if _num(t) else None for t in tokens]
+
+
+def decode_basis(ra, rb):
+    """What decode is judged by at one size: by two answers (decode_between) when both runs have it there, else from
+    the first delta to the last, as osaurus bench takes it (a run file from before the two answers)."""
+    if all(_num(_get(r, "decode_diff_tps", "median")) and _get(r, "decode_diff_tps", "median") > 0 for r in (ra, rb)):
+        return BY_TWO_ANSWERS
+    return FIRST_TO_LAST
+
+
+def stream_counts(res):
+    """(median tokens, median deltas, short) for a size's uncached answers, or None without answers: short when an
+    answer sent fewer deltas than its tokens less STREAM_SLACK (or its deltas aren't known)."""
+    ct = _get(res, "completion_tokens", "uncached")
+    if not isinstance(ct, list):
+        return None
+    pairs = [(c, d) for c, d in zip(ct, _deltas_by_answer(res, ct)) if _int(c) is not None and c > 0]
+    if not pairs:
+        return None
+    known = [(c, d) for c, d in pairs if _num(d)]
+    short = len(known) < len(pairs) or any(d < c - STREAM_SLACK for c, d in known)
+    return med([c for c, _d in pairs]), med([d for _c, d in known]), short
+
+
+def _osaurus_groups(run):
+    """generation.streamInterval when the run's Osaurus settings say it groups its deltas (above 1), else None."""
     rs = run.get("runner_settings") if isinstance(run.get("runner_settings"), dict) else {}
-    if name == "osaurus" and rs.get("readable") is True:
-        si = _int(rs.get("stream_interval")) or 1
-        if si > 1:
-            return "grouped", "the %s run's Osaurus groups its deltas (generation.streamInterval %d in its settings)" \
-                % (label, si)
-        return "every", "the %s run's Osaurus sends every delta (generation.streamInterval %d in its settings)" % (
-            label, si)
-    deltas = tokens = requests = 0
-    for res in _results(run):
-        answers = _answers(res)
-        tokens += sum(answers)
-        requests += len(answers)
-        deltas += (_int(res.get("content_deltas")) or 0) + (_int(res.get("reasoning_deltas")) or 0)
-    if not tokens:
-        return "unknown", "the %s run has no answers to count deltas in" % label
-    counted = "%d deltas counted for %d tokens" % (deltas, tokens)
-    if deltas >= STREAMED_SHARE * tokens - requests:
-        return "every", "the %s run: %s, a delta a token" % (label, counted)
-    spec = _get(run, "speculative", "value")
-    if spec == "off":
-        return "grouped", "the %s run: %s with no speculative decoding, so its stream grouped them" % (label, counted)
-    if name == "ollama":
-        return "every", "the %s run: %s; Ollama has no setting that groups deltas, so its draft sent several at a " \
-            "time" % (label, counted)
-    return "unknown", "the %s run: %s with speculative decoding %s, so this can't tell drafting from grouping%s" % (
-        label, counted, spec or "unknown", " (Osaurus's settings weren't readable)" if name == "osaurus" else "")
+    si = _int(rs.get("stream_interval"))
+    return si if _get(run, "runner", "name") == "osaurus" and rs.get("readable") is True and si and si > 1 else None
+
+
+def stream_check(a, b):
+    """Check 9: (held, detail). Decode by two answers can't be moved by a stream that holds back or groups its
+    tokens, so a size judged that way passes. A size judged from the first delta to the last passes only when every
+    answer of both runs there sent a delta a token (STREAM_SLACK aside) and neither run's Osaurus settings group its
+    deltas: the delta counts are always read, whatever the settings say."""
+    problems, bases = [], []
+    by_b = {r.get("target_prompt_tokens"): r for r in _results(b)}
+    for ra in _results(a):
+        rb = by_b.get(ra.get("target_prompt_tokens"))
+        if rb is None:
+            continue
+        bases.append(decode_basis(ra, rb))
+        if bases[-1] == BY_TWO_ANSWERS:
+            continue
+        for label, run, res in (("first", a, ra), ("second", b, rb)):
+            si = _osaurus_groups(run)
+            grouped = "the %s run's Osaurus groups its deltas (generation.streamInterval %d in its settings)" % (
+                label, si) if si else None
+            if grouped and grouped not in problems:
+                problems.append(grouped)
+            sc = stream_counts(res)
+            if sc is not None and sc[2]:
+                problems.append("the %s run at %s tokens: %s deltas for %s tokens an answer (medians), so its stream "
+                                "grouped or held back tokens, and decode from its first delta to its last reads high"
+                                % (label, res.get("target_prompt_tokens"), _count(sc[1]), _count(sc[0])))
+    if problems:
+        return False, "; ".join(problems)
+    if bases and all(x == BY_TWO_ANSWERS for x in bases):
+        return True, "decode by two answers at every size, which a stream that holds back or groups tokens can't move"
+    return True, "every answer judged from its first delta to its last sent a delta a token"
+
+
+def held_back(res):
+    """How far a size's first deltas came into their answers, from decode by two answers (R, per run) and the long
+    answer's span s: an answer of c tokens began about k = c - R * s tokens before its first delta, written in
+    (k - 1) / R of its time to the first token. {"tokens": k, "seconds": that time, "prefill_low": the share prefill
+    reads low by it (None: no bound)}, medians over the runs, or None without decode by two answers. It takes decode
+    to run at R from the first token."""
+    rs, cs = _get(res, "decode_diff_tps", "samples"), _get(res, "completion_tokens", "uncached")
+    ss, ts = _get(res, "span_ms", "uncached"), _get(res, "uncached", "ttft_ms", "samples")
+    if not all(isinstance(x, list) for x in (rs, cs, ss, ts)):
+        return None
+    ks, helds, lows = [], [], []
+    for r, c, s, t in zip(rs, cs, ss, ts):
+        if not all(_num(v) for v in (r, c, s, t)) or r <= 0 or t <= 0:
+            continue
+        k = c - r * s / 1000.0
+        held, secs = max(0.0, (k - 1) / r), t / 1000.0
+        ks.append(k)
+        helds.append(held)
+        lows.append(secs / (secs - held) - 1 if secs > held else float("inf"))
+    if not ks:
+        return None
+    low = med(lows)
+    return {"tokens": med(ks), "seconds": med(helds), "prefill_low": low if low != float("inf") else None}
+
+
+def prefill_flag(label, res):
+    """A warning when a held-back stream makes one run's prefill at one size read more than STREAM_MARGIN low (or
+    leaves no bound on it): by held_back where the run has decode by two answers, else, for a stream whose answers
+    sent fewer deltas than tokens, by the most the repeat's time to the first token allows (it holds the same
+    held-back start, and its cached prefill)."""
+    size, hb = res.get("target_prompt_tokens"), held_back(res)
+    if hb is not None:
+        if hb["prefill_low"] is not None and hb["prefill_low"] <= STREAM_MARGIN:
+            return None
+        return "at %s tokens the %s run's first delta came about %s tokens into its answer: its time to the first " \
+            "token includes about %.2f s of writing, so its prefill %s (at its decode rate by two answers, from the " \
+            "first token on)" % (size, label, _count(hb["tokens"]), hb["seconds"],
+                                 "can't be read" if hb["prefill_low"] is None else
+                                 "is about %d%% higher than it reads" % pct(hb["prefill_low"]))
+    sc = stream_counts(res)
+    if sc is None or not sc[2]:
+        return None
+    tu, tc = _get(res, "uncached", "ttft_ms", "median"), _get(res, "cached_ttft_ms", "median")
+    bound = tu / (tu - tc) - 1 if _num(tu) and _num(tc) and tc >= 0 and tu > tc else None
+    if bound is not None and bound <= STREAM_MARGIN:
+        return None
+    return "at %s tokens the %s run sent %s deltas for %s tokens an answer, so its first delta came some tokens in: " \
+        "its time to the first token includes their writing, and its prefill %s" % (
+            size, label, _count(sc[1]), _count(sc[0]), "can't be bounded" if bound is None else
+            "could be up to %d%% higher than it reads (the most the repeat's time to the first token allows)"
+            % pct(bound))
 
 
 def _same_draft(a, b):
@@ -1696,7 +2042,10 @@ def fairness(a, b, declared):
         "these differ or are unknown: %s" % ", ".join(bad))
     st = [(k, _get(a, "settings", k), _get(b, "settings", k)) for k in ("prompt_tokens", "runs", "max_tokens")]
     bad = [k for k, x, y in st if x is None or x != y]
-    add("same_settings", not bad, "the same prompt sizes, runs and max tokens" if not bad else
+    # a run file from before the prompt was named asked for one short sentence
+    if (_get(a, "settings", "prompt") or "summary") != (_get(b, "settings", "prompt") or "summary"):
+        bad.insert(0, "prompt")
+    add("same_settings", not bad, "the same prompt, prompt sizes, runs and max tokens" if not bad else
         "these differ: %s" % ", ".join(bad))
     power = []
     for label, r in runs:
@@ -1728,8 +2077,8 @@ def fairness(a, b, declared):
     if _sizes(a) != _sizes(b):
         gaps.append("the two runs measured other prompt sizes")
     add("complete", not gaps, "every run of every size measured in both" if not gaps else "; ".join(gaps))
-    streams = [stream_kind(label, r) for label, r in runs]
-    add("every_delta", all(k == "every" for k, _how in streams), "; ".join(how for _k, how in streams))
+    held, how = stream_check(a, b)
+    add("every_delta", held, how)
     cut = []
     by_b = {r.get("target_prompt_tokens"): r for r in _results(b)}
     for ra in _results(a):
@@ -1756,12 +2105,30 @@ def fairness(a, b, declared):
            if _get(r, "machine", key) in ("serious", "critical")]
     add("cool", not hot, "both Macs nominal or fair (or not known) at the start and the end" if not hot else
         "; ".join(hot) + " (macOS slows a Mac down from serious)")
+    short = []
+    for label, r in runs:
+        most = _int(_get(r, "settings", "max_tokens"))
+        for res in _results(r):
+            first = [c for c in _get(res, "completion_tokens", "uncached") or [] if _int(c) is not None] \
+                if isinstance(_get(res, "completion_tokens", "uncached"), list) else []
+            if most is None:                            # no --max-tokens to judge by: the run's own count of both
+                n, k = len(_answers(res)), _int(res.get("short_answers")) or 0
+            else:
+                n, k = len(first), sum(1 for c in first if c < SHORT_ANSWER_SHARE * most)
+            if n and 2 * k > n:
+                short.append("at %s tokens %d of %d first answers in the %s run ended before %d%% of --max-tokens" % (
+                    res.get("target_prompt_tokens"), k, n, label, round(100 * SHORT_ANSWER_SHARE)))
+    add("long_answers", not short, "at every size of both runs at least half the first answers reached %d%% of "
+        "--max-tokens" % round(100 * SHORT_ANSWER_SHARE) if not short else
+        "; ".join(short) + " (decode over a few tokens is noisy)")
     return out
 
 
 def warnings_of(a, b):
-    """What can skew a pair without failing it: a thermal state not known, pmset powermodes that differ, and short
-    answers (a size's answers that ended before SHORT_ANSWER_SHARE of --max-tokens)."""
+    """What can skew a pair without failing it: a thermal state not known, pmset powermodes that differ, short
+    answers (a size's answers that ended before SHORT_ANSWER_SHARE of --max-tokens), prefill that a held-back
+    stream can make read more than STREAM_MARGIN low (or that nothing bounds), samples that spread more than
+    SPREAD_SHARE from their median, and prompts more than PROMPT_SIZE_MARGIN off their size."""
     out = []
     runs = (("first", a), ("second", b))
     for label, r in runs:
@@ -1780,6 +2147,25 @@ def warnings_of(a, b):
                 out.append("at %s tokens %d of %d answers in the %s run ended before %d%% of --max-tokens: decode over "
                            "a few tokens is noisy" % (res.get("target_prompt_tokens"), short, n, label,
                                                        round(100 * SHORT_ANSWER_SHARE)))
+    for label, r in runs:
+        for res in _results(r):
+            size, flag = res.get("target_prompt_tokens"), prefill_flag(label, res)
+            if flag:
+                out.append(flag)
+            for key, word in (("prefill_tps", "prefill"), ("decode_tps", "decode")):
+                share = spread_of(judged_samples(res, key))
+                if share is not None and share > SPREAD_SHARE:
+                    out.append("at %s tokens a %s sample of the %s run lies %d%% from the median (more than %d%%), "
+                               "which the median hides" % (size, word, label, pct(share),
+                                                           round(100 * SPREAD_SHARE)))
+    by_b = {res.get("target_prompt_tokens"): res for res in _results(b)}
+    for ra in _results(a):
+        size = ra.get("target_prompt_tokens")
+        counts = (_counts_median(ra), _counts_median(by_b.get(size) or {}))
+        if _num(size) and size > 0 and any(_num(x) and abs(x - size) > PROMPT_SIZE_MARGIN * size for x in counts):
+            out.append("at %s tokens the prompts were %s and %s tokens as each runner counted them, more than %d%% off "
+                       "the size: the table labels the row by those counts" % (
+                           size, _count(counts[0]), _count(counts[1]), round(100 * PROMPT_SIZE_MARGIN)))
     return out
 
 
@@ -1812,7 +2198,8 @@ def _counts_median(res):
 
 def verdicts(a, b, checks):
     """By prompt size and overall: decode and prefill judged (or "not comparable" where a check that touches them
-    failed), the first token and the cached prompt reported."""
+    failed), the first token and the cached prompt reported. Decode is the median by two answers where both runs
+    have it (decode_basis), else the median from the first delta to the last."""
     tainted = {m: [c["check"] for c in checks if not c["held"] and m in c["affects"]] for m in MEASURES}
     by_b = {r.get("target_prompt_tokens"): r for r in b.get("results") or [] if isinstance(r, dict)}
     rows, ratios = [], {m: [] for m in MEASURES}
@@ -1820,10 +2207,14 @@ def verdicts(a, b, checks):
         if not isinstance(ra, dict) or ra.get("target_prompt_tokens") not in by_b:
             continue
         rb = by_b[ra["target_prompt_tokens"]]
+        basis = decode_basis(ra, rb)
         row = {"target_prompt_tokens": ra["target_prompt_tokens"],
-               "actual_prompt_tokens": {"first": _counts_median(ra), "second": _counts_median(rb)}}
+               "actual_prompt_tokens": {"first": _counts_median(ra), "second": _counts_median(rb)},
+               "decode_by": basis}
         for m, key in (("decode", "decode_tps"), ("prefill", "prefill_tps")):
             x, y = _get(ra, "uncached", key, "median"), _get(rb, "uncached", key, "median")
+            if m == "decode" and basis == BY_TWO_ANSWERS:
+                x, y = _get(ra, "decode_diff_tps", "median"), _get(rb, "decode_diff_tps", "median")
             r = _ratio(x, y)
             if r is not None:
                 ratios[m].append(r)
@@ -1917,6 +2308,28 @@ def _cell(v):
     return str(v if v is not None else "-").replace("|", "/").replace("\n", " ")
 
 
+def _size_label(row):
+    """A row's prompt size: the size asked for, with each run's own count, while both counts are within
+    PROMPT_SIZE_MARGIN of it; otherwise the counts that were sent, and the size only as what was asked for."""
+    size = row.get("target_prompt_tokens")
+    act = row.get("actual_prompt_tokens") if isinstance(row.get("actual_prompt_tokens"), dict) else {}
+    x, y = act.get("first"), act.get("second")
+    if not (_num(size) and size > 0) or all(_num(v) and abs(v - size) <= PROMPT_SIZE_MARGIN * size for v in (x, y)):
+        return "%s (%s / %s)" % (_cell(size), _count(x), _count(y))
+    return "%s / %s (asked for %s)" % (_count(x), _count(y), _cell(size))
+
+
+def _draft_cell(r):
+    dw = r.get("draft_warmup") if isinstance(r.get("draft_warmup"), dict) else {}
+    if dw.get("drafting") is False:
+        return "none (no drafting)"
+    if dw.get("drafting") is not True:
+        return "-"
+    n = _int(dw.get("requests"))
+    return "%s request%s, %s" % ("-" if n is None else n, "" if n == 1 else "s",
+                                 {True: "settled", False: "not settled"}.get(dw.get("settled"), "-"))
+
+
 def table(pair):
     """The pair as Markdown: what ran, the checks, and a row per prompt size and measure."""
     a, b = pair["first"], pair["second"]
@@ -1946,6 +2359,7 @@ def table(pair):
                                                                _get(r, "machine", "thermal_state_end") or "unknown"))
     both("Short answers", lambda r: "%d of %d" % (sum(_int(x.get("short_answers")) or 0 for x in _results(r)),
                                                   sum(len(_answers(x)) for x in _results(r))))
+    both("Draft warm-up", _draft_cell)
     both("Date", lambda r: r.get("date"))
     checks = [c for c in pair.get("checks") or [] if isinstance(c, dict)]
     failed = [c for c in checks if not c.get("held")]
@@ -1954,8 +2368,15 @@ def table(pair):
         (" Failed: " + "; ".join("%s (%s)" % (str(c.get("check")).replace("_", " "), c.get("detail"))
                                  for c in failed)) if failed else "")]
     notes = ["same weights: %s" % c.get("detail") for c in checks if c.get("check") == "same_weights" and c.get("held")]
+    old = [_cell(row.get("target_prompt_tokens")) for row in (pair.get("results") or {}).get("by_size") or []
+           if isinstance(row, dict) and row.get("decode_by") == FIRST_TO_LAST]
+    if old:
+        notes.append("decode at %s tokens is from the first delta to the last, as osaurus bench takes it (a run file "
+                     "from before decode by two answers)" % ", ".join(old))
     for label, r in (("first", a), ("second", b)):
-        notes += ["the %s run: %s" % (label, n) for n in r.get("notes") or [] if known_note(n)]
+        # a run's spread notes are the pair's warnings too (warnings_of), so they are printed there once
+        notes += ["the %s run: %s" % (label, n) for n in r.get("notes") or []
+                  if known_note(n) and not any(p.fullmatch(n) for p in SPREAD_PATTERNS)]
         n = _int((pair.get("left_out") or {}).get(label))
         if n:
             notes.append("%d %s this script doesn't write %s left out of the %s run" % (
@@ -1969,9 +2390,7 @@ def table(pair):
     for row in (pair.get("results") or {}).get("by_size") or []:
         if not isinstance(row, dict):
             continue
-        act = row.get("actual_prompt_tokens") or {}
-        head = "%s (%s / %s)" % (_cell(row.get("target_prompt_tokens")), _count(act.get("first")),
-                                 _count(act.get("second")))
+        head = _size_label(row)
         for i, (label, key, fmt) in enumerate((("Prefill", "prefill", _rate), ("Decode", "decode", _rate),
                                                ("First token", "ttft_ms", _secs),
                                                ("Same prompt again", "cached_ttft_ms", _secs))):
@@ -2063,12 +2482,13 @@ def build_parser():
                         "localhost: required for other; for ollama and osaurus it defaults to --ollama-base and "
                         "--osaurus-base")
     p.add_argument("--prompt-tokens", dest="sizes", type=_sizes_arg, metavar="N,N,...",
-                   help="the prompt sizes in tokens, comma-separated (default by the Mac's memory: %s)"
-                        % _memory_help())
+                   help="the prompt sizes in the runner's own tokens, comma-separated; two short calibration "
+                        "requests size each prompt to them (default by the Mac's memory: %s)" % _memory_help())
     p.add_argument("--runs", type=int, default=3, metavar="N",
                    help="runs per prompt size, each an uncached and a cached request (default %(default)s)")
-    p.add_argument("--max-tokens", type=int, default=128, metavar="N",
-                   help="the most tokens each answer may have (default %(default)s)")
+    p.add_argument("--max-tokens", type=int, default=DEFAULT_MAX_TOKENS, metavar="N",
+                   help="the most tokens each answer may have; the prompt asks for a long answer, so it runs on to "
+                        "about this many (default %(default)s)")
     p.add_argument("--thinking-off", choices=sorted(THINKING_OFF), metavar="FIELD",
                    help="the request field that turns thinking off: reasoning_effort (\"none\"), enable_thinking "
                         "(false), chat_template_kwargs (enable_thinking false) or none (send nothing). Default: "
