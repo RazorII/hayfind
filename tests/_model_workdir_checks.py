@@ -14,8 +14,9 @@ What they hold the code to:
     failed or the library wrote into it;
   * the library is still given the same absolute pinned folder: a model cache named by a relative path is taken
     against the folder the load starts in, as before;
-  * a folder a killed load left (its process gone) is removed by the next load; a live process's, this process's
-    own and any other entry stay;
+  * a folder a killed load left (its process gone, or one named for a process id no process can have) is removed
+    by the next load, and so is one named for this process that no load of this process is using (an earlier
+    process's with the same id); a live process's, the one a load is using and any other entry stay;
   * with no state folder the load stops with an OSError before the library is asked, and nothing is made;
   * the way back is an open descriptor; when the working folder can't be opened, its path; when that can't be had
     either, the home folder.
@@ -94,6 +95,9 @@ def _stand_ins(seen, behaviour):
             seen[-1].update({"id": (here.st_dev, here.st_ino), "folder": mine[0] if len(mine) == 1 else None,
                              "listing": sorted(os.listdir(".")), "mode": stat.S_IMODE(here.st_mode),
                              "uid": here.st_uid, "found": dict((n, os.path.isdir(n)) for n in _names_in(name))})
+            if behaviour.get("sweep"):                          # a sweep while this load runs
+                M._sweep_load_folders(state)
+                seen[-1]["kept"] = bool(seen[-1]["folder"]) and os.path.isdir(seen[-1]["folder"])
             if behaviour.get("write"):
                 with open("left-by-the-library.txt", "w") as f:
                     f.write("invented\n")
@@ -304,8 +308,9 @@ class ModelWorkdirChecks(object):
 
     def test_a_folder_a_killed_load_left_is_removed_by_the_next_load(self):
         gone, live, own = 4000001, 4000002, os.getpid()
-        keep = ["model-load-%d-live" % live, "model-load-%d-own" % own, "other-folder", "model-loader-x"]
-        for n in ["model-load-%d-gone" % gone] + keep:
+        keep = ["model-load-%d-live" % live, "other-folder", "model-loader-x"]
+        # gone's, and one named for this process that no load of this one is using (an earlier process's)
+        for n in ["model-load-%d-gone" % gone, "model-load-%d-own" % own] + keep:
             os.mkdir(os.path.join(self.state, n), 0o700)
         with open(os.path.join(self.state, "model-load-%d-gone" % gone, "left.txt"), "w") as f:
             f.write("invented\n")
@@ -318,6 +323,26 @@ class ModelWorkdirChecks(object):
         with mock.patch.object(M, "_pid_alive", side_effect=lambda pid: pid == live):
             M.Embedder(key)
         self.assertEqual(sorted(os.listdir(self.state)), sorted(keep))
+
+    def test_a_folder_named_for_a_process_id_no_process_can_have_is_removed_and_the_load_goes_on(self):
+        for n in ("model-load-%d-huge" % 10 ** 20, "model-load-0-zero", "model-load-%d-big" % 2 ** 63):
+            os.mkdir(os.path.join(self.state, n), 0o700)
+        key = "f2llm-v2-0.6b"
+        row = M.MODELS[key]
+        self.snapshot(row["id"], row["rev"])
+        M.Embedder(key)
+        self.assertEqual(len(self.seen), 1, self.seen)
+        self.assertEqual(self.load_folders(), [])
+
+    def test_a_sweep_while_a_load_runs_keeps_that_load_s_folder(self):
+        self.behaviour["sweep"] = True
+        for what, key, row, load in self.loaders():
+            with self.subTest(loader=what):
+                self.fresh()
+                self.snapshot(row["id"], row["rev"])
+                load(key)
+                self.assertTrue(self.seen[0]["kept"], self.seen)
+                self.assertEqual(self.load_folders(), [])
 
     def test_without_a_state_folder_the_load_stops_before_the_library_is_asked(self):
         missing = os.path.join(self.tmp, "no-state")

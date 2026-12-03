@@ -673,12 +673,19 @@ def _pinned_folder(key):
 # ended, however it ended. A folder a killed load left is removed by the next load.
 LOAD_FOLDER_PREFIX = "model-load-"
 _LOAD_FOLDER = re.compile(r"model-load-(\d+)-")
+_IN_USE = set()                             # the load folders this process's loads are running in now
 
 
 def _pid_alive(pid):
+    """False when no process has `pid`: none is running under it, or none could (0, or a number too large for a
+    process id); True otherwise, another user's process included."""
+    if pid <= 0:
+        return False
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
+        return False
+    except (OverflowError, ValueError):     # too large for a process id
         return False
     except OSError:                         # another user's process, say: alive
         return True
@@ -686,17 +693,21 @@ def _pid_alive(pid):
 
 
 def _sweep_load_folders(state):
-    """Removes the load folders in `state` whose process is gone (a load killed before its end); a folder of a
-    live process, this one's, and anything else stay."""
+    """Removes the load folders in `state` whose process is gone (a load killed before its end), and those named
+    for this process that none of its loads is running in (an earlier process's with the same id); a folder of
+    another live process, one a load is running in, and anything else stay."""
     try:
         names = os.listdir(state)
     except OSError:
         return
     for name in names:
         m = _LOAD_FOLDER.match(name)
-        if not m or int(m.group(1)) == os.getpid() or _pid_alive(int(m.group(1))):
+        if not m:
             continue
         path = os.path.join(state, name)
+        pid = int(m.group(1))
+        if path in _IN_USE or (pid != os.getpid() and _pid_alive(pid)):
+            continue
         if os.path.isdir(path) and not os.path.islink(path):
             shutil.rmtree(path, ignore_errors=True)
 
@@ -711,6 +722,7 @@ def _load_folder():
     state = str(C.HOME)
     _sweep_load_folders(state)
     folder = tempfile.mkdtemp(prefix="%s%d-" % (LOAD_FOLDER_PREFIX, os.getpid()), dir=state)
+    _IN_USE.add(folder)
     try:
         os.chmod(folder, 0o700)
         back, where = None, None
@@ -735,6 +747,7 @@ def _load_folder():
                 os.close(back)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
+        _IN_USE.discard(folder)
 
 
 class Embedder:
