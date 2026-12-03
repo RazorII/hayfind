@@ -147,6 +147,14 @@ COMMAND_START = (r"""(?:^|[;&|(]|(?<!\\)`|(?<!\\)\$\(|\b(?:then|do|else|elif|if|
                  r"""(?:(?:[A-Za-z_]\w*=(?:(?!\$\(|`)\S)*|""" + PREFIX + r""")\s+)*""")
 
 
+def var_ref(names):
+    """A pattern for a variable among `names` written as a word: $NAME, ${NAME}, or ${NAME} with a default, an
+    alternative or a check in its braces (${NAME:-word}, ${NAME-word}, ${NAME:=word}, ${NAME:?}, ${NAME:+word}; the
+    word may hold one ${...} of its own)."""
+    alt = "|".join(sorted(re.escape(v) for v in names)) or "(?!)"
+    return r"""\$\{(?:%s)(?::?[-=?+](?:\$\{[^{}]*\}|[^{}])*)?\}|\$(?:%s)\b""" % (alt, alt)
+
+
 def launcher_names(*names):
     """Every variable these scripts (and `names`) set to a path whose last part is a launcher: CLI, MODRUN, ..."""
     files = "|".join(re.escape(x) for x in LAUNCHERS)
@@ -195,11 +203,11 @@ def venv_python_names(*names):
 def venv_calls(name):
     """(line number, the line, what follows the call) of every place a script runs the model environment's Python
     as a command, comments aside: through a variable that holds it (venv_python_names), written $NAME, "$NAME",
-    ${NAME} or "${NAME}", or by a .../venv/bin/python path, at any place a command starts (COMMAND_START); a test
-    such as [ -x "$VENV" ], a message naming it and an assignment are not calls."""
-    var = "|".join(sorted(re.escape(v) for v in venv_python_names(name)))
-    call = re.compile(COMMAND_START + r"""(["']?)(?:\$\{(?:%s)\}|\$(?:%s)\b|[^\s"';&|()=]*/venv/bin/python[\d.]*)\1"""
-                      r"""(?=\s|;|\)|$)""" % (var, var))
+    ${NAME} or "${NAME}", a default or a check in the braces included (var_ref), or by a .../venv/bin/python path,
+    at any place a command starts (COMMAND_START); a test such as [ -x "$VENV" ], a message naming it and an
+    assignment are not calls."""
+    call = re.compile(COMMAND_START + r"""(["']?)(?:%s|[^\s"';&|()=]*/venv/bin/python[\d.]*)\1"""
+                      r"""(?=\s|;|\)|$)""" % var_ref(venv_python_names(name)))
     out = []
     for n, line in enumerate(_lines(name), 1):
         for m in call.finditer(line):
@@ -294,6 +302,12 @@ class TestCallCheck(unittest.TestCase):
         '"$H/venv/bin/python" -I -B x',                           # 11
         '"$VENV" "$CODE/hayfind/libexec/hayfind-run" embed run',  # 12 not isolated
         'echo done  # "$VENV" in a comment',                      # 13
+        '"${HAYFIND_VENV_PYTHON:-$H/venv/bin/python}" x',         # 14 a default or a check in the braces, not isolated
+        '"${VENV:?}" x',                                          # 15
+        '${MODEL_PY-$H/venv/bin/python} -I -B x',                 # 16 isolated
+        '"${VENV:-${H}/venv/bin/python}" -I -B x',                # 17 isolated, a nested default
+        'run embed "${VENV:+$VENV}" x',                           # 18 not isolated
+        '[ -x "${VENV:-}" ] || echo "${VENV:?}"',                 # 19 a test and a message are not calls
         '',
     ])
 
@@ -301,8 +315,8 @@ class TestCallCheck(unittest.TestCase):
         name = self.invented(self.VENV_TEXT)
         self.assertEqual(venv_python_names(name), {"HAYFIND_VENV_PYTHON", "VENV", "MODEL_PY"})
         got = venv_calls(name)
-        self.assertEqual([n for n, line, rest in got], [5, 6, 7, 8, 9, 10, 11, 12], got)
-        self.assertEqual([n for n, line, rest in got if re.match(r"^\s+-I\s+-B(\s|$)", rest)], [10, 11], got)
+        self.assertEqual([n for n, line, rest in got], [5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18], got)
+        self.assertEqual([n for n, line, rest in got if re.match(r"^\s+-I\s+-B(\s|$)", rest)], [10, 11, 16, 17], got)
 
     def invented(self, text):
         tmp = tempfile.mkdtemp(prefix="hf-jpf-")
