@@ -34,8 +34,8 @@ class TestASearchBeforeTheFirstEmbed(V.Base):
         p = w.server()
         for mode in ("fast", "full"):
             self.assertEqual(w.search("which butter churn fits the pantry", mode=mode), NO_VECTORS)
-        self.assertTrue(cmd_search.NO_VECTORS_YET.fullmatch(NO_VECTORS["detail"]), "the refusal naming the next step")
         self.assert_gpu_free(w.ask({"v": 1, "op": "status"}))
+        self.assertTrue(cmd_search.NO_VECTORS_YET.fullmatch(NO_VECTORS["detail"]), "the refusal naming the next step")
         self.assertIsNone(p.poll(), "the server stays up for exact searches and the rest")
         code, err = w.embed("--model", "main", "--wait-gpu", "0.05")       # held, it would wait 3 s and exit 5
         self.assertEqual(code, 0, err)
@@ -63,7 +63,7 @@ class TestASearchBeforeTheFirstEmbed(V.Base):
         w = self.w
         w.standard()
         w.server()
-        r = w.search("butter churn", mode="full", fallback_exact=True)
+        r = w.search("butter churn", mode="full", fallback_exact=True, log=False)   # the stub log takes no exact row
         self.assertTrue(r["ok"], r)
         self.assertEqual((r["mode_used"], r["notes"]), ("exact", ["no-vectors; answered in exact mode"]))
         self.assert_gpu_free(w.ask({"v": 1, "op": "status"}))
