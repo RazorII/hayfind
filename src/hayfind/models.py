@@ -627,11 +627,14 @@ def _refuse_other_repositories(snap):
     class reference "org/name--module.Class", or a name key's value (_name_refs: a repository or folder the
     library loads by that name), each of which the libraries look for as a folder relative to the working folder
     first, then in the cache at no pinned revision. Read: modules.json and every *.json with "config" in its name,
-    at any depth (dot folders aside); a file that doesn't parse is left to the library."""
+    at any depth, in a folder whose name starts with a dot too (a module loads from whatever folder modules.json
+    names), each name compared in any letter case (a case-insensitive volume finds a file named in another); a
+    file that doesn't parse is left to the library."""
     for dirpath, dirnames, filenames in os.walk(str(snap)):
-        dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+        dirnames.sort()
         for f in sorted(filenames):
-            if not f.endswith(".json") or not (f == "modules.json" or "config" in f):
+            name = f.casefold()
+            if not name.endswith(".json") or not (name == "modules.json" or "config" in name):
                 continue
             path = os.path.join(dirpath, f)
             try:
@@ -664,10 +667,10 @@ def _pinned_folder(key):
 
 # Every model loads in a working folder of its own. The libraries look for a name a configuration gives (a
 # repository "org/name", a tokenizer's or a module's folder) as a folder relative to the working folder before
-# anything else, and the refusal above reads only the usual files. So each load runs in a fresh, empty folder made
-# for it in the state folder (0700, model-load-<pid>-...), never in the folder the process started in (the home
-# folder, for every job and the server), and the process goes back and the folder goes once the load has ended,
-# however it ended. A folder a killed load left is removed by the next load.
+# anything else, and the refusal above reads only the files it knows of. So each load runs in a fresh, empty folder
+# made for it in the state folder (0700, model-load-<pid>-...), never in the folder the process started in (the
+# home folder, for every job and the server), and the process goes back and the folder goes once the load has
+# ended, however it ended. A folder a killed load left is removed by the next load.
 LOAD_FOLDER_PREFIX = "model-load-"
 _LOAD_FOLDER = re.compile(r"model-load-(\d+)-")
 

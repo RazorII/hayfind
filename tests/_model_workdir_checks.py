@@ -5,9 +5,11 @@ What they hold the code to:
   * the embedder (with and without repository code) and the reranker each ask their library to load from a folder
     made for that load in the state folder: empty, 0700, the process's own, named model-load-<pid>-...;
   * so a name a pinned configuration gives for the library to look for relative to the working folder (a
-    tokenizer's or a module's folder, "org/name") finds nothing, wherever the process started, even in a module
-    folder whose name starts with a dot or in a configuration file named in another letter case, which the
-    refusal of other repositories doesn't read;
+    tokenizer's or a module's folder, "org/name") finds nothing, wherever the process started, also where the
+    refusal of other repositories is taken away (as for a spelling it doesn't know);
+  * that refusal reads a module folder whose name starts with a dot and a configuration file named in another
+    letter case too: a name or a class reference in one stops the load before the library is asked, so neither
+    can load another repository from the cache at no pinned revision;
   * afterwards the process is back in the working folder it had, and the folder is gone, also when the load
     failed or the library wrote into it;
   * the library is still given the same absolute pinned folder: a model cache named by a relative path is taken
@@ -229,28 +231,56 @@ class ModelWorkdirChecks(object):
                 self.assertEqual(self.load_folders(), [])
 
     # (file in the pinned folder, its content): each gives a name the library looks for relative to the working
-    # folder first, in a place the refusal of other repositories doesn't read
-    UNREAD = (
+    # folder first, then in the cache at no pinned revision, in a module folder whose name starts with a dot or a
+    # file named in another letter case (which a case-insensitive volume finds)
+    UNUSUAL = (
         (".m/sentence_bert_config.json", {"tokenizer_name_or_path": NAMED[0]}),
         (".m/0_CLIPModel/sentence_bert_config.json", {"processor_name": NAMED[1]}),
         ("sentence_bert_Config.json", {"tokenizer_name_or_path": NAMED[0]}),
         ("0_Transformer/Sentence_Bert_Config.JSON", {"tokenizer_name_or_path": NAMED[1]}),
     )
+    # the same places, each naming code in another repository by a class reference
+    XREF = "invented/helper--helper_mod.Thing"
+    UNUSUAL_XREF = (
+        (".m/config.json", {"auto_map": {"AutoModel": XREF}}),
+        (".hidden/1_Pooling/config.json", {"auto_map": {"AutoConfig": XREF}}),
+        ("1_Pooling/Config.JSON", {"auto_map": {"AutoConfig": XREF}}),
+        ("TOKENIZER_CONFIG.json", {"auto_map": {"AutoTokenizer": [XREF, None]}}),
+    )
+
+    def test_a_dot_folder_or_a_file_named_in_another_letter_case_is_read_and_refused(self):
+        for what, key, row, load in self.loaders():
+            for rel, obj in self.UNUSUAL + self.UNUSUAL_XREF:
+                with self.subTest(loader=what, file=rel):
+                    self.fresh()
+                    snap = self.snapshot(row["id"], row["rev"])
+                    path = self.write(snap, rel, obj)
+                    with self.assertRaises(ValueError) as cm:
+                        load(key)
+                    self.assertIn(path, str(cm.exception))
+                    self.assertIn("only the pinned repository's own code loads", str(cm.exception))
+                    self.assertEqual(self.seen, [])                # refused before the library is asked
+                    self.assertEqual(self.load_folders(), [])
+                    self.assertEqual(_ident("."), _ident(self.here))
 
     def test_a_name_a_pinned_configuration_gives_finds_nothing_where_the_process_started(self):
+        # the refusal taken away, as for a spelling it doesn't know: the working folder still finds nothing
+        p = mock.patch.object(M, "_refuse_other_repositories", lambda snap: None)
+        p.start()
+        self.addCleanup(p.stop)
         self.plant(self.here)
         self.plant(self.home)
         self.addCleanup(shutil.rmtree, os.path.join(self.home, "invented"), True)
         for start in (self.here, self.home):
             for what, key, row, load in self.loaders():
-                for rel, obj in self.UNREAD:
+                for rel, obj in self.UNUSUAL:
                     with self.subTest(started_in=start, loader=what, file=rel):
                         self.fresh()
                         os.chdir(start)
                         snap = self.snapshot(row["id"], row["rev"])
                         self.write(snap, rel, obj)
                         self.assertTrue(all(os.path.isdir(n) for n in NAMED))   # planted where it started
-                        load(key)                                              # not refused: the library is asked
+                        load(key)                                              # the library is asked
                         self.assertEqual(len(self.seen), 1, self.seen)
                         found = self.seen[0]["found"]
                         self.assertEqual(sorted(found), [obj[k] for k in NAME_KEYS if k in obj])
