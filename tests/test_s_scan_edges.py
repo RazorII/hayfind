@@ -222,6 +222,25 @@ class TestUrlSecondQuestionMark(unittest.TestCase):
         self.assertTrue(had)
         self.assertNotIn(tok, got)
 
+    def test_after_a_second_hash_in_a_fragment(self):
+        tok = rnd(20, string.ascii_letters + string.digits)
+        url = "https://app.example.com/cb?x=1#y=2#access_token=" + tok
+        self.assertEqual([s for s, _e in X._url_credential_spans(url)], [url.index("#access_token=")])
+        got, had = X.redact_url(url)
+        self.assertTrue(had)
+        self.assertNotIn(tok, got)
+        self.assertEqual(got, "https://app.example.com/cb?x=1#y=2#access_token=[redacted]")
+
+    def test_a_value_the_chunk_rule_doesnt_take_stays(self):
+        """After a ? or # inside a value, a credential's name is redacted only with a value the chunk rule takes (four
+        characters or more of a URL value): shorter, the link, its key and the fetcher are as before."""
+        for url in ("https://app.example.com/cb?x=1?code=ab", "https://app.example.com/#a=1#key=xyz",
+                    "https://app.example.com/cb?x=1?token=[ab]"):
+            with self.subTest(url=url):
+                self.assertEqual(X._url_credential_spans(url), [])
+                self.assertEqual(X.redact_url(url), (url, False))
+                self.assertIsNone(fetch.skip_reason(url))
+
     def test_the_key_and_the_fetcher(self):
         url = "https://app.example.com/cb?x=1?password=" + self.PW
         self.assertNotIn(self.PW, C.normalize_url(url))
@@ -233,7 +252,8 @@ class TestUrlSecondQuestionMark(unittest.TestCase):
                     "https://forum.example.com/t?id=12?sort=new#top",
                     "https://app.example.com/a?b=c?d",
                     "https://app.example.com/p?x=1?keyboard=us",
-                    "https://app.example.com/p?ref=a?password="):
+                    "https://app.example.com/p?ref=a?password=",
+                    "https://app.example.com/#a=1#ref=main"):
             with self.subTest(url=url):
                 self.assertEqual(X.redact_url(url), (url, False))
 
