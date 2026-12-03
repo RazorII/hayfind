@@ -30,9 +30,9 @@ What they hold the code to, each time on a user's folder 'Webkit' (read) renamed
   * a folder whose parent is swapped with another folder's parent between the folder's stat and its listing, and
     swapped back after the read: the store is refused once it is back;
   * reads under one folder on the home folder's volume list it once for each way it is spelled, and on an exFAT
-    volume every read lists it, also when HOME names that volume; and with the account's home folder on another
-    volume than the Mac's data volume (/dev stands in for it, as for a home folder on a network share), every read
-    lists it on the data volume too.
+    volume every read lists it, also when HOME names that volume; and when the account's home folder is on a volume
+    other than the Mac's data volume (a share, by a stand-in for os.stat, as for a home folder on a network share;
+    and an exFAT volume), every read lists a folder on the home folder's volume, and one on the data volume too.
 Every document and path here is invented.
 
 stdlib only; runs on /usr/bin/python3 3.9 and the venv.
@@ -515,17 +515,37 @@ class KeptListingChecks(object):
             self.assertEqual(listings(os.path.join(mnt, "two")), [n, n])       # the home folder is the account's
             self.assertEqual(listings(os.path.join(home, "two")), [1, 1])
 
-    def test_with_the_account_s_home_folder_on_another_volume_than_the_data_volume_no_listing_is_kept(self):
-        # As for a home folder on a network share: the password database names a home folder on another volume (/dev
-        # stands in for it), so a folder on the data volume is listed for every read too. Every folder counts as
-        # settled.
-        base = K.mkdtemp("hf-kl-away-")
-        self.addCleanup(shutil.rmtree, base, True)
-        docs = [K.write(base, "cookies/doc-%d.md" % i) for i in range(3)]   # a user's own folder named like a store
-        G._home_volume.cache_clear()                           # found again, with the home folder on /dev
+    def home_elsewhere_listings(self, home, bases):
+        """How many times each folder in `bases` is listed while three documents under it are read, with the password
+        database naming `home` as the account's home folder. Every folder counts as settled."""
+        docs = {b: [K.write(b, "cookies/doc-%d.md" % i) for i in range(3)] for b in bases}   # named like a store
+        G._home_volume.cache_clear()                           # found again, with this home folder
         self.addCleanup(G._home_volume.cache_clear)
-        with mock.patch.object(pwd, "getpwuid", lambda uid: _Account("/dev")), \
-                mock.patch.object(C, "ROOTS", {"file": [Path(base)]}), K.settled(), K._Listings() as seen:
-            for p in docs:
-                self.assertEqual(G.safe_read_bytes(p), K.TEXT.encode())
-        self.assertEqual(seen.count[base], len(docs), seen.count)
+        counts = []
+        with mock.patch.object(pwd, "getpwuid", lambda uid: _Account(home)), K.settled():
+            for b in bases:
+                with mock.patch.object(C, "ROOTS", {"file": [Path(b)]}), K._Listings() as seen:
+                    for p in docs[b]:
+                        self.assertEqual(G.safe_read_bytes(p), K.TEXT.encode())
+                counts.append(seen.count[b])
+        return counts
+
+    def test_with_the_account_s_home_folder_on_a_share_no_listing_is_kept_there_or_on_the_data_volume(self):
+        # As for a home folder on a network share: a stand-in for os.stat puts the home folder on a share (SHARE_DEV),
+        # so the home folder's own volume is not the Mac's data volume. A folder on that share and one on the data
+        # volume are both listed for every read.
+        share = K.mkdtemp("hf-kl-home-share-")
+        self.addCleanup(shutil.rmtree, share, True)
+        here = K.mkdtemp("hf-kl-home-data-")
+        self.addCleanup(shutil.rmtree, here, True)
+        with share_stat(share, 0, 1, [0]):
+            self.assertEqual(os.stat(share).st_dev, SHARE_DEV)
+            self.assertEqual(self.home_elsewhere_listings(share, [share, here]), [3, 3])
+
+    def test_with_the_account_s_home_folder_on_an_exfat_volume_a_folder_on_it_is_listed_for_every_read(self):
+        # The same on a real volume, with no stand-in for os.stat: the home folder is on an exFAT volume, so the home
+        # folder's own volume is not the Mac's data volume, and a folder on it is listed for every read.
+        mnt = self.exfat()
+        home = os.path.join(mnt, "home")
+        os.mkdir(home)
+        self.assertEqual(self.home_elsewhere_listings(home, [home]), [3])
