@@ -32,6 +32,10 @@ check is one line: its level (ok, info, warn or fail), an id, what it found and,
                   a tool.gitleaks.version row too: warn when `gitleaks version` isn't redact.BOUNDS_GITLEAKS, the
                   version the secret scan's slicing bounds come from (collect then withholds every item of
                   redact.FRAGMENT_MIN_BYTES or more, redact._pinned), naming both versions and that one's install
+  helper_python   only when the profile sets pages.helper_python: ok when Python, started by that path, runs as a
+                  venv's (a pyvenv.cfg beside it or one folder up, links not followed: helper_venv); warn when it
+                  doesn't (a route's helper runs there with -s and the user site off, but a .pth file in that
+                  Python's own site-packages still runs) or isn't a program this account can run
   profile         the profile reads; its warnings
   reranker        whether a full search reranks (cmd_tier.reranker_check): on (ok, naming the reranker and the
                   memory it needs available), off (info: the tier has a reranker and the profile turns it off, so
@@ -218,6 +222,52 @@ def check_tools(rep, C):
                 check_gitleaks_version(rep, p)
         else:
             rep.add(level, "tool." + name, "%s is missing: %s" % (name, why), hint)
+
+
+VENV_CFG = "pyvenv.cfg"
+HELPER_OK = "pages.helper_python %s is a venv's Python"
+HELPER_PLAIN = ("pages.helper_python %s isn't a venv's Python: a route's helper runs on it with -s, but a .pth file in "
+                "that Python's own site-packages still runs first, and a Python you can install into without sudo "
+                "(Homebrew's) lets any program of yours put one there")
+HELPER_PLAIN_FIX = ("make a venv for it (/usr/bin/python3 -m venv <folder>) and name the venv's bin/python3 in "
+                    "pages.helper_python: a link to it from another folder isn't one, since Python looks for "
+                    "pyvenv.cfg beside the path it is started by and one folder up")
+HELPER_MISSING = ("pages.helper_python %s isn't a program this account can run: a route whose helper runs on it "
+                  "fails")
+HELPER_MISSING_FIX = "name a venv's bin/python3 in pages.helper_python, or take the key out of the profile"
+
+
+def helper_venv(python):
+    """Whether Python, started by the path `python`, runs as a venv's: ("venv", the pyvenv.cfg it reads), ("plain",
+    None), or ("missing", None) when `python` isn't a file this account can run (none there, a broken link, a
+    folder, no x). Python looks for pyvenv.cfg in the folder of the path it was started by, as given (made absolute
+    and its `..` folded, as os.path.abspath does, but no link followed: a link from another folder to a venv's
+    python3 isn't a venv's, a link to the venv's folder is), and in the folder above that one. Only a file counts: a
+    folder named pyvenv.cfg is a venv to 3.14 and not to 3.9, so it is "plain" here, on the side that warns."""
+    p = os.path.abspath(python)
+    if not (os.path.isfile(p) and os.access(p, os.X_OK)):
+        return "missing", None
+    here = os.path.dirname(p)
+    for folder in (here, os.path.dirname(here)):
+        cfg = os.path.join(folder, VENV_CFG)
+        if os.path.isfile(cfg):
+            return "venv", cfg
+    return "plain", None
+
+
+def check_helper_python(rep, C):
+    """The helper_python row, only when the profile sets pages.helper_python: a route's helper runs there with -s
+    and the user site off (fetch.Runner), which leaves that Python's own site-packages, so ok only for a venv's."""
+    py = C.SETTINGS.get("pages.helper_python")
+    if not isinstance(py, str) or not py:
+        return
+    state, _ = helper_venv(py)
+    if state == "venv":
+        rep.add("ok", "helper_python", HELPER_OK % py)
+    elif state == "missing":
+        rep.add("warn", "helper_python", HELPER_MISSING % py, HELPER_MISSING_FIX)
+    else:
+        rep.add("warn", "helper_python", HELPER_PLAIN % py, HELPER_PLAIN_FIX)
 
 
 GITLEAKS_RELEASE = "https://github.com/gitleaks/gitleaks/releases/tag/v%s"
@@ -879,6 +929,7 @@ def checks(env=None, rep=None):
     check_reranker(rep, C.PROFILE)
     check_gpu_lock(rep, C, env)
     check_tools(rep, C)
+    check_helper_python(rep, C)
     lag = False
     if exists:
         lag = check_zone(rep, C.PROFILE, str(C.P.index_db))
@@ -956,7 +1007,8 @@ WHOLE_NAMES = frozenset(STATE_WORDS + tuple(name for name, _, _, _ in TOOLS))
 # doctor's own row ids and the words of its fixed lines (a row id other than reader.<name> is never changed).
 CHECK_WORDS = ("platform", "python3", "state", "state_synced", "state_place", "socket_path", "time_machine", "profile",
                "gpu_lock", "zone", "log_initiator", "deny_lists", "reader", "readers", "index_read", "jobs", "job",
-               "launchd_proof", "telemetry", "tool", "version", "doctor", "alerts", "Contents", "Developer", "usr")
+               "launchd_proof", "telemetry", "tool", "version", "doctor", "alerts", "Contents", "Developer", "usr",
+               "helper_python")
 # Besides doctor's own words (Sharer.own_words) and numbers, the words a part of a path may be made of in a place whose
 # names are hayfind's own (HOME_TREES, the state folder) and still be kept: file name extensions, and the names of
 # uv's, the Hugging Face cache's and the Apple readers' folders (Sharer._kept).
@@ -1643,6 +1695,7 @@ class Sharer(object):
             extra += [str(p) for p in C.ROOT_PATHS]
             extra += [str(p) for p in C.SETTINGS.get("plugin_paths") or ()]
             extra += [C.tool(name) for name, _, _, _ in TOOLS]
+            extra.append(C.SETTINGS.get("pages.helper_python"))      # the helper_python row's, there or not
             for attr in ("PROJECTS", "NOTES_DB", "REM_DIR"):
                 if getattr(C, attr, None) is not None:
                     extra.append(str(getattr(C, attr)))
