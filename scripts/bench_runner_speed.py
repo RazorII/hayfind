@@ -24,7 +24,10 @@ From the two it takes:
     holding back the first tokens or sending them in a group, is in both and drops out, and prefill is left out, as
     long as the repeat's answer runs past it. Where the start the two answers infer reaches half the repeat's answer
     (HOLD_SHARE, repeat_in_hold), the repeat may have come out all within a held-back start, and the run withholds
-    decode by two answers there, with a note;
+    decode by two answers there, with a note. An answer that sent a delta a token is told apart by its early deltas
+    (the times of the EARLY_DELTAS after its first): a held-back start comes out as a burst (deltas less than
+    BURST_SHARE of a token's time apart), while a start that was only written faster than the rest doesn't, and
+    isn't held back;
   - decode from the first delta to the last, as osaurus bench takes it ((completion_tokens - 1) over the uncached
     answer's time from its first delta to its last), kept beside it: a stream that holds back its first delta makes
     this one read high, and a pair judges decode by it only for run files from before the two answers.
@@ -52,15 +55,19 @@ with a note. Every sample keeps the count the runner reported, and the table lab
 they are more than PROMPT_SIZE_MARGIN off it, so it never claims a size that wasn't sent.
 
 Draft warm-up. A runner that drafts (speculative decoding on) can learn how deep to draft as it goes: Ollama's MTP
-head starts shallow after a load and drafts deeper over the requests that follow. So before its samples such a
-runner gets warm-up requests at the smallest size, each with the samples' --max-tokens, until its decode rate has
-settled: its last DRAFT_SETTLE_WINDOW rates within DRAFT_SETTLE_SHARE of their median, and the later half of them no
-more than DRAFT_RISE_SHARE faster than the earlier half (draft_settled; two in a row that agree aren't enough, since a
-rate that climbs a few per cent a request agrees with the one before at every step), at most DRAFT_WARMUP_MAX
-requests. The run file records how many it took, their decode rates and whether they settled, and a note says when
-they didn't. A size whose decode then still rose run after run (decode_rising) gets a note too. A runner that
-doesn't draft gets none, and one whose drafting isn't known (speculative decoding unknown) none either, with a note,
-and drafting recorded as null.
+head starts shallow after a load and drafts deeper over the requests that follow (Ollama's DFlash 2 drafter drafts at
+a fixed depth, and Osaurus's MTP at the depth its tuning file sets). So before its samples such a runner gets warm-up
+requests at the smallest size, each with the samples' --max-tokens, until its decode rate has settled: its last
+DRAFT_SETTLE_WINDOW rates within DRAFT_SETTLE_SHARE of their median, with no measurable rise, their trend (the
+least-squares slope over them) no more than DRAFT_SLOPE_SHARE of that median a request (draft_settled; two in a row
+that agree aren't enough, nor a later half a few per cent faster than the earlier, since a rate that climbs 2% a
+request passes both), at most DRAFT_WARMUP_MAX requests. The run file records how many it took, their decode rates
+and whether they settled, and a note says when they didn't. After the warm-up decode is compared in request order
+(decode_rises): a size whose decode still rose run after run (decode_rising) gets a note, and a pair warns where a
+run's decode rose by more than DRAFT_SETTLE_SHARE run after run, from the warm-up's last request to the first sample,
+or from one size to the next (a longer prompt decodes no faster). A runner that doesn't draft gets none of this,
+and one whose drafting isn't known (speculative decoding unknown) no warm-up, with a note, and drafting recorded as
+null.
 
 Thinking off. Each runner takes its own field, and the run records which it sent: Ollama `reasoning_effort: "none"`
 (it ignores enable_thinking), Osaurus `enable_thinking: false` (Ollama's field doesn't reach it), another runner
@@ -109,7 +116,8 @@ speculative decoding setting and where it came from (with Osaurus's SSD cache se
 settings name); the thinking field sent and the reasoning seen anyway; how the prompts were sized (the calibration's
 characters and the runner's counts) and the draft warm-up; the free disk at the start and the end, in whole GB; the
 run's date (UTC, no time of day); and every sample with the medians (each answer's tokens, deltas and time from its
-first delta to its last among them, and the runner's own speed figure where it sends one). It prints progress on
+first delta to its last among them, the times of its early deltas after its first, and the runner's own speed
+figure where it sends one). It prints progress on
 stderr and writes nothing but the --out file. A run file without decode by two answers (from before it) still
 combines: decode is then judged from the first delta to the last, and its delta counts decide check 9.
 
@@ -169,7 +177,9 @@ It checks that the pair is fair, and records each check, held or not:
      first delta, or sends several tokens in one (Osaurus 1.0.16 with thinking off sent 8 deltas for 16 tokens),
      starts the clock from the first delta to the last late, so decode taken that way reads high. Decode by two
      answers can't be moved so, and a size judged by it passes, unless either run held back the start of an
-     answer as far as its repeat's answer (repeat_in_hold), which no decode figure reads past. A size judged from
+     answer as far as its repeat's answer (repeat_in_hold), which no decode figure reads past; where every answer
+     there sent a delta a token and the run file keeps no early deltas to tell a burst by, the rate alone decides,
+     and the detail says the run may have held it back (hold_unsure). A size judged from
      the first delta to the last (a run file from before the two answers) passes when every answer of both runs
      there sent a delta a token (STREAM_SLACK aside; the counts are always read, and deltas not known fail it) and
      Osaurus's settings, when they could be read, don't group its deltas (generation.streamInterval above 1);
@@ -193,16 +203,22 @@ combine exits 4, so a script running the kit can tell it from a pair that went w
 Osaurus's, checks 9 and 13 can fail there beside the two drafting checks, and it is still as planned. A pair of it
 exits 1 as before when a check that touches prefill fails, or when a held-back start leaves a run's prefill at some
 size with no reading (prefill_unreadable: the warning below says it can't be read or can't be bounded), since then
-the measure it is meant to compare isn't there. A held-back start is in the time to the first token as well, so
-prefill on such a stream reads low, by the time those tokens took: a warning gives it, from decode by two answers and
-the first answer's span (an answer of c tokens whose span is s began about c - R * s tokens before its first delta,
-at R tokens a second; held_back), bounded by the answer's own counts (one that sent a delta a token held nothing
-back, and one that sent d deltas had at most c - d + 1 in its first, so a rate that drifts along the answer can't
-raise a warning on its own), or, in a run file from before the two answers whose answers sent fewer deltas than
-tokens, as the most the repeat's time to the first token allows; where a start reached the repeat's answer, the
-warning says its prefill can't be read. Warnings say what can skew a pair without failing it: a thermal state that
-isn't known, pmset powermodes that differ, short answers, a size's samples that spread widely, prefill that a
-held-back start makes read more than STREAM_MARGIN low, and prompts more than PROMPT_SIZE_MARGIN off their size.
+the measure it is meant to compare isn't there; combine's closing line then says so. A held-back start is in the
+time to the first token as well, so prefill on such a stream reads low, by the time those tokens took: a warning
+gives it, from decode by two answers and the first answer's span (an answer of c tokens whose span is s began about
+c - R * s tokens before its first delta, at R tokens a second; held_tokens, held_back), and says the same prompt
+again's time to the first token holds about as much (or says that alone, where prefill reads no more than
+STREAM_MARGIN low by it but the repeat's time more). The counts never cap that start (one held back and sent as
+several deltas carries more tokens than its first delta); they clear only an answer that sent a delta a token, and
+then only by its early deltas: no burst, nothing held back (a start only written faster than the rest), and a burst
+counts as the start it carried. In a run file from before the two answers whose answers sent fewer deltas than
+tokens, the warning gives the most the repeat's time to the first token allows; where a start reached the repeat's
+answer, it
+says its prefill can't be read (and "may have held back" where hold_unsure). Warnings say what can skew a pair
+without failing it: a thermal state that isn't known, pmset powermodes that differ, short answers, a size's samples
+that spread widely, prefill that a held-back start makes read more than STREAM_MARGIN low (and the same prompt
+again's time it holds), decode of a run that drafts that still rose after its warm-up (decode_rises), and prompts
+more than PROMPT_SIZE_MARGIN off their size.
 
 The verdict. Per prompt size and overall, for decode and prefill apart, from the medians: the second runner's rate
 over the first's (the ratio), and "faster", "about as fast" or "slower". About as fast means each runner reaches at
@@ -210,8 +226,10 @@ least ABOUT_AS_FAST (0.90, a proposal kept in this one constant) of the other's 
 sizes' ratios. The time to the first token and the repeated (cached) prompt are reported, not judged.
 
 `table` prints a pair file as a Markdown table to paste into the issue, with the notes that decide how to read it
-(the matched pair's caveat, a prefill-only outcome as planned, each run's notes, the DFlash 2 drafter Osaurus's
-settings named, the short answers, the draft warm-up, what was left out) and the warnings. Each row is labelled by
+(first the matched pair's caveat, as "same weights: a matched pair", then a prefill-only outcome as planned, each
+run's notes, the DFlash 2 drafter Osaurus's settings named, the short answers, the draft warm-up, what was left out)
+and the warnings (a run's note that the warnings say too, a spread or decode rising run after run, once, among
+them). Each row is labelled by
 the size asked for, with each run's own count of the prompt's tokens, or by those counts alone ("797 / 793 (asked for
 1024)") where one is more than PROMPT_SIZE_MARGIN off the size. It holds no path and no time of day, and a file
 holding private text is refused, as combine refuses it.
@@ -275,11 +293,12 @@ CALIBRATION_CHARS = (2048, 8192)
 CALIBRATION_TOKENS = 2
 CHARS_PER_TOKEN_GUESS = 4
 # The draft warm-up of a runner that drafts: until its last DRAFT_SETTLE_WINDOW decode rates lie within
-# DRAFT_SETTLE_SHARE of their median and the later half of them decodes no more than DRAFT_RISE_SHARE faster than the
-# earlier half (draft_settled), at most DRAFT_WARMUP_MAX requests.
+# DRAFT_SETTLE_SHARE of their median and their trend (the least-squares slope over them) rises no more than
+# DRAFT_SLOPE_SHARE of that median a request (draft_settled), at most DRAFT_WARMUP_MAX requests. After it, decode that
+# rose by more than DRAFT_SETTLE_SHARE in request order is a warning (decode_rises).
 DRAFT_SETTLE_WINDOW, DRAFT_WARMUP_MAX = 4, 12
 DRAFT_SETTLE_SHARE = 0.10
-DRAFT_RISE_SHARE = 0.05
+DRAFT_SLOPE_SHARE = 0.01
 REQUEST_TIMEOUT_S = 1800
 PROBE_TIMEOUT_S = 10
 SHOW_TIMEOUT_S = 60
@@ -306,6 +325,11 @@ RUNS_MAX = 50
 SHORT_ANSWER_SHARE = 0.5      # a sample whose completion_tokens is under this share of --max-tokens is short
 STREAM_MARGIN = 0.05          # prefill that a held-back stream makes read more than this share low gets a warning
 STREAM_SLACK = 1              # tokens an answer may have beyond its deltas (an end token carries no text)
+# Each answer keeps the times of its next EARLY_DELTAS deltas after its first (early_deltas_ms), which tell a held-back
+# start sent as a burst (each delta less than BURST_SHARE of a token's time at the decode rate after the one before)
+# from a start that was only written faster than the rest (burst_len)
+EARLY_DELTAS = 16
+BURST_SHARE = 0.25
 # Decode by two answers is withheld where a held-back start may have swallowed the repeat's answer: the start the two
 # answers infer reaches HOLD_SHARE of the repeat's answer beyond its first token, and HOLD_MIN_TOKENS (repeat_in_hold)
 HOLD_SHARE = 0.5
@@ -443,6 +467,10 @@ NOTE_DECODE_RISING = ("at %d tokens decode rose run after run, by %d%% from the 
                       "learning how deep to draft makes the median depend on how many requests came before")
 NOTE_REPEAT_IN_HOLD = ("at %d tokens the runner held back the start of its answers as far as the repeat's answer of %d "
                        "tokens or further, so decode by two answers can't be read there")
+NOTE_REPEAT_MAYBE_IN_HOLD = ("at %d tokens the runner may have held back the start of its answers as far as the "
+                             "repeat's answer of %d tokens or further (it sent a delta a token, and no early deltas "
+                             "were recorded to tell a burst from a start written faster), so decode by two answers "
+                             "isn't read there")
 NOTE_SPREAD_PREFILL = ("at %d tokens a prefill sample lies %d%% from the median (more than %d%%), which the median "
                        "hides")
 NOTE_SPREAD_DECODE = ("at %d tokens a decode sample lies %d%% from the median (more than %d%%), which the median "
@@ -454,7 +482,8 @@ NOTE_DISK_FELL = ("free disk fell by %d GB during the run; Osaurus's SSD cache k
 SPREAD_NOTES = (NOTE_SPREAD_PREFILL, NOTE_SPREAD_DECODE)
 NOTES = (NOTE_DECLARED_HEAD, NOTE_NO_THINKING_OFF, NOTE_BUSY, NOTE_GROUPED, NOTE_SPEC_OLLAMA, NOTE_SPEC_OSAURUS,
          NOTE_UNUSED_MTP, NOTE_DRAFTER_REPLACES, NOTE_UNCALIBRATED, NOTE_DRAFT_UNSETTLED, NOTE_DRAFT_UNKNOWN,
-         NOTE_DECODE_RISING, NOTE_REPEAT_IN_HOLD, NOTE_DISK_LOW, NOTE_DISK_FELL) + SPREAD_NOTES
+         NOTE_DECODE_RISING, NOTE_REPEAT_IN_HOLD, NOTE_REPEAT_MAYBE_IN_HOLD, NOTE_DISK_LOW,
+         NOTE_DISK_FELL) + SPREAD_NOTES
 # What an Osaurus run prints last while its SSD cache isn't off (Disk Cache in its settings; Osaurus 1.0.15's names).
 CLEAR_SSD_CACHE = ("Osaurus keeps what it caches of each prompt on disk, in its SSD cache: free disk went from %s to "
                    "%s GB during this run. To give that space back, open Osaurus's Settings, then Server, Server "
@@ -666,12 +695,13 @@ def chat_request(model, prompt, max_tokens, thinking):
 def read_stream(lines, clock=None):
     """Walk a streamed answer as osaurus bench does: each `data:` line's JSON, until [DONE]; anything else (Osaurus's
     `: ping` lines, its prefill and metrics chunks) is passed over. The clock is read at every delta that carries
-    content or reasoning text, in the first choice. The usage block is the one with prompt_tokens and
-    completion_tokens."""
+    content or reasoning text, in the first choice, and the times of the EARLY_DELTAS deltas after the first are kept
+    (ms after it). The usage block is the one with prompt_tokens and completion_tokens."""
     clock = clock or monotonic
     first = last = None
     usage = cached = reasoning_tokens = runner_tps = None
     content = reasoning = 0
+    early = []
     for raw in lines:
         line = (raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)).strip()
         if not line.startswith("data: "):
@@ -706,13 +736,15 @@ def read_stream(lines, clock=None):
                 now = clock()
                 if first is None:
                     first = now
+                elif len(early) < EARLY_DELTAS:
+                    early.append((now - first) * 1000)
                 last = now
                 content += 1 if said else 0
                 reasoning += 1 if thought else 0
             break
     return {"first": first, "last": last, "usage": usage, "cached_tokens": cached,
             "reasoning_tokens": reasoning_tokens, "content_deltas": content, "reasoning_deltas": reasoning,
-            "runner_tps": runner_tps}
+            "runner_tps": runner_tps, "early_ms": early}
 
 
 def measure(start, seen):
@@ -730,7 +762,7 @@ def measure(start, seen):
             "prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens,
             "cached_tokens": seen["cached_tokens"], "reasoning_tokens": seen["reasoning_tokens"],
             "content_deltas": seen["content_deltas"], "reasoning_deltas": seen["reasoning_deltas"],
-            "runner_tps": seen.get("runner_tps")}
+            "runner_tps": seen.get("runner_tps"), "early_ms": list(seen.get("early_ms") or [])}
 
 
 def _problem(resp):
@@ -793,21 +825,60 @@ def _two_answer_rate(long, short):
     return dc / ds
 
 
+def burst_len(early_ms, rate):
+    """How many of an answer's deltas after its first came in one burst with it: the leading run of its early deltas
+    (early_ms: ms after its first delta), each less than BURST_SHARE of a token's time at `rate` (tokens a second)
+    after the one before. None where that can't be told (no early deltas recorded, or no rate)."""
+    if not isinstance(early_ms, list) or not early_ms or not _num(rate) or rate <= 0:
+        return None
+    limit, prev, n = BURST_SHARE * 1000.0 / rate, 0.0, 0
+    for t in early_ms:
+        if not _num(t) or t - prev >= limit:
+            break
+        n, prev = n + 1, t
+    return n
+
+
+def held_tokens(c, d, span_ms, rate, early_ms):
+    """(k, known) for an answer of c tokens sent in d deltas (None: not known): about how many of its tokens came
+    before or with its first delta, k = c - R * s, from R (decode by two answers, tokens a second) and its span s from
+    its first delta to its last, which takes decode to run at R from the first token. An answer that sent fewer
+    deltas than tokens keeps k, never capped by its counts (a held-back start sent as several deltas carries more
+    tokens than its first delta). The counts clear only an answer that sent a delta a token (STREAM_SLACK aside), and
+    then only with its early deltas to tell by (burst_len): with no burst nothing was held back (k is 1: a start only
+    written faster than the rest reads as tokens held back by the rate alone); a burst that ends among them held back
+    as many tokens as it carried deltas (at most k); one that fills them, k. Without early deltas (a run file from
+    before them) such an answer can't be told from one whose held-back start came as a burst of a delta a token: k,
+    and known False."""
+    k = c - rate * span_ms / 1000.0
+    if not _num(d) or d < c - STREAM_SLACK:
+        return k, True
+    n = burst_len(early_ms, rate)
+    if n is None:
+        return k, False
+    if n == 0:
+        return 1.0, True
+    return (min(k, n + 1.0) if n < len(early_ms) else k), True
+
+
 def repeat_in_hold(long, short, rate=None):
     """Whether the repeat's answer may have come all within a held-back start. A runner that holds back the start of
     an answer and then sends it in a burst sends a repeat shorter than that start inside the burst, so the repeat's
     span holds no decode and the two answers' difference reads high (30 tokens held back of 80, against a repeat of
-    20, read 122 tok/s for 100). By the two answers' rate R the long answer's first delta came about
-    h = c - R * s - 1 tokens after its first token (c its tokens, s its span; held_back reads the same), and where the
-    repeat sat inside the burst h comes to most of the repeat's answer. So the repeat is taken to have sat inside
-    it where h reaches HOLD_SHARE of the repeat's tokens beyond its first, and HOLD_MIN_TOKENS (a repeat of a few
-    tokens is too short to tell by). A start shorter than the repeat's answer leaves the difference exact, so this
-    withholds a little more than it must, never less, unless a burst came out at under twice the decode rate."""
+    20, read 122 tok/s for 100). By the two answers' rate R the long answer's first delta came about h = k - 1 tokens
+    after its first token (held_tokens, which held_back reads too), and where the repeat sat inside the burst h comes
+    to most of the repeat's answer. So the repeat is taken to have sat inside it where h reaches HOLD_SHARE of the
+    repeat's tokens beyond its first, and HOLD_MIN_TOKENS (a repeat of a few tokens is too short to tell by). A start
+    shorter than the repeat's answer leaves the difference exact, so this withholds a little more than it must, never
+    less. An answer that sent a delta a token is told by its early deltas: a start only written faster (no burst)
+    isn't held back; without them the rate decides, conservatively, and a pair says such a start may have been held
+    back (hold_unsure)."""
     rate = _two_answer_rate(long, short) if rate is None else rate
     if rate is None:
         return False
-    h = long["completion_tokens"] - rate * long["span_ms"] / 1000.0 - 1
-    return h >= max(HOLD_MIN_TOKENS, HOLD_SHARE * (short["completion_tokens"] - 1))
+    k, _known = held_tokens(long["completion_tokens"], long["content_deltas"] + long["reasoning_deltas"],
+                            long["span_ms"], rate, long.get("early_ms"))
+    return k - 1 >= max(HOLD_MIN_TOKENS, HOLD_SHARE * (short["completion_tokens"] - 1))
 
 
 def decode_between(long, short):
@@ -824,7 +895,8 @@ def size_result(size, unc, cac, failed, max_tokens, repeat_max=None):
     """One prompt size's record: speed.py's keys (the medians and their samples), and what each sample said. Each
     median is of the measured values, as speed.py takes it; the record keeps it and the samples rounded. An answer
     is short against its own request's --max-tokens (the repeat's is `repeat_max`). runner_tps keeps the runner's
-    own figure for each first answer (Osaurus's tokens_per_second; null where none was sent) beside the kit's."""
+    own figure for each first answer (Osaurus's tokens_per_second; null where none was sent) beside the kit's, and
+    early_deltas_ms each answer's early deltas (read_stream: ms after its first delta)."""
     def stat(samples, key):
         vals = [s[key] for s in samples]
         return {"median": _r(med(vals)), "samples": [_r(v) for v in vals]}
@@ -848,6 +920,8 @@ def size_result(size, unc, cac, failed, max_tokens, repeat_max=None):
                               "cached": [s["cached_tokens"] for s in cac]},
             "deltas": {"uncached": [s["content_deltas"] + s["reasoning_deltas"] for s in unc],
                        "cached": [s["content_deltas"] + s["reasoning_deltas"] for s in cac]},
+            "early_deltas_ms": {"uncached": [[_r(t) for t in s.get("early_ms") or []] for s in unc],
+                                "cached": [[_r(t) for t in s.get("early_ms") or []] for s in cac]},
             "content_deltas": sum(s["content_deltas"] for s in unc + cac),
             "reasoning_deltas": sum(s["reasoning_deltas"] for s in unc + cac),
             "reasoning_tokens": sum(rt) if rt else None,
@@ -863,19 +937,28 @@ def pct(share):
     return int(-(-(100.0 * share - 1e-9) // 1))     # less a hair, so 0.46 (46.00000000000001) reads 46
 
 
+def trend(xs):
+    """The least-squares slope of the numbers xs against their order: how much they rise a step."""
+    n = len(xs)
+    xbar, ybar = (n - 1) / 2.0, sum(xs) / float(n) if n else 0.0
+    sxx = sum((i - xbar) ** 2 for i in range(n))
+    return sum((i - xbar) * (y - ybar) for i, y in enumerate(xs)) / sxx if sxx else 0.0
+
+
 def draft_settled(rates):
     """Whether a draft warm-up's decode rates have settled: its last DRAFT_SETTLE_WINDOW rates each within
-    DRAFT_SETTLE_SHARE of their median, and the later half of them no more than DRAFT_RISE_SHARE faster than the
-    earlier half. Two rates in a row that agree aren't enough: a rate that climbs a few per cent a request agrees
-    with the one before it at every step."""
+    DRAFT_SETTLE_SHARE of their median, with no measurable rise: their trend (the least-squares slope over them) no
+    more than DRAFT_SLOPE_SHARE of that median a request. Two rates in a row that agree aren't enough, and neither is
+    a later half no more than a few per cent faster than the earlier half: a rate that climbs 2% a request passes
+    both at every step. A steady rate with 3% of noise a request settles within a few requests, well before
+    DRAFT_WARMUP_MAX."""
     w = list(rates or [])[-DRAFT_SETTLE_WINDOW:]
     if len(w) < DRAFT_SETTLE_WINDOW or not all(_num(x) and x > 0 for x in w):
         return False
     m = med(w)
     if any(abs(x - m) > DRAFT_SETTLE_SHARE * m for x in w):
         return False
-    half = DRAFT_SETTLE_WINDOW // 2
-    return sum(w[-half:]) <= (1 + DRAFT_RISE_SHARE) * sum(w[:half])
+    return trend(w) <= DRAFT_SLOPE_SHARE * m
 
 
 def decode_rising(samples):
@@ -889,6 +972,72 @@ def decode_rising(samples):
         return None
     share = xs[-1] / xs[0] - 1
     return share if share > DRAFT_SETTLE_SHARE else None
+
+
+def decode_rises(run):
+    """Where a run that drafts, or may (speculative decoding not off), decoded more than DRAFT_SETTLE_SHARE faster later
+    in request order, as a draft still learning how deep to draft does: (what, size, earlier size, share, earlier
+    rate, later rate) for its first sample against its draft warm-up's last request ("warm-up": both from the first
+    delta to the last, at the warm-up's size and --max-tokens), a size's runs one after another ("runs":
+    decode_rising, on what is judged), and each size against the size measured before it ("size": what is judged, by
+    two answers where both sizes have it; a longer prompt decodes no faster, so a rise there is the draft's). A rate
+    a rule can't read is passed over, and so is decode from the first delta to the last where an answer sent fewer
+    deltas than tokens (a held-back start inflates it by more where the answer is shorter)."""
+    if not isinstance(run, dict) or _get(run, "speculative", "value") == "off":
+        return []
+    out, rs = [], _results(run)
+    warm, sizes = _get(run, "draft_warmup", "decode_tps"), _get(run, "settings", "prompt_tokens")
+    if rs and isinstance(warm, list) and warm and _num(warm[-1]) and warm[-1] > 0 and isinstance(sizes, list) and \
+            sizes and all(_int(x) is not None for x in sizes) and rs[0].get("target_prompt_tokens") == min(sizes):
+        first = _get(rs[0], "uncached", "decode_tps", "samples")
+        x = first[0] if isinstance(first, list) and first else None
+        if _num(x) and x > (1 + DRAFT_SETTLE_SHARE) * warm[-1]:
+            out.append(("warm-up", min(sizes), None, x / warm[-1] - 1, warm[-1], x))
+    for i, res in enumerate(rs):
+        share = rising_at(res)
+        if share is not None:
+            out.append(("runs", res.get("target_prompt_tokens"), None, share, None, None))
+        if not i:
+            continue
+        prev = rs[i - 1]
+        two = all(_num(_get(r, "decode_diff_tps", "median")) and _get(r, "decode_diff_tps", "median") > 0
+                  for r in (prev, res))
+        if not two and not (_delta_a_token(prev) and _delta_a_token(res)):
+            continue
+        key = ("decode_diff_tps", "median") if two else ("uncached", "decode_tps", "median")
+        x, y = _get(prev, *key), _get(res, *key)
+        if _num(x) and _num(y) and x > 0 and y > (1 + DRAFT_SETTLE_SHARE) * x:
+            out.append(("size", res.get("target_prompt_tokens"), prev.get("target_prompt_tokens"), y / x - 1, x, y))
+    return out
+
+
+def _delta_a_token(res):
+    """Whether every first answer at a size sent a delta a token (stream_counts), so decode from its first delta to
+    its last can be read."""
+    sc = stream_counts(res)
+    return sc is not None and not sc[2]
+
+
+def rising_at(res):
+    """decode_rising at one size, on what is judged (judged_samples) where it can be read: by two answers, or from
+    the first delta to the last where every answer sent a delta a token (_delta_a_token)."""
+    if not (_num(_get(res, "decode_diff_tps", "median")) or _delta_a_token(res)):
+        return None
+    return decode_rising(judged_samples(res, "decode_tps"))
+
+
+def rise_text(who, rise):
+    """A rise decode_rises found, in words, for `who` ("the first run", "this run")."""
+    what, size, before, share, x, y = rise
+    why = "a draft still learning how deep to draft makes the medians depend on how many requests came before"
+    if what == "warm-up":
+        return "at %s tokens %s's first sample decoded %d%% faster than the last request of its draft warm-up " \
+            "(%.1f against %.1f tok/s, both from the first delta to the last): %s" % (size, who, pct(share), y, x, why)
+    if what == "runs":
+        return "at %s tokens %s's decode rose run after run, by %d%% from the first run to the last: %s" % (
+            size, who, pct(share), why)
+    return "%s decoded %d%% faster at %s tokens than at %s tokens, the size before it (%.1f against %.1f tok/s), " \
+        "though a longer prompt decodes no faster: %s" % (who, pct(share), size, before, y, x, why)
 
 
 def spread_of(samples):
@@ -1851,8 +2000,9 @@ class SpeedRun(object):
                 thoughts["reasoning_tokens"] = (thoughts["reasoning_tokens"] or 0) + r["reasoning_tokens"]
             notes = spread_notes(r)
             if r["repeat_in_hold"]:
-                notes.append(NOTE_REPEAT_IN_HOLD % (size, repeat_max))
-            rising = decode_rising(judged_samples(r, "decode_tps")) if draft["drafting"] is not False else None
+                held = NOTE_REPEAT_MAYBE_IN_HOLD if hold_unsure(r) else NOTE_REPEAT_IN_HOLD
+                notes.append(held % (size, repeat_max))
+            rising = rising_at(r) if draft["drafting"] is not False else None
             if rising is not None:
                 notes.append(NOTE_DECODE_RISING % (size, pct(rising)))
             for note in notes:
@@ -1861,6 +2011,12 @@ class SpeedRun(object):
             results.append(r)
         if not any(r["runs_done"] for r in results):
             raise CheckFailed("no run gave a measurement; nothing written")
+        # decode that rose in request order after the draft warm-up: a pair's warning (decode_rises); the rise within
+        # a size's runs is the note above
+        for rise in decode_rises({"speculative": spec, "draft_warmup": draft, "settings": run_settings,
+                                  "results": results}):
+            if rise[0] != "runs":
+                self.tag("note: %s" % rise_text("this run", rise))
         machine["thermal_state_end"] = read_thermal()
         disk["end"] = free_disk_gb()
         fell, closing = self.closing_disk_note(disk, settings)
@@ -2030,6 +2186,8 @@ RUN_FIELDS = {
                          "span_ms": _PER_REQUEST_NUM,
                          "completion_tokens": _PER_REQUEST, "cached_tokens": _PER_REQUEST,
                          "deltas": _PER_REQUEST, "content_deltas": _is_int, "reasoning_deltas": _is_int,
+                         "early_deltas_ms": {"uncached": ("list", ("list", _is_num)),
+                                             "cached": ("list", ("list", _is_num))},
                          "reasoning_tokens": _is_int, "repeat_in_hold": _is_int,
                          "short_answers": _is_int, "runs_done": _is_int, "runs_failed": _is_int}),
     "notes": ("notes",),
@@ -2266,6 +2424,16 @@ def stream_counts(res):
     return med([c for c, _d in pairs]), med([d for _c, d in known]), short, unknown
 
 
+def hold_unsure(res):
+    """Whether a start a size's repeat_in_hold names can't be told from a start only written faster than the rest:
+    every first answer there sent a delta a token (stream_counts), and the run kept no early deltas to tell a burst by
+    (held_tokens; a run file from before them). Such a start is then said to be one the runner may have held back."""
+    sc = stream_counts(res)
+    early = _get(res, "early_deltas_ms", "uncached")
+    told = isinstance(early, list) and any(isinstance(e, list) and e for e in early)
+    return sc is not None and not sc[2] and not told
+
+
 def _thinking_at(res):
     """Whether a size's answers sent thinking text (reasoning deltas)."""
     return (_int(res.get("reasoning_deltas")) or 0) > 0
@@ -2286,8 +2454,9 @@ def _osaurus_groups(run):
 
 def stream_check(a, b):
     """Check 9: (held, detail). A size fails where either run held back the start of an answer as far as its
-    repeat's answer (repeat_in_hold): neither decode by two answers nor from the first delta to the last reads its
-    decode there. Otherwise decode by two answers can't be moved by a stream that holds back or groups its tokens,
+    repeat's answer (repeat_in_hold; "may have held back" where hold_unsure): neither decode by two answers nor from
+    the first delta to the last reads its decode there. Otherwise decode by two answers can't be moved by a stream
+    that holds back or groups its tokens,
     so a size judged that way passes. A size judged from the first delta to the last passes only when every answer
     of both runs there sent a delta a token (STREAM_SLACK aside) and neither run's Osaurus settings group its
     deltas: the delta counts are always read, whatever the settings say, and an answer whose deltas aren't known
@@ -2301,7 +2470,14 @@ def stream_check(a, b):
             continue
         for label, res in (("first", ra), ("second", rb)):
             n = _int(res.get("repeat_in_hold")) or 0
-            if n:
+            if n and hold_unsure(res):
+                problems.append("the %s run at %s tokens may have held back the start of %d of its %s answers as far "
+                                "as its repeat's answer (%s tokens) or further (it sent a delta a token, and the file "
+                                "keeps no early deltas to tell a burst from a start written faster), so neither decode "
+                                "by two answers nor from its first delta to its last is read there" % (
+                                    label, res.get("target_prompt_tokens"), n, _count(res.get("runs_done")),
+                                    _count(_repeat_tokens(res))))
+            elif n:
                 problems.append("the %s run at %s tokens held back the start of %d of its %s answers as far as its "
                                 "repeat's answer (%s tokens) or further, so neither decode by two answers nor from its "
                                 "first delta to its last reads its decode there" % (
@@ -2339,28 +2515,28 @@ def stream_check(a, b):
 
 def held_back(res):
     """How far a size's first deltas came into their answers, from decode by two answers (R, per run) and the long
-    answer's span s: an answer of c tokens began about k = c - R * s tokens before its first delta, written in
-    (k - 1) / R of its time to the first token. {"tokens": k, "seconds": that time, "prefill_low": the share prefill
-    reads low by it (None: no bound)}, medians over the runs, or None without decode by two answers. It takes decode
-    to run at R from the first token, so a rate that drifts along the answer moves k too (a head written a few per
-    cent faster than the tail reads as tokens held back): the answer's own counts bound it. An answer that sent a
-    delta a token (STREAM_SLACK aside) held nothing back, and one that sent d deltas for c tokens had at most
-    c - d + 1 in its first delta. That bound takes a held-back start to come out in as few deltas as tokens or fewer,
-    as every runner seen does (Osaurus 1.0.16 about one delta per two tokens); a start sent as a burst of a delta a
-    token would pass under it, and is caught only where it reaches the repeat's answer (repeat_in_hold)."""
+    answer's span s: an answer of c tokens began about k = c - R * s tokens before its first delta (held_tokens),
+    written in (k - 1) / R of its time to the first token. {"tokens": k, "seconds": that time, "prefill_low": the share
+    prefill reads low by it (None: no bound)}, medians over the runs, or None without decode by two answers. It takes
+    decode to run at R from the first token, so a rate that drifts along the answer moves k too. The counts don't cap
+    k (a held-back start sent as several deltas carries more tokens than its first delta); they clear only an answer
+    that sent a delta a token, and then by its early deltas: with no burst
+    nothing was held back (a start only written faster than the rest), and a burst of a delta a token counts as the
+    start it carried. Such an answer in a run file from before the early deltas is cleared by its counts alone."""
     rs, cs = _get(res, "decode_diff_tps", "samples"), _get(res, "completion_tokens", "uncached")
     ss, ts = _get(res, "span_ms", "uncached"), _get(res, "uncached", "ttft_ms", "samples")
     if not all(isinstance(x, list) for x in (rs, cs, ss, ts)):
         return None
     ds = _get(res, "deltas", "uncached")
     ds = ds if isinstance(ds, list) and len(ds) == len(cs) else [None] * len(cs)
+    es = _get(res, "early_deltas_ms", "uncached")
+    es = es if isinstance(es, list) and len(es) == len(cs) else [None] * len(cs)
     ks, helds, lows = [], [], []
-    for r, c, s, t, d in zip(rs, cs, ss, ts, ds):
+    for r, c, s, t, d, e in zip(rs, cs, ss, ts, ds, es):
         if not all(_num(v) for v in (r, c, s, t)) or r <= 0 or t <= 0:
             continue
-        k = c - r * s / 1000.0
-        if _num(d):
-            k = 1.0 if d >= c - STREAM_SLACK else min(k, c - d + 1.0)
+        k, known = held_tokens(c, d, s, r, e)
+        k = k if known else 1.0                     # a delta a token, and no early deltas to tell a burst by
         held, secs = max(0.0, (k - 1) / r), t / 1000.0
         ks.append(k)
         helds.append(held)
@@ -2375,20 +2551,35 @@ def prefill_flag(label, res):
     """A warning when a held-back stream makes one run's prefill at one size read more than STREAM_MARGIN low (or
     leaves no bound on it): by held_back where the run has decode by two answers, else, for a stream whose answers
     sent fewer deltas than tokens, by the most the repeat's time to the first token allows (it holds the same
-    held-back start, and its cached prefill)."""
+    held-back start, and its cached prefill). The same prompt again holds the same held-back start, so where held_back
+    gives a time the warning says the repeat's time to the first token holds about as much; where that time is more
+    than STREAM_MARGIN of the repeat's though prefill reads no more than STREAM_MARGIN low, it says that alone. A start
+    held back as far as the repeat's answer is one the runner "may have held back" where hold_unsure."""
     size, hb = res.get("target_prompt_tokens"), held_back(res)
     if _int(res.get("repeat_in_hold")):
+        if hold_unsure(res):
+            return "at %s tokens the %s run may have held back the start of its answers as far as its repeat's " \
+                "answer or further (it sent a delta a token, and the file keeps no early deltas to tell a burst from " \
+                "a start written faster): if so, its time to the first token holds at least that answer's writing, " \
+                "and the same prompt again's holds it too, so its prefill can't be read" % (size, label)
         return "at %s tokens the %s run held back the start of its answers as far as its repeat's answer or further: " \
-            "its time to the first token holds at least that answer's writing, so its prefill can't be read" % (
-                size, label)
+            "its time to the first token holds at least that answer's writing, and the same prompt again's holds it " \
+            "too, so its prefill can't be read" % (size, label)
     if hb is not None:
         if hb["prefill_low"] is not None and hb["prefill_low"] <= STREAM_MARGIN:
-            return None
+            again = _get(res, "cached_ttft_ms", "median")
+            if not (_num(again) and again > 0 and hb["seconds"] * 1000.0 > STREAM_MARGIN * again):
+                return None
+            return "at %s tokens the %s run's first delta came about %s tokens into its answer: its time to the " \
+                "first token includes about %.2f s of writing, which leaves its prefill no more than %d%% low, but " \
+                "the same prompt again's time to the first token (%.2f s) includes about the same" % (
+                    size, label, _count(hb["tokens"]), hb["seconds"], round(100 * STREAM_MARGIN), again / 1000.0)
         return "at %s tokens the %s run's first delta came about %s tokens into its answer: its time to the first " \
             "token includes about %.2f s of writing, so its prefill %s (at its decode rate by two answers, from the " \
-            "first token on)" % (size, label, _count(hb["tokens"]), hb["seconds"],
-                                 "can't be read" if hb["prefill_low"] is None else
-                                 "is about %d%% higher than it reads" % pct(hb["prefill_low"]))
+            "first token on), and the same prompt again's time to the first token includes about the same %.2f s" % (
+                size, label, _count(hb["tokens"]), hb["seconds"],
+                "can't be read" if hb["prefill_low"] is None else
+                "is about %d%% higher than it reads" % pct(hb["prefill_low"]), hb["seconds"])
     sc = stream_counts(res)
     if sc is None or not sc[2]:
         return None
@@ -2542,8 +2733,9 @@ def fairness(a, b, declared):
 def warnings_of(a, b):
     """What can skew a pair without failing it: a thermal state not known, pmset powermodes that differ, short
     answers (a size's answers that ended before SHORT_ANSWER_SHARE of --max-tokens), prefill that a held-back
-    stream can make read more than STREAM_MARGIN low (or that nothing bounds), samples that spread more than
-    SPREAD_SHARE from their median, and prompts more than PROMPT_SIZE_MARGIN off their size."""
+    stream can make read more than STREAM_MARGIN low (or that nothing bounds) and the same prompt again's time it
+    holds (prefill_flag), samples that spread more than SPREAD_SHARE from their median, decode of a run that drafts
+    that still rose in request order (decode_rises), and prompts more than PROMPT_SIZE_MARGIN off their size."""
     out = []
     runs = (("first", a), ("second", b))
     for label, r in runs:
@@ -2573,6 +2765,8 @@ def warnings_of(a, b):
                     out.append("at %s tokens a %s sample of the %s run lies %d%% from the median (more than %d%%), "
                                "which the median hides" % (size, word, label, pct(share),
                                                            round(100 * SPREAD_SHARE)))
+    for label, r in runs:
+        out += [rise_text("the %s run" % label, rise) for rise in decode_rises(r)]
     by_b = {res.get("target_prompt_tokens"): res for res in _results(b)}
     for ra in _results(a):
         size = ra.get("target_prompt_tokens")
@@ -2657,13 +2851,18 @@ def planned_prefill_only(a, b, checks):
     a check touching prefill, one where a held-back stream leaves a run's prefill at some size with no reading
     (prefill_unreadable, which the pair's warnings name), or any other pair. Both runs have the same sizes here, since
     a size only one measured fails check 8, which touches prefill."""
+    key = planned_by_checks(a, b, checks)
+    return None if key is None or any(prefill_unreadable(res) for run in (a, b) for res in _results(run)) else key
+
+
+def planned_by_checks(a, b, checks):
+    """The key of the matched pair where the checks alone make the pair the one MATCHED_PAIRS plans to judge on
+    prefill only (planned_prefill_only, whether its prefill can be read aside), else None."""
     key = matched_pair(a, b)
-    failed = [c.get("check") for c in checks if not c.get("held")]
+    failed = [c.get("check") for c in checks if isinstance(c, dict) and not c.get("held")]
     if key is None or tuple(MATCHED_PAIRS[key].get("judges") or MEASURES) != ("prefill",) or not failed:
         return None
-    if not all(c in DECODE_ONLY_CHECKS for c in failed):
-        return None
-    return None if any(prefill_unreadable(res) for run in (a, b) for res in _results(run)) else key
+    return key if all(c in DECODE_ONLY_CHECKS for c in failed) else None
 
 
 def combine(paths, out, same=None, refuse=(), home=None, names=None):
@@ -2769,6 +2968,17 @@ def _draft_cell(r):
                                  {True: "settled", False: "not settled"}.get(dw.get("settled"), "-"))
 
 
+RISING = re.compile(r"at (\d{1,9}) tokens decode rose run after run, ")
+
+
+def _rising_warned(note, label, warnings):
+    """Whether `note` is a run's note that decode rose run after run (NOTE_DECODE_RISING) whose size the pair's
+    warnings name for that run (rise_text), so the table says it once."""
+    m = RISING.match(note) if isinstance(note, str) else None
+    head = m and "at %s tokens the %s run's decode rose run after run, " % (m.group(1), label)
+    return bool(head) and any(w.startswith(head) for w in warnings)
+
+
 def _drafter_line(d):
     """A table note on the DFlash 2 drafter a run's Osaurus settings named (drafter_identity), or None without one."""
     if not isinstance(d, dict):
@@ -2822,10 +3032,12 @@ def table(pair):
         (" Failed: " + "; ".join("%s (%s)" % (str(c.get("check")).replace("_", " "), c.get("detail"))
                                  for c in failed)) if failed else "")]
     planned = pair.get("planned_prefill_only")
-    notes = ["prefill only, as planned: the matched pair %s is meant to compare prefill, and every check that failed "
-             "touches decode only, so prefill is judged and decode isn't" % planned] if planned in MATCHED_PAIRS else []
-    notes += ["same weights: %s" % c.get("detail") for c in checks if c.get("check") == "same_weights" and
-              c.get("held")]
+    # the same weights first, as the rules' step 1 checks, then a prefill-only outcome as planned
+    notes = ["same weights: %s" % c.get("detail") for c in checks if c.get("check") == "same_weights" and
+             c.get("held")]
+    if planned in MATCHED_PAIRS:
+        notes.append("prefill only, as planned: the matched pair %s is meant to compare prefill, and every check that "
+                     "failed touches decode only, so prefill is judged and decode isn't" % planned)
     sw = [c for c in checks if c.get("check") == "same_weights"]
     declared = pair.get("same_weights_declared")
     if sw and declared in ("yes", "no") and bool(sw[0].get("held")) != (declared == "yes"):
@@ -2837,10 +3049,13 @@ def table(pair):
     if old:
         notes.append("decode at %s tokens is from the first delta to the last, as osaurus bench takes it (a run file "
                      "from before decode by two answers)" % ", ".join(old))
+    warned = [w for w in pair.get("warnings") or [] if isinstance(w, str)]
     for label, r in (("first", a), ("second", b)):
-        # a run's spread notes are the pair's warnings too (warnings_of), so they are printed there once
+        # a run's spread notes are the pair's warnings too (warnings_of), so they are printed there once; so is its
+        # note that decode rose run after run, where the pair's warnings say it (a pair from before them doesn't)
         notes += ["the %s run: %s" % (label, n) for n in r.get("notes") or []
-                  if known_note(n) and not any(p.fullmatch(n) for p in SPREAD_PATTERNS)]
+                  if known_note(n) and not any(p.fullmatch(n) for p in SPREAD_PATTERNS)
+                  and not _rising_warned(n, label, warned)]
         drafter = _drafter_line(_get(r, "runner_settings", "drafter"))
         if drafter:
             notes.append("the %s run: %s" % (label, drafter))
@@ -2848,8 +3063,7 @@ def table(pair):
         if n:
             notes.append("%d %s this script doesn't write %s left out of the %s run" % (
                 n, "value" if n == 1 else "values", "was" if n == 1 else "were", label))
-    for title, items in (("Notes:", notes), ("Warnings:", [w for w in pair.get("warnings") or []
-                                                           if isinstance(w, str)])):
+    for title, items in (("Notes:", notes), ("Warnings:", warned)):
         if items:
             lines += ["", title] + ["- %s" % _cell(x) for x in items]
     lines += ["", "| Prompt (tokens) | Measure | First | Second | Second / first | Verdict |",
@@ -3074,11 +3288,16 @@ def main(argv=None):
             failed = [c["check"] for c in pair["checks"] if not c["held"]]
             left = sum(pair["left_out"].values())
             planned = pair.get("planned_prefill_only")
+            # a pair the checks alone make the planned one, whose prefill a held-back start leaves unreadable
+            unread = planned_by_checks(pair["first"], pair["second"], pair["checks"]) if failed and not planned \
+                else None
             say("wrote %s: %s%s%s%s" % (os.path.basename(a.out), pair["verdict"],
                                         " (failed: %s)" % ", ".join(failed) if failed else "",
                                         "; %d value(s) of a kind run doesn't write left out" % left if left else "",
                                         "; prefill only, as the matched pair %s plans (exit 4)" % planned
-                                        if failed and planned else ""))
+                                        if failed and planned else
+                                        "; not prefill only as the matched pair %s plans, since a run's prefill can't "
+                                        "be read at some size (the warnings say where)" % unread if unread else ""))
             return 0 if not failed else 4 if planned else 1
         check_run_args(ap, a)
         run = SpeedRun(a)              # the addresses: a host off this Mac is refused here, before any connection

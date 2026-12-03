@@ -7,7 +7,8 @@ path in what it is given or would write), --unload-other on the other runner onl
 one runner), Osaurus's access key, the pair combine writes (every privacy refusal, the date, only the fields run
 writes, every fairness check both ways, a grouped stream told by its settings or by counting, the warnings, the
 verdict at, just above and just below the tolerance), the table it prints (its notes and warnings, no path, no time
-of day, and nothing printed when it would hold private text), its command line and its 3.9 grammar.
+of day, and nothing printed when it would hold private text), a held-back start told by each answer's early deltas,
+the draft warm-up's rule and decode that rose after it, its command line and its 3.9 grammar.
 
     scripts/run-tests.sh test_s_bench_runner_speed
 
@@ -31,6 +32,7 @@ import json
 import os
 import plistlib
 import pwd
+import random
 import re
 import shutil
 import socket
@@ -123,6 +125,7 @@ class StandIn(object):
         self.group = 1                  # tokens per delta (Osaurus's streamInterval above 1 groups them)
         self.hold = None                # tokens held back into the first delta (Osaurus 1.0.16 with thinking off)
         self.burst_s = None             # set: the held-back tokens go out as deltas of a group each, this far apart
+        self.burst_group = None         # set: the held-back tokens' deltas carry this many tokens each instead
         self.head = None                # (tokens, step_s): an answer's first tokens are written at this step instead
         self.prompt_tokens = 1000       # usage.prompt_tokens of a test prompt; the warm-up's is 12
         self.chars_per_token = None     # set: a prompt's tokens follow its length (overhead + characters / this)
@@ -275,7 +278,8 @@ class StandIn(object):
         # a delta goes out as its last token is written, a token every `step` from the first (by the clock, so a
         # sleep's own overhead doesn't add up over the deltas; an answer's first `head` tokens at the head's own
         # step): the first delta carries `hold` tokens (or a group), each later one a group. With burst_s the
-        # held-back tokens go out once the last of them is written, as deltas of a group each, burst_s apart
+        # held-back tokens go out once the last of them is written, as deltas of a group (or of burst_group) each,
+        # burst_s apart
         head_n, head_s = self.head or (0, step)
 
         def written(j):                             # when token j (from 1) is written, after the first
@@ -284,7 +288,8 @@ class StandIn(object):
             return (head_s * (head_n - 1) if head_n else -step) + step * (j - max(head_n, 0))
         held = min(n, int(self.hold)) if self.hold and n > 0 else 0
         burst = held and self.burst_s is not None
-        ends = (list(range(group, held, group)) + [held]) if burst else [min(n, held or group)] if n > 0 else []
+        bg = max(1, int(self.burst_group or group))
+        ends = (list(range(bg, held, bg)) + [held]) if burst else [min(n, held or group)] if n > 0 else []
         while ends and ends[-1] < n:
             ends.append(min(n, ends[-1] + group))
         t0 = time.monotonic() - (0 if held else written(ends[0]) if ends else 0)
@@ -549,6 +554,11 @@ class TestMeasure(unittest.TestCase):
         seen = B.read_stream(lines, clock=FakeClock([20.4, 20.5, 20.6, 20.7]))
         self.assertEqual((seen["first"], seen["last"]), (20.4, 20.7))
         self.assertEqual((seen["content_deltas"], seen["reasoning_deltas"]), (2, 2))
+        for got, want in zip(seen["early_ms"], (100.0, 200.0, 300.0)):          # the deltas after the first
+            self.assertAlmostEqual(got, want, places=6)
+        self.assertEqual(len(seen["early_ms"]), 3)
+        many = B.read_stream(sse(*[{"choices": [{"delta": {"content": "w"}}]}] * 30), clock=FakeClock(range(30)))
+        self.assertEqual(many["early_ms"], [1000.0 * i for i in range(1, B.EARLY_DELTAS + 1)])   # the first 16 kept
         self.assertEqual((seen["usage"], seen["cached_tokens"], seen["reasoning_tokens"]), ((800, 4), 7, 2))
         s = B.measure(20.0, seen)
         self.assertAlmostEqual(s["ttft_ms"], 400.0, places=6)
@@ -2486,6 +2496,10 @@ class TestStreamsDraftsSpreadAndSizes(CombineCase):
         self.assertTrue(held and 7 <= int(held.group(1)) <= 9, flags[0])         # 8, give or take the clock
         share = int(re.search(r"about (\d+)% higher than it reads", flags[0]).group(1))
         self.assertTrue(25 <= share <= 50, flags[0])                            # 0.27 / 0.20 - 1, give or take
+        # the same prompt again holds the same start: its time to the first token holds the same 0.07 s or so
+        secs = re.search(r"includes about (\d+\.\d\d) s of writing", flags[0]).group(1)
+        self.assertTrue(flags[0].endswith(", and the same prompt again's time to the first token includes about the "
+                                          "same %s s" % secs), flags[0])
         self.assertEqual(doc["results"]["by_size"][0]["prefill"]["verdict"], "slower")
         self.assertEqual(doc["comparable"]["prefill"], True)
         self.assertIn(flags[0], B.table(doc))
@@ -2787,6 +2801,260 @@ class TestStreamsDraftsSpreadAndSizes(CombineCase):
                           "5% off the size: the table labels the row by those counts"])
 
 
+MTP_TENSORS = [{"name": "mtp.fc.weight"}, {"name": "model.layers.0.mlp.weight"}]
+
+
+def notes_of(text):
+    """A table's Notes, in their order, each without its dash."""
+    lines = text.splitlines()
+    if "Notes:" not in lines:
+        return []
+    out = []
+    for line in lines[lines.index("Notes:") + 1:]:
+        if not line.startswith("- "):
+            break
+        out.append(line[2:])
+    return out
+
+
+@needs_script
+class TestHeldStartsAndDraftRises(CombineCase):
+    """A held-back start told by each answer's early deltas (a burst split over a few deltas, or sent a delta a token,
+    against a start only written faster), the same prompt again's time it holds, the draft warm-up's rule, decode
+    that rose in request order after it, and the figure decode's spread is judged on."""
+    EXTRA = ["--prompt-tokens", "64", "--runs", "2", "--max-tokens", "128"]      # answers of 128 and 32 tokens
+
+    def check_of(self, doc, name):
+        return [c for c in doc["checks"] if c["check"] == name][0]
+
+    def held_run(self, **kw):
+        # a token every 10 ms (100 tok/s) after a 200 ms prompt, the first 10 tokens held back and then sent at once
+        st = StandIn("ollama", completion=10 ** 6, first_s=0.2, step_s=0.01, hold=10, burst_s=0.0, **kw)
+        code, doc, err = self.run_speed("ollama", "tiny-model:1b", ollama=self.net.add(st), extra=self.EXTRA)
+        self.assertEqual(code, 0, err)
+        return doc["results"][0]
+
+    def assert_held_ten(self, r):
+        # 10 tokens held back, written in 0.09 s of the 0.29 s to the first token: prefill is 45% higher than it reads
+        self.assertEqual(r["repeat_in_hold"], 0)                                 # 10 is under half the repeat's 32
+        hb = B.held_back(r)
+        self.assertTrue(9 <= hb["tokens"] <= 11, hb)
+        flag = B.prefill_flag("first", r)
+        held = re.match(r"at 64 tokens the first run's first delta came about (\d+) tokens into its answer", flag or "")
+        self.assertTrue(held and 9 <= int(held.group(1)) <= 11, flag)
+        share = int(re.search(r"its prefill is about (\d+)% higher than it reads", flag).group(1))
+        self.assertTrue(37 <= share <= 55, flag)
+
+    def test_a_held_back_start_split_over_a_few_deltas_is_counted_whole(self):
+        # the rerun's shape (about 10 tokens held back on the 27B, in about 2 to 3 deltas): the start goes out as 3
+        # deltas of 4, 4 and 2 tokens, then a delta a token, so 121 deltas for 128 tokens. The counts would put at
+        # most 8 in the first delta, and prefill 32% low; the start was 10, and the rate says so
+        r = self.held_run(burst_group=4)
+        self.assertEqual(r["deltas"]["uncached"], [121, 121])
+        self.assert_held_ten(r)
+
+    def test_a_held_back_start_sent_as_a_burst_of_a_delta_a_token_is_seen(self):
+        # the same start sent as 10 deltas of a token each, at once: the counts say a delta a token, which would
+        # clear it; its early deltas show the burst (none a token's time from the one before), so it is counted
+        r = self.held_run()
+        self.assertEqual(r["deltas"]["uncached"], [128, 128])
+        for rate, early in zip(r["decode_diff_tps"]["samples"], r["early_deltas_ms"]["uncached"]):
+            self.assertEqual(len(early), B.EARLY_DELTAS)
+            # the first delta and 9 more, or a token more where the loopback socket held the burst back with it
+            self.assertTrue(9 <= B.burst_len(early, rate) <= 11, early)
+        self.assert_held_ten(r)
+
+    def test_a_start_only_written_faster_isnt_held_back(self):
+        # a review's stream: 256 deltas for 256 tokens, the first 64 written twice as fast as the rest (200 tok/s,
+        # then 100). By the rate alone its start reaches about half the repeat's answer of 64, as a burst would; its
+        # early deltas, 5 ms apart where a token takes 10, are no burst, so nothing was held back: decode by two
+        # answers is read (the rest's 100 tok/s), every_delta holds and prefill gets no warning
+        st = StandIn("ollama", completion=10 ** 6, first_s=0.1, step_s=0.01, head=(64, 0.005))
+        code, doc, err = self.run_speed("ollama", "tiny-model:1b", ollama=self.net.add(st),
+                                        extra=["--prompt-tokens", "64", "--runs", "1", "--max-tokens", "256"])
+        self.assertEqual(code, 0, err)
+        r = doc["results"][0]
+        self.assertEqual((r["deltas"], r["repeat_in_hold"]), ({"uncached": [256], "cached": [64]}, 0))
+        rate = r["decode_diff_tps"]["samples"][0]
+        self.assertTrue(100 * 0.9 <= rate <= 100 * 1.1, r["decode_diff_tps"])
+        self.assertEqual(B.burst_len(r["early_deltas_ms"]["uncached"][0], rate), 0)
+        self.assertFalse([n for n in doc["notes"] if "held back" in n], doc["notes"])
+        self.assertIsNone(B.prefill_flag("first", r))
+        pair = self.pair(a=doc, b=copy.deepcopy(doc))
+        self.assertTrue(self.check_of(pair, "every_delta")["held"], self.check_of(pair, "every_delta"))
+        self.assertFalse([w for w in pair["warnings"] if "held back" in w or "can't be read" in w], pair["warnings"])
+        # the same file without its early deltas, as before they were kept, where the rate alone withheld decode:
+        # still withheld, conservatively, and said as what it is, a start the runner may have held back
+        old = copy.deepcopy(doc)
+        for res in old["results"]:
+            del res["early_deltas_ms"]
+            res["repeat_in_hold"], res["decode_diff_tps"] = 1, {"median": None, "samples": [None]}
+        self.assertEqual((B.hold_unsure(old["results"][0]), B.hold_unsure(r)), (True, False))
+        pair = self.pair(a=old, b=doc)
+        c = self.check_of(pair, "every_delta")
+        self.assertFalse(c["held"], c)
+        self.assertIn("the first run at 64 tokens may have held back the start of 1 of its 1 answers as far as its "
+                      "repeat's answer (64 tokens) or further (it sent a delta a token, and the file keeps no early "
+                      "deltas to tell a burst from a start written faster)", c["detail"])
+        flags = [w for w in pair["warnings"] if "held back" in w]
+        self.assertEqual(len(flags), 1, pair["warnings"])
+        self.assertTrue(flags[0].startswith("at 64 tokens the first run may have held back the start of its answers "
+                                            "as far as its repeat's answer or further"), flags[0])
+        self.assertIn("so its prefill can't be read", flags[0])
+        self.assertTrue(B.prefill_unreadable(old["results"][0]))
+        self.assertTrue(B.known_note(B.NOTE_REPEAT_MAYBE_IN_HOLD % (64, 64)))
+
+    def test_repeat_in_hold_tells_a_burst_from_a_fast_start_by_the_early_deltas(self):
+        # an answer of 256 tokens, a delta each, whose span at 100 tok/s puts 41 tokens at or before its first delta
+        # by the rate alone (half the repeat's 64 is 31.5)
+        long = {"completion_tokens": 256, "content_deltas": 256, "reasoning_deltas": 0, "span_ms": 2150.0}
+        short = {"completion_tokens": 64, "content_deltas": 64, "reasoning_deltas": 0, "span_ms": 0.0}
+        fast = [5.0 * i for i in range(1, 17)]                  # a delta every 5 ms where a token takes 10: no burst
+        burst = [0.01 * i for i in range(1, 17)]                # 16 more within a fraction of a millisecond
+        brief = [0.01, 0.02, 0.03] + [10.0 * i for i in range(1, 14)]   # a burst of 4 deltas, then a token each
+        for early, held in ((fast, False), (burst, True), (brief, False), ([], True), (None, True)):
+            self.assertEqual(B.repeat_in_hold(dict(long, early_ms=early), short, rate=100.0), held, early)
+        self.assertEqual(B.held_tokens(256, 256, 2150.0, 100.0, fast), (1.0, True))
+        self.assertEqual(B.held_tokens(256, 256, 2150.0, 100.0, brief), (4.0, True))
+        self.assertEqual(B.held_tokens(256, 256, 2150.0, 100.0, burst), (41.0, True))
+        self.assertEqual(B.held_tokens(256, 256, 2150.0, 100.0, []), (41.0, False))
+        self.assertEqual(B.held_tokens(256, 250, 2150.0, 100.0, fast), (41.0, True))   # fewer deltas: never capped
+        self.assertIsNone(B.burst_len([], 100.0))
+        self.assertIsNone(B.burst_len(fast, None))
+
+    def test_a_held_start_also_shows_in_the_same_prompt_again(self):
+        # at 8192 tokens a stream of two tokens a delta came about 5 tokens in, written in 0.10 s of the 4 s to its
+        # first token: prefill reads 2.6% low, within the margin, but the same prompt again took 0.12 s in all
+        doc = run_doc("osaurus", OSA_MODEL)
+        res = doc["results"][1]                                 # 8192 tokens: 40 tok/s, 4 s to the first token
+        res["deltas"]["uncached"] = [64] * 3
+        res["span_ms"]["uncached"] = [3075.0] * 3               # (128 - 5) tokens at 40 tok/s
+        flag = B.prefill_flag("second", res)
+        self.assertEqual(flag, "at 8192 tokens the second run's first delta came about 5 tokens into its answer: its "
+                               "time to the first token includes about 0.10 s of writing, which leaves its prefill "
+                               "no more than 5% low, but the same prompt again's time to the first token (0.12 s) "
+                               "includes about the same")
+        self.assertFalse(B.prefill_unreadable(res))
+        self.assertIn(flag, self.pair(b=doc)["warnings"])
+        self.assertIsNone(B.prefill_flag("second", run_doc("osaurus", OSA_MODEL)["results"][1]))   # nothing held
+
+    def test_the_draft_warm_up_settles_only_with_no_measurable_rise(self):
+        # a climb of 2% a request, and the review's replay (150.8, 154.3, 158.0 and 161.4 tok/s, 2.4% a request,
+        # whose later half within 5% of the earlier was called settled), never settle; neither does the rerun's own
+        # sequence; a steady rate with up to 3% of noise a request settles within a few requests
+        for share in (1.02, 1.024):
+            ramp = [100 * share ** i for i in range(B.DRAFT_WARMUP_MAX)]
+            self.assertEqual([n for n in range(1, len(ramp) + 1) if B.draft_settled(ramp[:n])], [], share)
+        self.assertFalse(B.draft_settled([150.8, 154.3, 158.0, 161.4]))
+        rerun = (35.7, 49.7, 51.5, 45.3, 51.8, 58.0, 47.0, 52.8, 66.1)
+        self.assertEqual([n for n in range(1, len(rerun) + 1) if B.draft_settled(list(rerun[:n]))], [])
+        first = []
+        for seed in range(50):
+            rnd = random.Random(seed)
+            rates = [100 * (1 + rnd.uniform(-0.03, 0.03)) for _ in range(B.DRAFT_WARMUP_MAX)]
+            first.append(next((n for n in range(1, len(rates) + 1) if B.draft_settled(rates[:n])), None))
+        self.assertTrue(all(n is not None and n <= 6 for n in first), first)
+        self.assertGreaterEqual(first.count(B.DRAFT_SETTLE_WINDOW), 40, first)
+        self.assertEqual((B.trend([1.0, 2.0, 3.0, 4.0]), B.trend([5.0] * 4), B.trend([4.0, 3.0, 2.0, 1.0])),
+                         (1.0, 0.0, -1.0))
+
+    def test_decode_that_rose_after_the_draft_warm_up_is_a_warning(self):
+        # a drafting runner whose warm-up settles at 100 tok/s over four requests, and whose samples then decode 43%
+        # faster: the first sample against the warm-up's last request
+        st = StandIn("ollama", tensors=MTP_TENSORS, completion=10 ** 6, climb=[0.01] * 4, step_s=0.007)
+        code, doc, err = self.run_speed("ollama", "tiny-model:1b", ollama=self.net.add(st),
+                                        extra=["--prompt-tokens", "64", "--runs", "1", "--max-tokens", "24"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual((doc["draft_warmup"]["requests"], doc["draft_warmup"]["settled"]), (4, True))
+        rises = B.decode_rises(doc)
+        self.assertEqual([r[:3] for r in rises], [("warm-up", 64, None)])
+        self.assertTrue(0.3 <= rises[0][3] <= 0.6, rises)
+        self.assertIn("note: at 64 tokens this run's first sample decoded ", err)
+        pair = self.pair(a=doc, b=copy.deepcopy(doc))
+        warned = [w for w in pair["warnings"] if "faster than the last request of its draft warm-up" in w]
+        self.assertEqual(len(warned), 2, pair["warnings"])
+        self.assertTrue(warned[0].startswith("at 64 tokens the first run's first sample decoded "), warned[0])
+        self.assertIn(warned[0], B.table(pair))
+        # the warm-up and the first size alike, the next size 43% faster, though a longer prompt decodes no faster
+        st = StandIn("ollama", tensors=MTP_TENSORS, completion=10 ** 6, climb=[0.01] * 6, step_s=0.007)
+        code, doc, err = self.run_speed("ollama", "tiny-model:1b", ollama=self.net.add(st), out=self.tmp / "sizes.json",
+                                        extra=["--prompt-tokens", "64,128", "--runs", "1", "--max-tokens", "24"])
+        self.assertEqual(code, 0, err)
+        rises = B.decode_rises(doc)
+        self.assertEqual([r[:3] for r in rises], [("size", 128, 64)])
+        self.assertIn("note: this run decoded ", err)
+        warned = [w for w in self.pair(a=doc, b=copy.deepcopy(doc))["warnings"] if "the size before it" in w]
+        self.assertEqual(len(warned), 2, warned)
+        self.assertTrue(warned[0].startswith("the first run decoded ") and " faster at 128 tokens than at 64 tokens"
+                        in warned[0], warned[0])
+        # a runner that doesn't draft, with the same climb: neither
+        st = StandIn("ollama", completion=10 ** 6, climb=[0.01] * 2, step_s=0.007)
+        code, doc, err = self.run_speed("ollama", "tiny-model:1b", ollama=self.net.add(st), out=self.tmp / "p.json",
+                                        extra=["--prompt-tokens", "64,128", "--runs", "1", "--max-tokens", "24"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(doc["draft_warmup"]["drafting"], False)
+        self.assertEqual(B.decode_rises(doc), [])
+        self.assertNotIn("decoded ", err)
+
+    def test_a_rise_is_read_only_where_decode_can_be_read(self):
+        # a drafting run file from before the two answers, decode from the first delta to the last 105 tok/s at 1024
+        # tokens and 141 at 8192 (the rerun's DFlash 2 Osaurus): with a delta a token that is a rise, but where its
+        # answers sent fewer deltas than tokens a held-back start inflates the shorter answers' figure more, and the
+        # rise isn't read
+        doc = old_file(run_doc("osaurus", OSA_MODEL, decode=(104.9, 141.0), speculative__value="on",
+                               draft_head__kind="dflash2"))
+        self.assertEqual([r[:3] for r in B.decode_rises(doc)], [("size", 8192, 1024)])
+        self.assertEqual(B.decode_rises(old_file(run_doc("osaurus", OSA_MODEL, decode=(104.9, 141.0),
+                                                         speculative__value="on", draft_head__kind="dflash2"),
+                                                 short=8)), [])
+        self.assertEqual(B.decode_rises(dict(doc, speculative={"value": "off"})), [])           # no draft, no rise
+
+    def test_only_a_runner_that_drafts_gets_the_note_that_decode_rose_run_after_run(self):
+        # a runner that doesn't draft whose decode rises run after run (100, 111 and 125 tok/s): no draft to blame,
+        # so no note and no warning. The same climb in a drafting runner's samples, after a warm-up that settled:
+        # the note in the run, and once in the table, as the pair's warning
+        climb = [0.01, 0.01, 0.009, 0.009, 0.008, 0.008]
+        extra = ["--prompt-tokens", "64", "--runs", "3", "--max-tokens", "24"]
+        st = StandIn("ollama", completion=10 ** 6, climb=climb)
+        code, doc, err = self.run_speed("ollama", "tiny-model:1b", ollama=self.net.add(st), extra=extra)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(doc["draft_warmup"]["drafting"], False)
+        self.assertIsNotNone(B.decode_rising(doc["results"][0]["decode_diff_tps"]["samples"]))   # the climb is there
+        rising = B._note_pattern(B.NOTE_DECODE_RISING)
+        self.assertFalse([n for n in doc["notes"] if rising.fullmatch(n)], doc["notes"])
+        self.assertNotIn("rose run after run", err)
+        self.assertFalse([w for w in self.pair(a=doc, b=copy.deepcopy(doc))["warnings"] if "rose" in w])
+        st = StandIn("ollama", tensors=MTP_TENSORS, completion=10 ** 6, climb=[0.01] * 4 + climb)
+        code, doc, err = self.run_speed("ollama", "tiny-model:1b", ollama=self.net.add(st), out=self.tmp / "d.json",
+                                        extra=extra)
+        self.assertEqual(code, 0, err)
+        self.assertEqual((doc["draft_warmup"]["requests"], doc["draft_warmup"]["settled"]), (4, True))
+        notes = [n for n in doc["notes"] if rising.fullmatch(n)]
+        self.assertEqual(len(notes), 1, doc["notes"])
+        pair = self.pair(a=doc, b=copy.deepcopy(doc))
+        warned = [w for w in pair["warnings"] if "decode rose run after run" in w]
+        self.assertEqual(len(warned), 2, pair["warnings"])
+        self.assertTrue(warned[0].startswith("at 64 tokens the first run's decode rose run after run, by "), warned)
+        text = B.table(pair)
+        self.assertEqual(text.count("decode rose run after run"), 2, text)       # once a run, as a warning
+        self.assertNotIn("the first run: " + notes[0], text)
+
+    def test_decode_spread_is_judged_on_the_figure_that_is_judged(self):
+        # from the first delta to the last one run's sample spreads (its held-back start grew: 100, 100 and 70
+        # tok/s) while decode by two answers held steady: no decode spread. The reverse, one run's repeat answer
+        # slowed, so its two answers read 146 tok/s against 100 while its first answer's own rate held: a spread
+        steady = run_doc(sizes=(1024,), decode=(100.0, 100.0))
+        steady["results"][0]["uncached"]["decode_tps"]["samples"] = [100.0, 100.0, 70.0]
+        moved = run_doc(sizes=(1024,), decode=(100.0, 100.0))
+        moved["results"][0]["decode_diff_tps"]["samples"] = [100.0, 100.0, 146.0]
+        self.assertEqual(B.spread_notes(steady["results"][0]), [])
+        self.assertEqual(B.spread_notes(moved["results"][0]), [B.NOTE_SPREAD_DECODE % (1024, 46, 20)])
+        pair = self.pair(a=steady, b=moved)
+        spread = [w for w in pair["warnings"] if "a decode sample of the" in w]
+        self.assertEqual(len(spread), 1, pair["warnings"])
+        self.assertTrue(spread[0].startswith("at 1024 tokens a decode sample of the second run lies 46% "), spread)
+
+
 # ------------------------------------------------------------------ the command line and the grammar
 
 
@@ -2854,6 +3122,11 @@ class TestKitRecords(CombineCase):
         self.assertEqual((doc["verdict"], doc["comparable"]), ("not comparable", {"decode": False, "prefill": True}))
         self.assertIn(doc["results"]["overall"]["prefill"]["verdict"], ("faster", "about as fast", "slower"))
         self.assertIn("prefill only, as planned: the matched pair qwen3.8-27b-nvfp4", B.table(doc))
+        # the Notes start with the same weights, as the rules' step 1 checks, and say the planned outcome too
+        notes = notes_of(B.table(doc))
+        self.assertTrue(notes[0].startswith("same weights: a matched pair, qwen3.8-27b-nvfp4"), notes)
+        self.assertTrue([n for n in notes[1:] if n.startswith("prefill only, as planned: the matched pair "
+                                                               "qwen3.8-27b-nvfp4")], notes)
         out = self.tmp / "planned.json"
         code, _o, err = main_of(["combine", "--out", str(out), self.put(ollama), self.put(osaurus)])
         self.assertEqual(code, 4, err)
@@ -2866,12 +3139,14 @@ class TestKitRecords(CombineCase):
                                  self.put(thought)])
         self.assertEqual(code, 1, err)
         self.assertNotIn("exit 4", err)
+        self.assertNotIn("not prefill only", err)
         # a pair meant to compare both measures, with a draft mismatch: a failure
         drafting = run_doc("osaurus", OSA_MODEL, draft_head=dict(MTP_HEAD), speculative__value="on")
         self.assertIsNone(self.pair(b=drafting)["planned_prefill_only"])
         code, _o, err = main_of(["combine", "--out", str(self.tmp / "4b.json"), self.put(run_doc()),
                                  self.put(drafting)])
         self.assertEqual(code, 1, err)
+        self.assertNotIn("not prefill only", err)
         # the 27B NVFP4 pair with both drafting alike holds every check: comparable, exit 0, and nothing planned
         alike = run_doc("osaurus", NVFP4_27B[1], draft_head=dict(MTP_HEAD), speculative__value="on")
         code, _o, err = main_of(["combine", "--out", str(self.tmp / "alike.json"), self.put(ollama),
@@ -2924,6 +3199,8 @@ class TestKitRecords(CombineCase):
                                      self.put(osaurus)])
             self.assertEqual(code, 1, (name, err))
             self.assertNotIn("exit 4", err, name)
+            self.assertIn("; not prefill only as the matched pair qwen3.8-27b-nvfp4 plans, since a run's prefill "
+                          "can't be read at some size (the warnings say where)", err, name)
         # prefill_unreadable says what prefill_flag's words say, for every size of every run file in this class
         for res in [r for d in (ollama, in_hold, past_ttft, unbounded) for r in d["results"]]:
             flag = B.prefill_flag("second", res) or ""
@@ -3026,6 +3303,25 @@ class TestKitRecords(CombineCase):
         self.assertEqual((code, doc), (3, None), err)
         self.assertEqual(st.chat_bodies(), [])
         self.assertNotIn("Clear SSD Cache", err)
+        # a warm-up that failed (a 500): the runner answered nothing, so nothing it was sent is cached: no line
+        self.free_gb[:] = [72, 70]
+        st = self.osaurus(fail_after=0)
+        code, doc, err = self.run_speed("osaurus", OSA_MODEL, osaurus=self.net.add(st), out=self.tmp / "r3.json")
+        self.assertEqual((code, doc), (1, None), err)
+        self.assertIn("failed: the warm-up request failed: HTTP 500", err)
+        self.assertEqual(len(st.chat_bodies()), 1)
+        self.assertNotIn("Clear SSD Cache", err)
+
+    def test_free_disk_that_fell_by_a_gb_is_noted_and_by_less_isnt(self):
+        for end, noted in ((71, True), (72, False)):
+            self.free_gb[:] = [72, end]
+            code, doc, err = self.run_speed("osaurus", OSA_MODEL, osaurus=self.net.add(self.osaurus()),
+                                            out=self.tmp / ("r-%d.json" % end))
+            self.assertEqual(code, 0, err)
+            self.assertEqual([n for n in doc["notes"] if "fell by" in n],
+                             ["free disk fell by 1 GB during the run; Osaurus's SSD cache keeps what it cached of each "
+                              "prompt on disk"] if noted else [], end)
+            self.assertIn("free disk went from 72 to %d GB during this run" % end, err)
 
     def test_free_disk_is_read_from_the_volume_in_whole_gb(self):
         st = os.statvfs(str(self.tmp))                      # the real reading, once
