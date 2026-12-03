@@ -13,14 +13,14 @@ sys.path, and no bytecode written.
   holds it ($PY, or any other variable set to it or to such a variable, written $NAME, "$NAME", ${NAME} or
   "${NAME}"), passes -I -B first (read from the scripts' text; comment lines aside), and the check itself sees each
   of those spellings in an invented script;
-- no script runs a launcher (libexec/hayfind or hayfind-run, by its path or through a variable set to it, such as
-  $CLI and $MODRUN) as a command of its own, directly, as the condition of if, elif, while or until, in a brace
-  group, as the first command of a case arm (its pattern quoted or escaped, a space inside included), behind
-  nohup, command, env, timeout, exec, time, nice, caffeinate, taskpolicy, xargs, sudo or arch (by name or path,
-  with their options, long ones with their value as the next word, and an end-of-options --), or through the job's
-  `run NAME` step: its `#!/usr/bin/env python3` line would start the system Python without -I -B; the check sees
-  each such spelling, and leaves alone a launcher handed to an interpreter, in an invented script, and finds each
-  further spelling on its own in a planted one;
+- no script runs a launcher (libexec/hayfind or hayfind-run, by its path or through a variable set to it, such as $CLI
+  and $MODRUN, a default or a check in its braces included) as a command of its own, directly, as the condition of if,
+  elif, while or until, in a brace group, as the first command of a case arm (its pattern quoted or escaped, a space
+  inside included), behind nohup, command, env, timeout, exec, time, nice, caffeinate, taskpolicy, xargs, sudo or arch
+  (by name or path, with their options, long ones with their value as the next word, and an end-of-options --), or
+  through the job's `run NAME` step: its `#!/usr/bin/env python3` line would start the system Python without -I -B;
+  the check sees each such spelling, and leaves alone a launcher handed to an interpreter, in an invented script, and
+  finds each further spelling on its own in a planted one;
 - a .pth file in the user site-packages of a temp $HOME, which /usr/bin/python3 would run at start-up without -I,
   never runs when the freshness check raises an alert (its notify call), in the daily run and the job's.
 
@@ -168,10 +168,9 @@ def launcher_names(*names):
 
 
 def launcher_pattern(names):
-    var = "|".join(sorted(re.escape(v) for v in names)) or "(?!)"
     files = "|".join(re.escape(x) for x in LAUNCHERS)
-    return re.compile(COMMAND_START + r"""(["']?)(?:\$\{(?:%s)\}|\$(?:%s)\b|[^\s"';&|()=]*/(?:%s)|(?:%s))\1"""
-                      r"""(?=\s|;|\)|$)""" % (var, var, files, files))
+    return re.compile(COMMAND_START + r"""(["']?)(?:%s|[^\s"';&|()=]*/(?:%s)|(?:%s))\1"""
+                      r"""(?=\s|;|\)|$)""" % (var_ref(names), files, files))
 
 
 def launcher_runs(name):
@@ -402,13 +401,15 @@ class TestCallCheck(unittest.TestCase):
                      'if time -p "$CLI" x; then :; fi', 'nohup env -i "$CLI" gc &', 'arch "$CLI" gc',
                      'arch -x86_64 "$CLI" gc', 'arch -arm64e "$CLI" gc',
                      '/usr/bin/arch -arch arm64 "$MODRUN" notify a b', 'arch -e A=1 -arm64 "$CLI" gc',
-                     'arch -d HOME -arm64 hayfind collect')
+                     'arch -d HOME -arm64 hayfind collect', '"${CLI:-$LIBEXEC/hayfind}" gc', '${MODRUN:?} notify a b',
+                     '"${CLI-${LIBEXEC}/hayfind}" gc', 'nice -n 5 "${CLI:+$CLI}" gc')
     MORE_NOT_LAUNCHED = ('"go now") "$PY" -I -B "$CLI" collect ;;',
                          '*" --retry "*) "$PY" -I -B "$CLI" jobmeta set d x ;;', 'command -v "$CLI" >/dev/null',
                          'command -V hayfind', 'sudo --user bob "$PY" -I -B "$CLI" gc', 'env -i "$PY" -I -B "$CLI" gc',
                          'env -u HOME /usr/bin/python3 -I -B "$CLI" gc', 'timeout -s KILL 5 "$PY" -I -B "$CLI" gc',
                          'exec -a job "$PY" -I -B "$MODRUN" notify a b', 'time -p "$PY" -I -B "$CLI" x',
-                         'arch -arm64 /usr/bin/python3 -I -B "$CLI" x', 'echo "a b) $CLI"', 'echo "arch $CLI"')
+                         'arch -arm64 /usr/bin/python3 -I -B "$CLI" x', 'echo "a b) $CLI"', 'echo "arch $CLI"',
+                         '"$PY" -I -B "${CLI:-$LIBEXEC/hayfind}" gc', 'echo "${CLI:?}"', '[ -x "${MODRUN:-}" ]')
 
     def found_in_a_planted_script(self, line):
         tmp = tempfile.mkdtemp(prefix="hf-jpf-")
