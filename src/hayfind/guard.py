@@ -23,14 +23,16 @@ the name its folder's listing holds for it. A user's own folder named like a sto
 a spelling a listing can't settle, or one checked by name only, is matched folded and refused wherever it may
 reach a store. Every case-insensitive name compare here and in the readers folds a name with folded(), a canonical
 caseless match that a second fold never changes, and keeps the casefolded compare it replaced beside it where a
-name could otherwise stop matching. Listing a folder to learn how the volume spells a name in it judges that folder
+name could otherwise stop matching; the files reader's extension checks use plain lower case, which gives the same
+result for its list of extensions. Listing a folder to learn how the volume spells a name in it judges that folder
 as a folder (never by the file rules) and decides nothing about reading it. The walk lists each folder once itself
 and its listing serves the lookups in it; a link's lookup in a folder the walk hasn't reached yet lists that folder
 at most once more for each spelling of it the links use, a walk (none when a kept listing serves), so a walk stays
-linear; and a listing is kept across safe_opens while its folder is unchanged. A folder name the walk skips
-matches in any letter case and Unicode form, directly and through a link alike. A browser profile, found by its
-marker file, is never listed or opened; following a symlink into one may lstat the path on the way (metadata
-only) before the target is refused.
+linear; and a listing is kept across safe_opens while its folder is unchanged, only on the home folder's own volume
+and only when that is the Mac's data volume (on another, a change can leave a folder's times and inode as they
+were). A folder name the walk skips matches in any letter case and Unicode form, directly and through a link alike.
+A browser profile, found by its marker file, is never listed or opened; following a symlink into one may lstat the
+path on the way (metadata only) before the target is refused.
 
 Each refusal rule is one line tagged `# RULE <name>`. test_s_foundation.py removes them one at a time
 and proves the credential test then fails, so no rule is dead weight and none can quietly go missing.
@@ -391,13 +393,16 @@ def _look(folder, name, is_dir, seen):
 def _listing(folder, seen):
     """What `folder` holds, for _look (_Names); _NO_FOLDER when there is no such folder; None when it can't be
     told: the folder resolves into a refused place, is or sits in a browser profile, or can't be listed. Found once
-    per folder in `seen`, and from the walk's own listing of it when the walk has one in hand (_WALKED), else from a
-    listing kept while the folder is unchanged (_kept_listing), so a folder is listed once however many of its
-    names are looked up, in one call or across calls. Listing a folder only to learn how the volume spells a name
-    in it is no decision to read the folder: it is resolved and judged as a folder (never by the file rules), and
-    whether it may be read is decided where the walk, safe_open, rederive or check_root reach it. It lists only a
-    folder every folder rule lets through, and opens nothing. A lookup that comes back to this folder while it is
-    in hand can't tell."""
+    per folder as spelled in `seen`, and from the walk's own listing of it when the walk has one in hand (_WALKED),
+    else from a listing kept while the folder is unchanged (_kept_listing), so however many of its names are looked
+    up in one call, a folder is listed once for each way it is spelled; across calls it is listed again only when
+    no kept listing serves: on a volume other than the home folder's, and on every volume when the home folder is
+    not on the Mac's data volume; once it changed; when its identity after it was listed differs from before; while
+    it changed in the last _SETTLED seconds; or once the kept listings were let go (_KEPT_MAX). Listing a folder
+    only to learn how the volume spells a name in it is no decision to read the folder: it is resolved and judged
+    as a folder (never by the file rules), and whether it may be read is decided where the walk, safe_open,
+    rederive or check_root reach it. It lists only a folder every folder rule lets through, and opens nothing. A
+    lookup that comes back to this folder while it is in hand can't tell."""
     key = (_LISTING, folder)
     if key in seen:
         return seen[key]
@@ -451,15 +456,38 @@ def _identity(st):
     return st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns
 
 
+@functools.lru_cache(maxsize=None)
+def _home_volume():
+    """The device (st_dev) of the volume the account's home folder is on, as the password database names that
+    folder (not HOME, which a caller can point anywhere), when it is the Mac's own data volume (DATA_VOLUME); None
+    when the home folder is on another volume, as one on a network share is, or when it can't be told. A listing is
+    kept only for a folder on this device (_kept_listing). Found once a process."""
+    import pwd                                           # here: only a lookup that may keep a listing needs it
+    try:
+        dev = os.stat(pwd.getpwuid(os.getuid()).pw_dir).st_dev
+        if dev == os.stat(DATA_VOLUME).st_dev:
+            return dev
+    except (KeyError, OSError):
+        pass
+    return None
+
+
 def _kept_listing(real):
-    """The listing of the resolved folder `real` (_Names), _NO_FOLDER or None, as _listing says, kept
-    across lookups (and so across safe_opens) while the folder is unchanged, so reads under one folder list its
-    parent once rather than once a read. The folder is stat'ed before it is listed, and a kept listing serves only
-    while the folder's device, inode, mtime and ctime are still those (adding, removing or renaming a name in it
-    changes them). A folder changed within the last _SETTLED seconds is listed and not kept, so a volume that
-    stamps times coarsely (whole seconds) can't hide a change made in the same second. At most _KEPT_MAX folders
-    are kept (each step on _KEPT is one dict operation, so threads need no lock); the guard rules that let
-    _listing reach the folder are applied on every lookup, kept or not."""
+    """The listing of the resolved folder `real` (_Names), _NO_FOLDER or None, as _listing says, kept across lookups
+    (and so across safe_opens) while the folder is unchanged, so reads under one folder list its parent once for
+    each way it is spelled rather than once a read. A listing is kept only for a folder on the home folder's own
+    volume, and only when that is the Mac's data volume (_home_volume): there this Mac's clock stamps a folder's
+    times in nanoseconds and the system sets its ctime itself, so adding, removing or renaming a name in it changes
+    its mtime and ctime, and a folder made again gets a new inode. A folder on any other volume (an external disk, a
+    memory card, a share) is listed on every lookup: there a change can leave its device, inode, mtime and ctime as
+    they were (times kept in coarse steps by a clock behind this one, or put back by a program where ctime is a copy
+    of mtime, as on FAT and exFAT, and FAT gives a folder made again its old inode). The folder is stat'ed before it
+    is listed and again after, and its listing is kept only when both give the same device, inode, mtime and ctime,
+    so a folder or a parent swapped while it was listed, and still swapped when it is stat'ed again, leaves no
+    listing behind; a kept listing serves only while the folder's are still those. A folder changed within the last
+    _SETTLED seconds is listed and not kept, so a change in the same step of its times can't be hidden. At most
+    _KEPT_MAX folders are kept (each step on _KEPT is one dict operation, so threads need no lock); the guard rules
+    that let _listing reach the folder are applied on every lookup, kept or not."""
     try:
         st = os.stat(real)
     except OSError as e:
@@ -468,14 +496,19 @@ def _kept_listing(real):
     kept = _KEPT.get(real)
     if kept is not None and kept[0] == ident:
         return kept[1]
-    settled = time.time() - max(st.st_mtime, st.st_ctime) > _SETTLED
+    keep = st.st_dev == _home_volume() and time.time() - max(st.st_mtime, st.st_ctime) > _SETTLED
     try:
         with os.scandir(real) as it:
             names = [C.nfc(e.name) for e in it]
     except OSError as e:
         return _NO_FOLDER if e.errno in (errno.ENOENT, errno.ENOTDIR) else None
     listing = _Names(real, names)
-    if not settled:
+    if keep:
+        try:
+            keep = _identity(os.stat(real)) == ident    # the folder listed is the folder stat'ed
+        except OSError:
+            keep = False
+    if not keep:
         _KEPT.pop(real, None)
         return listing
     if len(_KEPT) >= _KEPT_MAX:
@@ -815,8 +848,9 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
     reason) replaces the default, which logs each refusal. The walk lists each folder once itself, and a name in it
     the rules look up is found in that listing (_listing). When a link's target needs a name looked up in a folder
     the walk hasn't reached yet, that folder is listed for the lookup first, unless a kept listing serves
-    (_kept_listing: never one changed in the last _SETTLED seconds), and then by the walk itself: at most one more
-    listing for each spelling of it, a walk, so a walk stays linear.
+    (_kept_listing: only on the home folder's own volume when that is the Mac's data volume, and never one changed
+    in the last _SETTLED seconds), and then by the walk itself: at most one more listing for each spelling of it, a
+    walk, so a walk stays linear.
 
     The user's exclusions (exclusions()) are skipped here, once for every reader that lists through this walk: a
     folder holding the exclude.marker_file (lexists, never opened) is not entered, and nothing at or below an
@@ -827,7 +861,7 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
     (under the delete cap), and a probe can tell "excluded" from "missing"."""
     root = os.path.normpath(os.path.abspath(C.nfc(str(root))))
     check_root(root)
-    seen = {}                                            # the names the volume holds, found once a walk (_listing)
+    seen = {}                    # the names the volume holds, found at most once more for each spelling (_listing)
     rroot = _resolve(root, seen)
     skip = skip_names(skip_dirs)                         # folded once; a link's target is compared by the same keys
     ex_paths, ex_keys, marker = exclusions()

@@ -628,7 +628,15 @@ def forget(con=None):
 # ------------------------------------------------------------------ the gate: sample, score, decide
 
 
-def check(con=None, index=None, out=print):
+def say(text):
+    """How the steps below print by default: one line to stdout through cli.term_text, so a tool's name or version
+    string, a path or an error a step names reaches the terminal without a control character and with the
+    characters that turn text around escaped."""
+    from hayfind.cli import term_text
+    print(term_text(text))
+
+
+def check(con=None, index=None, out=say):
     """Read each installed producer's version now (once each) and note it, so a new version is seen even when no
     file changed; then prune the queue and forget orphaned text. Returns {kind: "first"|"same"|"moved"}."""
     con, own = _store(con)
@@ -780,7 +788,7 @@ def _walk(kind, key, order, staging, n):
     return got
 
 
-def sample(kind=None, n=SAMPLE_N, con=None, out=print):
+def sample(kind=None, n=SAMPLE_N, con=None, out=say):
     """Re-derive n queued documents of each kind whose current producer has no verdict and no sample yet into the
     side table, through the secret scan, as collect would store them: documents the search log found first, then a
     stable spread, walking on past any that can't be made now (_walk). A document whose conversion fails goes into
@@ -943,7 +951,7 @@ def _wait(con, kind, key, why, out):
     return "wait", "ranks needed" if why == "ranks" else "conversion retry"
 
 
-def decide(kind=None, ranker=None, con=None, out=print):
+def decide(kind=None, ranker=None, con=None, out=say):
     """Score each kind's sample and decide: release the full re-derive (its queue rows become released) or skip the
     version for that kind (they become skipped, the verdict is logged once, and a worse one is told to the owner
     once). The side table is emptied either way. A conversion error is a sampled document whose indexed text has a
@@ -1032,7 +1040,7 @@ def _told(kind, key, producer, verdict, reason, s, out):
             C.log_event("alert-failed", alert="rederive-skipped-%s" % kind, error=repr(e)[:200])
 
 
-def gate(kind=None, n=SAMPLE_N, ranker=None, out=print):
+def gate(kind=None, n=SAMPLE_N, ranker=None, out=say):
     """sample(), then decide()."""
     sample(kind, n, out=out)
     return decide(kind, ranker, out=out)
@@ -1049,7 +1057,7 @@ def _lost_text(db, doc_id, doc):
         [t for (t,) in db.execute("SELECT text FROM chunks WHERE doc_id=? ORDER BY seq", (doc_id,))])
 
 
-def apply(limit=None, deadline=None, out=print):
+def apply(limit=None, deadline=None, out=say):
     """The full re-derive of the released documents (the heavy window): each is made again with the current producer,
     goes through the secret scan and is stored with collect.replace_doc, whose savepoint deletes the old chunks only
     as the new ones go in; its queue row is then done. A document whose original is gone is done too (the next collect
@@ -1186,6 +1194,7 @@ def status():
 
 
 def main(argv=None):
+    from hayfind.cli import json_text, term_text        # every line below that names what a user or a file gave
     ap = argparse.ArgumentParser(prog="derived", description="The derived-text store and the re-derive gate.")
     sub = ap.add_subparsers(dest="cmd")
     sub.add_parser("check", help="read the installed producers' versions and queue the documents of a moved one")
@@ -1216,20 +1225,20 @@ def main(argv=None):
         print("derived: --n must be at least 1", file=sys.stderr)
         return 2
     if a.cmd != "status" and not C.HOME.is_dir():
-        print("derived: %s" % SF.missing_text(C.HOME), file=sys.stderr)
+        print(term_text("derived: %s" % SF.missing_text(C.HOME)), file=sys.stderr)
         return 3
     deadline = None
     if a.cmd == "apply":                                # a bad deadline is a usage error, before any refusal
         try:
             deadline = C.parse_deadline(a.deadline)
         except ValueError as e:
-            print("derived: %s" % e, file=sys.stderr)
+            print(term_text("derived: %s" % e), file=sys.stderr)
             return 2
     if a.cmd in ("sample", "gate", "apply"):            # they read originals through the guard, as collect does
         from hayfind import collect as L
         if L.GUARD_ERROR is not None:                   # refused as collect refuses: one line, exit 5, nothing read
-            print("derived: refused: %s; nothing was read (hayfind doctor's deny_lists check names the fix)"
-                  % L._one_line(L.GUARD_ERROR).rstrip("."), file=sys.stderr)
+            print(term_text("derived: refused: %s; nothing was read (hayfind doctor's deny_lists check names the fix)"
+                            % L._one_line(L.GUARD_ERROR).rstrip(".")), file=sys.stderr)
             return 5
     from hayfind import redact as X
     try:
@@ -1249,7 +1258,7 @@ def main(argv=None):
             except Exception as e:
                 code = getattr(e, "code", None)
                 if code in (5, 75, 76):
-                    print("derived: decide deferred (%s)" % getattr(e, "why", e), file=sys.stderr)
+                    print(term_text("derived: decide deferred (%s)" % getattr(e, "why", e)), file=sys.stderr)
                     return 5
                 raise
         elif a.cmd == "apply":
@@ -1259,22 +1268,22 @@ def main(argv=None):
         else:
             st = status()
             if a.json:
-                print(json.dumps(st, ensure_ascii=False, sort_keys=True))
+                print(json_text(json.dumps(st, ensure_ascii=False, sort_keys=True)))
             elif not st:
                 print("derived: no store yet")
             else:
                 for k, v in sorted(st["kinds"].items()):
-                    print("%s: %s %s, queue %s%s" % (k, v["current"]["tool"], v["current"]["tool_version"] or "?",
-                                                     ", ".join("%s %d" % kv for kv in sorted(v["queue"].items()))
-                                                     or "empty", "; %s (%s)" % tuple(v["verdict"]) if v["verdict"]
-                                                     else ""))
+                    print(term_text("%s: %s %s, queue %s%s" % (
+                        k, v["current"]["tool"], v["current"]["tool_version"] or "?",
+                        ", ".join("%s %d" % kv for kv in sorted(v["queue"].items())) or "empty",
+                        "; %s (%s)" % tuple(v["verdict"]) if v["verdict"] else "")))
                 print("derived text: %d rows, %d stale; %d seen paths" % (st["derived_text"]["rows"],
                                                                          st["derived_text"]["stale"], st["seen_paths"]))
     except ValueError as e:
-        print("derived: %s" % e, file=sys.stderr)
+        print(term_text("derived: %s" % e), file=sys.stderr)
         return 2
     except (OSError, sqlite3.Error, X.SecretScanError) as e:
-        print("derived: %s: %s" % (type(e).__name__, e), file=sys.stderr)
+        print(term_text("derived: %s: %s" % (type(e).__name__, e)), file=sys.stderr)
         return 1
     return 0
 
