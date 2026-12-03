@@ -357,7 +357,8 @@ class CheckChecks(_InProcess):
         # The ellipsis follows whatever stands at the cut, so file: there would print as "file:…", file: and then
         # something, which the place's own rule refuses: the place is checked again once it is cut.
         for phrase in ("file: an invented note", "FILE: an invented note", "file:%20an invented note",
-                       "file:&#32;an invented note", "fi%6Ce: an invented note"):
+                       "file:&#32;an invented note", "fi%6Ce: an invented note", "file&#58 an invented note",
+                       "file%3A an invented note"):
             self.assertIsNotNone(self.ok(where="see " + phrase), phrase)
             for n in range(L.WHERE_MOST - 1 - len(" " + phrase), L.WHERE_MOST):
                 where = "w" * n + " " + phrase + " " + "w" * 200
