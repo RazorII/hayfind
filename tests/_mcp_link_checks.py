@@ -13,7 +13,8 @@ What they hold the code to:
     four times that (fast, and the next hook asked), and without format characters (a direction override among
     them) but the joiners an emoji needs; in neither field a file: link, however it is written (any case, a
     zero-width character inside, a look-alike letter, slash or colon, percent escapes or character references,
-    a drive letter, and in the place file: starting a word and then anything but white space); only an OpenLink
+    a drive letter, and in the place file: starting a word and then anything but white space, the place checked
+    again once cut, so file: just before the cut is refused rather than printed as "file:…"); only an OpenLink
     itself whose fields are plain str; a refused answer gives no link and the next hook is asked; and no answer
     here holds file:// but that sentence;
   * containment: a hook that raises (SystemExit and KeyboardInterrupt too, nothing of it on stderr), a module that
@@ -21,7 +22,7 @@ What they hold the code to:
     (benched for the process, its thread left behind, the process still ending at once on EOF), a call with too
     little time left, a search near its deadline while the loader is held (the words as given, in time): each
     costs links and never an answer; and no answer waits for the load: until the link hooks are known an answer
-    has no links and the call log's line before link hooks;
+    has no links and the call log's line before link hooks, with the hooks' budget set far past the load too;
   * the hit: a path and a root of letters from a non-Latin block with spaces, exactly as the server and the
     profile give them; the first root as HAYFIND_FIRST_ROOT sets it, "" with none; the source object as a copy;
     the hooks asked in order, the first answer that isn't None counting;
@@ -351,6 +352,29 @@ class CheckChecks(_InProcess):
         t0 = time.monotonic()
         self.assertIsNone(L.check(HK.OpenLink(url="example-open://x", where=big)))
         self.assertLess(time.monotonic() - t0, L.LINK_BUDGET_S / 10)
+
+    def test_a_cut_place_passes_the_rule_it_was_checked_by(self):
+        # The ellipsis follows whatever stands at the cut, so file: there would print as "file:…", file: and then
+        # something, which the place's own rule refuses: the place is checked again once it is cut.
+        for phrase in ("file: an invented note", "FILE: an invented note", "file:%20an invented note",
+                       "file:&#32;an invented note", "fi%6Ce: an invented note", "file&#58 an invented note",
+                       "file%3A an invented note"):
+            self.assertIsNotNone(self.ok(where="see " + phrase), phrase)
+            for n in range(L.WHERE_MOST - 1 - len(" " + phrase), L.WHERE_MOST):
+                where = "w" * n + " " + phrase + " " + "w" * 200
+                with self.subTest(phrase=phrase, n=n):
+                    got = self.ok(where=where)
+                    if got is None:
+                        continue
+                    self.assertLessEqual(len(got.where), L.WHERE_MOST)
+                    self.assertEqual(self.ok(where=got.where), got)        # what prints passes its own rule
+        at = "w" * (L.WHERE_MOST - 1 - len(" file:")) + " file: an invented note"
+        self.assertEqual(at[:L.WHERE_MOST - 1][-6:], " file:")
+        self.assertIsNone(self.ok(where=at))
+        far = "an invented file: its notes " + "w" * 2100
+        cut = self.ok(where=far).where
+        self.assertEqual((len(cut), cut[-1]), (L.WHERE_MOST, "…"))
+        self.assertTrue(cut.startswith("an invented file: its notes w"))
 
     def test_only_an_openlink_of_plain_text_is_taken(self):
         class Duck(object):
@@ -925,6 +949,20 @@ SLEEPER = '''
 '''
 
 
+def began(case, count, within=20):
+    """Waits until the slow plug-in's import has begun (it wrote its line), so its sleep runs from here."""
+    end = time.monotonic() + within
+    while True:
+        try:
+            with open(count, encoding="utf-8") as f:
+                if f.read():
+                    return
+        except FileNotFoundError:
+            pass
+        case.assertLess(time.monotonic(), end, "the plug-in's import didn't begin")
+        time.sleep(0.05)
+
+
 class _Children(_Temp):
     def child(self, folders, answers=None, env=None, patch=None, root=None, profile=None):
         root = root or os.path.join(self.tmp, "root")
@@ -1107,6 +1145,42 @@ class ProcessChecks(_Children):
         self.assertEqual(rc, 0)
         self.assertEqual(len(ch.err), 1, ch.err)
         self.assertRegex(ch.err[0], r"^hayfind mcp: tool=read mode=- ok=1 items=1 ms=\d+$")
+
+    def test_no_read_waits_on_the_load_with_a_long_link_budget(self):
+        # Load-proof: the hooks' budget is set far past the load, so a read that waited for the load, or for the
+        # budget, would take seconds; one that waits for nothing answers in a fraction of either.
+        budget, secs = 10, 8
+        count = os.path.join(self.tmp, "imports.txt")
+        ch = self.child([self.folder("slow", {"slow.py": SLEEPER % {"count": count, "secs": secs}})],
+                        patch={"LINK_BUDGET_S": budget})
+        began(self, count)                                  # the load is under way, and lasts `secs` from here
+        m, took, _ = ch.call(1, "read", {"id": SHED})
+        self.assertFalse(m["result"]["isError"], m)
+        self.assertLess(took, 2.5)
+        self.assertNotIn(OPEN, m["result"]["content"][0]["text"])
+        rc, _ = ch.end()
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(ch.err), 1, ch.err)
+        self.assertRegex(ch.err[0], r"^hayfind mcp: tool=read mode=- ok=1 items=1 ms=\d+$")
+
+    def test_a_read_first_beside_a_slow_link_hook_module_with_a_long_budget(self):
+        budget, secs = 10, 6
+        count = os.path.join(self.tmp, "imports.txt")
+        slow = textwrap.dedent(SLEEPER % {"count": count, "secs": secs}) + textwrap.dedent(EXAMPLE)
+        ch = self.child([self.folder("plug", {"example_open.py": slow})], patch={"LINK_BUDGET_S": budget})
+        began(self, count)
+        m, took, _ = ch.call(1, "read", {"id": SHED})
+        self.assertFalse(m["result"]["isError"], m)
+        self.assertLess(took, 2.5)
+        self.assertNotIn(OPEN, m["result"]["content"][0]["text"])
+        m, _, _ = ch.call(2, "search", {"query": "lantern"})            # a search waits for the load, by design
+        self.assertIn(OPEN + "example-open://shelf/yard/shed.md", m["result"]["content"][0]["text"])
+        m, _, _ = ch.call(3, "read", {"id": SHED})
+        self.assertIn(OPEN + "example-open://shelf/yard/shed.md", m["result"]["content"][0]["text"])
+        rc, _ = ch.end()
+        self.assertEqual(rc, 0)
+        self.assertRegex(ch.err[0], r"^hayfind mcp: tool=read mode=- ok=1 items=1 ms=\d+$")
+        self.assertTrue(ch.err[1].endswith(" links=1") and ch.err[2].endswith(" links=1"), ch.err)
 
     def test_a_first_search_waits_for_a_slow_load_and_has_its_links(self):
         count = os.path.join(self.tmp, "imports.txt")
