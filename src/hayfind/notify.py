@@ -51,6 +51,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
+from hayfind import statefolder as SF
+
 HERE = Path(__file__).resolve().parent
 DEBOUNCE_S = 24 * 3600
 MAX_BODY = 2000
@@ -71,12 +73,15 @@ def _home():
 
 def _state_dir():
     """state/ when the state folder exists; else ~/Library/Logs/hayfind, so an alert that the state
-    folder is gone still debounces (and never recreates ~/.hayfind without its Time Machine exclusion)."""
+    folder is gone still debounces (and never recreates ~/.hayfind without its Time Machine exclusion). The same
+    when state/ can't be made or set to 0700, the state folder gone since the look included."""
     h = _home()
     if h.is_dir():
-        d = h / "state"
-    else:
-        d = Path.home() / "Library" / "Logs" / "hayfind"
+        try:
+            return SF.make(h / "state", h)
+        except OSError:                                  # statefolder.Missing among them: the logs folder below
+            pass
+    d = Path.home() / "Library" / "Logs" / "hayfind"
     d.mkdir(mode=0o700, parents=True, exist_ok=True)
     return d
 
@@ -147,14 +152,16 @@ def _att_parts(a):
 
 
 def _log_file():
-    """<state>/logs/alerts.jsonl; ~/Library/Logs/hayfind/alerts.jsonl when the state folder is gone."""
+    """<state>/logs/alerts.jsonl; ~/Library/Logs/hayfind/alerts.jsonl when the state folder is gone, or logs/ can't
+    be made or set to 0700 (the state folder gone since the look included)."""
     h = _home()
     if h.is_dir():
-        d = h / "logs"
-        d.mkdir(mode=0o700, exist_ok=True)
-    else:
-        d = Path.home() / "Library" / "Logs" / "hayfind"
-        d.mkdir(mode=0o700, parents=True, exist_ok=True)
+        try:
+            return SF.make(h / "logs", h) / "alerts.jsonl"
+        except OSError:                                  # statefolder.Missing among them: the logs folder below
+            pass
+    d = Path.home() / "Library" / "Logs" / "hayfind"
+    d.mkdir(mode=0o700, parents=True, exist_ok=True)
     return d / "alerts.jsonl"
 
 
@@ -170,8 +177,7 @@ def save_attachments(attachments):
             paths.append(path)
             continue
         if folder is None:
-            folder = _state_dir() / "attachments"
-            folder.mkdir(mode=0o700, exist_ok=True)
+            folder = SF.make(_state_dir() / "attachments", _home())
         safe = re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(name)).lstrip(".") or "attachment"
         stem, ext = os.path.splitext(safe)
         p, n = folder / safe, 1

@@ -240,7 +240,8 @@ def write_pdf(rep, path=None):
     from hayfind import report_pdf
     from pathlib import Path
     if path is None:
-        C.P.reports.mkdir(mode=0o700, parents=True, exist_ok=True)
+        from hayfind import statefolder as SF
+        SF.make(C.P.reports, C.HOME)                     # never the state folder itself (statefolder.Missing)
         path = C.P.reports / ("report-%s.pdf" % rep["at"][:10])
     report_pdf.render(rep, rep.get("_rows") or [], str(path))
     return Path(path)

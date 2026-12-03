@@ -34,7 +34,7 @@ require_temp_home("test_s_job_schedule")
 
 from zoneinfo import ZoneInfo  # noqa: E402
 
-PKG_FILES = ("__init__.py", "config.py", "registry.py", "notify.py", "scheduler.py")
+PKG_FILES = ("__init__.py", "config.py", "registry.py", "notify.py", "statefolder.py", "scheduler.py")
 LIBEXEC_FILES = ("job_steps.sh", "hayfind-run")
 
 STUB_CLI = r'''
