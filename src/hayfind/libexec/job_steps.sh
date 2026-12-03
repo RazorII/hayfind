@@ -146,7 +146,21 @@ valid_decision() {   # every value in its shape: they go into a file name, arith
     && [[ "$S_RD_LIMIT" =~ ^[0-9]{1,6}$ ]] && [[ "$S_NEXT_MODEL" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$ ]]
 }
 
-/bin/mkdir -p "$H/run" && /bin/chmod 700 "$H/run"
+# state_dir DIR...: each DIR, a folder inside the state folder ($H), made one level at a time (never with -p, so a
+# parent comes before its child) and set to 0700 outright, as `hayfind setup` leaves the state folder's own folders.
+# Never the state folder itself: only `hayfind setup` makes it, with its Time Machine exclusion, so without it the
+# mkdir fails and nothing is made. Returns 1 at the first DIR it can't make, or that isn't inside $H.
+state_dir() {
+  local d
+  for d in "$@"; do
+    case "$d" in "$H"/?*) ;; *) return 1 ;; esac
+    [ -d "$H" ] || return 1
+    /bin/mkdir -m 700 "$d" 2>/dev/null || [ -d "$d" ] || return 1
+    /bin/chmod 700 "$d" || return 1
+  done
+}
+
+state_dir "$H/run"
 SCHED_ERR="$H/run/scheduler-$$.err"
 dargs=(decide); [ "${_HAYFIND_MANUAL:-0}" = 1 ] && dargs+=(--manual)
 D_OUT="$(sched "${dargs[@]}" 2>"$SCHED_ERR")"; D_RC=$?
@@ -164,13 +178,13 @@ fi
 MODE="$S_STATE"; REASON="$S_REASON"
 MAIN_MODEL="$S_MAIN_MODEL"; NEXT_MODEL="$S_NEXT_MODEL"; FIRST_BUILD="$S_FIRST_BUILD"; GPU="$S_GPU"
 
-/bin/mkdir -p "$H/logs" && /bin/chmod 700 "$H/logs"
+state_dir "$H/logs"
 LOG="$H/logs/job-$TODAY.log"
 # This run's code folder stays in use until it ends (well over an hour on a heavy tick): a session's deploys
 # meanwhile must not prune it, or every later step fails with "can't open file". The marker
 # lives under run/, not in the folder, so it never changes the folder's mtime, which deploy.sh orders by.
 INUSE="$H/run/code-inuse/$(/usr/bin/basename "$CODE").$$"
-/bin/mkdir -p "$H/run/code-inuse" && /bin/chmod 700 "$H/run" "$H/run/code-inuse" && : > "$INUSE"
+state_dir "$H/run" "$H/run/code-inuse" && : > "$INUSE"
 trap '/bin/rm -f "$INUSE" "$SCHED_ERR"' EXIT
 
 log() { echo "[$(hf_date '+%Y-%m-%d %H:%M:%S')] $*" >> "$LOG"; }
@@ -318,7 +332,7 @@ if [ "$MODE" = heavy ]; then set_priority -B; else set_priority -b; fi
 # grant, copies the stores and their -wal/-shm into stores/raw/, and collect reads those copies.
 if [ -f "$H/state/apple-raw" ]; then
   RAW="$H/stores/raw"
-  /bin/mkdir -p "$RAW" && /bin/chmod 700 "$RAW"
+  state_dir "$H/stores" "$RAW"
   NOTES_DB="${HAYFIND_NOTES_DB:-$HOME/Library/Group Containers/group.com.apple.notes/NoteStore.sqlite}"
   REM_DIR="${HAYFIND_REM_DIR:-$HOME/Library/Group Containers/group.com.apple.reminders/Container_v1/Stores}"
   raw_ok=1

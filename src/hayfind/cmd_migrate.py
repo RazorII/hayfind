@@ -27,6 +27,7 @@ import time
 
 from hayfind import common as C
 from hayfind import schema
+from hayfind import statefolder as SF
 from hayfind.cli import EXIT_OK, EXIT_NO_INDEX, EXIT_REFUSED, die
 
 BACKUP_PREFIX = "index-v1-backup-"
@@ -163,7 +164,7 @@ def cmd_migrate(a):
         if a.check:
             print("check only: nothing changed")
             return EXIT_OK
-        C.P.run.mkdir(mode=0o700, parents=True, exist_ok=True)
+        SF.make(C.P.run, C.HOME)
         held = []
         try:
             for lock in (C.P.job_lock, C.P.collect_lock):

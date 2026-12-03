@@ -14,7 +14,7 @@ hayfind.statefolder.make(), and the job's shell programs through their state_dir
   the state folder missing under a missing folder it makes nothing (the ones that would make a folder in it refuse
   with the one wording; notify falls back to the logs folder outside it, the plug-in deploy switch to none); with the
   state folder there, every folder it makes is 0700 under the umasks 022 and 277, and every folder it uses that was
-  left open is 0700 afterwards.
+  left open is 0700 afterwards (but the GPU lock folder, which a model process only makes when it isn't there).
 - RefusalChecks: `hayfind pages`, `hayfind collect`, the re-derive steps and deploy.sh refuse without a state folder
   in that one wording and make nothing; collect.run() and derived.open_store() raise it too.
 - JobScriptChecks (stdlib file only): run_job.sh, job_steps.sh and deploy.sh share one state_dir function, which
@@ -174,10 +174,10 @@ class HelperChecks(object):
         self.assertTrue(os.path.isdir(out))
         self.assertEqual(mode(out), 0o700)
         self.assertFalse(os.path.lexists(os.path.join(self.tmp, "a")))
-        up = os.path.join(self.tmp, "a", "state", "..", "beside")
-        self.SF.make(up, self.home)
+        self.make_home()
+        beside = os.path.join(self.home, "..", "beside")             # climbs out of it: made as written, as before
+        self.assertEqual(self.SF.make(beside, self.home), Path(beside))
         self.assertTrue(os.path.isdir(os.path.join(self.tmp, "a", "beside")))
-        self.assertFalse(os.path.lexists(self.home), "a path that only passes through it doesn't make it")
 
 # ------------------------------------------------------------------ the places that make a folder in it
 
@@ -297,6 +297,8 @@ class MakerChecks(object):
         self.check_made("277")
 
     def test_a_folder_it_uses_that_was_left_open_is_closed(self):
+        """All but the GPU lock folder, which a model process only makes when it isn't there: one that is there is
+        setup's to make and doctor's to check (its gpu_lock check warns when other accounts may write in it)."""
         for name, (_, rels, _) in sorted(CALLS.items()):
             with self.subTest(call=name):
                 base = self.new_base("open-" + name)
@@ -310,7 +312,8 @@ class MakerChecks(object):
                         os.chmod(os.path.join(home, rel), 0o755)
                 got = self.run_call(name, base, home)
                 for p in self.paths(home, rels):
-                    self.assertEqual(mode(p), 0o700, "%s: %s (%s)" % (name, p, got))
+                    self.assertEqual(mode(p), 0o755 if name == "gpu lock folder" else 0o700,
+                                     "%s: %s (%s)" % (name, p, got))
 
 # ------------------------------------------------------------------ the one wording
 

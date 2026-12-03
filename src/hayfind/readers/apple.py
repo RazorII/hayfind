@@ -36,6 +36,7 @@ from pathlib import Path
 
 from hayfind import common as C
 from hayfind import guard as G
+from hayfind import statefolder as SF
 
 APPLE_EPOCH = dt.datetime(2001, 1, 1, tzinfo=dt.timezone.utc)
 STATE = "copied.json"                    # stores/copied.json: name → the source key it was copied at
@@ -130,7 +131,7 @@ def _backup(src, dst):
 def _cp_raw(src):
     """Copy the database and its -wal and -shm files into stores/raw/ with /bin/cp -p."""
     raw = _raw_dir()
-    raw.mkdir(mode=0o700, parents=True, exist_ok=True)
+    SF.make(raw, C.HOME)                             # stores/ and stores/raw/, each 0700
     dst = raw / Path(src).name
     _unlink_db(dst)                                  # a stale -wal must never meet a fresh database
     for suf in ("", "-wal", "-shm"):
@@ -151,7 +152,7 @@ def copy_store(src, name, force=False, stats=None):
     src = Path(src)
     G.check_root(str(src))                           # never a credential store, whatever the config says
     stores = C.P.stores
-    stores.mkdir(mode=0o700, parents=True, exist_ok=True)
+    SF.make(stores, C.HOME)                          # never the state folder itself (statefolder.Missing)
     dst = stores / name
     key = _store_key(src)
     state = _load_state()

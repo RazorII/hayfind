@@ -51,6 +51,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
+from hayfind import statefolder as SF
+
 HERE = Path(__file__).resolve().parent
 DEBOUNCE_S = 24 * 3600
 MAX_BODY = 2000
@@ -74,9 +76,8 @@ def _state_dir():
     folder is gone still debounces (and never recreates ~/.hayfind without its Time Machine exclusion)."""
     h = _home()
     if h.is_dir():
-        d = h / "state"
-    else:
-        d = Path.home() / "Library" / "Logs" / "hayfind"
+        return SF.make(h / "state", h)
+    d = Path.home() / "Library" / "Logs" / "hayfind"
     d.mkdir(mode=0o700, parents=True, exist_ok=True)
     return d
 
@@ -150,8 +151,7 @@ def _log_file():
     """<state>/logs/alerts.jsonl; ~/Library/Logs/hayfind/alerts.jsonl when the state folder is gone."""
     h = _home()
     if h.is_dir():
-        d = h / "logs"
-        d.mkdir(mode=0o700, exist_ok=True)
+        d = SF.make(h / "logs", h)
     else:
         d = Path.home() / "Library" / "Logs" / "hayfind"
         d.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -170,8 +170,7 @@ def save_attachments(attachments):
             paths.append(path)
             continue
         if folder is None:
-            folder = _state_dir() / "attachments"
-            folder.mkdir(mode=0o700, exist_ok=True)
+            folder = SF.make(_state_dir() / "attachments", _home())
         safe = re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(name)).lstrip(".") or "attachment"
         stem, ext = os.path.splitext(safe)
         p, n = folder / safe, 1

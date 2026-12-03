@@ -793,11 +793,11 @@ def _yaml(v):
 
 
 def _mkdir_private(d):
-    """One level, 0700. Never parents: HOME itself is `hayfind setup`'s (with its Time Machine exclusion)."""
-    try:
-        os.mkdir(str(d), 0o700)
-    except FileExistsError:
-        pass
+    """`d` and any missing folder between the state folder and it, each 0700 (statefolder.make). Never the state
+    folder itself: that is `hayfind setup`'s (with its Time Machine exclusion), so without it this raises
+    statefolder.Missing."""
+    from hayfind import statefolder as SF
+    SF.make(d, C.HOME)
 
 
 def _append_manifest(line):

@@ -278,7 +278,8 @@ def use_deploy():
         if not code or not config.deployed_plugins():
             return None
         marker = os.path.join(str(C.P.run), "code-inuse", "%s.%d" % (os.path.basename(code), os.getpid()))
-        os.makedirs(os.path.dirname(marker), mode=0o700, exist_ok=True)
+        from hayfind import statefolder as SF
+        SF.make(os.path.dirname(marker), C.HOME)          # run/ and run/code-inuse/, each 0700
         os.close(os.open(marker, os.O_WRONLY | os.O_CREAT, 0o600))
     except Exception:                                   # noqa: BLE001  (no marker; the switch stays as it is)
         return None

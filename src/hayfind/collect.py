@@ -83,6 +83,7 @@ from hayfind import sources as S           # noqa: E402
 from hayfind.records import KeyOnly        # noqa: E402
 from hayfind import registry as R          # noqa: E402
 from hayfind import schema                 # noqa: E402
+from hayfind import statefolder as SF      # noqa: E402
 if GUARD_ERROR is not None:                # any use of the guard here raises what its import gave
     G = S._GuardUnavailable(GUARD_ERROR)
 
@@ -487,14 +488,13 @@ def _readonly_index():
 def _stores_for(name, builtin):
     """ctx.stores: the lasting folder a reader keeps copies in between runs. The built-in readers keep theirs in
     stores/ itself, as they always have; a plug-in gets stores/readers/<its name>/, made on first use, which only
-    its own module may open through the guard. stores/ and stores/readers/ are made 0700 one at a time (a
-    parents=True mkdir would give them the umask's mode), and tightened to 0700 when found wider."""
+    its own module may open through the guard. stores/, stores/readers/ and its folder are made 0700 one at a time
+    and tightened to 0700 when found wider (statefolder.make)."""
     if builtin:
         return C.P.stores
     d = C.P.stores / "readers" / name
     try:
-        for p in (C.P.stores, C.P.stores / "readers", d):
-            _private_dir(p)
+        SF.make(d, C.HOME)
     except OSError as e:
         C.log_event("stores-mkdir-failed", reader=name, errno=e.errno)
     return d
@@ -693,7 +693,7 @@ def _load_reader(name, attr, srcs):
 
 
 def _lock():
-    C.P.run.mkdir(mode=0o700, parents=True, exist_ok=True)
+    SF.make(C.P.run, C.HOME)                             # never the state folder itself (statefolder.Missing)
     fd = os.open(str(C.P.collect_lock), os.O_RDWR | os.O_CREAT, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -795,8 +795,7 @@ def _run(sources, full, limit, verify_access, deadline, allow_deletes):
             for r in C.ROOTS.get(s, []):
                 G.check_root(str(r))
         _sweep_staging()
-        C.P.staging.mkdir(mode=0o700, exist_ok=True)
-        staging.mkdir(mode=0o700)
+        SF.make(staging, C.HOME)                         # staging/ and this run's own folder, each 0700
         _private_dir(C.P.stores, make=False)            # whatever made it first, it is 0700 before a reader runs
         db = C.open_index()
         access = access_probe(sources, verify_access, stats)

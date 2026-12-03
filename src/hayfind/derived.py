@@ -75,6 +75,7 @@ import uuid
 from datetime import datetime
 
 from hayfind import common as C
+from hayfind import statefolder as SF
 
 SCHEMA_VERSION = "1"
 SAMPLE_N = 30                    # units a sample re-derives (1.5); here a unit is one document
@@ -713,9 +714,8 @@ class _Staging(object):
         from hayfind import collect as L
         self.lock = L._lock()
         try:
-            C.P.staging.mkdir(mode=0o700, parents=True, exist_ok=True)
             self.dir = C.P.staging / ("rederive-%s-%d-%s" % (_stamp(), os.getpid(), uuid.uuid4().hex[:12]))
-            self.dir.mkdir(mode=0o700)
+            SF.make(self.dir, C.HOME)                   # staging/ and this run's own folder, each 0700
         except BaseException:
             os.close(self.lock)
             raise
