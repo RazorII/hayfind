@@ -25,6 +25,10 @@ class TestCommandText(K.CommandTextChecks, unittest.TestCase):
     pass
 
 
+class TestFormatResults(K.FormatResultsChecks, unittest.TestCase):
+    pass
+
+
 class TestCollectLine(K.CollectLineChecks, unittest.TestCase):
     pass
 

@@ -203,6 +203,26 @@ class CommandTextChecks(object):
         self.assertTrue(e.getvalue().startswith("hayfind: refused: report ]0;window title" + esc(0x202E)))
 
 
+# ====================================================================== format_results
+
+class FormatResultsChecks(object):
+    ANSWER = {"query": "q " + MIXED, "mode_used": "exact", "search_id": 3, "notes": ["note " + RLO],
+              "results": [{"rank": 1, "source": "file", "date": "2026-11-02", "doc_id": "file:a.md",
+                           "path": "a" + RLO + "dm.txt", "title": "T " + MIXED, "snippet": "s " + MIXED,
+                           "flags": ["f" + BOM]}]}
+
+    def test_its_text_comes_filtered_for_any_caller(self):
+        out = client.format_results(json.loads(json.dumps(self.ANSWER)))
+        escaped(self, out)
+        self.assertEqual(cli.term_text(out), out)
+        self.assertIn("1. file", out)
+
+    def test_its_json_writes_del_and_c1_as_escapes_and_keeps_every_character(self):
+        out = client.format_results(json.loads(json.dumps(self.ANSWER)), as_json=True)
+        self.assertEqual([c for c in out if c in CONTROLS], [])
+        self.assertEqual(json.loads(out), self.ANSWER)
+
+
 # ====================================================================== collect
 
 class CollectLineChecks(object):
