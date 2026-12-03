@@ -1,6 +1,6 @@
-"""_folder_lookup_checks.py: a folder is judged as a folder, a listing is made once, and a skipped folder's name
-matches in any letter case; test_s_folder_lookups (/usr/bin/python3) and test_v_folder_lookups (the venv) both run
-them, each on its own interpreter.
+"""_folder_lookup_checks.py: a folder is judged as a folder, a listing is made at most once more for each spelling,
+and a skipped folder's name matches in any letter case; test_s_folder_lookups (/usr/bin/python3) and
+test_v_folder_lookups (the venv) both run them, each on its own interpreter.
 
 What they hold the code to:
   * listing a folder to learn how the volume spells a name in it is not a decision to read that folder, and a

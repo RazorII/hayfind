@@ -144,6 +144,24 @@ def build_scope(a):
                    exclude_sessions=excl), session
 
 
+# The server's no-vectors detail before the first embed (Server.vectors_missing and ensure_matrix), and the next
+# step a search refused with it names, as a busy search names its own (the other no-vectors details, from a
+# server on the system Python, already name theirs). The index job's clause goes in first_embed_next only where
+# the job would build the first vectors.
+NO_VECTORS_YET = re.compile(r"no vectors for \S+ yet")
+FIRST_EMBED_NEXT = ("Run `hayfind embed run --full` with the Mac on power%s. Meanwhile, rerun with --exact (exact "
+                    "words, at once)")
+FIRST_EMBED_JOB = (", or, once `hayfind setup --load all` has loaded the jobs, leave it to the index job, which "
+                   "embeds on its own while the Mac is idle and on power")
+
+
+def first_embed_next():
+    """The next step a search refused no-vectors before the first embed names. The index job is named only under
+    schedule.policy "idle", the default: a light tick never does a first build, and "off" (or a policy the
+    scheduler doesn't know) defers every tick but a manual one, which runs light (scheduler.py)."""
+    return FIRST_EMBED_NEXT % (FIRST_EMBED_JOB if C.SETTINGS.get("schedule.policy", "idle") == "idle" else "")
+
+
 def gpu_busy_why(o):
     """Who holds the GPU, as a busy search says it: `o` is the GPU lock's owner record (gpu.owner()), or None."""
     return "GPU held by the %s" % ("benchmark" if o and o.get("role") == "bench"
@@ -211,6 +229,8 @@ def cmd_search(a):
                 return die(EXIT_SERVER, "busy: %s. Rerun with --fallback-exact (exact words, at once) "
                                         "or later for a search by meaning" % why)
             return die(EXIT_SERVER, "busy: %s" % why)
+        if why == "no-vectors" and NO_VECTORS_YET.fullmatch(str(resp.get("detail") or "")):
+            return die(EXIT_SERVER, "%s. %s" % (_with_detail(why, resp), first_embed_next()))
         return die(EXIT_SERVER, _with_detail(why, resp))
     resp["query"] = query
     if unlogged:

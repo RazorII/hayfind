@@ -313,6 +313,22 @@ def chunks_for(rel, kind, text, sub, date):
     return [C.ChunkIn(i, t, date) for i, t in enumerate(out)]
 
 
+def heading_gaps(text):
+    """[(seq, block)]: each block of text that C.heading_chunks drops (under 40 characters: a heading right before
+    another, say), stripped as it strips a block, with the seq of the chunk it comes before when every block it keeps
+    is cut into C.windows, as chunks_for and the pages reader cut them (the number of chunks, after the last). A Doc
+    carries them as gaps: the secret scan reads them between the chunks around them, so a rule's words in such a
+    heading are read with its match under it; they are never stored or embedded."""
+    out, seq = [], 0
+    for b in re.split(r"\n(?=#{1,6} )", text):             # C.heading_chunks' blocks
+        kept = C.heading_chunks(b)
+        if kept:
+            seq += len(C.windows(kept[0][1]))
+        elif b.strip():
+            out.append((seq, b.strip()))
+    return out
+
+
 def _first_heading(text):
     m = re.search(r"^#{1,6} (.+)$", text, re.M)
     return m.group(1).strip() if m else ""
@@ -390,7 +406,8 @@ def read_doc(p, rel, st, ctx, known_hash=None):
     ws = [] if os.path.isabs(rel) else C.ws_tags_for(rel)     # folder tags are the first root's folders only
     return C.Doc(doc_id=doc_id, source="file", title=title or os.path.basename(rel), date=date,
                  date_last=date, path=rel, content_hash=chash, source_key=key,
-                 chunks=chunks_for(rel, kind, text, sub, date), ws=ws, extra=extra, born=born)
+                 chunks=chunks_for(rel, kind, text, sub, date), ws=ws, extra=extra, born=born,
+                 gaps=heading_gaps(text) if kind in ("md", "txt") else [])
 
 
 def documents_of(index, kind):

@@ -289,6 +289,17 @@ def _no_server(e):
                                   "Run `%s` in Terminal, then ask again." % SETUP_HINT)
 
 
+# A search by meaning the server answered in exact mode because there are no vectors yet (before the first embed);
+# when those exact words find nothing, the tool names the next step, as `hayfind search` does (cmd_search
+# first_embed_next): the index job only under schedule.policy "idle".
+NO_VECTORS_NOTE = re.compile(r"(no-vectors|no vectors for \S+ yet); answered in exact mode")
+NO_VECTORS_NONE = ("hayfind has no vectors yet, so it searched by exact words, and nothing matched. Its first "
+                   "vectors are built by `hayfind embed run --full`, run in Terminal with the Mac on power%s. "
+                   "Until then, ask with other exact words: a name, a number or a phrase.")
+NO_VECTORS_JOB = (", or, once `hayfind setup --load all` has loaded the jobs, by its index job while the Mac is "
+                  "idle and on power")
+
+
 def _refused(resp, what):
     """The tool error for an answer with ok false (docs/contracts.md 3.5)."""
     why = resp.get("error") or "internal"
@@ -469,6 +480,9 @@ def tool_search(srv, args, deadline, call=None):
         raise err
     res = resp.get("results") or []
     if not res:
+        if mode != "exact" and any(NO_VECTORS_NOTE.fullmatch(str(n)) for n in resp.get("notes") or []):
+            job = NO_VECTORS_JOB if C.SETTINGS.get("schedule.policy", "idle") == "idle" else ""
+            raise ToolError("no-vectors", NO_VECTORS_NONE % job)
         raise ToolError("none", "No results for that search. Try other words, or mode exact for a name, a number "
                                 "or a phrase.")
     found, n, problem = L.for_answer(res, deadline)

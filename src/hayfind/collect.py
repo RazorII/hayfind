@@ -83,6 +83,7 @@ from hayfind import sources as S           # noqa: E402
 from hayfind.records import KeyOnly        # noqa: E402
 from hayfind import registry as R          # noqa: E402
 from hayfind import schema                 # noqa: E402
+from hayfind import statefolder as SF      # noqa: E402
 if GUARD_ERROR is not None:                # any use of the guard here raises what its import gave
     G = S._GuardUnavailable(GUARD_ERROR)
 
@@ -487,14 +488,13 @@ def _readonly_index():
 def _stores_for(name, builtin):
     """ctx.stores: the lasting folder a reader keeps copies in between runs. The built-in readers keep theirs in
     stores/ itself, as they always have; a plug-in gets stores/readers/<its name>/, made on first use, which only
-    its own module may open through the guard. stores/ and stores/readers/ are made 0700 one at a time (a
-    parents=True mkdir would give them the umask's mode), and tightened to 0700 when found wider."""
+    its own module may open through the guard. stores/, stores/readers/ and its folder are made 0700 one at a time
+    and tightened to 0700 when found wider (statefolder.make)."""
     if builtin:
         return C.P.stores
     d = C.P.stores / "readers" / name
     try:
-        for p in (C.P.stores, C.P.stores / "readers", d):
-            _private_dir(p)
+        SF.make(d, C.HOME)
     except OSError as e:
         C.log_event("stores-mkdir-failed", reader=name, errno=e.errno)
     return d
@@ -693,7 +693,7 @@ def _load_reader(name, attr, srcs):
 
 
 def _lock():
-    C.P.run.mkdir(mode=0o700, parents=True, exist_ok=True)
+    SF.make(C.P.run, C.HOME)                             # never the state folder itself (statefolder.Missing)
     fd = os.open(str(C.P.collect_lock), os.O_RDWR | os.O_CREAT, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -773,8 +773,7 @@ def _run(sources, full, limit, verify_access, deadline, allow_deletes):
     off = sorted(s for s, v in switches.items() if v == "off")
     sources = [s for s in _order(sources or S.run_order()) if switches.get(s) != "off"]
     refused = _refusals()
-    if not C.HOME.is_dir():
-        raise FileNotFoundError("%s doesn't exist: run `hayfind setup` first" % C.HOME)
+    SF.require(C.HOME)                                   # statefolder.Missing, the one wording, without it
     lock = _lock()
     now = datetime.now(C.ZONE)
     run_id = "collect-%s-%d-%s" % (now.strftime("%Y%m%d-%H%M%S"), os.getpid(), os.urandom(3).hex())
@@ -795,8 +794,7 @@ def _run(sources, full, limit, verify_access, deadline, allow_deletes):
             for r in C.ROOTS.get(s, []):
                 G.check_root(str(r))
         _sweep_staging()
-        C.P.staging.mkdir(mode=0o700, exist_ok=True)
-        staging.mkdir(mode=0o700)
+        SF.make(staging, C.HOME, exclusive=True)         # staging/ and this run's own folder (new), each 0700
         _private_dir(C.P.stores, make=False)            # whatever made it first, it is 0700 before a reader runs
         db = C.open_index()
         access = access_probe(sources, verify_access, stats)
@@ -1039,6 +1037,7 @@ def _parse_sources(values):
 
 
 def main(argv=None):
+    from hayfind.cli import json_text, term_text        # every line below that names what a user or a file gave
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "collect":
         argv = argv[1:]
@@ -1049,7 +1048,7 @@ def main(argv=None):
     try:
         readers = ", ".join(S.run_order())
     except (ValueError, R.RegistryError) as e:          # config.ProfileError is a ValueError
-        print("collect: %s" % e, file=sys.stderr)
+        print(term_text("collect: %s" % e), file=sys.stderr)
         return 2
     ap.add_argument("--source", action="append", default=[], help=readers)
     ap.add_argument("--limit", type=int, help="a sample: at most N new documents per source; nothing deleted")
@@ -1065,17 +1064,17 @@ def main(argv=None):
         sources = _parse_sources(a.source)
         deadline = C.parse_deadline(a.deadline)
     except ValueError as e:
-        print("collect: %s" % e, file=sys.stderr)
+        print(term_text("collect: %s" % e), file=sys.stderr)
         return 2
     if a.limit is not None and a.limit < 1:
         print("collect: --limit must be at least 1", file=sys.stderr)
         return 2
     if not C.HOME.is_dir():
-        print("collect: %s doesn't exist: run `hayfind setup` first" % C.HOME, file=sys.stderr)
+        print(term_text("collect: %s" % SF.missing_text(C.HOME)), file=sys.stderr)
         return 3
     if GUARD_ERROR is not None:
-        print("collect: refused: %s. Nothing was read: restore the folder (or fix the plug-in), or take it out of "
-              "the profile's plugin_paths" % _one_line(GUARD_ERROR).rstrip("."), file=sys.stderr)
+        print(term_text("collect: refused: %s. Nothing was read: restore the folder (or fix the plug-in), or take it "
+                        "out of the profile's plugin_paths" % _one_line(GUARD_ERROR).rstrip(".")), file=sys.stderr)
         return 5
     try:
         res = run(sources, full=a.all, limit=a.limit, verify_access=a.verify_access, deadline=deadline,
@@ -1084,27 +1083,27 @@ def main(argv=None):
         print("collect: already running", file=sys.stderr)
         return 0
     except G.Refused as e:
-        print("collect: refused: %s" % e, file=sys.stderr)
+        print(term_text("collect: refused: %s" % e), file=sys.stderr)
         return 5
     except schema.SchemaError as e:
-        print("collect: refused: %s" % _one_line(e), file=sys.stderr)
+        print(term_text("collect: refused: %s" % _one_line(e)), file=sys.stderr)
         return 5
     except X.SecretScanError as e:
-        print("collect: secret scan failed, nothing from that batch was stored: %s" % e, file=sys.stderr)
+        print(term_text("collect: secret scan failed, nothing from that batch was stored: %s" % e), file=sys.stderr)
         return 1
     if a.json:
-        print(json.dumps(res, ensure_ascii=False, sort_keys=True))
+        print(json_text(json.dumps(res, ensure_ascii=False, sort_keys=True)))
     else:
         keys = [k for k in C.STAT_KEYS["collect"] if res.get(k)]
-        print("collect %s: %s" % ("ok" if res["ok"] else "FAILED",
-                                  ", ".join("%s %s" % (k, res[k]) for k in keys) or "nothing changed"))
+        print(term_text("collect %s: %s" % ("ok" if res["ok"] else "FAILED",
+                                            ", ".join("%s %s" % (k, res[k]) for k in keys) or "nothing changed")))
         acc = ["%s=%s" % (k[7:], v) for k, v in sorted(res.items()) if k.startswith("access.")]
         if acc:
-            print("access: " + ", ".join(acc))
+            print(term_text("access: " + ", ".join(acc)))
         if res["incomplete"]:
-            print("incomplete (nothing deleted): " + ", ".join(res["incomplete"]))
+            print(term_text("incomplete (nothing deleted): " + ", ".join(res["incomplete"])))
         if res.get("off"):
-            print("off (the profile's sources switches; not read): " + ", ".join(res["off"]))
+            print(term_text("off (the profile's sources switches; not read): " + ", ".join(res["off"])))
     return 0 if res["ok"] else 1
 
 

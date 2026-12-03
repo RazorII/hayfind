@@ -27,7 +27,9 @@ missing, never as forbidden.
 On a profile that runs no embedder (tier 0, or no usable embedder) a search by meaning is answered in exact
 mode, which is all such a profile runs. The client starts the server on /usr/bin/python3 when there is no
 venv or the profile runs no embedder; without a venv it answers every op but a search by meaning on a model
-tier, which it answers no-vectors without taking the GPU lock (no_vectors_why).
+tier, which it answers no-vectors without taking the GPU lock (no_vectors_why). On the venv, a search by meaning
+before the main space holds any vector (before the first embed) is answered no-vectors the same way, before the
+GPU lock or any model (Server.vectors_missing), so an embed started then runs at once.
 Errors: protocol · bad-request · unknown-op · empty-query · busy (GPU held past --gpu-wait; the server
 exits after answering) · no-vectors · lock-mismatch · sanity · already-running · forbidden · internal ·
 restarting (with "retry": true: the server leaves without answering from settings that moved, and the client
@@ -35,7 +37,8 @@ asks once more, of a server it starts afresh).
 
 Loading is lazy. launchd starts a socket job once when it is bootstrapped, which includes every login,
 with no search waiting (proven with a throwaway agent on 2026-11-02), so the server loads nothing
-at start: the GPU lock and the embedder are taken on the first search, the reranker on the first full
+at start: the GPU lock and the embedder are taken on the first search by meaning once the main space holds a
+vector, the reranker on the first full
 search after the memory check, the matrix whenever index_gen or vec_gen moved. Under launchd, a server
 that gets no connection within --grace seconds of starting leaves at once.
 
@@ -718,9 +721,15 @@ class Server(object):
     # -------------------------------------------------- loading
 
     def ensure_embedder(self):
+        """None once the embedder is loaded, else the answer to give. Before the GPU lock is taken, a main space
+        that holds no vector yet is answered no-vectors at once (vectors_missing), so a search before the first
+        embed neither takes the lock nor loads a model, and an embed started then runs at once."""
         if self.emb is not None:
             return None
         if self.gpu is None:
+            missing = self.vectors_missing()
+            if missing:
+                return missing
             gpu = gpu_lock.GpuLock("server", [M.model_tag(M.MAIN)])
             if not gpu.acquire(self.gpu_wait, ask_yield=True):
                 o = gpu_lock.owner()
@@ -738,6 +747,33 @@ class Server(object):
         _say("embedder %s loaded in %.1f s" % (M.model_tag(M.MAIN), emb.load_s))
         C.log_event("server_load", model=M.model_tag(M.MAIN), load_s=round(emb.load_s, 1))
         return None
+
+    @staticmethod
+    def vectors_missing():
+        """The no-vectors answer ensure_matrix gives, read before the GPU lock and any model, or None. The main
+        space has no folder, no vec.db, or a vec.db whose vid table holds no row yet (embed writes a vid row and
+        its vector in one transaction, so no row means no vector): a read-only count with the stdlib's sqlite3,
+        no sqlite-vec, no numpy, no model. A folder whose model.json doesn't match its row, or a vec.db that
+        can't be read, is left to the lock and ensure_matrix as before (None)."""
+        import sqlite3
+        import urllib.parse
+        from hayfind import embed
+        folder, why = embed.folder_state(M.MAIN)
+        path = folder / "vec.db"
+        none_yet = {"ok": False, "error": "no-vectors", "detail": "no vectors for %s yet" % M.MAIN}
+        if why == "missing" or not path.exists():
+            return none_yet
+        if why:
+            return None
+        try:
+            db = sqlite3.connect("file:%s?mode=ro" % urllib.parse.quote(str(path)), uri=True, timeout=5)
+            try:
+                held = db.execute("SELECT EXISTS (SELECT 1 FROM vid)").fetchone()[0]
+            finally:
+                db.close()
+        except sqlite3.Error:
+            return None
+        return None if held else none_yet
 
     def ensure_matrix(self):
         from hayfind import embed
