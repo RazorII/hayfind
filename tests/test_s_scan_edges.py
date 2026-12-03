@@ -4,8 +4,9 @@
 
 TestUrlSecondQuestionMark, without gitleaks: a credential named right after a second ? in a link's query or fragment
 belongs to the value of the parameter before it, so redact.redact_url read its name as part of that value and kept it,
-where the chunk rule (ls-url-credential) takes it at that ?. redact_url now redacts it there, a link's key no longer
-carries it and the page fetcher refuses the link; a ? in an ordinary value changes nothing.
+where the chunk rule (ls-url-credential) takes it at that ?. redact_url now redacts it there, and after a second # in
+a fragment, when its value is one the chunk rule takes (four characters or more), so a link's key no longer carries it
+and the page fetcher refuses the link; a ? in an ordinary value, or a shorter value, changes nothing.
 
 TestMetaCardRule, without gitleaks: the card rule read a document's title and extra strings, never its links or its
 session-file paths, so a card number after a card word in a link's query was stored in the link while the same text in
@@ -18,13 +19,22 @@ session-file paths too.
 
 TestCardPassBesideAChunk, with gitleaks: the card pass after the scan, for a number a redaction brought within 40
 characters of its card word, read each chunk alone, so the chunk beside it, which holds the same number in the
-overlap, stored it. It now puts what it finds on every chunk of the text holding a part of it, as the scan does.
+overlap, stored it. It now puts what it finds on every chunk of the text holding a part of it, as the scan does. It
+reads each chunk once, as the scan left it, as it always did: a number near only a mark it made itself stays, in every
+chunk holding it.
 
 TestWordsAcrossSections, with gitleaks: a reader that splits a text at its headings keeps each section's chunks
-apart, so a card word or an app password's words ending one section were never near the secret under the next
-heading. A document's chunks are now scanned joined across their sections as well. TestOrdinaryText: ordinary
-sectioned text with card words, dates, short numbers and numbers that fail Luhn is stored as it is, and so is a card
-number with no card word in either section.
+apart, so a card word or an app password's words ending one section, or in a heading the reader puts in no chunk
+(under 40 characters, right before another heading), were never near the secret under the next heading. A document's
+chunks are now scanned joined across their sections, with those headings in their places (Doc.gaps), as well, past
+96,000 bytes in stretches around each join; a joined text gitleaks didn't read withholds its chunks.
+TestReadersHandTheScanWhatTheyDrop, without gitleaks: the files and pages readers give each such heading with the seq
+of the chunk it comes before, and their chunks are as before.
+
+TestOrdinaryText: ordinary sectioned text with card words, dates, short numbers and numbers that fail Luhn is stored
+as it is, with short headings too, and so is a card number with no card word in either section, one whose word a
+short heading keeps more than 40 characters away, and a card-shaped number near only a mark the card pass after the
+scan made.
 
 The classes that run gitleaks skip without it, as the other gitleaks tests do. The texts are invented and the numbers
 and passwords random: never a real secret.
