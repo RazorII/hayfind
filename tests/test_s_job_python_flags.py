@@ -15,10 +15,12 @@ sys.path, and no bytecode written.
   of those spellings in an invented script;
 - no script runs a launcher (libexec/hayfind or hayfind-run, by its path or through a variable set to it, such as
   $CLI and $MODRUN) as a command of its own, directly, as the condition of if, elif, while or until, in a brace
-  group, as the first command of a case arm, behind nohup, command, env or timeout, behind nice, caffeinate,
-  taskpolicy, xargs or sudo (by name or path, with their options and an end-of-options --), or through the job's
+  group, as the first command of a case arm (its pattern quoted or escaped, a space inside included), behind
+  nohup, command, env, timeout, exec, time, nice, caffeinate, taskpolicy, xargs, sudo or arch (by name or path,
+  with their options, long ones with their value as the next word, and an end-of-options --), or through the job's
   `run NAME` step: its `#!/usr/bin/env python3` line would start the system Python without -I -B; the check sees
-  each such spelling, and leaves alone a launcher handed to an interpreter, in an invented script;
+  each such spelling, and leaves alone a launcher handed to an interpreter, in an invented script, and finds each
+  further spelling on its own in a planted one;
 - a .pth file in the user site-packages of a temp $HOME, which /usr/bin/python3 would run at start-up without -I,
   never runs when the freshness check raises an alert (its notify call), in the daily run and the job's.
 
@@ -91,28 +93,58 @@ def calls(name):
 
 
 # Where a word starts a command: a line's start, after ; & | ( then do else elif if while until exec time ! or {, an
-# unescaped ` or $(, after a case arm's pattern and its closing ), or as the command the job's `run NAME` step runs;
-# then any NAME=value words (a value with no $( or ` in it) and the prefix commands nohup, command, env,
-# /usr/bin/env and timeout N, and nice, caffeinate, taskpolicy, xargs and sudo (by name or by any path, with their
-# options, a bare -- among them), before it, in any order. A prefix's option takes the next word as its value only
-# when it is one of the options that take a value (nice -n, caffeinate -t, xargs -I, sudo -u, ...): any other is a
-# flag, so the word after it is the command.
-CASE_ARM = r"""(?:^|;;&?|;&|\bin\s)\s*\(?\s*[^\s()|;&<>]+(?:\s*\|\s*[^\s()|;&<>]+)*\s*\)"""
-PREFIX_VALUES = {"nice": "n", "caffeinate": "tw", "taskpolicy": "dgcpmjPStl", "xargs": "EIJLnPRSs",
-                 "sudo": "CDcghpRrTtUu"}            # the options that take a value
+# unescaped ` or $(, after a case arm's pattern and its closing ) (a pattern's words may be quoted or escaped, a space
+# inside included), or as the command the job's `run NAME` step runs; then any NAME=value words (a value with no $(
+# or ` in it) and the prefix commands nohup, command, env, timeout, exec, time, nice, caffeinate, taskpolicy, xargs,
+# sudo and arch (by name or by any path, with their options, a bare -- among them, and timeout's duration), before
+# it, in any order. A prefix's option takes the next word as its value only when it is one of the options that take
+# a value (nice -n, caffeinate -t, xargs -I, sudo -u or --user, env -u, timeout -s, exec -a, ...): any other is a
+# flag, so the word after it is the command. command and time take only -p, exec only -c, -l and -a NAME, and arch
+# its own: -arch NAME, -e NAME=VALUE, -d NAME and any other one-dash word (-x86_64, -arm64e, -32).
+WORD = r"""(?:"[^"]*"|'[^']*'|\\.|[^\s()|;&<>"'\\])+"""
+CASE_ARM = r"""(?:^|;;&?|;&|\bin\s)\s*\(?\s*%s(?:\s*\|\s*%s)*\s*\)""" % (WORD, WORD)
+VALUE = r"""(?:"[^"]*"|'[^']*'|[^\s;&|()]+)"""
+# name: (its short options that take a value, its long options that take a value, its short flags (None: any other
+# letter), the words it takes before the command)
+PREFIXES = {
+    "caffeinate": ("tw", (), None, 0),
+    "command": ("", (), "p", 0),
+    "env": ("CLPSUu", ("chdir", "split-string", "unset"), None, 0),
+    "exec": ("a", (), "cl", 0),
+    "nice": ("n", ("adjustment",), None, 0),
+    "nohup": ("", (), "", 0),
+    "sudo": ("CDcghpRrTtUu", ("chdir", "chroot", "close-from", "command-timeout", "group", "host", "other-user",
+                               "prompt", "role", "type", "user"), None, 0),
+    "taskpolicy": ("dgcpmjPStl", (), None, 0),
+    "time": ("", (), "p", 0),
+    "timeout": ("ks", ("kill-after", "signal"), None, 1),
+    "xargs": ("EIJLnPRSs", ("arg-file", "delimiter", "eof", "max-args", "max-chars", "max-lines", "max-procs",
+                            "process-slot-var"), None, 0),
+}
+ARCH_OPTION = r"""(?:-arch\s+%s|-[de]\s*%s|-\w+|--)""" % (VALUE, VALUE)
 
 
-def _prefix(name, values):
-    value = r"""(?:"[^"]*"|'[^']*'|[^\s;&|()]+)"""
-    return (r"""(?:[^\s"';&|()=]*/)?%s(?:\s+(?:--(?:[\w-]+(?:=\S*)?)?|-[^\s;&|()=%s-]*(?:[%s]\s*%s)?))*"""
-            % (name, values, values, value))
+def _prefix(name, values, longs, flags, operands):
+    opts = [r"""--(?:[\w-]+(?:=\S*)?)?"""]
+    if longs:
+        opts.append(r"""--(?:%s)\s+%s""" % ("|".join(re.escape(x) for x in longs), VALUE))
+    if flags is None:
+        opts.append(r"""-[^\s;&|()=%s-]*(?:[%s]\s*%s)?""" % (values, values, VALUE) if values else
+                    r"""-[^\s;&|()=-]*""")
+    else:
+        if flags:
+            opts.append(r"""-[%s]+""" % flags)
+        if values:
+            opts.append(r"""-%s[%s]\s*%s""" % ("[%s]*" % flags if flags else "", values, VALUE))
+    return (r"""(?:[^\s"';&|()=]*/)?%s(?:\s+(?:%s))*%s"""
+            % (name, "|".join(opts), r"""\s+%s""" % VALUE * operands))
 
 
-PREFIX = "(?:%s)" % "|".join(_prefix(n, v) for n, v in sorted(PREFIX_VALUES.items()))
+PREFIX = "(?:%s)" % "|".join([_prefix(n, *v) for n, v in sorted(PREFIXES.items())] +
+                             [r"""(?:[^\s"';&|()=]*/)?arch(?:\s+%s)*""" % ARCH_OPTION])
 COMMAND_START = (r"""(?:^|[;&|(]|(?<!\\)`|(?<!\\)\$\(|\b(?:then|do|else|elif|if|while|until|exec|time)\s|!\s|"""
                  r"""(?<![$\w])\{\s|\brun\s+[\w.-]+\s|""" + CASE_ARM + r""")\s*"""
-                 r"""(?:(?:[A-Za-z_]\w*=(?:(?!\$\(|`)\S)*|nohup|command|env|/usr/bin/env|timeout\s+\S+|"""
-                 + PREFIX + r""")\s+)*""")
+                 r"""(?:(?:[A-Za-z_]\w*=(?:(?!\$\(|`)\S)*|""" + PREFIX + r""")\s+)*""")
 
 
 def launcher_names(*names):
@@ -138,6 +170,7 @@ def launcher_runs(name):
     """(line number, the line) of every place a script runs a launcher as a command of its own, comments aside."""
     run = launcher_pattern(launcher_names(name))
     return [(n, line) for n, line in enumerate(_lines(name), 1) if run.search(line)]
+
 
 
 class TestFlags(unittest.TestCase):
@@ -273,6 +306,43 @@ class TestCallCheck(unittest.TestCase):
         self.assertEqual([line.strip() for line in found], [line.strip() for line in self.LAUNCHED])
         unisolated = [line for n, line, rest in calls(name) if not re.match(r"^\s+-I\s+-B(\s|$)", rest)]
         self.assertIn(self.UNISOLATED_CALL, unisolated)
+
+    # Each a launcher run as a command of its own: a case arm whose pattern is quoted or escaped with a space in it,
+    # sudo's long options with their value as the next word, the prefixes nohup, command, env, timeout, exec and
+    # time with their options, and arch with its own.
+    MORE_LAUNCHED = ('"go now") "$CLI" collect ;;', "'a b'|c) \"$MODRUN\" notify a b ;;",
+                     'case "$1" in "x y") "$CLI" gc ;; esac', '*" --retry "*) "$CLI" gc ;;', 'go\\ now) "$CLI" gc ;;',
+                     'sudo --user bob "$CLI" gc', '/usr/bin/sudo --user nobody --group staff -- "$MODRUN" notify a b',
+                     'env -i "$CLI" gc', '/usr/bin/env -i PATH=/usr/bin "$CLI" gc', 'env -u HOME "$CLI" gc',
+                     'env -i -u A -- "$MODRUN" notify a b', 'command -p "$CLI" gc', 'timeout -s KILL 5 "$CLI" gc',
+                     'timeout --signal TERM -k 2 60 "$MODRUN" notify a b', 'exec -a job "$CLI" gc',
+                     'exec -c "$MODRUN" notify a b', 'time -p "$CLI" gc', '/usr/bin/time -p "$CLI" gc',
+                     'if time -p "$CLI" x; then :; fi', 'nohup env -i "$CLI" gc &', 'arch "$CLI" gc',
+                     'arch -x86_64 "$CLI" gc', 'arch -arm64e "$CLI" gc',
+                     '/usr/bin/arch -arch arm64 "$MODRUN" notify a b', 'arch -e A=1 -arm64 "$CLI" gc',
+                     'arch -d HOME -arm64 hayfind collect')
+    MORE_NOT_LAUNCHED = ('"go now") "$PY" -I -B "$CLI" collect ;;',
+                         '*" --retry "*) "$PY" -I -B "$CLI" jobmeta set d x ;;', 'command -v "$CLI" >/dev/null',
+                         'command -V hayfind', 'sudo --user bob "$PY" -I -B "$CLI" gc', 'env -i "$PY" -I -B "$CLI" gc',
+                         'env -u HOME /usr/bin/python3 -I -B "$CLI" gc', 'timeout -s KILL 5 "$PY" -I -B "$CLI" gc',
+                         'exec -a job "$PY" -I -B "$MODRUN" notify a b', 'time -p "$PY" -I -B "$CLI" x',
+                         'arch -arm64 /usr/bin/python3 -I -B "$CLI" x', 'echo "a b) $CLI"', 'echo "arch $CLI"')
+
+    def found_in_a_planted_script(self, line):
+        tmp = tempfile.mkdtemp(prefix="hf-jpf-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        with open(os.path.join(tmp, "planted.sh"), "w") as f:
+            f.write("\n".join(['CLI="$LIBEXEC/hayfind"', 'MODRUN="$LIBEXEC/hayfind-run"', line, ""]))
+        with mock.patch(__name__ + ".LIBEXEC", Path(tmp)):
+            return [found.strip() for n, found in launcher_runs("planted.sh")]
+
+    def test_each_further_spelling_is_found_in_a_planted_script(self):
+        for line in self.MORE_LAUNCHED:
+            with self.subTest(line=line):
+                self.assertEqual(self.found_in_a_planted_script(line), [line.strip()])
+        for line in self.MORE_NOT_LAUNCHED:
+            with self.subTest(line=line):
+                self.assertEqual(self.found_in_a_planted_script(line), [])
 
 
 class TestUserSite(unittest.TestCase):
