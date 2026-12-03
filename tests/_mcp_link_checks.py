@@ -13,7 +13,8 @@ What they hold the code to:
     four times that (fast, and the next hook asked), and without format characters (a direction override among
     them) but the joiners an emoji needs; in neither field a file: link, however it is written (any case, a
     zero-width character inside, a look-alike letter, slash or colon, percent escapes or character references,
-    a drive letter, and in the place file: starting a word and then anything but white space); only an OpenLink
+    a drive letter, and in the place file: starting a word and then anything but white space, the place checked
+    again once cut, so file: just before the cut is refused rather than printed as "file:…"); only an OpenLink
     itself whose fields are plain str; a refused answer gives no link and the next hook is asked; and no answer
     here holds file:// but that sentence;
   * containment: a hook that raises (SystemExit and KeyboardInterrupt too, nothing of it on stderr), a module that
@@ -351,6 +352,28 @@ class CheckChecks(_InProcess):
         t0 = time.monotonic()
         self.assertIsNone(L.check(HK.OpenLink(url="example-open://x", where=big)))
         self.assertLess(time.monotonic() - t0, L.LINK_BUDGET_S / 10)
+
+    def test_a_cut_place_passes_the_rule_it_was_checked_by(self):
+        # The ellipsis follows whatever stands at the cut, so file: there would print as "file:…", file: and then
+        # something, which the place's own rule refuses: the place is checked again once it is cut.
+        for phrase in ("file: an invented note", "FILE: an invented note", "file:%20an invented note",
+                       "file:&#32;an invented note", "fi%6Ce: an invented note"):
+            self.assertIsNotNone(self.ok(where="see " + phrase), phrase)
+            for n in range(L.WHERE_MOST - 1 - len(" " + phrase), L.WHERE_MOST):
+                where = "w" * n + " " + phrase + " " + "w" * 200
+                with self.subTest(phrase=phrase, n=n):
+                    got = self.ok(where=where)
+                    if got is None:
+                        continue
+                    self.assertLessEqual(len(got.where), L.WHERE_MOST)
+                    self.assertEqual(self.ok(where=got.where), got)        # what prints passes its own rule
+        at = "w" * (L.WHERE_MOST - 1 - len(" file:")) + " file: an invented note"
+        self.assertEqual(at[:L.WHERE_MOST - 1][-6:], " file:")
+        self.assertIsNone(self.ok(where=at))
+        far = "an invented file: its notes " + "w" * 2100
+        cut = self.ok(where=far).where
+        self.assertEqual((len(cut), cut[-1]), (L.WHERE_MOST, "…"))
+        self.assertTrue(cut.startswith("an invented file: its notes w"))
 
     def test_only_an_openlink_of_plain_text_is_taken(self):
         class Duck(object):
