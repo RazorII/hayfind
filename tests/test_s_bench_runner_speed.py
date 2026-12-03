@@ -2918,9 +2918,31 @@ class TestHeldStartsAndDraftRises(CombineCase):
         self.assertEqual(B.held_tokens(256, 256, 2150.0, 100.0, brief), (4.0, True))
         self.assertEqual(B.held_tokens(256, 256, 2150.0, 100.0, burst), (41.0, True))
         self.assertEqual(B.held_tokens(256, 256, 2150.0, 100.0, []), (41.0, False))
-        self.assertEqual(B.held_tokens(256, 250, 2150.0, 100.0, fast), (41.0, True))   # fewer deltas: never capped
+        self.assertEqual(B.held_tokens(256, 250, 2150.0, 100.0, fast), (41.0, True))   # a quick run: not capped
         self.assertIsNone(B.burst_len([], 100.0))
         self.assertIsNone(B.burst_len(fast, None))
+
+    def test_a_first_delta_that_came_alone_is_counted_by_the_deltas(self):
+        # the shape seen from Osaurus 1.0.16 on a real 4B: 256 tokens in 248 deltas, the later ones a token each about
+        # 11.8 ms apart, the two-answer rate 83.2 tok/s and a span of 2916 ms. The rate alone puts 13 tokens at or
+        # before the first delta; the counts say the first carried 9, and with the deltas at the token pace that is it
+        paced_ = [11.8 * i for i in range(1, 17)]
+        k, known = B.held_tokens(256, 248, 2916.0, 83.235, paced_)
+        self.assertEqual((k, known), (9.0, True))
+        self.assertTrue(B.paced(paced_, 83.235))
+        # a quick run of deltas after the first (a held-back start flushed at twice the token pace): the rate decides
+        quick = [6.0 * i for i in range(1, 17)]
+        self.assertFalse(B.paced(quick, 83.235))
+        self.assertAlmostEqual(B.held_tokens(256, 248, 2916.0, 83.235, quick)[0], 256 - 83.235 * 2.916, places=6)
+        # a stream that merges a token into the next now and then, as Ollama does with thinking on (256 tokens in 219
+        # deltas), held nothing back: the rate says about 1, and the counts' 38 doesn't raise it
+        merged = [13.2, 26.7, 54.8, 68.5, 96.0, 109.3, 123.2, 137.0, 150.3, 164.4, 206.5, 234.0, 247.9, 261.7]
+        k, _ = B.held_tokens(256, 219, 3576.0, 71.3, merged)
+        self.assertLess(k, 2.0)
+        self.assertTrue(B.paced(merged, 71.3))                  # paced, so capped, and the cap is the larger
+        # too few early deltas to tell the pace: the rate decides
+        self.assertFalse(B.paced(paced_[:3], 83.235))
+        self.assertFalse(B.paced(paced_, None))
 
     def test_a_held_start_also_shows_in_the_same_prompt_again(self):
         # at 8192 tokens a stream of two tokens a delta came about 5 tokens in, written in 0.10 s of the 4 s to its

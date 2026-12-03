@@ -330,6 +330,8 @@ STREAM_SLACK = 1              # tokens an answer may have beyond its deltas (an 
 # from a start that was only written faster than the rest (burst_len)
 EARLY_DELTAS = 16
 BURST_SHARE = 0.25
+PACE_SHARE = 0.75          # early deltas each at least this share of a token's time apart: sent at the token pace
+PACE_DELTAS = 4           # how many of an answer's early deltas paced() reads
 # Decode by two answers is withheld where a held-back start may have swallowed the repeat's answer: the start the two
 # answers infer reaches HOLD_SHARE of the repeat's answer beyond its first token, and HOLD_MIN_TOKENS (repeat_in_hold)
 HOLD_SHARE = 0.5
@@ -839,12 +841,30 @@ def burst_len(early_ms, rate):
     return n
 
 
+def paced(early_ms, rate):
+    """Whether an answer's first PACE_DELTAS deltas after its first came at about the token pace: each at least
+    PACE_SHARE of a token's time at `rate` after the one before. Then its first delta came alone, and the deltas
+    after it each carry about a token, not the rest of a held-back start flushed in a quick run."""
+    if not isinstance(early_ms, list) or len(early_ms) < PACE_DELTAS or not _num(rate) or rate <= 0:
+        return False
+    limit, prev = PACE_SHARE * 1000.0 / rate, 0.0
+    for t in early_ms[:PACE_DELTAS]:
+        if not _num(t) or t - prev < limit:
+            return False
+        prev = t
+    return True
+
+
 def held_tokens(c, d, span_ms, rate, early_ms):
     """(k, known) for an answer of c tokens sent in d deltas (None: not known): about how many of its tokens came
     before or with its first delta, k = c - R * s, from R (decode by two answers, tokens a second) and its span s from
-    its first delta to its last, which takes decode to run at R from the first token. An answer that sent fewer
-    deltas than tokens keeps k, never capped by its counts (a held-back start sent as several deltas carries more
-    tokens than its first delta). The counts clear only an answer that sent a delta a token (STREAM_SLACK aside), and
+    its first delta to its last, which takes decode to run at R from the first token. That estimate is sensitive to
+    R: a rate 2% off is 5 tokens over a 256-token answer. So an answer that sent fewer deltas than tokens is capped by
+    its counts where its early deltas came at the token pace (paced): the deltas after it then each carry about a
+    token, so the first carried at most c - d + 1 (exact where every later delta carries one, as
+    Osaurus 1.0.16 sends them: 9 tokens where R put 13; a stream that merges tokens later on, as Ollama with thinking
+    on does, stays at k). Where its early deltas came faster than that, or none were recorded, it keeps k: a
+    held-back start sent as several deltas, in a burst or a quick run, carries more tokens than its first delta. The counts clear only an answer that sent a delta a token (STREAM_SLACK aside), and
     then only with its early deltas to tell by (burst_len): with no burst nothing was held back (k is 1: a start only
     written faster than the rest reads as tokens held back by the rate alone); a burst that ends among them held back
     as many tokens as it carried deltas (at most k); one that fills them, k. Without early deltas (a run file from
@@ -852,6 +872,8 @@ def held_tokens(c, d, span_ms, rate, early_ms):
     and known False."""
     k = c - rate * span_ms / 1000.0
     if not _num(d) or d < c - STREAM_SLACK:
+        if _num(d) and paced(early_ms, rate):
+            return min(k, c - d + 1.0), True
         return k, True
     n = burst_len(early_ms, rate)
     if n is None:
