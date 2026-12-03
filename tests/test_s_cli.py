@@ -1069,6 +1069,7 @@ sys.exit(int(os.environ.get("STUB_%s_RC" % name, "0")))
 
 STUB_VENV = r'''#!/bin/bash
 echo "$*" >> "$HAYFIND_HOME/venv-calls.txt"
+while [ "${1#-}" != "${1:-}" ]; do shift; done      # the interpreter's own flags (-I -B) before the module
 case "$1 ${2:-}" in
   *hayfind-run" embed")
     seq="$HAYFIND_HOME/embed-seq.txt"

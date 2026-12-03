@@ -204,12 +204,12 @@ run() {   # run NAME CMD… : runs it with output in the job log, sets RC
   log "step $name: exit $RC"
 }
 venv() {  # the venv from $HOME, offline
-  (cd "$HOME" && HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 TOKENIZERS_PARALLELISM=false "$VENV" "$@")
+  (cd "$HOME" && HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 TOKENIZERS_PARALLELISM=false "$VENV" -I -B "$@")
 }
 venv_exec() {   # the same, in place of the shell it runs in: started with &, its pid is the venv process's
   cd "$HOME" || exit 1
   export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 TOKENIZERS_PARALLELISM=false
-  exec "$VENV" "$@"
+  exec "$VENV" -I -B "$@"
 }
 run_heavy() {   # run_heavy NAME ARG… : a heavy tick's GPU step on the venv, watched (header); sets RC
   local name="$1"; shift
