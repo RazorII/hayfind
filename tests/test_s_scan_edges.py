@@ -1,0 +1,229 @@
+"""test_s_scan_edges.py: four places where one view of a document redacted a secret and another stored it.
+
+    scripts/run-tests.sh test_s_scan_edges
+
+TestUrlSecondQuestionMark, without gitleaks: a credential named right after a second ? in a link's query or fragment
+belongs to the value of the parameter before it, so redact.redact_url read its name as part of that value and kept it,
+where the chunk rule (ls-url-credential) takes it at that ?. redact_url now redacts it there, a link's key no longer
+carries it and the page fetcher refuses the link; a ? in an ordinary value changes nothing.
+
+The classes that run gitleaks skip without it, as the other gitleaks tests do. The texts are invented and the numbers
+and passwords random: never a real secret.
+
+stdlib only; runs on /usr/bin/python3 3.9.
+"""
+from __future__ import annotations
+
+import base64
+import os
+import random
+import re
+import secrets
+import shutil
+import string
+import tempfile
+import types
+import unittest
+from pathlib import Path
+
+from _harness import require_temp_home, temp_tree, zoned  # noqa: E402
+
+_T = temp_tree("hf-se-")         # a temp tree for every folder, unless the runner gave one
+os.environ.setdefault("HAYFIND_FAKE_MODELS", "1")
+os.environ.setdefault("HAYFIND_DRY_MAIL", "1")
+require_temp_home("test_s_scan_edges")
+
+from hayfind import common as C            # noqa: E402
+from hayfind import fetch                  # noqa: E402
+from hayfind import redact as X            # noqa: E402
+from hayfind.readers import convo as V     # noqa: E402
+from hayfind.readers import files as F     # noqa: E402
+from hayfind.readers import pages as P     # noqa: E402
+
+REAL = X.GITLEAKS                          # what the package runs, resolved before any test patches it
+HAVE_GITLEAKS = os.path.isabs(REAL) and os.path.isfile(REAL) and os.access(REAL, os.X_OK)
+DATE = "2026-10-01"
+WORDS = ("garden", "compost", "river", "lamp", "window", "orange", "table", "kettle", "bridge", "pencil", "cloud",
+         "harbor", "meadow", "copper", "violet", "thunder", "basket", "lantern", "pebble", "willow")
+STEP = C.WINDOW - C.OVERLAP                # where the second window starts; the first ends at C.WINDOW
+LOWER = "abcdefghijkmnopqrsuvwxyz"         # no l or t: a random password never holds "null", "true" or "false"
+MARK = "[redacted: %s]" % X.CARD_RULE
+CARD_MARK = r"\[redacted: (?:[^\]]*\+)?%s(?:\+[^\]]*)?\]" % X.CARD_RULE    # alone, or merged with a mark beside it
+
+
+def rnd(n, alphabet):
+    return "".join(secrets.choice(alphabet) for _ in range(n))
+
+
+def mkdtemp(prefix):
+    return Path(os.path.realpath(tempfile.mkdtemp(prefix=prefix, dir="/tmp")))
+
+
+def prose(n, seed):
+    """n characters of lines of invented words (no digit, no card word), no line break at either end."""
+    rng = random.Random(seed)
+    out, size = [], 0
+    while size < n + 200:
+        line = " ".join(rng.choice(WORDS) for _ in range(rng.randint(4, 14)))
+        out.append(line)
+        size += len(line) + 1
+    return "\n".join(out)[:n].strip().replace("\n\n", "\n") + "."
+
+
+def card_number(luhn=True, first="4"):
+    """An invented 16-digit number with a card prefix, passing the Luhn check, or failing it."""
+    d = first + rnd(15 - len(first), string.digits)
+    for c in string.digits:
+        if X._luhn(d + c) == luhn:
+            return d + c
+
+
+def grouped(number, sep=" "):
+    return sep.join(number[i:i + 4] for i in range(0, 16, 4))
+
+
+def app_password():
+    return " ".join(rnd(4, LOWER) for _ in range(4))
+
+
+def file_doc(body, name, folder="notes"):
+    rel = "%s/%s.md" % (folder, name)
+    return C.Doc(doc_id="file:" + rel, source="file", title=name, date=DATE, date_last=DATE, path=rel,
+                 content_hash=C.sha256_text(body), source_key="1", chunks=F.chunks_for(rel, "md", body, None, DATE),
+                 born=zoned(DATE + "T00:00:00"))
+
+
+def note_doc(body, name, folder="Notes", title=None):
+    """The layout the notes reader builds: its header line (the note's name, folder and date), then each window."""
+    title = name if title is None else title
+    head = "Note: %s · %s · %s" % (title, folder, DATE)
+    return C.Doc(doc_id="note:%s-0000-4500-8B0C-8A75FB1A4240" % name[:8].upper().ljust(8, "0"), source="note",
+                 title=title, date=DATE, date_last=DATE, path="", content_hash=C.sha256_text(body), source_key="1",
+                 chunks=[C.ChunkIn(i, "%s\n%s" % (head, piece), DATE) for i, piece in enumerate(C.windows(body))],
+                 extra={"folder": folder}, born=zoned(DATE + "T00:00:00"))
+
+
+def page_doc(body, name):
+    url = "https://example.com/%s" % name
+    return C.Doc(doc_id="page:" + url, source="page", title=name, date=DATE, date_last=DATE, path=url,
+                 content_hash=C.sha256_text(body), source_key="1", chunks=P.page_chunks(name, url, body, DATE),
+                 born=zoned(DATE + "T00:00:00"))
+
+
+def convo_doc(body, name, links=(), files=()):
+    """The conversations reader's own build_doc over one exchange whose reply is body, with links and session files."""
+    s = types.SimpleNamespace(custom=name, ai=None, cwd=None,
+                              files={(p, "read"): (DATE + "T10:00:00Z", 1) for p in files},
+                              links={(u, "reply"): DATE + "T10:00:00Z" for u in links},
+                              exchanges=[{"ts": DATE + "T10:00:00Z", "owner": "where did we put it?",
+                                          "claude": [body]}])
+    st = types.SimpleNamespace(st_mtime=1.0e9, st_mtime_ns=10 ** 18, st_size=len(body), st_birthtime=1.0e9)
+    sid = "%s-2222-43de-8bfa-aa0514d4157d" % name[:8].lower().ljust(8, "0")
+    return V.build_doc("-p/%s.jsonl" % sid, s, st)
+
+
+def head_of(doc):
+    return doc.chunks[0].text.split("\n", 1)[0] + "\n"
+
+
+def window_body(doc):
+    """The text the document's windows were cut from (every chunk here is its header line, then its window)."""
+    head = head_of(doc)
+    out = doc.chunks[0].text[len(head):]
+    for ch in doc.chunks[1:]:
+        assert ch.text.startswith(head)
+        out += ch.text[len(head) + C.OVERLAP:]
+    return out
+
+
+def placed(make, name, before, secret, at, seed=19):
+    """make's document whose windowed text is prose, a line break, `before`, then secret from character `at` on, then
+    a line break and prose."""
+    shift = 0
+    for _ in range(3):
+        n = at - len(before) - shift
+        text = prose(n - 1, seed)[:n - 1].ljust(n - 1, "x") + "\n" + before + secret + "\n" + prose(6000, seed + 1)
+        doc = make(text, name)
+        got = window_body(doc).index(secret)
+        if got == at:
+            return doc
+        shift += got - at
+    raise AssertionError("the secret didn't land at %d in %s" % (at, name))
+
+
+def digits_of(s):
+    return re.sub("[^0-9]", "", s)
+
+
+class Staging(object):
+    def setUp(self):
+        self.staging = mkdtemp("hf-se-st-")
+        self.addCleanup(shutil.rmtree, str(self.staging), True)
+
+    def assert_nothing_staged(self):
+        self.assertEqual(list(self.staging.glob("scan-*")), [], "scan_and_redact left staged text behind")
+
+
+# ------------------------------------------------------------------ a credential after a second ?
+
+class TestUrlSecondQuestionMark(unittest.TestCase):
+    PW = "Tr0ub4dorHorse9"
+
+    def test_a_password_after_a_second_question_mark(self):
+        url = "https://app.example.com/cb?x=1?password=" + self.PW
+        got, had = X.redact_url(url)
+        self.assertTrue(had)
+        self.assertNotIn(self.PW, got)
+        self.assertEqual(got, "https://app.example.com/cb?x=1?password=[redacted]")
+
+    def test_it_starts_where_the_chunk_rule_starts(self):
+        url = "https://app.example.com/cb?x=1?password=" + self.PW
+        spans = X._url_credential_spans(url)
+        self.assertEqual([s for s, _e in spans], [url.index("?password=")])
+        got, _had = X.redact_url(url)
+        self.assertEqual(got[:url.index("?password=") + len("?password=")], url[:url.index("=" + self.PW) + 1])
+
+    def test_a_token_in_a_link_inside_a_value(self):
+        tok = rnd(24, string.ascii_letters + string.digits)
+        url = "https://login.example.com/start?continue=https://app.example.com/cb?access_token=" + tok
+        got, had = X.redact_url(url)
+        self.assertTrue(had)
+        self.assertNotIn(tok, got)
+        self.assertTrue(got.endswith("?access_token=[redacted]"), got)
+
+    def test_an_exact_name_after_a_question_mark_at_the_query_start(self):
+        sig = rnd(20, string.ascii_letters + string.digits)
+        got, had = X.redact_url("https://cdn.example.com/f.bin??sig=" + sig)
+        self.assertTrue(had)
+        self.assertNotIn(sig, got)
+
+    def test_in_a_fragment(self):
+        tok = rnd(20, string.ascii_letters + string.digits)
+        got, had = X.redact_url("https://app.example.com/#a=1?token=" + tok)
+        self.assertTrue(had)
+        self.assertNotIn(tok, got)
+
+    def test_the_key_and_the_fetcher(self):
+        url = "https://app.example.com/cb?x=1?password=" + self.PW
+        self.assertNotIn(self.PW, C.normalize_url(url))
+        self.assertEqual(fetch.skip_reason(url), "credentials")
+
+    def test_an_ordinary_question_mark_changes_nothing(self):
+        for url in ("https://search.example.com/q?text=what?next=home",
+                    "https://search.example.com/q?text=why?&page=2",
+                    "https://forum.example.com/t?id=12?sort=new#top",
+                    "https://app.example.com/a?b=c?d",
+                    "https://app.example.com/p?x=1?keyboard=us",
+                    "https://app.example.com/p?ref=a?password="):
+            with self.subTest(url=url):
+                self.assertEqual(X.redact_url(url), (url, False))
+
+    def test_the_first_value_still_comes_first(self):
+        tok = rnd(20, string.ascii_letters + string.digits)
+        url = "https://app.example.com/cb?token=%s?password=other" % tok
+        got, had = X.redact_url(url)
+        self.assertTrue(had)
+        self.assertEqual(got, "https://app.example.com/cb?token=[redacted]")
+
+if __name__ == "__main__":
+    unittest.main()

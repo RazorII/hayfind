@@ -1781,6 +1781,10 @@ def _cred_param(name):
 
 
 def _redact_params(qs):
+    """(qs with each credential's value replaced by [redacted], changed?). A parameter is a piece between & and ;.
+    A credential named right after a ? inside a piece (a second ? in the query, or a link inside a value) is the
+    value of the parameter before it to a parser, and where the chunk rule (ls-url-credential) starts a match: it is
+    redacted from there to the piece's end, as that rule takes it."""
     pieces = re.split(r"([&;])", qs)
     changed = False
     for i in range(0, len(pieces), 2):
@@ -1788,13 +1792,23 @@ def _redact_params(qs):
         if eq and value and value != "[redacted]" and _cred_param(name):
             pieces[i] = name + "=[redacted]"
             changed = True
+            continue
+        q = pieces[i].find("?")
+        while q >= 0:
+            name, eq, value = pieces[i][q + 1:].partition("=")
+            if eq and value and value != "[redacted]" and _cred_param(name):
+                pieces[i] = pieces[i][:q + 1] + name + "=[redacted]"
+                changed = True
+                break
+            q = pieces[i].find("?", q + 1)
     return "".join(pieces), changed
 
 
 def redact_url(url):
     """(url with credential-like values replaced by [redacted], had_credentials). Query and fragment values
     named like a credential (redact_rules' URL_PARAM_* lists: token, key, sig, signature, auth, code,
-    password, secret, session, access_token, X-Amz-* …) and any user:password@ part. The URL keeps its
+    password, secret, session, access_token, X-Amz-* …), one named after a ? inside a parameter too
+    (_redact_params), and any user:password@ part. The URL keeps its
     shape, so the same URL always gives the same key. A URL that already carries a [redacted marker (from
     here or from the gitleaks pass over links) reports had_credentials=True too: such a link is never
     fetched."""
