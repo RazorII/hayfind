@@ -1,7 +1,8 @@
 """_kept_listing_checks.py: the kept folder listing (a folder's listing kept across lookups while the folder is
-unchanged, and never one changed in the last few seconds) tried where a folder's times are coarse or behind, and under
-many threads at once; test_s_kept_listing (/usr/bin/python3) and test_v_kept_listing (the venv) both run them, each
-on its own interpreter.
+unchanged, only on the home folder's volume, and never one changed in the last few seconds) tried where a folder's
+times are coarse or behind, on volumes other than the home folder's, while a folder is swapped, and under many
+threads at once; test_s_kept_listing (/usr/bin/python3) and test_v_kept_listing (the venv) both run them, each on its
+own interpreter.
 
 What they hold the code to, each time on a user's folder 'Webkit' (read) renamed to a browser store's 'WebKit'
 (refused) right after a read kept the listing:
@@ -18,7 +19,18 @@ What they hold the code to, each time on a user's folder 'Webkit' (read) renamed
     read answers as one thread alone does, and once a rename lands, the next read sees it;
   * with many threads reading one folder while it is renamed, on a volume slow to list it (a stand-in for os.scandir
     that hands over the names a moment after it read them), each rename landing while a thread holds a listing from
-    before it: every read made once a rename has landed sees it.
+    before it: every read made once a rename has landed sees it;
+  * on a share (a stand-in for os.stat that gives the folder another device than the home folder's) whose clock
+    runs 5 seconds behind and which stores times in whole seconds or in 10 ms steps: a folder that changes, is read
+    and changes again within one step of its times is listed again, and the store is refused at once and later;
+  * on an exFAT volume, where a program puts the folder's old time back after the rename and the folder has its old
+    device, inode, mtime and ctime again: the store is refused;
+  * on a FAT32 volume (an image as for exFAT), where the folder is deleted and made again holding the store, with its
+    old times put back, and has its old identity again: the store is refused;
+  * a folder whose parent is swapped with another folder's parent between the folder's stat and its listing, and
+    swapped back after the read: the store is refused once it is back;
+  * reads under one folder on the home folder's volume list it once for each way it is spelled, and on an exFAT
+    volume every read lists it, also when HOME names that volume.
 Every document and path here is invented.
 
 stdlib only; runs on /usr/bin/python3 3.9 and the venv.
@@ -42,17 +54,36 @@ from hayfind import guard as G               # noqa: E402
 
 HDIUTIL = "/usr/bin/hdiutil"
 STORE = "browser storage (WebKit)"
+SHARE_DEV = 0x2A000005                       # an invented device number: a share, not the home folder's volume
 
 
 class _Stat(object):
-    """A real stat result with its times replaced."""
+    """A real stat result with its times replaced, and its device too when `dev` is given."""
 
-    def __init__(self, real, mtime_ns, ctime_ns):
+    def __init__(self, real, mtime_ns, ctime_ns, dev=None):
         self._real, self.st_mtime_ns, self.st_ctime_ns = real, mtime_ns, ctime_ns
         self.st_mtime, self.st_ctime = mtime_ns / 1e9, ctime_ns / 1e9
+        if dev is not None:
+            self.st_dev = dev
 
     def __getattr__(self, name):
         return getattr(self._real, name)
+
+
+def share_stat(folder, behind, step_ns, origin):
+    """os.stat as it reads `folder` on a share (SHARE_DEV) whose clock runs `behind` seconds behind this one and which
+    stores times in steps of `step_ns` nanoseconds counted from origin[0] (ns); any other path as it is."""
+    real_stat = os.stat
+    folder = os.path.realpath(folder)
+
+    def fake(p, *a, **kw):
+        st = real_stat(p, *a, **kw)
+        if os.path.realpath(os.fsdecode(p)) != folder:
+            return st
+        o = origin[0]
+        cut = [o + (t - o) // step_ns * step_ns - behind * 10 ** 9 for t in (st.st_mtime_ns, st.st_ctime_ns)]
+        return _Stat(st, cut[0], cut[1], SHARE_DEV)
+    return mock.patch.object(os, "stat", fake)
 
 
 def stand_in_stat(folder, behind, whole):
@@ -153,17 +184,22 @@ class KeptListingChecks(object):
 
     def exfat(self):
         """An exFAT volume's mount folder, from a 64 MB image made, attached and detached by this test."""
-        work = K.mkdtemp("hf-kl-exfat-")
+        return self.image("ExFAT", "exfat", "exFAT", "an")
+
+    def image(self, fs, kind, name, a):
+        """The mount folder of a volume of file system `fs` (hdiutil's name; `kind` as mount shows it, `name` and its
+        article `a` as a skip says it), from a 64 MB image made, attached and detached by this test."""
+        work = K.mkdtemp("hf-kl-%s-" % kind)
         self.addCleanup(shutil.rmtree, work, True)
         img, mnt = os.path.join(work, "kl.dmg"), os.path.join(work, "mnt")
         os.mkdir(mnt)
         try:
-            made = subprocess.run([HDIUTIL, "create", "-size", "64m", "-fs", "ExFAT", "-volname", "HFKL", img],
+            made = subprocess.run([HDIUTIL, "create", "-size", "64m", "-fs", fs, "-volname", "HFKL", img],
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
         except (OSError, subprocess.TimeoutExpired) as e:
-            self.skipTest("hdiutil can't make an exFAT image here: %s" % e)
+            self.skipTest("hdiutil can't make %s %s image here: %s" % (a, name, e))
         if made.returncode != 0 or not os.path.isfile(img):
-            self.skipTest("hdiutil can't make an exFAT image here (exit %d)" % made.returncode)
+            self.skipTest("hdiutil can't make %s %s image here (exit %d)" % (a, name, made.returncode))
         try:
             out = subprocess.run([HDIUTIL, "attach", "-nobrowse", "-noverify", "-noautoopen", "-mountpoint", mnt,
                                   "-plist", img], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
@@ -179,8 +215,8 @@ class KeptListingChecks(object):
         if not os.path.ismount(mnt):
             self.skipTest("the image isn't mounted at its folder")
         mounts = subprocess.run(["/sbin/mount"], stdout=subprocess.PIPE, universal_newlines=True).stdout
-        if not any(ln.startswith(whole) and (" on %s (exfat," % mnt) in ln for ln in mounts.splitlines()):
-            self.skipTest("the image's volume isn't exFAT at its folder")
+        if not any(ln.startswith(whole) and (" on %s (%s," % (mnt, kind)) in ln for ln in mounts.splitlines()):
+            self.skipTest("the image's volume isn't %s at its folder" % name)
         return os.path.realpath(mnt)
 
     def test_on_exfat_a_store_renamed_in_is_refused_at_once(self):
@@ -332,3 +368,139 @@ class KeptListingChecks(object):
         self.assertEqual(errors, [])
         self.assertEqual(wrong, [])
         self.assertEqual(seen, [STORE, "read"] * 15)
+
+    def refused(self, path):
+        with self.assertRaises(G.Refused) as cm:
+            G.safe_read_bytes(path)
+        self.assertEqual(cm.exception.reason, STORE)
+
+    def test_on_a_share_with_coarse_times_behind_the_clock_a_store_renamed_in_the_same_step_is_refused(self):
+        # The folder changes, is read and changes again within one step of its times, on a share whose clock runs
+        # 5 seconds behind: it counts as settled at once, and the second change leaves its times as they were.
+        base = K.mkdtemp("hf-kl-share-")
+        self.addCleanup(shutil.rmtree, base, True)
+        if not K.case_insensitive(base):
+            self.skipTest("the temp volume is case-sensitive")
+        for step in (10 ** 9, 10 ** 7):                        # whole seconds; 10 ms, as exFAT stores them
+            with self.subTest(step_ns=step):
+                same = 0
+                for attempt in range(20):
+                    d = self.folder(os.path.join(base, "%d-%d" % (step, attempt)))
+                    path = os.path.join(d, "webkit", "a.md")
+                    origin = [0]
+                    with mock.patch.object(C, "ROOTS", {"file": [Path(base)]}), share_stat(d, 5, step, origin):
+                        origin[0] = time.time_ns()
+                        K.write(d, "other.md")                 # a change
+                        ident = G._identity(os.stat(d))
+                        self.assertEqual(G.safe_read_bytes(path), K.TEXT.encode())
+                        os.rename(os.path.join(d, "Webkit"), os.path.join(d, "WebKit"))   # a change in its step
+                        if G._identity(os.stat(d)) != ident:
+                            continue                           # it fell in a later step: try again
+                        same += 1
+                        for wait in (0, 1.2):
+                            time.sleep(wait)
+                            self.refused(path)
+                    if same >= 2:
+                        break
+                self.assertGreater(same, 0, "no try put both changes in one step")
+
+    def test_on_exfat_a_store_renamed_in_is_refused_after_a_program_puts_the_folder_s_old_time_back(self):
+        # exFAT keeps no change time of its own (a folder's ctime is a copy of its mtime), so a program that puts
+        # a folder's old time back after changing a name in it (as cp -p, rsync -t, tar, unzip or touch -r do)
+        # gives the folder back the device, inode, mtime and ctime it had.
+        mnt = self.exfat()
+        d = self.folder(os.path.join(mnt, "put-back"))
+        path = os.path.join(d, "webkit", "a.md")
+        with mock.patch.object(C, "ROOTS", {"file": [Path(mnt)]}):
+            wait_settled(d)
+            self.assertEqual(G.safe_read_bytes(path), K.TEXT.encode())
+            before = os.stat(d)
+            os.rename(os.path.join(d, "Webkit"), os.path.join(d, "WebKit"))
+            os.utime(d, ns=(before.st_atime_ns, before.st_mtime_ns))          # the old time put back
+            if G._identity(os.stat(d)) != G._identity(before):
+                self.skipTest("this volume gave the folder another identity")
+            for _ in range(2):
+                self.refused(path)
+
+    def test_on_fat32_a_folder_made_again_with_its_old_times_and_a_store_in_it_is_refused(self):
+        # FAT gives a folder deleted and made again the inode the old one had, and keeps no change time of its own,
+        # so a folder made again with its old times put back (an archive extracted again) has its old identity.
+        mnt = self.image("MS-DOS FAT32", "msdos", "FAT32", "a")
+        d = self.folder(os.path.join(mnt, "again"))
+        path = os.path.join(d, "webkit", "a.md")
+        with mock.patch.object(C, "ROOTS", {"file": [Path(mnt)]}):
+            wait_settled(d)
+            self.assertEqual(G.safe_read_bytes(path), K.TEXT.encode())
+            before = os.stat(d)
+            for _ in range(5):                                 # macOS removes a '._' file together with its file
+                shutil.rmtree(d, ignore_errors=True)
+                if not os.path.lexists(d):
+                    break
+            K.write(d, "WebKit/a.md")
+            os.utime(d, ns=(before.st_atime_ns, before.st_mtime_ns))          # the old times put back
+            if G._identity(os.stat(d)) != G._identity(before):
+                self.skipTest("this volume gave the folder made again another identity")
+            for _ in range(2):
+                self.refused(path)
+
+    def test_a_folder_whose_parent_is_swapped_while_it_is_listed_and_swapped_back_is_listed_again(self):
+        # Between the folder's stat and its listing, its parent is swapped with another folder's parent, and it is
+        # swapped back after the read. The folder's own identity is the same throughout, so the other folder's
+        # listing must not be kept under it.
+        base = K.mkdtemp("hf-kl-swap-")
+        self.addCleanup(shutil.rmtree, base, True)
+        if not K.case_insensitive(base):
+            self.skipTest("the temp volume is case-sensitive")
+        a, b = os.path.join(base, "A"), os.path.join(base, "B")
+        mine = os.path.join(a, "user")
+        K.write(mine, "WebKit/a.md")                           # a store's folder
+        K.write(os.path.join(b, "user"), "Webkit/a.md")        # a user's own folder
+        path = os.path.join(mine, "webkit", "a.md")
+        real_scandir, armed = os.scandir, []
+
+        def swap():
+            os.rename(a, a + ".x")
+            os.rename(b, a)
+            os.rename(a + ".x", b)
+
+        def scandir(p=".", *args, **kw):
+            if armed and not isinstance(p, int) and os.path.normpath(os.fsdecode(p)) == mine:
+                armed.pop()()                                  # the swap lands between the stat and the listing
+            return real_scandir(p, *args, **kw)
+        with mock.patch.object(C, "ROOTS", {"file": [Path(base)]}), K.settled(), \
+                mock.patch.object(os, "scandir", scandir):
+            armed.append(swap)
+            self.assertEqual(G.safe_read_bytes(path), K.TEXT.encode())        # the user's file, while it is there
+            self.assertEqual(armed, [], "the folder wasn't listed")
+            swap()                                             # swapped back
+            for _ in range(2):
+                self.refused(path)
+
+    def test_a_folder_on_the_home_folder_s_volume_keeps_its_listing_and_one_on_another_volume_is_listed_each_time(
+            self):
+        # Every folder counts as settled. Each document is read through two spellings of its folder's parent.
+        mnt = self.exfat()
+        home = K.mkdtemp("hf-kl-home-")
+        self.addCleanup(shutil.rmtree, home, True)
+        if not K.case_insensitive(home):
+            self.skipTest("the temp volume is case-sensitive")
+        n = 4
+
+        def listings(base):
+            """How many times each spelling of base/Box is listed while every document under it is read through
+            both."""
+            for i in range(n):
+                K.write(base, "Box/cookies/doc-%d.md" % i)    # a user's own folder named like a store
+            with mock.patch.object(C, "ROOTS", {"file": [Path(base)]}), K.settled(), K._Listings() as seen:
+                for spelling in ("Box", "box"):
+                    for i in range(n):
+                        got = G.safe_read_bytes(os.path.join(base, spelling, "cookies", "doc-%d.md" % i))
+                        self.assertEqual(got, K.TEXT.encode())
+            return [seen.count[os.path.join(base, s)] for s in ("Box", "box")]
+        self.assertEqual(listings(home), [1, 1])                # once for each spelling, as before
+        self.assertEqual(listings(os.path.join(mnt, "one")), [n, n])           # every read lists it
+        G._home_volume.cache_clear()                           # found again, with HOME naming the image
+        self.addCleanup(G._home_volume.cache_clear)
+        with mock.patch.dict(os.environ, {"HOME": mnt}), mock.patch.object(G, "HOME_DIR", mnt):
+            self.assertEqual(listings(os.path.join(mnt, "two")), [n, n])       # the home folder is the account's
+            self.assertEqual(listings(os.path.join(home, "two")), [1, 1])

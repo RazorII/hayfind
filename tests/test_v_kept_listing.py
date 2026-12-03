@@ -1,8 +1,11 @@
-"""test_v_kept_listing.py: the kept folder listing where a folder's times are coarse or behind, and under many threads,
-on the venv's Python, the interpreter the server runs on: a user's folder renamed to a browser store's right after a
-read kept the listing is refused at once on an exFAT volume (an image the test makes and detaches), with times in
-whole seconds, and with exact times 5 seconds behind the clock; many threads at once read as one does; and
-threads reading a folder while it is renamed see each rename once it has landed.
+"""test_v_kept_listing.py: the kept folder listing where a folder's times are coarse or behind, on volumes other than
+the home folder's, while a folder is swapped, and under many threads, on the venv's Python, the interpreter the server
+runs on: a user's folder renamed to a browser store's right after a read kept the listing is refused at once on an exFAT
+volume (an image the test makes and detaches), with times in whole seconds, and with exact times 5 seconds behind the
+clock; many threads at once read as one does; threads reading a folder while it is renamed see each rename once it has
+landed; the store is refused on a share with coarse times behind the clock, on exFAT after a program puts the folder's
+old time back, on FAT32 in a folder made again with its old times, and once a parent swapped while the folder was listed
+is back; and a folder's listing is kept on the home folder's volume and made for every read on another.
 
     scripts/run-tests.sh test_v_kept_listing
 
