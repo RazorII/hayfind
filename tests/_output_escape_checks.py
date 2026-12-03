@@ -27,12 +27,13 @@ import io
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
 from unittest import mock
 
-from _harness import SWEEP_DIR, require_temp_home  # noqa: E402
+from _harness import SRC, SWEEP_DIR, require_temp_home  # noqa: E402
 if SWEEP_DIR.is_dir() and str(SWEEP_DIR) not in sys.path:
     sys.path.insert(1, str(SWEEP_DIR))
 
@@ -90,6 +91,41 @@ def escaped(test, text, codes=(0x202E, 0x2066, 0x2069, 0xFEFF)):
     plain(test, text)
     for code in codes:
         test.assertIn(esc(code), text)
+
+
+# Run in a child on this interpreter: the guard's import fails as it does when the deny-lists can't be put together
+# (a DenyListError naming argv[3]), so collect and derived start with that refusal, then collect's or derived's
+# main runs as the command would.
+REFUSED_CHILD = r"""
+import importlib.abc, importlib.machinery, sys
+sys.path.insert(0, sys.argv[1])
+from hayfind import denylist
+
+
+class Refusing(importlib.abc.MetaPathFinder, importlib.abc.Loader):
+    def find_spec(self, name, path, target=None):
+        return importlib.machinery.ModuleSpec(name, self) if name == "hayfind.guard" else None
+
+    def create_module(self, spec):
+        return None
+
+    def exec_module(self, module):
+        raise denylist.DenyListError(sys.argv[3])
+
+
+sys.meta_path.insert(0, Refusing())
+from hayfind import collect, derived
+assert isinstance(collect.GUARD_ERROR, denylist.DenyListError), collect.GUARD_ERROR
+sys.exit(collect.main([]) if sys.argv[2] == "collect" else derived.main(["sample"]))
+"""
+
+
+def refused_run(test, which, why):
+    r = subprocess.run([sys.executable, "-I", "-B", "-c", REFUSED_CHILD, str(SRC), which, why], env=dict(os.environ),
+                       capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+    test.assertEqual(r.returncode, 5, r.stdout + r.stderr)
+    test.assertEqual(r.stdout, "")
+    return r.stderr
 
 
 def run_main(fn, argv):
@@ -227,8 +263,8 @@ class FormatResultsChecks(object):
 
 class CollectLineChecks(object):
     def collect(self, *argv, **patches):
+        self.assertIsNone(L.GUARD_ERROR)                 # the deny-lists are in order here
         with contextlib.ExitStack() as stack:
-            stack.enter_context(mock.patch.object(L, "GUARD_ERROR", patches.pop("guard_error", None)))
             for name, value in patches.items():
                 stack.enter_context(mock.patch.object(L, name, value))
             return run_main(L.main, list(argv))
@@ -247,9 +283,9 @@ class CollectLineChecks(object):
             self.assertTrue(err.startswith("collect: refused: "), err)
 
     def test_the_guards_refusal_escapes_them(self):
-        rc, out, err = self.collect(guard_error="a deny-list in /tmp/invented/x" + RLO + OSC_TITLE + " can't load")
-        self.assertEqual(rc, 5)
+        err = refused_run(self, "collect", "a deny-list in /tmp/invented/x" + RLO + OSC_TITLE + " can't load")
         escaped(self, err, (0x202E,))
+        self.assertTrue(err.startswith("collect: refused: a deny-list in /tmp/invented/x" + esc(0x202E)), err)
         self.assertIn("Nothing was read", err)
 
     def test_the_secret_scan_and_setup_errors_escape_them(self):
@@ -402,8 +438,6 @@ class DerivedLineChecks(object):
         self.assertIn("pdf: conv" + esc(0x202E) + " 1.0]0;window title" + esc(0xFEFF), out)
 
     def test_the_guards_refusal_escapes_them(self):
-        with mock.patch.object(L, "GUARD_ERROR", "a deny-list in /tmp/invented/x" + RLO + OSC_TITLE + " can't load"):
-            rc, out, err = run_main(D.main, ["sample"])
-        self.assertEqual(rc, 5)
+        err = refused_run(self, "derived", "a deny-list in /tmp/invented/x" + RLO + OSC_TITLE + " can't load")
         escaped(self, err, (0x202E,))
-        self.assertTrue(err.startswith("derived: refused: "), err)
+        self.assertTrue(err.startswith("derived: refused: a deny-list in /tmp/invented/x" + esc(0x202E)), err)
