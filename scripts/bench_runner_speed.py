@@ -951,7 +951,8 @@ def draft_settled(rates):
     more than DRAFT_SLOPE_SHARE of that median a request. Two rates in a row that agree aren't enough, and neither is
     a later half no more than a few per cent faster than the earlier half: a rate that climbs 2% a request passes
     both at every step. A steady rate with 3% of noise a request settles within a few requests, well before
-    DRAFT_WARMUP_MAX."""
+    DRAFT_WARMUP_MAX. Four rates are few for a slope, though: under that much noise a climb of about 2% a request
+    still passes about two times in three, so the rise warnings (decode_rises) are the backstop."""
     w = list(rates or [])[-DRAFT_SETTLE_WINDOW:]
     if len(w) < DRAFT_SETTLE_WINDOW or not all(_num(x) and x > 0 for x in w):
         return False
@@ -979,10 +980,12 @@ def decode_rises(run):
     in request order, as a draft still learning how deep to draft does: (what, size, earlier size, share, earlier
     rate, later rate) for its first sample against its draft warm-up's last request ("warm-up": both from the first
     delta to the last, at the warm-up's size and --max-tokens), a size's runs one after another ("runs":
-    decode_rising, on what is judged), and each size against the size measured before it ("size": what is judged, by
-    two answers where both sizes have it; a longer prompt decodes no faster, so a rise there is the draft's). A rate
-    a rule can't read is passed over, and so is decode from the first delta to the last where an answer sent fewer
-    deltas than tokens (a held-back start inflates it by more where the answer is shorter)."""
+    decode_rising, on what is judged), and each size against the size measured before it, where that size was
+    smaller ("size": what is judged, by two answers where both sizes have it; a longer prompt decodes no faster, so a
+    rise there is the draft's, while a shorter prompt measured after a longer one may simply decode faster). A rate a
+    rule can't read is passed over. The "runs" and "size" rules also pass over decode from the first delta to the
+    last where an answer sent fewer deltas than tokens (a held-back start inflates it by more where the answer is
+    shorter); the "warm-up" rule compares answers of the same length, which a held-back start inflates alike."""
     if not isinstance(run, dict) or _get(run, "speculative", "value") == "off":
         return []
     out, rs = [], _results(run)
@@ -1000,6 +1003,9 @@ def decode_rises(run):
         if not i:
             continue
         prev = rs[i - 1]
+        a, b = _int(prev.get("target_prompt_tokens")), _int(res.get("target_prompt_tokens"))
+        if a is None or b is None or b <= a:
+            continue
         two = all(_num(_get(r, "decode_diff_tps", "median")) and _get(r, "decode_diff_tps", "median") > 0
                   for r in (prev, res))
         if not two and not (_delta_a_token(prev) and _delta_a_token(res)):

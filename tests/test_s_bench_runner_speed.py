@@ -3009,6 +3009,17 @@ class TestHeldStartsAndDraftRises(CombineCase):
                                                  short=8)), [])
         self.assertEqual(B.decode_rises(dict(doc, speculative={"value": "off"})), [])           # no draft, no rise
 
+    def test_a_shorter_prompt_measured_after_a_longer_one_is_no_rise(self):
+        # sizes given longest first, a drafting runner that decodes 55.8 tok/s at 8192 tokens and 68.8 at 1024 (the
+        # rerun's DFlash 2 Ollama, in the other order): a shorter prompt may simply decode faster, so no warning;
+        # the same rates in ascending order with the longer prompt faster still are one
+        doc = run_doc(decode=(55.8, 68.8), sizes=(8192, 1024), speculative__value="on", draft_head__kind="dflash2")
+        self.assertEqual(B.decode_rises(doc), [])
+        self.assertEqual([w for w in self.pair(a=doc, b=copy.deepcopy(doc))["warnings"] if "the size before it" in w],
+                         [])
+        doc = run_doc(decode=(55.8, 68.8), sizes=(1024, 8192), speculative__value="on", draft_head__kind="dflash2")
+        self.assertEqual([r[:3] for r in B.decode_rises(doc)], [("size", 8192, 1024)])
+
     def test_only_a_runner_that_drafts_gets_the_note_that_decode_rose_run_after_run(self):
         # a runner that doesn't draft whose decode rises run after run (100, 111 and 125 tok/s): no draft to blame,
         # so no note and no warning. The same climb in a drafting runner's samples, after a warm-up that settled:
