@@ -1788,7 +1788,7 @@ def main(argv=None, profile=None):
         ap.print_usage(sys.stderr)
         return 2
     if not C.HOME.is_dir():
-        print("pages: %s doesn't exist (`hayfind setup` creates it)" % C.HOME, file=sys.stderr)
+        print(term_text("pages: %s doesn't exist (`hayfind setup` creates it)" % C.HOME), file=sys.stderr)
         return 3
     if a.cmd == "list":
         return _cmd_list(a)
@@ -1800,21 +1800,22 @@ def main(argv=None, profile=None):
         try:
             deadline = C.parse_deadline(a.deadline)
         except ValueError as e:
-            print("pages: %s" % e, file=sys.stderr)
+            print(term_text("pages: %s" % e), file=sys.stderr)
             return 2
     target = None
     if a.cmd == "refetch":
         target = C.normalize_url(a.url)
         if not target:
-            print("pages: not an http(s) URL: %s" % a.url, file=sys.stderr)
+            print(term_text("pages: not an http(s) URL: %s" % a.url), file=sys.stderr)
             return 2
     try:
         st = load_settings(profile)
     except SettingsError as e:
         if a.cmd != "sync":
-            print("pages: %s" % e, file=sys.stderr)
+            print(term_text("pages: %s" % e), file=sys.stderr)
             return 1
-        print("pages: %s; sync requests nothing, so it goes on without the profile's plug-ins" % e, file=sys.stderr)
+        print(term_text("pages: %s; sync requests nothing, so it goes on without the profile's plug-ins" % e),
+              file=sys.stderr)
         st = Settings()
     if a.cmd in ("fetch", "refetch") and not st.fetch:
         print("pages: fetching is off (the profile's pages.fetch is false: fetching sends each linked URL off this "
@@ -1822,7 +1823,7 @@ def main(argv=None, profile=None):
         return 5 if a.cmd == "refetch" else 0
     with activated(st) as pc:
         for why in pc.refused:
-            print("pages: plug-in refused: %s" % _one_line(why, 300), file=sys.stderr)
+            print(term_text("pages: plug-in refused: %s" % _one_line(why, 300)), file=sys.stderr)
             C.log_event("pages-plugin-refused", error=_one_line(why, 500))
         if pc.refused and a.cmd in ("fetch", "refetch"):
             # Fail closed: a module that didn't load, or a route that was refused, could be one that skips pages.
@@ -1832,8 +1833,8 @@ def main(argv=None, profile=None):
         if a.cmd == "refetch":
             kind, arg = classify(target)
             if kind in ("skip", "routed"):
-                print("pages: %s is %s (%s); never fetched" % (target, "skipped" if kind == "skip" else "routed", arg),
-                      file=sys.stderr)
+                print(term_text("pages: %s is %s (%s); never fetched"
+                                % (target, "skipped" if kind == "skip" else "routed", arg)), file=sys.stderr)
                 return 5
         fd = _lock()
         if fd is None:
@@ -1843,10 +1844,10 @@ def main(argv=None, profile=None):
             try:
                 db = C.open_index()
             except (FileNotFoundError, OSError) as e:
-                print("pages: %s" % e, file=sys.stderr)
+                print(term_text("pages: %s" % e), file=sys.stderr)
                 return 3
             except schema.SchemaError as e:              # an index this code can't write: one line, refused
-                print("pages: refused: %s" % " ".join(str(e).split()), file=sys.stderr)
+                print(term_text("pages: refused: %s" % " ".join(str(e).split())), file=sys.stderr)
                 return 5
             try:
                 return _cmd(a, db, deadline, target)
@@ -1870,13 +1871,13 @@ def _forgotten(db, url_norm):
 
 def _cmd(a, db, deadline, target):
     if a.cmd == "refetch" and _forgotten(db, target):
-        print("pages: %s was forgotten (forget), so it is never fetched again" % target, file=sys.stderr)
+        print(term_text("pages: %s was forgotten (forget), so it is never fetched again" % target), file=sys.stderr)
         return 5
     if a.cmd == "refetch" and _row(db, target) is None and not links_of(db, target)[0]:
         # Only a page a session linked qualifies. Fetching any URL handed to the CLI would let text that
         # came back in a search hit (a fetched page anyone can write) send private words to a host of its
         # choosing through a pre-approved command.
-        print("pages: no session linked %s, so it is never fetched (refetch is for linked pages)" % target,
+        print(term_text("pages: no session linked %s, so it is never fetched (refetch is for linked pages)" % target),
               file=sys.stderr)
         return 5
     if a.cmd == "sync":
@@ -1920,7 +1921,7 @@ def _cmd_list(a):
     try:
         db = C.open_index(readonly=True)
     except (FileNotFoundError, OSError) as e:
-        print("pages: %s" % e, file=sys.stderr)
+        print(term_text("pages: %s" % e), file=sys.stderr)
         return 3
     try:
         q = "SELECT %s FROM pages" % ", ".join(COLS)
