@@ -168,6 +168,39 @@ class HelperChecks(object):
         self.assertEqual(self.SF.make(self.home, self.home), Path(self.home))
         self.assertEqual(mode(self.home), 0o750)
 
+    def test_an_exclusive_folder_is_made_new_or_refused(self):
+        """A run's own folder: made here, with any missing folder above it, each 0700; anything already in its place
+        (a folder, a link, a file) is FileExistsError and left as it is, nothing made through a link."""
+        self.make_home()
+        staging = os.path.join(self.home, "staging")
+        leaf = os.path.join(staging, "run-1")
+        got = self.under_umask(0o277, lambda: self.SF.make(leaf, self.home, exclusive=True))
+        self.assertEqual(got, Path(leaf))
+        self.assertEqual((mode(staging), mode(leaf)), (0o700, 0o700))
+        os.chmod(leaf, 0o755)
+        elsewhere = os.path.join(self.tmp, "elsewhere")
+        os.mkdir(elsewhere)
+        os.chmod(elsewhere, 0o755)
+        link = os.path.join(staging, "run-2")
+        os.symlink(elsewhere, link)
+        afile = os.path.join(staging, "run-3")
+        open(afile, "w").close()
+        for path in (leaf, link, afile, self.home):
+            with self.subTest(path=path):
+                with self.assertRaises(FileExistsError):
+                    self.SF.make(path, self.home, exclusive=True)
+        self.assertEqual(mode(leaf), 0o755)
+        self.assertTrue(os.path.islink(link))
+        self.assertEqual((mode(elsewhere), os.listdir(elsewhere)), (0o755, []))
+        self.assertTrue(os.path.isfile(afile))
+        os.chmod(staging, 0o755)                                  # a folder above it found open is still closed
+        self.SF.make(os.path.join(staging, "run-4"), self.home, exclusive=True)
+        self.assertEqual((mode(staging), mode(os.path.join(staging, "run-4"))), (0o700, 0o700))
+        with self.assertRaises(self.SF.Missing):
+            self.SF.make(os.path.join(self.tmp, "gone", "state", "x"), os.path.join(self.tmp, "gone", "state"),
+                         exclusive=True)
+        self.assertFalse(os.path.lexists(os.path.join(self.tmp, "gone")))
+
     def test_a_folder_outside_the_state_folder_is_made_with_its_parents(self):
         out = os.path.join(self.tmp, "o", "p", "q")
         self.assertEqual(self.SF.make(out, self.home), Path(out))
@@ -182,18 +215,96 @@ class HelperChecks(object):
 # ------------------------------------------------------------------ the places that make a folder in it
 
 # What a child runs once the state folder is as the test left it: the umask, then one call. A call ends in "ok",
-# or in the type and text of what it raised.
+# or in the type and text of what it raised; "seen" holds what the call put in SEEN on the way.
 CHILD = r'''
 import json, os, sys
 os.umask(int(sys.argv[3], 8))
 sys.path.insert(0, sys.argv[1])
+seen = {}
 out = {"ok": True}
 try:
-    exec(sys.argv[2], {"SRC_DB": sys.argv[4]})
+    exec(sys.argv[2], {"SRC_DB": sys.argv[4], "SEEN": seen})
 except BaseException as e:
     out = {"ok": False, "type": type(e).__name__, "missing": isinstance(e, FileNotFoundError), "text": str(e)}
+out["seen"] = seen
 print(json.dumps(out))
 '''
+
+# The command line's deploy before a command, as an installed copy runs it (one that isn't the deployed copy), up to
+# the deploy itself, which never runs: autodeploy on, deploy.sh's run a stand-in.
+AUTODEPLOY = """import os, subprocess, types
+from hayfind import cli
+os.environ.pop('HAYFIND_NO_AUTODEPLOY', None)
+cli.running_from_deploy = lambda: True
+def deploy(*a, **k):
+    SEEN['deploy'] = True
+    return types.SimpleNamespace(returncode=0, stdout='', stderr='')
+subprocess.run = deploy
+cli.maybe_autodeploy('status')"""
+
+# `hayfind migrate` on an index of an older schema (as the schema module reads it), up to the locks, which it finds
+# held: it stops there.
+MIGRATE = """import types
+from hayfind import cmd_migrate as M
+M.schema.version = lambda db: 0
+M.index_zone = lambda: 'UTC'
+M.schema.plan = lambda db, zone: {'from': 0, 'to': 1, 'documents': 0, 'offset': '+00:00', 'created': '-'}
+M._hold = lambda lock: None
+SEEN['rc'] = M.cmd_migrate(types.SimpleNamespace(check=False))"""
+
+# A collect run up to its index, which it never opens: what is in staging/ then (its own folder) and each one's mode.
+COLLECT_RUN = """import os
+from hayfind import collect, common as C
+def stop():
+    SEEN['staging'] = {e.name: oct(os.lstat(e.path).st_mode & 0o7777) for e in os.scandir(str(C.P.staging))}
+    raise RuntimeError('stopped before the index')
+C.open_index = stop
+collect.run(['files'])"""
+
+# A collect run and a re-derive gate run whose own folder's name is already taken in staging/ by a link to TARGET: the
+# names are made predictable (the time, the random part), the link put there after the sweep that would remove it.
+COLLECT_PLANTED = """import os
+from datetime import datetime
+from hayfind import collect, common as C
+class Fixed(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return datetime(2026, 1, 2, 3, 4, 5, tzinfo=tz)
+collect.datetime = Fixed
+real = os.urandom
+os.urandom = lambda n: bytes(n) if n == 3 else real(n)
+def plant():
+    os.makedirs(str(C.P.staging), 0o700, exist_ok=True)
+    os.symlink(TARGET, os.path.join(str(C.P.staging), 'collect-20260102-030405-%d-000000' % os.getpid()))
+collect._sweep_staging = plant
+def stop():
+    raise RuntimeError('stopped before the index')
+C.open_index = stop
+collect.run(['files'])"""
+
+DERIVED_PLANTED = """import os, types
+from hayfind import derived, common as C
+derived._stamp = lambda: '20260102-030405'
+derived.uuid.uuid4 = lambda: types.SimpleNamespace(hex='0' * 32)
+os.makedirs(str(C.P.staging), 0o700, exist_ok=True)
+os.symlink(TARGET, os.path.join(str(C.P.staging), 'rederive-20260102-030405-%d-000000000000' % os.getpid()))
+derived._Staging().__enter__()"""
+
+# The alert's two folders as notify picks them.
+NOTIFY_DIRS = """from hayfind import notify
+SEEN['state'] = str(notify._state_dir())
+SEEN['log'] = str(notify._log_file())"""
+
+# The same, with the state folder gone between notify's look and its folder's make (its look told it is there).
+NOTIFY_GONE = """import pathlib
+from hayfind import notify
+class Gone(type(pathlib.Path())):
+    def is_dir(self, *a, **k):
+        return True
+h = notify._home()
+notify._home = lambda: Gone(str(h))
+SEEN['state'] = str(notify._state_dir())
+SEEN['log'] = str(notify._log_file())"""
 
 # name: (the call, the folders it makes or uses below the state folder, what it does without the state folder:
 #        "refuses" = raises the wording, "fnf" = raises its own FileNotFoundError, "ok" = goes on outside it)
@@ -214,7 +325,14 @@ CALLS = {
     "attachments": ("from hayfind import notify\nnotify.save_attachments([('a.txt', b'x', 'text/plain')])",
                     ("state", "state/attachments"), "ok"),
     "plug-in deploy marker": ("from hayfind import links\nlinks.use_deploy()", ("run", "run/code-inuse"), "ok"),
+    "autodeploy stamp": (AUTODEPLOY, ("state",), "ok"),
+    "migrate run": (MIGRATE, ("run",), "ok"),
+    "collect run staging": (COLLECT_RUN, ("run", "staging"), "refuses"),
 }
+
+# What a call needs in the state folder besides the folders it makes: "deploy" (the deployed code, deploy_for_marker)
+# or "index" (an index file).
+NEEDS = {"plug-in deploy marker": "deploy", "autodeploy stamp": "deploy", "migrate run": "index"}
 
 
 class MakerChecks(object):
@@ -229,7 +347,10 @@ class MakerChecks(object):
         db.close()
 
     def run_call(self, name, base, home, umask="022"):
-        r = subprocess.run([sys.executable, "-I", "-B", "-c", CHILD, str(SRC), CALLS[name][0], umask, self.src_db],
+        return self.run_code(name, CALLS[name][0], base, home, umask)
+
+    def run_code(self, name, code, base, home, umask="022"):
+        r = subprocess.run([sys.executable, "-I", "-B", "-c", CHILD, str(SRC), code, umask, self.src_db],
                            env=child_env(base, home), capture_output=True, text=True, timeout=TIMEOUT,
                            stdin=subprocess.DEVNULL, cwd=base)
         lines = r.stdout.strip().splitlines()
@@ -249,6 +370,30 @@ class MakerChecks(object):
         with open(os.path.join(code, "DEPLOYED.json"), "w") as f:
             json.dump({"plugins": {"/x/invented-plugins": "plugins/p1"}}, f)
         os.symlink("code-20260101-000000-1", os.path.join(home, "code"))
+
+    def prepare(self, name, home):
+        need = NEEDS.get(name)
+        if need == "deploy":
+            self.deploy_for_marker(home)
+        elif need == "index":
+            open(os.path.join(home, "index.db"), "w").close()
+
+    def reached(self, name, home, got):
+        """That the call got as far as the folders it makes: the autodeploy wrote its try down and ran the deploy's
+        stand-in, the migrate stopped at the locks, the collect run found its own folder 0700 in staging/."""
+        seen = got.get("seen", {})
+        if name == "autodeploy stamp":
+            self.assertTrue(seen.get("deploy"), got)
+            self.assertTrue(os.path.isfile(os.path.join(home, "state", "autodeploy-tried")), got)
+        elif name == "migrate run":
+            self.assertIn("rc", seen, got)
+        elif name == "collect run staging":
+            self.assertEqual(got.get("text"), "stopped before the index", got)
+            runs = seen.get("staging", {})
+            self.assertEqual(len(runs), 1, got)
+            for run, m in runs.items():
+                self.assertTrue(run.startswith("collect-"), got)
+                self.assertEqual(m, oct(0o700), got)
 
     def paths(self, home, rels):
         out = []
@@ -282,13 +427,13 @@ class MakerChecks(object):
                 base = self.new_base("%s-%s" % (name, umask))
                 home = os.path.join(base, "state")
                 os.mkdir(home, 0o700)
-                if name == "plug-in deploy marker":
-                    self.deploy_for_marker(home)
+                self.prepare(name, home)
                 got = self.run_call(name, base, home, umask)
                 for p in self.paths(home, rels):
                     self.assertTrue(os.path.isdir(p), "%s didn't make %s: %s" % (name, p, got))
                     self.assertEqual(mode(p), 0o700, "%s: %s (%s)" % (name, p, got))
                 self.assertEqual(mode(home), 0o700)
+                self.reached(name, home, got)
 
     def test_each_folder_made_in_it_is_0700(self):
         self.check_made("022")
@@ -304,8 +449,7 @@ class MakerChecks(object):
                 base = self.new_base("open-" + name)
                 home = os.path.join(base, "state")
                 os.mkdir(home, 0o700)
-                if name == "plug-in deploy marker":
-                    self.deploy_for_marker(home)
+                self.prepare(name, home)
                 for rel in rels:
                     if not rel.endswith("*"):
                         os.makedirs(os.path.join(home, rel), exist_ok=True)
@@ -314,6 +458,54 @@ class MakerChecks(object):
                 for p in self.paths(home, rels):
                     self.assertEqual(mode(p), 0o755 if name == "gpu lock folder" else 0o700,
                                      "%s: %s (%s)" % (name, p, got))
+                self.reached(name, home, got)
+
+    def test_a_runs_own_folder_is_made_new_never_one_already_there(self):
+        """A collect run's and a re-derive gate run's own folder under staging/ is made by the run: when its name
+        is taken (here by a link to a folder elsewhere) the run stops with FileExistsError before it opens anything,
+        and nothing is made or changed through the link."""
+        for name, code in (("collect", COLLECT_PLANTED), ("re-derive", DERIVED_PLANTED)):
+            with self.subTest(run=name):
+                base = self.new_base("planted-" + name)
+                home = os.path.join(base, "state")
+                os.mkdir(home, 0o700)
+                elsewhere = os.path.join(base, "elsewhere")
+                os.mkdir(elsewhere)
+                os.chmod(elsewhere, 0o755)
+                got = self.run_code(name, "TARGET = %s\n%s" % (json.dumps(elsewhere), code), base, home)
+                self.assertEqual((got["ok"], got.get("type")), (False, "FileExistsError"), got)
+                self.assertEqual((mode(elsewhere), os.listdir(elsewhere)), (0o755, []))
+                links = [e for e in os.scandir(os.path.join(home, "staging")) if e.is_symlink()]
+                self.assertEqual(len(links), 1, got)
+
+    def test_an_alert_whose_state_folder_goes_uses_the_logs_folder(self):
+        """The state folder gone between notify's look and the make: the alert's records go to the logs folder
+        outside it, as when it was gone before, and nothing is made in its place."""
+        base = self.new_base("alert-gone")
+        home = os.path.join(base, "gone", "state")
+        got = self.run_code("alert gone", NOTIFY_GONE, base, home)
+        logs = os.path.join(base, "user", "Library", "Logs", "hayfind")
+        self.assertTrue(got["ok"], got)
+        self.assertEqual(got["seen"], {"state": logs, "log": os.path.join(logs, "alerts.jsonl")})
+        self.assertFalse(os.path.lexists(os.path.join(base, "gone")))
+
+    def test_an_alert_whose_folder_cant_be_closed_uses_the_logs_folder(self):
+        """state/ and logs/ open to other accounts and locked against changes (the immutable flag), so they can't be
+        set to 0700: the alert's records go to the logs folder outside the state folder rather than failing."""
+        base = self.new_base("alert-locked")
+        home = os.path.join(base, "state")
+        os.mkdir(home, 0o700)
+        for sub in ("state", "logs"):
+            p = os.path.join(home, sub)
+            os.mkdir(p)
+            os.chmod(p, 0o755)
+            os.chflags(p, stat.UF_IMMUTABLE)
+            self.addCleanup(os.chflags, p, 0)
+        got = self.run_code("alert locked", NOTIFY_DIRS, base, home)
+        logs = os.path.join(base, "user", "Library", "Logs", "hayfind")
+        self.assertTrue(got["ok"], got)
+        self.assertEqual(got["seen"], {"state": logs, "log": os.path.join(logs, "alerts.jsonl")})
+        self.assertEqual((mode(os.path.join(home, "state")), mode(os.path.join(home, "logs"))), (0o755, 0o755))
 
 # ------------------------------------------------------------------ the one wording
 
@@ -406,8 +598,8 @@ class JobScriptChecks(object):
             src = (LIBEXEC / s).read_text(encoding="utf-8")
             self.assertNotRegex(src, r'mkdir -p "\$H', "%s makes a folder in the state folder with its parents" % s)
 
-    def bash(self, home, body, umask="022"):
-        script = "set -u\nH=%s\n%sumask %s\n%s\n" % (json.dumps(home), self.fn("job_steps.sh"), umask, body)
+    def bash(self, home, body, umask="022", program="job_steps.sh"):
+        script = "set -u\nH=%s\n%sumask %s\n%s\n" % (json.dumps(home), self.fn(program), umask, body)
         return subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True, timeout=TIMEOUT,
                               env={"PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8"})
 
@@ -436,6 +628,30 @@ class JobScriptChecks(object):
         self.assertFalse(os.path.lexists(os.path.join(self.tmp, "beside")))
         self.assertFalse(os.path.lexists(os.path.join(home, "x")))
         self.assertEqual(mode(home), 0o750, "the state folder is setup's")
+
+    def test_state_dir_leaves_a_link_as_it_is(self):
+        """A folder in the state folder that is a link to a folder: used as it is, never chmod'ed (that would change
+        the folder it points to, outside the state folder); a link to anything else fails, as a file there does."""
+        for program in JOB_SCRIPTS:
+            with self.subTest(program=program):
+                top = os.path.join(self.tmp, program)
+                home = os.path.join(top, "state")
+                os.makedirs(home, 0o700)
+                elsewhere = os.path.join(top, "elsewhere")
+                os.mkdir(elsewhere)
+                os.chmod(elsewhere, 0o755)
+                os.symlink(elsewhere, os.path.join(home, "run"))
+                r = self.bash(home, 'state_dir "$H/run" "$H/run/code-inuse"; echo "rc=$?"', program=program)
+                self.assertEqual(r.stdout.strip(), "rc=0", r.stderr)
+                self.assertTrue(os.path.islink(os.path.join(home, "run")))
+                self.assertEqual((mode(elsewhere), mode(os.path.join(elsewhere, "code-inuse"))), (0o755, 0o700))
+                afile = os.path.join(top, "afile")
+                open(afile, "w").close()
+                os.chmod(afile, 0o644)
+                os.symlink(afile, os.path.join(home, "logs"))
+                r = self.bash(home, 'state_dir "$H/logs"; echo "rc=$?"', program=program)
+                self.assertEqual(r.stdout.strip(), "rc=1", r.stderr)
+                self.assertEqual(mode(afile), 0o644)
 
     def world(self):
         """A made-up deploy outside the state folder: the package files the job and its alerts need, a stub command
