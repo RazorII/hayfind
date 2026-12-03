@@ -153,9 +153,11 @@ class Runner:
     def run(self, argv, timeout):
         """(returncode, stdout, stderr); returncode None on a timeout, with the output read so far.
         Its own process group, so a timeout reaches a helper's own children too (SIGTERM first, so a helper
-        can tear down what it started), a clean env, and cwd $HOME, never ~/Documents."""
+        can tear down what it started), a clean env, and cwd $HOME, never ~/Documents. The env's PYTHONNOUSERSITE
+        turns the user site-packages off for any Python it starts, with or without -s (a fetcher's helpers pass
+        their own flags), so a .pth file there never runs with the job's permissions."""
         env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin", "HOME": str(Path.home()),
-               "LANG": "en_US.UTF-8", "PYTHONDONTWRITEBYTECODE": "1"}
+               "LANG": "en_US.UTF-8", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONNOUSERSITE": "1"}
         if os.environ.get("TMPDIR"):
             env["TMPDIR"] = os.environ["TMPDIR"]
         try:
@@ -653,7 +655,8 @@ def run_helper(run, route, script, args, timeout):
     EngineError when the interpreter or the script is missing. The interpreter runs with -s: one outside a venv (the
     system's, Homebrew's) would otherwise read the user site-packages of $HOME at start-up, where a .pth file runs
     code with the job's permissions. Not -I: the helper's own folder stays on sys.path, so a module beside it
-    imports, and RUNNER's clean environment (PYTHONDONTWRITEBYTECODE among it) still holds."""
+    imports, and RUNNER's clean environment (PYTHONDONTWRITEBYTECODE and PYTHONNOUSERSITE) still holds. Not -E
+    either: that environment holds no other PYTHON* variable, so -E would only drop those two."""
     py = route_python(route)
     _require(py, script)
     t, cut = run.budget(timeout)
