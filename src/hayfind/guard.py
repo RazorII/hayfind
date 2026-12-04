@@ -866,9 +866,10 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
     target, below the root, sits in a skip_dirs folder or, without `hidden`, in a dot-folder or is a dotfile, is
     skipped as the target itself would be (link_target_skipped); so is one whose target sits below a folder the
     walk wouldn't enter (link_target_stop), recorded as the walk records that folder: deeper than max_depth,
-    nothing; evicted, or the target's own lstat says EDEADLK, the link's path into ctx.evicted_dirs (as an entry
-    whose stat says so, uncounted: the walk counts the folder); on another volume, the link's path into ctx.unlisted
-    with an other-volume event.
+    nothing; evicted, or the target's own lstat says EDEADLK, the link's path into ctx.evicted_dirs, uncounted, as
+    the walk records an entry whose stat says EDEADLK (a dataless folder on the way is counted once, by the walk
+    itself when it meets the folder; an lstat that says EDEADLK is counted by neither); on another volume, the
+    link's path into ctx.unlisted with an other-volume event.
     skip_dirs: folder names never entered (SKIP_DIRS, SKIP_PROJECTS), folded once (skip_names) and matched
     against each name met folded (folded(): a canonical caseless match), as a case-insensitive volume finds a name,
     so 'private' skips the folder 'Private' and a name written in one Unicode form, or in another form the volume
