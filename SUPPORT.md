@@ -11,6 +11,7 @@ Everything in an issue is public, and an edit doesn't take it back: the old text
 | Report something broken: the install, setup, the index job, a search that fails or hangs | a [bug report](https://github.com/RazorII/hayfind/issues/new?template=1-bug.yml) |
 | Say a search didn't find what it should have, or ranked it too low | a [search result report](https://github.com/RazorII/hayfind/issues/new?template=2-search-result.yml) |
 | Tell us how hayfind ran on your Mac, good or bad | a [test report](https://github.com/RazorII/hayfind/issues/new?template=3-test-report.yml) |
+| Tell us how fast Ollama and Osaurus ran the same model on your Mac | a [runner speed report](https://github.com/RazorII/hayfind/issues/new?template=4-runner-speed.yml), after the test in [docs/runner-speed.md](docs/runner-speed.md) |
 | Ask a question or suggest something | [Discussions](https://github.com/RazorII/hayfind/discussions) |
 | Report a security or privacy problem, such as your own text turning up in a log, an alert or an error message | privately, as [SECURITY.md](SECURITY.md) says, never in an issue |
 | Change the code | [CONTRIBUTING.md](CONTRIBUTING.md) |
@@ -178,10 +179,11 @@ On any Mac:
 - **The first `hayfind setup --venv` from an empty Hugging Face cache:** how long the download took, and whether it finished.
 - **The Claude Code plugin,** including with Claude Code's sandbox on.
 - **What macOS shows:** a notice about background items when setup loads the jobs, and whether hayfind's alerts show up as notifications, under which name.
+- **Ollama against Osaurus's own engine,** if you have both apps: [docs/runner-speed.md](docs/runner-speed.md) times the same model in each, and the results decide whether the Osaurus route still needs Ollama. It has a [report form](https://github.com/RazorII/hayfind/issues/new?template=4-runner-speed.yml) of its own.
 
 Numbers worth noting, all safe to share: how long install and setup took; how long until `hayfind status` showed a finished collect, and until its vectors line said `0 missing`; the time of a first search after a pause and of one right after it (use a made-up question and `--no-log`, and send only the first line, the one with the time: the results under it are your own files); swap before and after the first build (`sysctl vm.swapusage`); and whether the Mac got hot.
 
-Two tests need no files of yours at all. The SciFact benchmark ([docs/benchmarks.md](docs/benchmarks.md), *How to rerun*): its `combine` step refuses any path, host or account name and any question's text, so the file it writes can be attached to a test report as it is. And the test suites, from a checkout, as [CONTRIBUTING.md](CONTRIBUTING.md) says: tell us which tests failed or skipped, and why, since a skip isn't a pass, with your home folder replaced in any traceback.
+Three tests need no files of yours at all. The SciFact benchmark ([docs/benchmarks.md](docs/benchmarks.md), *How to rerun*): its `combine` step refuses any path, host or account name and any question's text, so the file it writes can be attached to a test report as it is. The runner speed test ([docs/runner-speed.md](docs/runner-speed.md)): it sends the two apps only filler text of its own, and its `combine` step refuses your home folder or any other `/Users` path, your account's and your Mac's names, a time of day and a network address, and leaves out anything `run` doesn't write, so the file it writes can go into a [runner speed report](https://github.com/RazorII/hayfind/issues/new?template=4-runner-speed.yml); read it before you post it. And the test suites, from a checkout, as [CONTRIBUTING.md](CONTRIBUTING.md) says: tell us which tests failed or skipped, and why, since a skip isn't a pass, with your home folder replaced in any traceback.
 
 ## Expected, not a bug
 

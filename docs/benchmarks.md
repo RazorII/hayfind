@@ -247,3 +247,6 @@ run with fake models, a failed or dry run, a home folder's path, this Mac's host
 with `--refuse`), a time of day, and any query's text (given `--data`, anywhere in a run). `table` reads that file
 too. `python3 scripts/bench_scifact.py run --help` lists every option, and the script's docstring says what it
 measures and what it refuses.
+
+Another script, [`scripts/bench_runner_speed.py`](../scripts/bench_runner_speed.py), times how fast Ollama and
+Osaurus run the same model: [docs/runner-speed.md](runner-speed.md) says how to run it and report the result.
