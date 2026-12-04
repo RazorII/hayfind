@@ -374,7 +374,7 @@ def _look(folder, name, is_dir, seen):
     answer is then what it was before (None when the name can be lstat'ed), so a name refused before is still
     refused. None when it can't be told: the folder resolves into a refused place, is or sits in a browser
     profile, or can't be listed (_listing, which lists each folder once per lookup cache, and keeps a listing while
-    its folder is unchanged). It opens nothing."""
+    its folder is unchanged). It opens no file, and a folder only to list it (_kept_listing)."""
     listing = _listing(folder, seen)
     if listing is None:
         return None
@@ -402,8 +402,9 @@ def _listing(folder, seen):
     it changed in the last _SETTLED seconds; or once the kept listings were let go (_KEPT_MAX). Listing a folder
     only to learn how the volume spells a name in it is no decision to read the folder: it is resolved and judged
     as a folder (never by the file rules), and whether it may be read is decided where the walk, safe_open,
-    rederive or check_root reach it. It lists only a folder every folder rule lets through, and opens nothing. A
-    lookup that comes back to this folder while it is in hand can't tell."""
+    rederive or check_root reach it. It lists only a folder every folder rule lets through, opens it only to list
+    it (_kept_listing), and opens no file. A lookup that comes back to this folder while it is in hand can't
+    tell."""
     key = (_LISTING, folder)
     if key in seen:
         return seen[key]
@@ -517,26 +518,27 @@ def _kept_listing(real):
     kept = _KEPT.get(real)
     if kept is not None and kept[0] == _identity(st):
         return kept[1]
+    keep = st.st_dev == _home_volume() and time.time() - max(st.st_mtime, st.st_ctime) > _SETTLED
     try:
-        fd = _OpenFolder(os.open(real, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW), real)
+        fd = os.open(real, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError as e:
         if e.errno == errno.ENOENT or (e.errno == errno.ENOTDIR and not stat.S_ISDIR(st.st_mode)):
             return _NO_FOLDER
         return None                                      # a link in its place now, or it can't be opened
-    keep = st.st_dev == _home_volume() and time.time() - max(st.st_mtime, st.st_ctime) > _SETTLED
-    try:
+    try:                                                 # straight after the open: closed whatever stops the listing
+        folder = _OpenFolder(fd, real)
         try:
             if keep:                                     # else nothing is kept, and no identity is needed
-                st = os.stat(fd)                         # the folder opened, by its descriptor
+                st = os.stat(folder)                     # the folder opened, by its descriptor
                 ident = _identity(st)
                 keep = st.st_dev == _home_volume() and time.time() - max(st.st_mtime, st.st_ctime) > _SETTLED
-            with os.scandir(fd) as it:                   # listed through the same descriptor
+            with os.scandir(folder) as it:               # listed through the same descriptor
                 names = [C.nfc(e.name) for e in it]
         except OSError as e:
             return _NO_FOLDER if e.errno in (errno.ENOENT, errno.ENOTDIR) else None
         if keep:
             try:
-                keep = _identity(os.stat(fd)) == ident  # unchanged while it was listed
+                keep = _identity(os.stat(folder)) == ident   # unchanged while it was listed
             except OSError:
                 keep = False
     finally:
