@@ -526,8 +526,8 @@ class MakerChecks(object):
         code = ("from hayfind import gpu, statefolder, common as C\nimport os\n"
                 "SEEN['dir'] = str(gpu._gpu_dir())\nos.close(gpu._open_lock())\n"
                 "try:\n    statefolder.make(C.GPU_DIR, C.HOME)\nexcept ValueError:\n    SEEN['make'] = 'ValueError'")
-        for spelled, made, in_home in ((("run", "..", "gpu"), ("state", "gpu"), ["gpu", "run"]),
-                                       (("..", "state-gpu"), ("state-gpu",), ["run"])):
+        for spelled, made, in_home, beside in ((("run", "..", "gpu"), ("state", "gpu"), ["gpu", "run"], []),
+                                               (("..", "state-gpu"), ("state-gpu",), ["run"], ["state-gpu"])):
             for umask in ("022", "277"):
                 with self.subTest(lock_dir=spelled, umask=umask):
                     base = self.new_base("gpu-dotdot-%s-%s" % (len(spelled), umask))
@@ -542,6 +542,8 @@ class MakerChecks(object):
                     self.assertEqual(mode(folder), 0o700, got)
                     self.assertEqual(os.listdir(folder), ["gpu.lock"])
                     self.assertEqual(sorted(os.listdir(home)), in_home)
+                    self.assertEqual(sorted(os.listdir(base)),
+                                     sorted(["profile.json", "projects", "root", "state", "user"] + beside))
                     self.assertEqual((mode(home), os.listdir(os.path.join(home, "run"))), (0o700, []))
 
     def test_a_runs_own_folder_is_made_new_never_one_already_there(self):
