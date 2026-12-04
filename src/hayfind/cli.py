@@ -250,7 +250,9 @@ def maybe_autodeploy(cmd):
 
 
 def exec_venv(name, args):
-    """os.execv the venv Python on a deployed module (hayfind-run NAME), from $HOME, offline."""
+    """os.execv the venv Python on a deployed module (hayfind-run NAME), from $HOME, offline, isolated (-I -B: no
+    PYTHON* variable, user site-packages or script folder reaches it, and it writes no bytecode, in a work tree or
+    anywhere else)."""
     py = venv_python()
     if not py.exists():
         return die(EXIT_USAGE, "no venv at %s: `hayfind setup --venv` makes it" % py)
@@ -258,10 +260,8 @@ def exec_venv(name, args):
     env = dict(os.environ)
     env.update({"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "TOKENIZERS_PARALLELISM": "false",
                 "HF_HUB_DISABLE_TELEMETRY": "1", "DO_NOT_TRACK": "1", "ORT_DISABLE_TELEMETRY": "1"})
-    if not str(target).startswith(str(C.P.code)):
-        env["PYTHONDONTWRITEBYTECODE"] = "1"             # never a __pycache__ inside a work tree
     os.chdir(str(Path.home()))
-    os.execve(str(py), [str(py), str(target), name] + list(args), env)
+    os.execve(str(py), [str(py), "-I", "-B", str(target), name] + list(args), env)
 
 
 def passthrough(modname, rest):
