@@ -46,9 +46,10 @@ never a host name, account or path, and the file is refused if any of those appe
 instead when a run fails, and OUT/logs/ (the model process's output, local only: it names the test home).
 
 What it never does. It refuses a test home that is the account's home folder, holds it, or lies inside hayfind's own
-state or profile folders, the uv, cache or config folders, ~/Library, ~/Documents, ~/Desktop or ~/Downloads; and a
-test home that isn't empty, so each run needs a test home of its own. It never sets a state folder outside the test
-home, loads no job into launchd and starts no hayfind server.
+state or profile folders, the uv, cache or config folders, ~/Library, ~/Documents, ~/Desktop, ~/Downloads or a folder
+the home folder syncs (iCloud Drive, Google Drive, My Drive, Dropbox, OneDrive or Box), or anywhere below a folder in
+the home folder that holds an index.db; and a test home that isn't empty, so each run needs a test home of its own.
+It never sets a state folder outside the test home, loads no job into launchd and starts no hayfind server.
 
 result.json (contract "hayfind-bench-belebele", version 1):
     run, fake_models, date (the UTC day the run ended), wall_s, machine{model, chip, memory_gb, macos, macos_build,
@@ -71,16 +72,17 @@ The published set. `combine` puts several runs' result.json files into one file,
 report: {"contract": "hayfind-bench-belebele-set", "version": 1, "runs": [result, ...]}, the runs in the order of
 their labels, the keys sorted. Each input must be a finished run with real models on Belebele's published files
 (contract "hayfind-bench-belebele", version 1, fake_models false, not failed, hashes_match "match"), every label
-different, every run from the same Mac. It is refused if it names the account's home folder, any /Users/<name> path
-(the Shared folder there aside), the account's name, its full name or a word of it of four letters or more, this
-Mac's host name, computer name or local host name, or a name given with --refuse, the names matched as whole words in
-any letter case; if it holds a time of day; or if a run holds a "query", "text", "question" or "claim" key anywhere,
-since a result carries counts and ranks only. A message names the input and what kind of string, never the string or
-where it is. `table` reads set files and result files alike.
+different, every run from the same Mac. It is refused if it names the account's home folder, any /Users/<name>/
+path (the Shared folder's too), a /Users/<name> with no slash after it other than /Users/Shared, the account's name,
+its full name or a word of it of four letters or more, this Mac's host name, computer name or local host name, or a
+name given with --refuse, the names matched as whole words in any letter case; if it holds a time of day; or if a
+run holds a "query", "text", "question" or "claim" key anywhere, since a result carries counts and ranks only. A
+message names the input and what kind of string, never the string or where it is. `table` reads set files and
+result files alike.
 
 Exit codes: 0 done, 1 a check failed (a size, a hash, a count, a load check, a run or a set combine won't take),
-2 usage, 3 refused (a test home or lock folder this script won't use, or an out file that is there already), 5 the
-GPU lock stayed held.
+2 usage, 3 refused (a test home, a lock folder or a --venv-python this script won't use, weights it won't clone into
+the test home, or an out file that is there already), 5 the GPU lock stayed held.
 
 Standard library only (the model process imports hayfind and numpy from hayfind's model environment); Python 3.9 and
 later (the Mac's /usr/bin/python3 runs it).

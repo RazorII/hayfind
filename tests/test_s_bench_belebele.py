@@ -432,6 +432,10 @@ class TestRefusals(Temp):
         Path(self.home, "state", "index.db").write_text("")
         self.refused(os.path.join(self.home, "state", "th"))
 
+    def test_the_venv_python_is_an_absolute_path(self):
+        with self.assertRaises(B.Refused):
+            B.Run(run_args(self.tmp, venv_python="venv/bin/python"))
+
     def test_the_lock_folder(self):
         th = str(self.tmp / "th")
         self.assertIsNone(B.check_lock_dir(None, th, False))
@@ -670,6 +674,16 @@ class TestCombine(Temp):
             msg = self.refused(dict(run_result("x"), extra={key: "how far is the moon"}), says='"%s"' % key)
             self.assertNotIn("moon", msg)
 
+    def test_the_shared_folder_aside_only_as_a_bare_name(self):
+        # a bare /Users/Shared names no one's home; a path under it is refused as write_result refuses any
+        # /Users/<name>/ path
+        self.assertFalse(B.user_folders("the test home was in /Users/Shared"))
+        self.assertFalse(B.user_folders("the test home was in /Users/shared."))
+        self.assertTrue(B.user_folders("the test home was in /Users/example"))
+        self.refused(dict(run_result("b"), notes=["see /Users/Shared/bench/out"]), says="a path")
+        ok = dict(run_result("a"), notes=["the test home was in /Users/Shared"])
+        self.assertEqual(self.combine([self.put("o1", ok)]), ["a"])
+
     def test_the_names_of_an_account_and_a_mac(self):
         names = B.names_of("qmoor", "Quill Moorbrook", ["Quills-Mini.local"])
         for n in ("qmoor", "Quill Moorbrook", "Quill", "Moorbrook", "Quills-Mini.local", "Quills-Mini"):
@@ -760,6 +774,32 @@ class TestCommandLineOptions(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(B.main([]), 2)
             self.assertEqual(B.main(["fetch", "--data", "/nonexistent/d", "--langs", "en,fr"]), 2)
+
+
+
+@needs_script
+class TestTheDocstring(unittest.TestCase):
+    """The module docstring, which --help prints, names what the code refuses and what a result holds."""
+
+    def paragraph(self, start):
+        (para,) = [p for p in B.__doc__.split("\n\n") if p.startswith(start)]
+        return " ".join(para.split())
+
+    def test_what_it_never_does_names_every_place_refused(self):
+        never = self.paragraph("What it never does.")
+        for place in B.forbidden_places("/h"):
+            name = os.path.basename(place)
+            if not name.startswith("."):
+                self.assertIn(name, never)
+        self.assertIn("index.db", never)
+
+    def test_the_exit_codes_name_every_refusal(self):
+        exits = self.paragraph("Exit codes:")
+        for what in ("a test home", "lock folder", "--venv-python", "clone", "out file"):
+            self.assertIn(what, exits)
+
+    def test_the_result_schema_names_the_hayfind_keys(self):
+        self.assertIn("hayfind{wheel_sha256", self.paragraph("result.json (contract"))
 
 
 if __name__ == "__main__":
