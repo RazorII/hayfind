@@ -2008,6 +2008,9 @@ class SpeedRun(object):
         try:
             warm = sample(self.addr, chat_request(self.model, WARMUP_PROMPT, WARMUP_TOKENS, self.thinking), self.auth)
         except KeyNeeded as e:
+            if self.runner != "osaurus":            # OSAURUS_API_KEY goes to Osaurus only
+                raise CheckFailed("%s asks for an access key (%s), and this script sends a key only to Osaurus "
+                                  "(OSAURUS_API_KEY)" % (self.runner_name(), e))
             raise CheckFailed("%s asks for an access key (%s). Osaurus does once it is exposed to the network, as "
                               "pairing a phone does: set OSAURUS_API_KEY to a key made in Osaurus and run this again"
                               % (self.runner_name(), e))

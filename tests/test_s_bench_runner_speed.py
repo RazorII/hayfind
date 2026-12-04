@@ -3504,6 +3504,9 @@ MEASURING = (
 VERSION_PINS = (
     (1, "1bdc5ad28c926b52e125af452e13a48c449ae37776908835b85c1010582632bd",
      "the measuring code as the script first shipped"),
+    (1, "6514f0b2e36ca55a3fabe2c66878de6ef61eeae7e6b0bc5952b1a98f6f7046a6",
+     "SpeedRun._go says the access-key message of a runner other than Osaurus in its own words; runs measure and "
+     "judge as before"),
 )
 
 
@@ -3714,6 +3717,16 @@ class TestTheDecodeVerdictByTwoAnswers(unittest.TestCase):
 # ------------------------------------------------------------------ what the help, the notes and the refusals say
 
 
+class KeyedRunner(StandIn):
+    """A runner other than Osaurus that answers a chat request without its access key with 401, as a server behind
+    a key does."""
+
+    def chat(self, h, body):
+        if not self.authorised(h):
+            return h.send_json(401, {"error": {"message": "Invalid access key", "type": "authentication_error"}})
+        return StandIn.chat(self, h, body)
+
+
 class BusierOsaurus(StandIn):
     """Osaurus with requests in flight besides its active chats, as /health says them."""
 
@@ -3731,6 +3744,11 @@ class TestWhatTheTextsSay(CombineCase):
 
     NAME_RUN = "a name (the account's or this Mac's)"
     NAME_COMBINE = "a name (the account's, this Mac's or one given with --refuse)"
+
+    @staticmethod
+    def said(before, after):
+        """A line that reads `before`, the server's answer to the key's absence in parentheses, then `after`."""
+        return "(?m)%s\\(HTTP 401[^\n]*\\)%s$" % (re.escape(before), re.escape(after))
 
     def help_of(self, command, dest):
         subs = [a for a in B.build_parser()._actions if isinstance(a, argparse._SubParsersAction)][0].choices
@@ -3799,6 +3817,35 @@ class TestWhatTheTextsSay(CombineCase):
             code, _o, err = main_of(["combine", "--out", str(self.tmp / ("c%d.json" % len(opts)))] + opts + runs)
             self.assertEqual(code, 3, (opts, err))
             self.assertIn("holds %s; not combined" % self.NAME_COMBINE, err)
+
+    def test_a_runner_other_than_osaurus_that_asks_for_a_key(self):
+        other = "%s asks for an access key (%s), and this script sends a key only to Osaurus (OSAURUS_API_KEY)"
+        before, after = other.split("(%s)")
+        os.environ["OSAURUS_API_KEY"] = "sk-standin-key-123"             # sent to Osaurus only, never to these
+        self.addCleanup(os.environ.pop, "OSAURUS_API_KEY", None)
+        for runner, name in (("ollama", "ollama"), ("other", "lmtest")):
+            st = KeyedRunner("ollama" if runner == "ollama" else "plain", key="sk-standin-key-123")
+            addr = self.net.add(st)
+            extra = ["--prompt-tokens", "64", "--runs", "1"]
+            if runner == "other":
+                extra += ["--speculative", "off", "--runner-name", "lmtest"]
+            code, doc, err = self.run_speed(runner, "tiny-model:1b", ollama=addr if runner == "ollama" else None,
+                                            base=addr if runner == "other" else None, extra=extra,
+                                            out=self.tmp / ("%s.json" % name))
+            self.assertEqual(code, 1, err)
+            self.assertRegex(err, self.said(before % name, after))
+            self.assertNotIn("Osaurus does once", err)
+            self.assertEqual([h.get("Authorization") for m, p, h, b in st.requests if h.get("Authorization")], [])
+        # Osaurus keeps its own words
+        os.environ.pop("OSAURUS_API_KEY", None)
+        osa = StandIn("osaurus", model=OSA_MODEL, key="sk-standin-key-123",
+                      root=self.osaurus_folder(org="mlx-community", repo="Qwen3.5-4B-nvfp4"))
+        code, doc, err = self.run_speed("osaurus", OSA_MODEL, osaurus=self.net.add(osa), out=self.tmp / "osa.json")
+        self.assertEqual(code, 1, err)
+        osaurus_text = ("%s asks for an access key (%s). Osaurus does once it is exposed to the network, as pairing a "
+                        "phone does: set OSAURUS_API_KEY to a key made in Osaurus and run this again")
+        before, after = osaurus_text.split("(%s)")
+        self.assertRegex(err, self.said(before % "osaurus", after))
 
 
 if __name__ == "__main__":
