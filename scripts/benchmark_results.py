@@ -153,6 +153,26 @@ def cell(v):
         return "-"
     return re.sub(r"[|\r\n]+", " ", str(v)).strip() or "-"
 
+
+MARKUP = re.compile(r"[\\`*_~\[\]!<>&:@$#]")             # what Markdown, HTML and GitHub's links read in a line
+
+
+def plain(v):
+    """cell()'s text as plain text: a backslash before each character Markdown, HTML or GitHub's links would read
+    (and before the dot of "www."), so the page shows the value as it is, never as a link, a tag or emphasis."""
+    t = MARKUP.sub(lambda m: "\\" + m.group(0), cell(v))
+    return re.sub(r"(?i)(www)\.", lambda m: m.group(1) + "\\.", t)
+
+
+def code(v):
+    """cell()'s text as a code span: between runs of one backtick more than the longest run in it (with a space
+    inside each end when it starts or ends with one), so nothing in it reads as Markdown or HTML."""
+    t = cell(v)
+    fence = "`" * (max([len(r) for r in re.findall(r"`+", t)] or [0]) + 1)
+    if t.startswith("`") or t.endswith("`"):
+        t = " %s " % t
+    return fence + t + fence
+
 # ------------------------------------------------------------------ the benchmarks
 
 
@@ -181,7 +201,7 @@ def _three(v):
 
 
 def mac_cell(mac):
-    return "%s, %s GB, %s" % (cell(mac.get("chip")), cell(mac.get("memory_gb")), cell(mac.get("model")))
+    return "%s, %s GB, %s" % (plain(mac.get("chip")), plain(mac.get("memory_gb")), plain(mac.get("model")))
 
 
 def from_cell(env):
@@ -207,11 +227,11 @@ def scifact_rows(rel, env):
             continue
         used = sorted(p.get("modes_used") or {}) if isinstance(p.get("modes_used"), dict) else []
         mode = " and ".join(used) if used else cell(p.get("mode"))
-        models = "`%s`" % cell(profile.get("embedder"))
+        models = code(profile.get("embedder"))
         if mode == "full" and profile.get("reranker"):
-            models += " and `%s`" % cell(profile.get("reranker"))
+            models += " and %s" % code(profile.get("reranker"))
         rows.append("| [%s](%s) | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
-            env["date"], rel, mac_cell(mac), cell(mac.get("macos")), cell(env.get("hayfind")), models, cell(mode),
+            env["date"], rel, mac_cell(mac), plain(mac.get("macos")), plain(env.get("hayfind")), models, plain(mode),
             _three(_get(p, "quality", "ndcg@10")), _three(_get(p, "quality", "recall@10")), index,
             _secs(_get(p, "cold", "client_ms")), _secs(_get(p, "warm", "client_ms", "p50")), from_cell(env)))
     return rows

@@ -899,6 +899,19 @@ class TestPage(Repo):
             "[#13](https://github.com/RazorII/hayfind/issues/13) |", "", BR.END]))
         self.assertNotIn(BR.PRE_RELEASE, text)
 
+    def test_markup_in_a_scifact_run_reaches_the_page_as_plain_text(self):
+        run = self.scifact_run("a-t1", machine={"model": "Mac14,2", "chip": "[a link](https://example.com) <b>M2</b>",
+                                                "memory_gib": 16, "macos": "26.6"},
+                               profile={"tier": "small", "embedder": "f`<b>x</b>` [a link](https://example.com)",
+                                        "reranker": None})
+        self.assertEqual(self.run_br("add", self.scifact_set(run), ours=True, data=self.data)[0], 0)
+        text = self.page()
+        self.assertIn(r"| \[a link\](https\://example.com) \<b\>M2\</b\>, 16 GB, Mac14,2 | 26.6 | 0.1.4 | "
+                      "``f`<b>x</b>` [a link](https://example.com)`` | fast |", text)
+        self.assertNotIn("| [a link]", text)
+        self.assertNotIn(" <b>M2", text)
+        self.assertEqual(self.run_br("page", check=True)[0], 0)
+
     def test_no_result_yet_and_a_heading_only_with_its_script(self):
         self.assertEqual(self.run_br("page")[0], 0)
         text = self.page()
@@ -1006,6 +1019,34 @@ class TestTheReaders(unittest.TestCase):
                        "source": "ours" if b == "scifact" else "issue", "issue": None if b == "scifact" else 13,
                        "credit": None}
                 self.assertEqual(rows_of("benchmarks/%s/x.json" % b, env), rows)
+
+    def test_a_scifact_rows_chip_and_model_names_are_plain_text(self):
+        result = copy.deepcopy(FIXTURES[("hayfind-bench-scifact", 1)][0])
+        result["machine"]["chip"] = "[a link](https://example.com) <b>bold</b>"
+        result["profile"] = {"embedder": "x`<b>bold</b>` [a link](https://example.com)",
+                             "reranker": "<i>rr</i> [a link](https://example.com)"}
+        facts = BR.scifact_facts(result)
+        env = {"result": result, "date": facts[0], "mac": facts[1], "hayfind": facts[2], "source": "ours",
+               "issue": None, "credit": None}
+        chip = r"\[a link\](https\://example.com) \<b\>bold\</b\>"
+        self.assertEqual(BR.scifact_rows("benchmarks/scifact/x.json", env), [
+            "| [2026-11-25](benchmarks/scifact/x.json) | %s, 24 GB, Mac15,3 | 26.6 | 0.1.4 | "
+            "``x`<b>bold</b>` [a link](https://example.com)`` and `<i>rr</i> [a link](https://example.com)` | full | "
+            "0.835 | 0.944 | 29.5 min | 22.93 s | 7.92 s | ours |" % chip,
+            "| [2026-11-25](benchmarks/scifact/x.json) | %s, 24 GB, Mac15,3 | 26.6 | 0.1.4 | "
+            "``x`<b>bold</b>` [a link](https://example.com)`` | fast | 0.826 | 0.940 | 29.5 min | 7.42 s | 0.22 s | "
+            "ours |" % chip])
+
+    def test_plain_text_and_code_spans(self):
+        for v, want in (("Apple M5 Pro", "Apple M5 Pro"), ("27.2.1", "27.2.1"), (None, "-"), (16, "16"),
+                        ("a_b *c* ~d~", r"a\_b \*c\* \~d\~"), ("<img src=x>", r"\<img src=x\>"),
+                        ("[a](b) ![c](d)", r"\[a\](b) \!\[c\](d)"), ("https://example.com", r"https\://example.com"),
+                        ("WWW.example.com and www.example.com", r"WWW\.example.com and www\.example.com"),
+                        ("a@example.com #12 $x$ &amp; \\", r"a\@example.com \#12 \$x\$ \&amp; \\")):
+            self.assertEqual(BR.plain(v), want, v)
+        for v, want in (("nemotron3-8b", "`nemotron3-8b`"), (None, "`-`"), ("a`b", "``a`b``"),
+                        ("a``b`", "``` a``b` ```"), ("`<b>x</b>`", "`` `<b>x</b>` ``")):
+            self.assertEqual(BR.code(v), want, v)
 
     def test_a_cell_holds_no_character_that_would_end_it(self):
         self.assertEqual(BR.cell("a|b\nc"), "a b c")
