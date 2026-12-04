@@ -40,8 +40,9 @@ the secret itself out of the report) and replaced with `[redacted: <RuleID>]`. T
     its match in the next: a document's sections are joined back by a line break, with the headings its reader put
     in no chunk, and the card rule reads that text; gitleaks reads it again only in a window around each join,
     _join_reach() characters on each side, where the window holds the words of a rule that needn't have them in its
-    match, so no rule runs on text further from its words than that. Every finding is redacted in every chunk
-    holding a part of it (_doc_seams).
+    match, so no rule runs on text further from its words than that. Such a rule's match within 100 characters of
+    its words lies in the window with them, and in a window the app-password rule keeps a match only that near its
+    words. Every finding is redacted in every chunk holding a part of it (_doc_seams).
   * each chunk's header line, and a document's extra strings, links and session-file paths, can repeat a heading
     or other text of its chunks: the text of every finding in a document's chunks or in those windows (a heading in
     no chunk included) is redacted in those too, except inside the document's path or title as they stand there.
@@ -943,8 +944,15 @@ def _drop_twins(t, fs):
 # The price, taken knowingly: a real app password mid-sentence, more than that many characters from the words and not
 # alone on its line, is stored as it is. Prose four four-letter words or a sixteen-letter word long is far commoner in
 # a text that names the words (the steps that make such a password) than a password set apart from them that way.
+# In a join's window (_doc_seams) a finding is kept only near one of its keywords: the window reads two chunks' text
+# together only for the words of one and the match in the other, and a match alone on its line, past that reach of
+# words in another chunk, is stored as it is, as each chunk alone stores it.
 NEAR_RULES = {"ls-google-app-password": 100}
 NEAR_MATCH = {"ls-google-app-password": 19}     # each one's longest match: four groups of four letters, 3 spaces
+# The longest match, in characters, of each of the pinned config's rules whose keywords needn't be in their match
+# (_FAR_KEYWORDS), by gitleaks 8.30.1's regexes; test_s_scan_reach reads them from the gitleaks the package runs.
+FAR_MATCH = {"airtable-personnal-access-token": 82, "facebook-access-token": 59, "sidekiq-sensitive-url": 52,
+             "slack-config-access-token": 178, "slack-webhook-url": 90, "sourcegraph-access-token": 63}
 _MARK = re.compile(r"\[redacted: [^\]\n]*\]")
 _ALONE_BEFORE = re.compile(r"(?:^|[^A-Za-z \t])[ \t]*$")
 _ALONE_AFTER = re.compile(r"[ \t]*(?:$|[^A-Za-z \t])")
@@ -967,24 +975,20 @@ def _near_keyword(low, t, s, e, kws, n, lo):
     return False
 
 
-def _alone(t, s, e, lo, cut=(False, False)):
-    """Whether t[s:e] stands alone on its line (from lo on): see NEAR_RULES. cut: whether t's text starts and ends
-    mid-line (a join's window, _doc_seams); a match on such a line, which t doesn't hold whole, is never alone."""
-    start = t.rfind("\n", 0, s) + 1
+def _alone(t, s, e, lo):
+    """Whether t[s:e] stands alone on its line (from lo on): see NEAR_RULES."""
+    before = t[max(lo, t.rfind("\n", 0, s) + 1):s]
     end = t.find("\n", e)
-    if (cut[0] and start <= lo) or (cut[1] and end < 0):
-        return False
-    before = t[max(lo, start):s]
     after = t[e:end if end >= 0 else len(t)]
     return bool(_ALONE_BEFORE.search(before) and _ALONE_AFTER.match(after)
                 and not _MARK_BEFORE.search(before) and not _MARK_AFTER.match(after))
 
 
-def _drop_far(t, fs, lo=0, cut=(False, False)):
+def _drop_far(t, fs, lo=0, near=False):
     """fs, t's findings in its own lines and columns, without each finding of a NEAR_RULES rule that is neither near
-    one of its keywords nor alone on its line, t read from character lo on (a seam's or slice's prefix lines before
-    lo are the scan's own; cut: _alone's). A finding whose place can't be read is kept (_apply then withholds the
-    item)."""
+    one of its keywords nor alone on its line (with near, a join's window's: not near one of its keywords), t read
+    from character lo on (a seam's or slice's prefix lines before lo are the scan's own). A finding whose place can't
+    be read is kept (_apply then withholds the item)."""
     if not any(f["rule"] in NEAR_RULES for f in fs):
         return fs
     low = t.translate(_GO_LOWER).lower()
@@ -1004,7 +1008,7 @@ def _drop_far(t, fs, lo=0, cut=(False, False)):
                 continue
             s, e = len(b[:bs].decode("utf-8")), len(b[:be].decode("utf-8"))
             kws = [k.lower() for r in R.RULES if r["id"] == f["rule"] for k in (r.get("keywords") or ())]
-            if not (_near_keyword(low, t, s, e, kws, n, lo) or _alone(t, s, e, lo, cut)):
+            if not (_near_keyword(low, t, s, e, kws, n, lo) or (not near and _alone(t, s, e, lo))):
                 continue
         out.append(f)
     return out
@@ -1142,12 +1146,11 @@ def _stage_and_scan(work, name, items, canary, probe, spare, seams=()):
 # as written), reads each redacted chunk as the scan left it, once, and puts what it finds on every chunk of the run
 # holding a part of it.
 
-_Seam = collections.namedtuple("_Seam", "text pre g0 g1 n own members cut", defaults=((False, False),))
+_Seam = collections.namedtuple("_Seam", "text pre g0 g1 n own members near", defaults=(False,))
 # text: the staged text, `pre` characters of prefix lines (_slice_prefix of the run's whole text) and then the run's
 # text from character g0 to g1 (of n); own: the edges of the cuts this seam is for; members: (item index, the window's
-# start in the run's text, its length, its chunk's header length) for every chunk whose window meets [g0, g1); cut:
-# whether the seam's text starts and ends mid-line, for _alone (a join's window, _doc_seams; a run's seams read their
-# edges as line ends, as they always did).
+# start in the run's text, its length, its chunk's header length) for every chunk whose window meets [g0, g1); near:
+# a join's window (_doc_seams), where a NEAR_RULES finding is kept only near one of its keywords (_drop_far).
 
 
 def _cut_runs(texts, idxs):
@@ -1368,11 +1371,15 @@ def _doc_text(texts, idxs, gaps=None):
 
 def _join_reach():
     """How many characters a document's sections are read on each side of a join (_doc_seams): a NEAR_RULES rule's
-    reach (its words within that many characters of its match), its longest match (NEAR_MATCH) and the longest far
-    keyword (_far_keywords). A match within that reach of its words on the other side of a join, or across a heading
-    between (a gap, under 40 characters), lies in the join's window with them: so does every secret the joined reading
-    is for, a rule's words at the end of one section, or in a heading in no chunk, and its match under the next."""
-    return max(NEAR_RULES.values()) + max(NEAR_MATCH.values()) + max(len(k) for k in _far_keywords())
+    reach (its words within that many characters of its match: 100), the longest match of a rule whose words needn't
+    be in it (NEAR_MATCH, FAR_MATCH: slack-config-access-token's 178) and the longest far keyword (_far_keywords: 25),
+    303. A match of such a rule within 100 characters of its words on the other side of a join, or across a heading
+    between (a gap, under 40 characters), lies in the join's window with them and away from its edges: a rule's words
+    at the end of one section, or in a heading in no chunk, and its match under the next, which is what the joined
+    reading is for. A gitleaks rule's match further from its words than that, across a join, is read as each chunk
+    alone reads it, and the app-password rule keeps nothing past its reach in a window (_drop_far)."""
+    return (max(NEAR_RULES.values()) + max(list(NEAR_MATCH.values()) + list(FAR_MATCH.values()))
+            + max(len(k) for k in _far_keywords()))
 
 
 def _doc_seams(texts, idxs, gaps=None):
@@ -1383,10 +1390,11 @@ def _doc_seams(texts, idxs, gaps=None):
     words, and it never runs on text further from them than the window. A rule whose match holds its keyword finds
     more there only in a match across the join itself; with the built-in readers a part after a join starts with a
     heading or a speaker's name, which no such match takes in, and a plug-in reader's joins are read as 0.1.3 read
-    every join (not at all) unless a window holds a far keyword. A window's text may start and end mid-line (cut, for
-    _alone); own: every join in the window. A window the one before already is (a text shorter than a window) is read
-    once. unpinned: how many windows were read on a gitleaks other than BOUNDS_GITLEAKS, whose rules the far keywords
-    may not cover."""
+    every join (not at all) unless a window holds a far keyword. A window's text may start and end mid-line, and a
+    NEAR_RULES finding in it is kept only near one of its keywords (near, _drop_far), never as alone on its line;
+    own: every join in the window. A window the one before already is (a text shorter than a window) is read once.
+    unpinned: how many windows were read on a gitleaks other than BOUNDS_GITLEAKS, whose rules the far keywords may
+    not cover."""
     got = _doc_text(texts, idxs, gaps)
     if got is None:
         return [], 0
@@ -1406,7 +1414,7 @@ def _doc_seams(texts, idxs, gaps=None):
         out.append(_Seam(prefix + text, len(prefix), g0, g1, n,
                          tuple(x for k in joins if g0 <= k < g1 for x in (k, k + 1)),
                          tuple(m for m in members if m[1] < g1 and m[1] + m[2] > g0),
-                         (g0 > 0 and body[g0 - 1] != "\n", g1 < n and body[g1] != "\n")))
+                         True))
     if not out:
         return [], 0
     return out, 0 if _gitleaks_version() == BOUNDS_GITLEAKS else len(out)
@@ -1699,7 +1707,7 @@ def scan_and_redact(items, staging_dir, runs=(), cards=None):
         more, marked = {}, []
         for j, s in enumerate(seams):
             fs, seen = _item_findings(s.text, None, units[n_items + j], found)
-            fs = _drop_far(s.text, _drop_twins(s.text, fs), s.pre, s.cut)
+            fs = _drop_far(s.text, _drop_twins(s.text, fs), s.pre, s.near)
             rules = [f["rule"] for f in fs]
             if not seen:                                 # gitleaks never read the seam: its chunks are withheld
                 withhold(s, rules + [UNSCANNED])
@@ -1831,7 +1839,7 @@ def scan_and_redact(items, staging_dir, runs=(), cards=None):
                     skipped += 0 if seen else 1
             for c, ((_j, s, _kept), (text, places)) in enumerate(zip(marked, checks)):
                 fs, seen = _item_findings(text, None, units2[len(redone) + c], again)
-                fs = _drop_far(text, _drop_twins(text, fs), s.pre, s.cut)
+                fs = _drop_far(text, _drop_twins(text, fs), s.pre, s.near)
                 bad = {}                                 # item index -> the rules that withhold it
                 every = [i for i, _a, _n, _h in s.members]
                 try:

@@ -7,14 +7,25 @@ TestJoinWindows, without gitleaks: a document's sections were read joined as one
 stretches around each join whose prefix lines held the far keywords of the whole document), so a rule whose words
 needn't be in its match (the app-password rule, six of gitleaks') ran on all of it once its words were anywhere in the
 document. Now only a window around each join is read, redact._join_reach() characters on each side, and only where
-one of those words is in the window; its prefix lines hold that window's own.
+one of those words is in the window; its prefix lines hold that window's own. The window was first as wide as the
+app-password rule needs; a longer match of one of the six gitleaks rules, within the same 100 characters of its
+words across a join, then ran past the window's edge and was read nowhere. Each such rule's longest match now counts
+in the reach.
+TestMatchLengths, with the gitleaks binary's own config: the longest match of each rule the reach counts is what
+redact.NEAR_MATCH and redact.FAR_MATCH say.
 
 TestFarProse, with gitleaks: ordinary prose with a run of four 4-letter words or a 16-letter word, in a dated line, a
 list line, a heading or the title, sections away from the words "app password" in the same document, a document of
 over 96,000 bytes among them. The app-password rule kept such a match as "alone on its line" in the joined text,
 thousands of characters from its words, and it was redacted, in the title and the header lines too; it is stored as
-written now. So is a match on the other side of a join from its words that lies past the window, while an app
-password alone on its line inside the window is still redacted.
+written now. So is a match on the other side of a join from its words that lies past the window. Inside a window the
+rule kept a match alone on its line too, past its 100 characters, which redacted such a list line under the next
+heading; in a window it now keeps a match only within 100 characters of its words, as a chunk on its own across the
+join would (it never held the words), so a real app password alone on its line past them is stored as it is there.
+TestFarRulesAcrossAJoin, with gitleaks: a token of a rule that needs its word anywhere, its word ending the section
+before and the token a line under the next heading, within 100 characters of it: redacted.
+TestWindowEdges, with gitleaks: a window that starts or ends inside a line, right beside a run of four 4-letter words
+or a 16-letter word, read the cut line as if the run stood alone on it, and redacted it; stored as written now.
 
 TestFindingTextElsewhere, with gitleaks: a 16-letter word in a file's path, or such a word or four 4-letter words as
 a document's title, that the app-password rule took in a chunk's header line, near its words or alone on that line,
@@ -99,6 +110,21 @@ def text_of(*parts):
 
 def app_password():
     return " ".join("".join(secrets.choice(LOWER) for _ in range(4)) for _ in range(4))
+
+
+def random_of(chars, n):
+    return "".join(secrets.choice(chars) for _ in range(n))
+
+
+HEX = "0123456789abcdef"
+ALNUM = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+
+
+def joined(doc):
+    """(whole text, members, joins) of a document's sections read joined, as the scan joins them."""
+    texts = [X._clean(ch.text) for ch in doc.chunks]
+    gaps = {p: [X._clean(g) for g in gs] for p, gs in X._gap_map(doc).items()}
+    return X._doc_text(texts, list(range(len(texts))), gaps)
 
 
 def mkdtemp(prefix):
@@ -237,30 +263,107 @@ class TestJoinWindows(unittest.TestCase):
             self.assertIn("## App password", s.text[s.pre:])
 
     def test_the_reach(self):
-        """The app-password rule's own reach (its words within 100 characters of its match), its longest match (19)
-        and the longest far keyword: a match within the rule's reach of its words, on either side of a join, lies in
-        one window with them."""
+        """The app-password rule's own reach (its words within 100 characters of its match), the longest match of
+        that rule and of the six gitleaks rules whose words needn't be in their match, and the longest of their
+        words: such a match within 100 characters of its words, on either side of a join, lies in one window with
+        them, away from the window's edges (a finding at an edge is left to another seam)."""
         n = X.NEAR_RULES[APP]
-        self.assertEqual(reach(), n + 19 + max(len(k) for k in X._far_keywords()))
-        word = "app-specific password"
-        for k, apart in enumerate((0, 40, n - 1)):
-            with self.subTest(apart=apart):
-                pw = app_password()
-                fill = ("w" * (apart - 1) + " ") if apart else ""
-                after = text_of(prose(600, 13), "Mail client, the " + word, "## Mail", fill[9:] + pw, prose(600, 14))
-                before = text_of(prose(600, 15), "The mail client: " + pw, "## Mail", fill[9:] + word, prose(600, 16))
-                for m, text in enumerate((after, before)):
-                    first, second = (word, pw) if m == 0 else (pw, word)
-                    gone = text.index(second) - (text.index(first) + len(first))
-                    self.assertLessEqual(gone, max(apart, 9))
-                    doc = file_doc(text, "notes/reach-%d-%d.md" % (k, m))
-                    self.assertEqual(len(doc.chunks), 2)
-                    seams, (body, _members, joins) = self.seams(doc)
-                    self.assertTrue(seams)
-                    for s in seams:
-                        self.check_window(s, body, joins)
-                        self.assertIn(word, s.text[s.pre:])
-                        self.assertIn(pw, s.text[s.pre:])
+        longest = max(list(X.NEAR_MATCH.values()) + list(X.FAR_MATCH.values()))
+        word = max(X._far_keywords(), key=len)
+        self.assertEqual(reach(), n + longest + len(word))
+        match = "Q" * longest                            # where a match is, not what: gitleaks doesn't run here
+        for k, apart in enumerate((30, 60, n - 1)):
+            for m in range(2):
+                with self.subTest(apart=apart, words_first=m == 0):
+                    def make(f):
+                        if m == 0:
+                            return text_of(prose(900, 13), "Notes, the " + word, "## Mail", "w" * f + " " + match,
+                                           prose(900, 14))
+                        return text_of(prose(900, 15), "w " + match + " " + "w" * f, "## Mail", word + " notes.",
+                                       prose(900, 16))
+                    f = apart
+                    for _ in range(20):
+                        doc = file_doc(make(f), "notes/reach-%d-%d.md" % (k, m))
+                        body, _members, joins = joined(doc)
+                        a, b = body.index(word), body.index(match)
+                        gone = b - (a + len(word)) if m == 0 else a - (b + len(match))
+                        if gone == apart or f + apart - gone < 1:
+                            break
+                        f += apart - gone
+                    self.assertEqual(gone, apart)
+                    self.assertEqual(len(joins), 1)
+                    seams, _whole = self.seams(doc)
+                    self.assertEqual(len(seams), 1)
+                    s = seams[0]
+                    self.check_window(s, body, joins)
+                    self.assertTrue(s.g0 < min(a, b) and max(a + len(word), b + len(match)) < s.g1)
+
+
+try:                                                         # Python 3.11 and later
+    from re import _constants as RC, _parser as RP
+except ImportError:                                          # 3.9
+    import sre_constants as RC
+    import sre_parse as RP
+
+# gitleaks 8.30.1's default rules whose words needn't be in their match (test_s_fragment_cuts checks the list).
+FAR_DEFAULT = ("airtable-personnal-access-token", "facebook-access-token", "sidekiq-sensitive-url",
+               "slack-config-access-token", "slack-webhook-url", "sourcegraph-access-token")
+REPEATS = tuple(getattr(RC, n) for n in ("MAX_REPEAT", "MIN_REPEAT", "POSSESSIVE_REPEAT") if hasattr(RC, n))
+POSIX = {"alnum": "A-Za-z0-9", "alpha": "A-Za-z", "digit": "0-9", "lower": "a-z", "upper": "A-Z", "xdigit": "0-9A-Fa-f"}
+
+
+def default_regexes():
+    """{rule id: regex} of the default config embedded in the gitleaks the package runs."""
+    with open(REAL, "rb") as f:
+        data = f.read()
+    i = data.find(b"# This file has been auto-generated. Do not edit manually.")
+    j = i
+    while j < len(data) and (32 <= data[j] < 127 or data[j] in (9, 10, 13)):
+        j += 1
+    out = {}
+    for block in data[i:j].decode("ascii").split("\n[[rules]]\n")[1:]:
+        rid = re.search(r'^id = "([^"]+)"$', block, re.M).group(1)
+        rx = re.search(r"^regex = '''(.*?)'''$", block, re.M)
+        if rx:
+            out[rid] = rx.group(1)
+    return out
+
+
+def longest(rx):
+    """The most characters a match of rx (Go's syntax, its (?i) only at the start) can take."""
+    def chars(seq):
+        total = 0
+        for op, av in seq:
+            if op in (RC.LITERAL, RC.NOT_LITERAL, RC.ANY, RC.IN):
+                total += 1
+            elif op is RC.SUBPATTERN:
+                total += chars(av[-1])
+            elif op is RC.BRANCH:
+                total += max(chars(b) for b in av[1])
+            elif op in REPEATS:
+                lo, hi, sub = av
+                if hi == RC.MAXREPEAT:
+                    raise ValueError("a repeat without a bound")
+                total += hi * chars(sub)
+            elif op not in (RC.AT, RC.ASSERT, RC.ASSERT_NOT):
+                raise ValueError("unhandled %s" % op)
+        return total
+    return chars(RP.parse(re.sub(r"\[:(\w+):\]", lambda m: POSIX[m.group(1)], rx)))
+
+
+class TestMatchLengths(unittest.TestCase):
+    def test_the_app_password_rule(self):
+        rx = [r["regex"] for r in X.R.RULES if r["id"] == APP][0]
+        self.assertEqual(X.NEAR_MATCH, {APP: longest(rx)})
+        self.assertEqual(sorted(X.NEAR_MATCH), sorted(X.NEAR_RULES))
+
+    @unittest.skipUnless(HAVE_GITLEAKS, "reads the config inside the gitleaks binary")
+    def test_the_far_default_rules(self):
+        """Of the gitleaks the package runs, as its pinned bounds are (test_s_fragment_cuts)."""
+        rules = default_regexes()
+        self.assertEqual(sorted(X.FAR_MATCH), sorted(FAR_DEFAULT))
+        self.assertEqual(X.FAR_MATCH, {rid: longest(rules[rid]) for rid in FAR_DEFAULT})
+        self.assertEqual(max(X.FAR_MATCH.values()), 178)          # slack-config-access-token's
 
 
 # ------------------------------------------------------------------ ordinary prose far from the words
@@ -324,23 +427,137 @@ class TestFarProse(Staging, unittest.TestCase):
         self.assertGreater(len(text.encode("utf-8")), X.SLICE_BYTES)
         self.assert_as_written([doc])
 
-    def test_an_app_password_alone_inside_the_window_is_still_redacted(self):
-        """Further than 100 characters from its words, alone on its line, on the other side of a join: inside the
-        window, so it is redacted, as it would be in one chunk."""
+    def test_a_list_line_inside_the_window_past_the_words_reach(self):
+        """Under the next heading, a line alone more than 100 characters after the words but inside the window: in a
+        window the rule keeps only a match within its reach of its words."""
+        for k, line in enumerate(("- " + WORD16 + ".", "1. " + RUN4 + ".", RUN4)):
+            with self.subTest(line=line):
+                text = text_of(prose(500, 115 + k), KEY_LINE, "## Week two", prose(105, 118 + k), line,
+                               prose(600, 121 + k))
+                doc = file_doc(text, "notes/week-%d.md" % k)
+                body, _members, joins = joined(doc)
+                at = body.index(line)
+                self.assertGreater(at - (body.index("app password") + len("app password")), X.NEAR_RULES[APP])
+                self.assertLess(at + len(line), joins[0] + reach())
+                self.assert_as_written([doc, page_doc(text, "week-%d" % k)])
+
+    def test_an_app_password_alone_past_its_words_reach_inside_the_window(self):
+        """Further than 100 characters from its words, alone on its line, on the other side of a join, inside the
+        window: stored as it is, as a chunk on its own stores it (its words are in the other chunk). Within 100
+        characters, on either side of the join, it is redacted."""
         pw = app_password()
         line = "Set up in the account settings for the laptop mail client, on the second machine as well, today."
         text = text_of(prose(500, 110), "Here is the new app password:", "## Mail", line, pw, prose(400, 111))
-        gap = text.index(pw) - (text.index("app password") + len("app password"))
-        self.assertGreater(gap, X.NEAR_RULES[APP])
-        self.assertLess(text.index(pw) + len(pw) - text.index("## Mail"), reach())
         doc = file_doc(text, "notes/alone.md")
+        body, _members, joins = joined(doc)
+        self.assertGreater(body.index(pw) - (body.index("app password") + len("app password")), X.NEAR_RULES[APP])
+        self.assertLess(body.index(pw) + len(pw), joins[0] + reach())
         self.assertFalse([ch for ch in doc.chunks if pw in ch.text and "app password" in ch.text])
-        kept, stats = X.redact_docs([doc], self.staging)
-        self.assertEqual(len(kept), 1)
-        for ch in kept[0].chunks:
-            self.assertNotIn(pw, ch.text)
-        self.assertEqual(stats["redactions." + APP], 1)
-        self.assert_nothing_staged()
+        self.assert_as_written([doc])
+        near = [text_of(prose(500, 112), "Here is the new app password:", "## Mail", "For the laptop:", pw,
+                        prose(400, 113)),
+                text_of(prose(500, 114), "For the laptop mail client:", pw, "## Mail", "That was the app password.",
+                        prose(400, 115))]
+        for k, text in enumerate(near):
+            with self.subTest(words_first=k == 0):
+                doc = file_doc(text, "notes/near-%d.md" % k)
+                self.assertFalse([ch for ch in doc.chunks if pw in ch.text and "app password" in ch.text])
+                kept, stats = X.redact_docs([doc], self.staging)
+                self.assertEqual(len(kept), 1)
+                for ch in kept[0].chunks:
+                    self.assertNotIn(pw, ch.text)
+                self.assertEqual(stats["redactions." + APP], 1)
+                self.assert_nothing_staged()
+
+
+# ------------------------------------------------------------------ a far rule's token under the next heading
+
+@unittest.skipUnless(HAVE_GITLEAKS, "the secret scan needs gitleaks")
+class TestFarRulesAcrossAJoin(Staging, unittest.TestCase):
+    def token_after(self, word, token, seed, apart=95):
+        """A text whose first section ends with `word` and whose token stands a line under the next heading,
+        `apart` characters after the word in the joined text."""
+        f = 60
+        for _ in range(20):
+            line = ("The one for the shared view, set up this week by the team " + "w" * 200)[:f] + ":"
+            text = text_of(prose(400, seed), "Notes for the %s base" % word, "## Access", line, token,
+                           prose(400, seed + 1))
+            doc = file_doc(text, "notes/far-%d.md" % seed)
+            body, _members, joins = joined(doc)
+            gone = body.index(token) - (body.index(word) + len(word))
+            if gone == apart:
+                break
+            f += apart - gone
+        self.assertEqual(gone, apart)
+        self.assertEqual(len(joins), 1)
+        self.assertLess(body.index(word), joins[0])
+        self.assertFalse([ch for ch in doc.chunks if token in ch.text and word in ch.text.lower()])
+        return text, doc
+
+    def check(self, word, token, rule, seed):
+        text, doc = self.token_after(word, token, seed)
+        for d in (doc, page_doc(text, "far-%d" % seed)):
+            with self.subTest(doc=d.doc_id):
+                kept, stats = X.redact_docs([d], self.staging)
+                self.assertEqual([k.doc_id for k in kept], [d.doc_id])
+                for ch in kept[0].chunks:
+                    self.assertNotIn(token, ch.text)
+                self.assertGreaterEqual(stats["redactions." + rule], 1)
+                self.assert_nothing_staged()
+
+    def test_an_airtable_token(self):
+        """82 characters long: past the app-password rule's own longest match, so it ran past a narrower window."""
+        token = "pat" + random_of(ALNUM, 14) + "." + random_of(HEX, 64)
+        self.check("airtable", token, "airtable-personnal-access-token", 200)
+
+    def test_a_facebook_token(self):
+        token = "9" + random_of("0123456789", 15) + "|" + random_of("abcdefghijkmnopqrsuvwxyz0123456789", 40)
+        self.check("facebook", token, "facebook-access-token", 210)
+
+    def test_a_sourcegraph_token(self):
+        self.check("sourcegraph", random_of(HEX, 40), "sourcegraph-access-token", 220)
+
+
+# ------------------------------------------------------------------ a window's edge inside a line
+
+@unittest.skipUnless(HAVE_GITLEAKS, "the secret scan needs gitleaks")
+class TestWindowEdges(Staging, unittest.TestCase):
+    """A window starts or ends inside a line, right beside the run: the words on the other side of the join, past
+    100 characters, so only reading the cut line as one the run stands alone on would take it."""
+
+    def at_edge(self, word, start, seed):
+        r, f = reach(), 200
+        for _ in range(40):
+            if start:      # the window starts at the space before the run; the words after the join
+                text = text_of(prose(300, seed), "garden " + word + ".", "w" * f + " garden.", "## Week two",
+                               "The app password steps.", prose(400, seed + 1))
+            else:          # the window ends at the space after the run; the words before the join
+                text = text_of(prose(400, seed), "The app password steps.", "## Week two",
+                               "." * f + " " + word + " garden.", prose(300, seed + 1))
+            doc = file_doc(text, "notes/edge-%d.md" % seed)
+            body, _members, joins = joined(doc)
+            at = body.index(word)
+            d = (joins[0] - r) - (at - 1) if start else (at + len(word) + 1) - (joins[0] + 1 + r)
+            if d == 0:
+                break
+            f -= d
+        self.assertEqual(d, 0)
+        self.assertEqual(len(joins), 1)
+        cut = body[at - 1:at + len(word) + 1]
+        self.assertEqual(cut, " " + word + (" " if not start else "."))
+        return text, doc
+
+    def test_a_window_that_starts_beside_a_run(self):
+        for k, word in enumerate((RUN4, WORD16)):
+            with self.subTest(word=word):
+                _text, doc = self.at_edge(word, True, 300 + 10 * k)
+                self.assert_as_written([doc])
+
+    def test_a_window_that_ends_beside_a_run(self):
+        for k, word in enumerate((RUN4, WORD16)):
+            with self.subTest(word=word):
+                _text, doc = self.at_edge(word, False, 400 + 10 * k)
+                self.assert_as_written([doc])
 
 
 # ------------------------------------------------------------------ a finding's text in the path, title and headers
