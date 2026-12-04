@@ -1,0 +1,1079 @@
+"""test_s_benchmark_results.py - scripts/benchmark_results.py, the one door every benchmark run's file goes through
+into docs/benchmarks/: the repository's own files and page, check, add, uncredit and page.
+
+    scripts/run-tests.sh test_s_benchmark_results
+
+* **The repository's own files.** docs/benchmarks.md shows what the files in docs/benchmarks/ hold (the test that
+  fails when they disagree), with each of its two markers once; every file is in a known benchmark's folder, so the
+  old set can't linger beside them; every name comes from its own date and Mac, the numbers unique; every file is
+  written as the benchmark scripts write JSON; no run is there twice; the files and the page are ASCII. From each
+  file's result the test derives its benchmark, result_contract, result_version, script_sha256, hayfind, date and
+  mac again. A runner speed file's attachment_sha256 is its result's, as the kit writes it; SciFact files that share
+  one rebuild that set together, and only the three November files, which rebuild the old set, lack a SHA-256.
+  Their source, issue, credit and script_commit come from the issue and the history, which a one-commit checkout
+  doesn't have: check and the temporary repository test those.
+* **check, on stand-ins.** A temporary git repository holds stand-in benchmark scripts whose combine writes a pair or
+  a set deterministically. check finds the commit of the script that made a file; calls combine with the options the
+  file records (a pair declared --same-weights no passes, and fails when the option is dropped); takes a written
+  pair whatever combine's exit code; refuses an edited script, no SHA-256 (the pinned November set aside), two of
+  them, a pair whose checks don't follow from its runs, runs from two Macs, Osaurus first, another runner, a run's
+  own file, a name given with --refuse, a result already in, and a version REF never held; refuses the author's
+  username in an uncredited file (exit 3, saying it is the author's, without the name) and takes it in a credited
+  one; passes a pair whose only difference is its count of values left out; and passes the pinned November set
+  without --data, while the same set with one byte changed doesn't.
+* **add, uncredit and page.** add numbers a second run on the same day and Mac 2, never reuses a removed file's
+  number, makes a set a file per run in label order and a pair one file, never writes over a file, puts credit in
+  only with --credit and --issue, and changes only the generated part of the page. uncredit sets credit to null,
+  changes nothing else, and fails on a file with no credit. page --check fails on an edited cell and on an edited
+  file; a second version starts a table of its own above the first; every reader still reads its fixture, one per
+  result contract and version ever read.
+* **Pinned.** The map of the kit's matched pairs has exactly the kit's keys and ids; the subcommands, options, help
+  texts and exit codes are pinned.
+
+Standard library only; runs on /usr/bin/python3 3.9. Nothing reaches the network; every folder it writes is a temp
+folder, and the repository's own files are only read.
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import copy
+import hashlib
+import importlib.util
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+import _harness  # noqa: F401  (refuses a real HOME before anything here runs)
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts" / "benchmark_results.py"
+KIT = ROOT / "scripts" / "bench_runner_speed.py"
+
+
+def load(path, name):
+    sys.dont_write_bytecode = True
+    spec = importlib.util.spec_from_file_location(name, str(path))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+BR = load(SCRIPT, "benchmark_results") if SCRIPT.is_file() else None
+needs_script = unittest.skipUnless(BR is not None, "scripts/ is only in a work tree")
+SET_CONTRACT, PAIR_CONTRACT = "hayfind-bench-scifact-set", "hayfind-bench-runner-speed-pair"
+
+
+def dump(doc):
+    return json.dumps(doc, ensure_ascii=False, indent=1, sort_keys=True) + "\n"
+
+# ------------------------------------------------------------------ the repository's own files
+
+
+@needs_script
+class TestTheRepositorysFiles(unittest.TestCase):
+    def files(self):
+        top = ROOT / "docs" / "benchmarks"
+        return sorted(p for p in top.rglob("*") if p.is_file()) if top.is_dir() else []
+
+    def test_the_page_shows_what_the_files_hold(self):
+        old, new = BR.page_text(str(ROOT))
+        if old != new:
+            import difflib
+            diff = "".join(difflib.unified_diff(old.splitlines(True), new.splitlines(True), "docs/benchmarks.md",
+                                                "what the files make", n=1))
+            self.fail("docs/benchmarks.md doesn't show what docs/benchmarks/ holds; run python3 "
+                      "scripts/benchmark_results.py page\n" + diff[:4000])
+
+    def test_each_marker_is_there_once(self):
+        lines = (ROOT / "docs" / "benchmarks.md").read_text(encoding="utf-8").split("\n")
+        self.assertEqual((lines.count(BR.BEGIN), lines.count(BR.END)), (1, 1))
+        self.assertLess(lines.index(BR.BEGIN), lines.index(BR.END))
+
+    def test_every_file_is_in_a_known_benchmarks_folder(self):
+        top = ROOT / "docs" / "benchmarks"
+        self.assertTrue(top.is_dir())
+        for p in sorted(top.iterdir()):
+            self.assertTrue(p.is_dir() and not p.is_symlink() and p.name in BR.BENCHMARKS, p.name)
+        self.assertFalse((top / "scifact-2026-11.json").exists())
+        got = BR.accepted(str(ROOT))
+        self.assertEqual(sum(len(v) for v in got.values()), len(self.files()))
+
+    def test_every_name_comes_from_its_own_date_and_mac(self):
+        seen = set()
+        for b, items in BR.accepted(str(ROOT)).items():
+            for name, env in items:
+                date, mac, _hayfind = BR.BENCHMARKS[b]["readers"][(env["result_contract"], env["result_version"])][0](
+                    env["result"])
+                m = BR.FILE_NAME.fullmatch(name)
+                self.assertEqual((m.group(1), m.group(2)), (date, BR.mac_part(mac["model"])), name)
+                self.assertNotIn((b, name), seen)
+                seen.add((b, name))
+        self.assertEqual(len(seen), len(self.files()))
+
+    def test_every_file_is_written_as_the_scripts_write_json(self):
+        for p in self.files():
+            raw = p.read_bytes()
+            self.assertEqual(dump(json.loads(raw.decode("utf-8"))).encode("utf-8"), raw, p.name)
+
+    def test_no_run_is_there_twice(self):
+        seen = {}
+        for b, items in BR.accepted(str(ROOT)).items():
+            for name, env in items:
+                runs = BR.runs_of(b, env["result"]) if b == "runner-speed" else [env["result"]]
+                for r in runs:
+                    key = BR.canonical(r)
+                    self.assertNotIn(key, seen, "%s/%s holds a run %s holds" % (b, name, seen.get(key)))
+                    seen[key] = "%s/%s" % (b, name)
+
+    def test_the_files_and_the_page_are_ascii(self):
+        for p in self.files() + [ROOT / "docs" / "benchmarks.md"]:
+            data = p.read_bytes()
+            self.assertEqual([c for c in data if c > 126 or (c < 32 and c not in (10,))], [], p.name)
+
+    def test_each_envelope_follows_from_its_result(self):
+        for b, items in BR.accepted(str(ROOT)).items():
+            for name, env in items:
+                with self.subTest(file=name):
+                    r = env["result"]
+                    self.assertEqual(env["benchmark"], b)
+                    self.assertEqual((env["result_contract"], env["result_version"]), (r["contract"], r["version"]))
+                    date, mac, hayfind = BR.BENCHMARKS[b]["readers"][(r["contract"], r["version"])][0](r)
+                    self.assertEqual((env["date"], env["mac"], env["hayfind"]), (date, mac, hayfind))
+                    shas = [x.get("script_sha256") for x in (BR.runs_of(b, r) if b == "runner-speed" else [r])]
+                    if env["script_sha256"] is None:
+                        self.assertEqual((b, env["attachment_sha256"], env["script_commit"]),
+                                         ("scifact", BR.NOVEMBER_SET_SHA256, None))
+                        self.assertEqual(shas, [None])
+                    else:
+                        self.assertTrue(BR.SHA256.fullmatch(env["script_sha256"]))
+                        self.assertEqual(set(shas), {env["script_sha256"]})
+                        self.assertTrue(re.fullmatch(r"[0-9a-f]{40}", env["script_commit"] or ""))
+
+    def test_each_attachment_sha256_is_what_came_in(self):
+        sets = {}
+        for b, items in BR.accepted(str(ROOT)).items():
+            for name, env in items:
+                if b == "runner-speed":
+                    self.assertEqual(env["attachment_sha256"], BR.sha256_of(dump(env["result"]).encode("utf-8")), name)
+                else:
+                    sets.setdefault(env["attachment_sha256"], []).append(env["result"])
+        for sha, runs in sets.items():
+            doc = {"contract": SET_CONTRACT, "version": 1, "runs": sorted(runs, key=lambda r: r["run"])}
+            self.assertEqual(BR.sha256_of(dump(doc).encode("utf-8")), sha)
+        if sets:
+            self.assertIn(BR.NOVEMBER_SET_SHA256, sets)
+            self.assertEqual(len(sets[BR.NOVEMBER_SET_SHA256]), 3)
+
+# ------------------------------------------------------------------ stand-in benchmark scripts
+
+
+# The stand-in kit: combine copies run's fields (counting the rest as left out), refuses a name given with --refuse
+# (exit 3), writes the pair with checks that follow from the runs and --same-weights, and exits 1 when a check
+# failed (4 for the planned model), the file written all the same.
+KIT_STANDIN = r'''import argparse, json, os, re, sys
+FIELDS = ("contract", "version", "date", "script_sha256", "machine", "runner", "model", "rates", "notes")
+
+
+def dump(doc):
+    return json.dumps(doc, ensure_ascii=False, indent=1, sort_keys=True) + "\n"
+
+
+def judge(r):
+    return "slower" if r < 0.9 else "faster" if 1 / r < 0.9 else "about as fast"
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="bench_runner_speed.py")
+    sub = ap.add_subparsers(dest="cmd")
+    c = sub.add_parser("combine")
+    c.add_argument("--same-weights", choices=("yes", "no"))
+    c.add_argument("--refuse", action="append", default=[])
+    c.add_argument("--out", required=True)
+    c.add_argument("runs", nargs="*")
+    a = ap.parse_args()
+    if any(len(n) < 3 for n in a.refuse):
+        print("usage: --refuse takes names of 3 characters or more", file=sys.stderr)
+        return 2
+    runs, left = [], []
+    for p in a.runs:
+        text = open(p, encoding="utf-8").read()
+        for n in a.refuse:
+            if re.search(r"(?<![A-Za-z0-9])%s(?![A-Za-z0-9])" % re.escape(n), text, re.I):
+                print("refused: %s holds a name; not combined" % os.path.basename(p), file=sys.stderr)
+                return 3
+        doc = json.loads(text)
+        if doc.get("contract") != "hayfind-bench-runner-speed":
+            print("failed: %s isn't a run file of this script" % os.path.basename(p), file=sys.stderr)
+            return 1
+        kept = {k: v for k, v in doc.items() if k in FIELDS}
+        runs.append(kept)
+        left.append(len(doc) - len(kept))
+    x, y = runs
+    checks = [{"check": "same_mac", "held": x["machine"] == y["machine"]},
+              {"check": "same_weights", "held": a.same_weights != "no"},
+              {"check": "long_answers", "held": "short" not in x.get("notes", []) + y.get("notes", [])}]
+    overall = {}
+    for m in ("prefill", "decode"):
+        r = round(y["rates"][m] / x["rates"][m], 3)
+        overall[m] = {"ratio": r, "verdict": judge(r) if all(c["held"] for c in checks) else "not comparable"}
+    pair = {"contract": "hayfind-bench-runner-speed-pair", "version": 1, "first": x, "second": y, "checks": checks,
+            "left_out": {"first": left[0], "second": left[1]}, "results": {"overall": overall},
+            "same_weights_declared": a.same_weights}
+    if os.path.lexists(a.out):
+        print("refused: %s is there already" % os.path.basename(a.out), file=sys.stderr)
+        return 3
+    with open(a.out, "w", encoding="utf-8") as f:
+        f.write(dump(pair))
+    failed = not all(c["held"] for c in checks)
+    print("wrote %s" % os.path.basename(a.out), file=sys.stderr)
+    return (4 if x["model"]["id"] == "planned-model" else 1) if failed else 0
+
+
+sys.exit(main())
+'''
+
+# The stand-in SciFact script: combine puts result.json files into one set in label order, refuses a name given with
+# --refuse, and with --data a run that holds one of that folder's query texts.
+SCIFACT_STANDIN = r'''import argparse, json, os, re, sys
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="bench_scifact.py")
+    sub = ap.add_subparsers(dest="cmd")
+    c = sub.add_parser("combine")
+    c.add_argument("--out", required=True)
+    c.add_argument("--refuse", action="append", default=[])
+    c.add_argument("--data")
+    c.add_argument("results", nargs="+")
+    a = ap.parse_args()
+    texts = []
+    if a.data:
+        with open(os.path.join(a.data, "queries.jsonl"), encoding="utf-8") as f:
+            texts = [json.loads(ln)["text"].lower() for ln in f if ln.strip()]
+    runs = []
+    for p in a.results:
+        text = open(p, encoding="utf-8").read()
+        for n in a.refuse:
+            if re.search(r"(?<![A-Za-z0-9])%s(?![A-Za-z0-9])" % re.escape(n), text, re.I):
+                print("bench: failed: run/result.json names a name; not combined", file=sys.stderr)
+                return 1
+        if any(t in text.lower() for t in texts):
+            print("bench: failed: run/result.json holds the text of a query; not combined", file=sys.stderr)
+            return 1
+        runs.append(json.loads(text))
+    runs.sort(key=lambda r: r["run"])
+    with open(a.out, "w", encoding="utf-8") as f:
+        json.dump({"contract": "hayfind-bench-scifact-set", "version": 1, "runs": runs}, f, ensure_ascii=False,
+                  indent=1, sort_keys=True)
+        f.write("\n")
+    return 0
+
+
+sys.exit(main())
+'''
+
+MAC = {"model": "Mac14,2", "chip": "Apple M2", "memory_gb": 16, "macos": "26.6"}
+PAGE = """# Benchmarks
+
+Text above the tables.
+
+%s
+
+%s
+
+## How to rerun
+
+Text below the tables.
+""" % ("<!-- Written by scripts/benchmark_results.py page from the files in docs/benchmarks/. Edit those, not this "
+       "part. -->", "<!-- End of the part scripts/benchmark_results.py page writes. -->")
+QUERY = "do herons fold their wings at night"
+
+
+def git_env(home):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(HOME=home, GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="Stand In", GIT_AUTHOR_EMAIL="standin@example.com",
+               GIT_COMMITTER_NAME="Stand In", GIT_COMMITTER_EMAIL="standin@example.com", GIT_TERMINAL_PROMPT="0")
+    return env
+
+
+def has_git():
+    try:
+        return subprocess.run(["git", "--version"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              timeout=60).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+needs_git = unittest.skipUnless(has_git(), "check and add need git")
+
+
+@needs_script
+@needs_git
+class Repo(unittest.TestCase):
+    """A temporary repository with this benchmark_results.py, the two stand-in scripts and a page, on main."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="br-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, str(self.tmp), True)
+        self.home = self.tmp / "home"
+        self.home.mkdir()
+        self.root = self.tmp / "repo"
+        (self.root / "scripts").mkdir(parents=True)
+        (self.root / "docs").mkdir()
+        shutil.copyfile(str(SCRIPT), str(self.root / "scripts" / "benchmark_results.py"))
+        (self.root / "docs" / "benchmarks.md").write_text(PAGE, encoding="utf-8")
+        self.git("init", "-q")
+        self.git("symbolic-ref", "HEAD", "refs/heads/main")
+        self.kit_sha = self.commit_script("bench_runner_speed.py", KIT_STANDIN)
+        self.kit_commit = self.head()
+        self.scifact_sha = self.commit_script("bench_scifact.py", SCIFACT_STANDIN)
+        self.work = self.tmp / "in"
+        self.work.mkdir()
+        self.n = 0
+        self.data = self.tmp / "data"
+        self.data.mkdir()
+        (self.data / "queries.jsonl").write_text(json.dumps({"_id": "1", "text": QUERY}) + "\n", encoding="utf-8")
+
+    def git(self, *args):
+        r = subprocess.run(["git", "-C", str(self.root)] + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           env=git_env(str(self.home)), timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace"))
+        return r.stdout.decode("utf-8")
+
+    def commit_script(self, name, text, message="a script"):
+        (self.root / "scripts" / name).write_text(text, encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", message)
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+    def head(self):
+        return self.git("rev-parse", "HEAD").strip()
+
+    # -- runs and the files combine writes
+
+    def run_file(self, runner="ollama", date="2026-12-14", mac=None, sha=None, model=None, rates=None, **over):
+        doc = {"contract": "hayfind-bench-runner-speed", "version": 1, "date": date, "script_sha256": sha or self.kit_sha,
+               "machine": dict(mac or MAC), "runner": {"name": runner, "version": "0.40.19" if runner == "ollama"
+                                                       else "1.0.16"},
+               "model": {"id": model or ("qwen3.5:4b-nvfp4" if runner == "ollama" else
+                                         "mlx-community/Qwen3.5-4B-nvfp4")},
+               "rates": rates or ({"prefill": 1000.0, "decode": 50.0} if runner == "ollama" else
+                                  {"prefill": 1420.0, "decode": 48.5}),
+               "notes": []}
+        doc.update(over)
+        return doc
+
+    def combine(self, script, args, inputs, out=None):
+        """The stand-in's combine run on files of `inputs`, the file it wrote (or None) and its exit code."""
+        self.n += 1
+        d = self.work / ("c%d" % self.n)
+        d.mkdir()
+        paths = []
+        for i, doc in enumerate(inputs, 1):
+            sub = d / ("r%d" % i)
+            sub.mkdir()
+            p = sub / ("result.json" if script == "bench_scifact.py" else "run.json")
+            p.write_text(json.dumps(doc), encoding="utf-8")
+            paths.append(str(p))
+        out = Path(out) if out else d / ("pair.json" if script == "bench_runner_speed.py" else "set.json")
+        r = subprocess.run([sys.executable, "-I", "-B", str(self.root / "scripts" / script), "combine", "--out",
+                            str(out)] + list(args) + paths, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           timeout=120)
+        return (out if out.is_file() else None), r.returncode
+
+    def pair(self, a=None, b=None, args=()):
+        out, _code = self.combine("bench_runner_speed.py", list(args), [a or self.run_file(),
+                                                                       b or self.run_file("osaurus")])
+        self.assertIsNotNone(out)
+        return out
+
+    def scifact_run(self, label, ended="2026-12-10", model="Mac14,2", sha=None, **over):
+        r = {"contract": "hayfind-bench-scifact", "version": 1, "run": label, "fake_models": False,
+             "started_utc": ended, "ended_utc": ended, "script_sha256": sha or self.scifact_sha,
+             "machine": {"model": model, "chip": "Apple M2", "memory_gib": 16, "macos": "26.6"},
+             "hayfind": {"wheel_sha256": "e" * 64, "version": "0.1.4"},
+             "profile": {"tier": "small", "embedder": "f2llm-v2-0.6b", "reranker": None},
+             "builds": [{"n": 1, "collect": {"wall_s": 30.0}, "embed": {"run_s": 270.0}}],
+             "search": {"full": {"mode": "full", "modes_used": {"fast": 300}, "quality": {"ndcg@10": 0.7, "recall@10":
+                                                                                         0.8},
+                                 "cold": {"client_ms": 2690.0}, "warm": {"client_ms": {"p50": 110.0}}}}}
+        r.update(over)
+        return r
+
+    def scifact_set(self, *runs):
+        out, code = self.combine("bench_scifact.py", [], list(runs))
+        self.assertIsNotNone(out, code)
+        return out
+
+    # -- benchmark_results, in this process, on the temporary repository
+
+    def options(self, path, ours=False, issue=None, author=None, credit=False, data=None, refuse=(), ref="main"):
+        return SimpleNamespace(file=str(path), ours=ours, issue=issue, author=author, credit=credit,
+                               data=None if data is None else str(data), refuse=list(refuse), ref=ref)
+
+    def run_br(self, cmd, path=None, check=False, **kw):
+        """(exit code, stdout, stderr) of benchmark_results' main on the temporary repository."""
+        argv = [cmd]
+        if cmd in ("check", "add"):
+            o = self.options(path, **kw)
+            argv.append(o.file)
+            if o.ours:
+                argv.append("--ours")
+            if o.issue is not None:
+                argv += ["--issue", str(o.issue)]
+            if o.author is not None:
+                argv += ["--author", o.author]
+            if o.credit:
+                argv.append("--credit")
+            if o.data:
+                argv += ["--data", o.data]
+            for n in o.refuse:
+                argv += ["--refuse", n]
+            argv += ["--ref", o.ref]
+        elif cmd == "uncredit":
+            argv.append(str(path))
+        elif check:
+            argv.append("--check")
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = BR.main(argv, root=str(self.root))
+            except SystemExit as e:
+                code = e.code
+        return code, out.getvalue(), err.getvalue()
+
+    def files(self, benchmark):
+        d = self.root / "docs" / "benchmarks" / benchmark
+        return sorted(p.name for p in d.iterdir()) if d.is_dir() else []
+
+    def envelope(self, benchmark, name):
+        return json.loads((self.root / "docs" / "benchmarks" / benchmark / name).read_text(encoding="utf-8"))
+
+    def page(self):
+        return (self.root / "docs" / "benchmarks.md").read_text(encoding="utf-8")
+
+# ------------------------------------------------------------------ check
+
+
+class TestCheck(Repo):
+    def test_a_pair_passes_and_names_the_commit_of_its_script(self):
+        commit = self.kit_commit
+        self.commit_script("other.txt", "a later commit that doesn't touch the kit\n")
+        code, out, err = self.run_br("check", self.pair(), issue=12, author="octocat")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out, "ok: docs/benchmarks/runner-speed/2026-12-14-mac14-2-1.json (runner speed, Apple M2, "
+                              "16 GB, Mac14,2, 2026-12-14, script %s)\n" % commit[:7])
+        self.assertEqual(self.files("runner-speed"), [])                  # check writes nothing
+        planned = BR.check(str(self.root), self.options(self.pair(), issue=12, author="octocat"), say=lambda s: None)
+        self.assertEqual(planned[0][1]["script_commit"], commit)
+        self.assertEqual(planned[0][1]["script_sha256"], self.kit_sha)
+
+    def test_the_first_commit_that_holds_a_version_is_named(self):
+        first = self.kit_commit
+        self.commit_script("bench_runner_speed.py", KIT_STANDIN + "# changed\n")
+        self.commit_script("bench_runner_speed.py", KIT_STANDIN, message="back as it was")
+        self.assertEqual(BR.script_versions(str(self.root), "main", "scripts/bench_runner_speed.py")[self.kit_sha][0],
+                         first)
+
+    def test_the_options_the_pair_records_are_given_to_combine(self):
+        p = self.pair(args=["--same-weights", "no"])             # a failed check: written, exit 1
+        doc = json.loads(p.read_text(encoding="utf-8"))
+        self.assertEqual(doc["same_weights_declared"], "no")
+        code, _out, err = self.run_br("check", p, ours=True)
+        self.assertEqual(code, 0, err)
+        dropped = copy.deepcopy(doc)
+        dropped["same_weights_declared"] = None                  # the same pair, its option dropped
+        q = self.work / "dropped.json"
+        q.write_text(dump(dropped), encoding="utf-8")
+        code, _out, err = self.run_br("check", q, ours=True)
+        self.assertEqual((code, err), (1, "failed: dropped.json isn't what combine writes from its own runs; send the "
+                                          "file combine wrote, unchanged\n"))
+
+    def test_a_written_pair_passes_whatever_combines_exit_code(self):
+        a = self.run_file(model="planned-model", notes=["short"])
+        b = self.run_file("osaurus", model="planned-model")
+        out, code = self.combine("bench_runner_speed.py", [], [a, b])
+        self.assertEqual(code, 4)
+        code, _out, err = self.run_br("check", out, ours=True)
+        self.assertEqual(code, 0, err)
+
+    def test_a_pair_whose_only_difference_is_left_out_passes(self):
+        a = self.run_file(extra_field="a value run doesn't write", other=1)
+        out = self.pair(a=a)
+        self.assertEqual(json.loads(out.read_text(encoding="utf-8"))["left_out"], {"first": 2, "second": 0})
+        code, _out, err = self.run_br("check", out, ours=True)
+        self.assertEqual(code, 0, err)
+
+    def edited(self, path, change):
+        doc = json.loads(Path(path).read_text(encoding="utf-8"))
+        change(doc)
+        q = self.work / ("edited-%d.json" % self.n)
+        self.n += 1
+        q.write_text(dump(doc), encoding="utf-8")
+        return q
+
+    def failed(self, path, want, code=1, **kw):
+        kw = kw or {"ours": True}
+        got = self.run_br("check", path, **kw)
+        self.assertEqual((got[0], got[2]), (code, want + "\n"), got)
+        self.assertEqual(self.files("runner-speed") + self.files("scifact"), [])
+
+    def test_what_check_refuses(self):
+        p = self.pair()
+
+        def setp(doc, keys, value):
+            for k in keys[:-1]:
+                doc = doc[k]
+            doc[keys[-1]] = value
+
+        def checks_held(doc):
+            doc["checks"][0]["held"] = False
+        name = lambda q: os.path.basename(str(q))         # noqa: E731
+        q = self.edited(p, checks_held)
+        self.failed(q, "failed: %s isn't what combine writes from its own runs; send the file combine wrote, "
+                       "unchanged" % name(q))
+        q = self.edited(p, lambda d: d["first"].pop("script_sha256"))
+        self.failed(q, "failed: %s doesn't say which version of its script made it; get the script again and run the "
+                       "test again" % name(q))
+        q = self.edited(p, lambda d: setp(d, ["second", "script_sha256"], "0" * 64))
+        self.failed(q, "failed: %s holds runs made by two versions of the script; run them again with one" % name(q))
+        edited_sha = hashlib.sha256((KIT_STANDIN + "# edited\n").encode("utf-8")).hexdigest()
+        q = self.pair(a=self.run_file(sha=edited_sha), b=self.run_file("osaurus", sha=edited_sha))
+        self.failed(q, "failed: pair.json was made by a version of scripts/bench_runner_speed.py that main never held; "
+                       "get the script again, unchanged, and run the test again")
+        q = self.pair(b=self.run_file("osaurus", mac=dict(MAC, model="Mac15,3")))
+        self.failed(q, "failed: pair.json holds runs from more than one Mac")
+        q = self.pair(a=self.run_file(mac=dict(MAC, model="mac")), b=self.run_file("osaurus", mac=dict(MAC, model="mac")))
+        self.failed(q, "failed: pair.json doesn't name the Mac's model")
+        q = self.pair(a=self.run_file("osaurus"), b=self.run_file("ollama"))
+        self.failed(q, "failed: pair.json has Osaurus's run first; give combine Ollama's file first")
+        q = self.pair(b=self.run_file("other"))
+        self.failed(q, "failed: pair.json isn't Ollama against Osaurus")
+        q = self.work / "run.json"
+        q.write_text(dump(self.run_file()), encoding="utf-8")
+        self.failed(q, "failed: run.json is one run's file; send the file combine wrote")
+        q = self.edited(p, lambda d: d.update(version=2))
+        self.failed(q, "failed: %s is hayfind-bench-runner-speed-pair version 2, which this copy of "
+                       "benchmark_results.py doesn't take" % name(q))
+        q = self.work / "notes.json"
+        q.write_text("not JSON", encoding="utf-8")
+        self.failed(q, "failed: notes.json can't be read as JSON, or is bigger than 5 MB")
+        q.write_text(json.dumps({"x": "y" * (5 * 1000 * 1000)}), encoding="utf-8")
+        self.failed(q, "failed: notes.json can't be read as JSON, or is bigger than 5 MB")
+
+    def test_a_version_ref_never_held_is_refused(self):
+        self.git("checkout", "-q", "-b", "side")
+        sha = self.commit_script("bench_runner_speed.py", KIT_STANDIN + "# on a side branch\n")
+        self.git("checkout", "-q", "main")
+        p = self.pair(a=self.run_file(sha=sha), b=self.run_file("osaurus", sha=sha))
+        self.failed(p, "failed: pair.json was made by a version of scripts/bench_runner_speed.py that main never held; "
+                       "get the script again, unchanged, and run the test again")
+        self.assertEqual(self.run_br("check", p, ours=True, ref="side")[0], 0)
+
+    def test_a_name_given_with_refuse_is_combines_refusal(self):
+        p = self.pair(a=self.run_file(notes=["made on bench-host-77"]))
+        self.failed(p, "refused: first.json holds a name; not combined", code=3, ours=True, refuse=["bench-host-77"])
+
+    def test_the_authors_username_without_credit(self):
+        p = self.pair(a=self.run_file(notes=["kept by octocat"]))
+        self.failed(p, "refused: pair.json holds the issue author's username; check it with --credit only if the "
+                       "report asked for credit", code=3, issue=12, author="octocat")
+        code, out, err = self.run_br("check", p, issue=12, author="octocat", credit=True)
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("octocat", out + err)
+        code, out, err = self.run_br("check", p, issue=12, author="octocat")
+        self.assertNotIn("octocat", out + err)
+
+    def test_a_result_already_in(self):
+        p = self.pair()
+        self.assertEqual(self.run_br("add", p, ours=True)[0], 0)
+        self.failed_again = self.run_br("check", p, ours=True)
+        self.assertEqual(self.failed_again[0], 1)
+        self.assertEqual(self.failed_again[2], "failed: pair.json is in docs/benchmarks/ already, as "
+                                               "runner-speed/2026-12-14-mac14-2-1.json\n")
+        # a new pair that reuses one of its runs is refused the same way
+        q = self.pair(b=self.run_file("osaurus", rates={"prefill": 900.0, "decode": 40.0}))
+        self.assertEqual(self.run_br("check", q, ours=True)[2], "failed: pair.json is in docs/benchmarks/ already, "
+                                                                "as runner-speed/2026-12-14-mac14-2-1.json\n")
+
+    def test_the_options(self):
+        p = self.pair()
+        for kw, want in (({}, "usage: give --ours, or --issue with --author"),
+                         ({"ours": True, "issue": 12, "author": "octocat"}, "usage: give --ours, or --issue with --author"),
+                         ({"issue": 12}, "usage: give --ours, or --issue with --author"),
+                         ({"author": "octocat"}, "usage: give --ours, or --issue with --author"),
+                         ({"issue": 12, "author": "a_b"}, "usage: give --ours, or --issue with --author"),
+                         ({"ours": True, "credit": True}, "usage: --credit goes with --issue only"),
+                         ({"ours": True, "data": self.data}, "usage: a SciFact file needs --data, and only a SciFact "
+                                                             "file takes it")):
+            got = self.run_br("check", p, **kw)
+            self.assertEqual((got[0], got[2]), (2, want + "\n"), kw)
+
+    def test_a_scifact_set_needs_data_and_it_reaches_combine(self):
+        s = self.scifact_set(self.scifact_run("b-t1"), self.scifact_run("a-t1"))
+        got = self.run_br("check", s, ours=True)
+        self.assertEqual((got[0], got[2]), (2, "usage: a SciFact file needs --data, and only a SciFact file takes "
+                                               "it\n"))
+        code, out, err = self.run_br("check", s, ours=True, data=self.data)
+        self.assertEqual(code, 0, err)
+        self.assertEqual([ln.split(" ")[1] for ln in out.splitlines()],
+                         ["docs/benchmarks/scifact/2026-12-10-mac14-2-1.json",
+                          "docs/benchmarks/scifact/2026-12-10-mac14-2-2.json"])
+        bad = self.scifact_set(self.scifact_run("c-t1", notes=[QUERY]))
+        got = self.run_br("check", bad, ours=True, data=self.data)
+        self.assertEqual((got[0], got[2]), (1, "bench: failed: run/result.json holds the text of a query; not "
+                                               "combined\n"))
+
+    def test_a_scifact_set_from_two_macs_is_refused(self):
+        s = self.scifact_set(self.scifact_run("a-t1"), self.scifact_run("b-t1", model="Mac15,3"))
+        self.failed(s, "failed: set.json holds runs from more than one Mac", ours=True, data=self.data)
+
+    def test_the_pinned_set_passes_without_data_and_one_byte_changed_doesnt(self):
+        runs = [self.scifact_run("a-t1", model="Mac15,3"), self.scifact_run("b-t1")]   # two Macs, as November's
+        for r in runs:
+            r.pop("script_sha256")
+        s = self.scifact_set(*runs)
+        raw = s.read_bytes()
+        self.patch_br("NOVEMBER_SET_SHA256", hashlib.sha256(raw).hexdigest())
+        self.patch_br("NOVEMBER_SCRIPT_SHA256", self.scifact_sha)
+        code, out, err = self.run_br("check", s, ours=True)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(out.splitlines()), 2)
+        planned = BR.check(str(self.root), self.options(s, ours=True), say=lambda x: None)
+        self.assertEqual([(e["script_sha256"], e["script_commit"]) for _r, e in planned], [(None, None)] * 2)
+        changed = self.work / "set.json"
+        changed.write_bytes(raw.replace(b'"ndcg@10": 0.7', b'"ndcg@10": 0.8', 1))
+        self.assertNotEqual(changed.read_bytes(), raw)
+        got = self.run_br("check", changed, ours=True)
+        self.assertEqual((got[0], got[2]), (2, "usage: a SciFact file needs --data, and only a SciFact file takes "
+                                               "it\n"))
+        got = self.run_br("check", changed, ours=True, data=self.data)
+        self.assertEqual((got[0], got[2]), (1, "failed: set.json doesn't say which version of its script made it; "
+                                               "get the script again and run the test again\n"))
+
+    def patch_br(self, name, value):
+        old = getattr(BR, name)
+        setattr(BR, name, value)
+        self.addCleanup(setattr, BR, name, old)
+
+# ------------------------------------------------------------------ add, uncredit and page
+
+
+class TestAdd(Repo):
+    def test_a_pair_is_one_file_and_a_second_on_the_same_day_and_mac_gets_2(self):
+        code, out, err = self.run_br("add", self.pair(), issue=12, author="octocat")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out.splitlines()[1:], ["wrote docs/benchmarks/runner-speed/2026-12-14-mac14-2-1.json",
+                                                "wrote docs/benchmarks.md"])
+        q = self.pair(a=self.run_file(rates={"prefill": 990.0, "decode": 51.0}),
+                      b=self.run_file("osaurus", date="2026-12-13"))
+        code, _out, err = self.run_br("add", q, issue=13, author="octocat")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.files("runner-speed"), ["2026-12-14-mac14-2-1.json", "2026-12-14-mac14-2-2.json"])
+        env = self.envelope("runner-speed", "2026-12-14-mac14-2-2.json")
+        self.assertEqual({k: env[k] for k in ("benchmark", "date", "mac", "source", "issue", "credit", "hayfind",
+                                                "result_contract", "result_version")},
+                         {"benchmark": "runner-speed", "date": "2026-12-14", "mac": MAC, "source": "issue",
+                          "issue": 13, "credit": None, "hayfind": None, "result_contract": PAIR_CONTRACT,
+                          "result_version": 1})
+        self.assertEqual(env["result"], json.loads(q.read_text(encoding="utf-8")))
+        self.assertEqual(env["attachment_sha256"], hashlib.sha256(q.read_bytes()).hexdigest())
+
+    def test_a_removed_files_number_is_never_used_again(self):
+        self.assertEqual(self.run_br("add", self.pair(), ours=True)[0], 0)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "a result")
+        self.git("rm", "-q", "docs/benchmarks/runner-speed/2026-12-14-mac14-2-1.json")
+        self.git("commit", "-q", "-m", "taken out")
+        code, _out, err = self.run_br("add", self.pair(a=self.run_file(rates={"prefill": 990.0, "decode": 51.0})),
+                                      ours=True)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.files("runner-speed"), ["2026-12-14-mac14-2-2.json"])
+
+    def test_a_set_is_a_file_per_run_in_label_order(self):
+        s = self.scifact_set(self.scifact_run("b-t1"), self.scifact_run("a-t1", ended="2026-12-11"),
+                             self.scifact_run("c-t1"))
+        code, out, err = self.run_br("add", s, ours=True, data=self.data)
+        self.assertEqual(code, 0, err)
+        self.assertEqual([ln for ln in out.splitlines() if ln.startswith("wrote docs/benchmarks/")],
+                         ["wrote docs/benchmarks/scifact/2026-12-11-mac14-2-1.json",
+                          "wrote docs/benchmarks/scifact/2026-12-10-mac14-2-1.json",
+                          "wrote docs/benchmarks/scifact/2026-12-10-mac14-2-2.json"])
+        self.assertEqual([self.envelope("scifact", n)["result"]["run"] for n in self.files("scifact")],
+                         ["b-t1", "c-t1", "a-t1"])
+        sha = hashlib.sha256(s.read_bytes()).hexdigest()
+        self.assertEqual({self.envelope("scifact", n)["attachment_sha256"] for n in self.files("scifact")}, {sha})
+
+    def test_it_never_writes_over_a_file(self):
+        self.assertEqual(self.run_br("add", self.pair(), ours=True)[0], 0)
+        before = (self.root / "docs" / "benchmarks" / "runner-speed" / "2026-12-14-mac14-2-1.json").read_bytes()
+        old = BR.next_number
+        BR.next_number = lambda *a: 1
+        self.addCleanup(setattr, BR, "next_number", old)
+        with self.assertRaises(FileExistsError):
+            self.run_br("add", self.pair(a=self.run_file(rates={"prefill": 990.0, "decode": 51.0}),
+                                         b=self.run_file("osaurus", rates={"prefill": 1400.0, "decode": 48.0})),
+                        ours=True)
+        self.assertEqual((self.root / "docs" / "benchmarks" / "runner-speed" / "2026-12-14-mac14-2-1.json")
+                         .read_bytes(), before)
+
+    def test_credit_only_with_credit_and_issue(self):
+        self.assertEqual(self.run_br("add", self.pair(), ours=True, credit=True)[0], 2)
+        self.assertEqual(self.files("runner-speed"), [])
+        self.assertEqual(self.run_br("add", self.pair(), issue=12, author="octocat", credit=True)[0], 0)
+        env = self.envelope("runner-speed", "2026-12-14-mac14-2-1.json")
+        self.assertEqual((env["source"], env["issue"], env["credit"]), ("issue", 12, "octocat"))
+        self.assertIn("| [#12](https://github.com/RazorII/hayfind/issues/12), octocat |", self.page())
+        code, _o, err = self.run_br("add", self.pair(a=self.run_file(rates={"prefill": 990.0, "decode": 51.0}),
+                                                     b=self.run_file("osaurus", rates={"prefill": 1400.0,
+                                                                                       "decode": 48.0})),
+                                    ours=True)
+        self.assertEqual(code, 0, err)
+        env = self.envelope("runner-speed", "2026-12-14-mac14-2-2.json")
+        self.assertEqual((env["source"], env["issue"], env["credit"]), ("ours", None, None))
+
+    def test_it_changes_only_the_generated_part_of_the_page(self):
+        before = self.page()
+        self.assertEqual(self.run_br("add", self.pair(), ours=True)[0], 0)
+        after = self.page()
+        a, b = before.index(BR.BEGIN), before.index(BR.END) + len(BR.END)
+        c, d = after.index(BR.BEGIN), after.index(BR.END) + len(BR.END)
+        self.assertEqual((before[:a], before[b:]), (after[:c], after[d:]))
+        self.assertNotEqual(before, after)
+
+    def test_add_writes_nothing_without_the_markers(self):
+        (self.root / "docs" / "benchmarks.md").write_text("# Benchmarks\n", encoding="utf-8")
+        got = self.run_br("add", self.pair(), ours=True)
+        self.assertEqual((got[0], got[2]), (1, "failed: docs/benchmarks.md needs each of its two markers once\n"))
+        self.assertEqual(self.files("runner-speed"), [])
+
+
+class TestUncredit(Repo):
+    def test_it_takes_the_username_out_and_nothing_else(self):
+        self.assertEqual(self.run_br("add", self.pair(), issue=12, author="octocat", credit=True)[0], 0)
+        path = self.root / "docs" / "benchmarks" / "runner-speed" / "2026-12-14-mac14-2-1.json"
+        before = json.loads(path.read_text(encoding="utf-8"))
+        code, out, err = self.run_br("uncredit", path)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out, "wrote docs/benchmarks/runner-speed/2026-12-14-mac14-2-1.json (the username taken "
+                              "out)\nwrote docs/benchmarks.md\n")
+        after = json.loads(path.read_text(encoding="utf-8"))
+        self.assertIsNone(after.pop("credit"))
+        before.pop("credit")
+        self.assertEqual(after, before)
+        self.assertNotIn("octocat", self.page())
+        self.assertIn("| [#12](https://github.com/RazorII/hayfind/issues/12) |", self.page())
+        got = self.run_br("uncredit", path)
+        self.assertEqual((got[0], got[2]), (1, "failed: docs/benchmarks/runner-speed/2026-12-14-mac14-2-1.json holds "
+                                               "no username\n"))
+
+
+class TestPage(Repo):
+    def test_check_fails_on_an_edited_cell_and_an_edited_file(self):
+        self.assertEqual(self.run_br("add", self.pair(), ours=True)[0], 0)
+        self.assertEqual(self.run_br("page", check=True)[0], 0)
+        want = (1, "failed: docs/benchmarks.md doesn't show what docs/benchmarks/ holds; run python3 "
+                   "scripts/benchmark_results.py page\n")
+        text = self.page()
+        self.assertEqual(text.count("| 1.42, faster |"), 1)
+        (self.root / "docs" / "benchmarks.md").write_text(text.replace("| 1.42, faster |", "| 1.50, faster |"),
+                                                          encoding="utf-8")
+        got = self.run_br("page", check=True)
+        self.assertEqual((got[0], got[2]), want)
+        (self.root / "docs" / "benchmarks.md").write_text(text, encoding="utf-8")
+        path = self.root / "docs" / "benchmarks" / "runner-speed" / "2026-12-14-mac14-2-1.json"
+        env = json.loads(path.read_text(encoding="utf-8"))
+        env["result"]["results"]["overall"]["prefill"]["ratio"] = 1.5
+        path.write_text(dump(env), encoding="utf-8")
+        got = self.run_br("page", check=True)
+        self.assertEqual((got[0], got[2]), want)
+        self.assertEqual(self.run_br("page")[:2], (0, "wrote docs/benchmarks.md\n"))
+        self.assertIn("| 1.50, faster |", self.page())
+        self.assertEqual(self.run_br("page", check=True)[0], 0)
+
+    def test_the_tables_as_page_writes_them(self):
+        self.assertEqual(self.run_br("add", self.pair(), issue=12, author="octocat", credit=True)[0], 0)
+        a = self.run_file(model="qwen3.8:27b-mxfp8", rates={"prefill": 1000.0, "decode": 50.0}, notes=["short"])
+        b = self.run_file("osaurus", model="osaurusai/Qwen3.8-27B-mxfp8", rates={"prefill": 910.0, "decode": 40.0})
+        self.assertEqual(self.run_br("add", self.pair(a=a, b=b), issue=13, author="octocat")[0], 0)
+        s = self.scifact_set(self.scifact_run("a-t1"))
+        self.assertEqual(self.run_br("add", s, ours=True, data=self.data)[0], 0)
+        text = self.page()
+        part = text[text.index(BR.BEGIN):text.index(BR.END) + len(BR.END)]
+        self.assertEqual(part, "\n".join([
+            BR.BEGIN, "", "### SciFact", "",
+            "Each row is one search mode of one run. Index time is the first build's collect and embed.", "",
+            BR.SCIFACT_HEAD[0], BR.SCIFACT_HEAD[1],
+            "| [2026-12-10](benchmarks/scifact/2026-12-10-mac14-2-1.json) | Apple M2, 16 GB, Mac14,2 | 26.6 | 0.1.4 | "
+            "`f2llm-v2-0.6b` | fast | 0.700 | 0.800 | 5.0 min | 2.69 s | 0.11 s | ours |", "",
+            "### Runner speed", "",
+            "Each row is one pair. Prefill and Decode are its Overall rows: Osaurus's rate over Ollama's, then the "
+            "verdict, as", "[docs/runner-speed.md](runner-speed.md#reading-the-table) says.", "",
+            BR.RUNNER_SPEED_HEAD[0], BR.RUNNER_SPEED_HEAD[1],
+            "| [2026-12-14](benchmarks/runner-speed/2026-12-14-mac14-2-1.json) | Apple M2, 16 GB, Mac14,2 | 26.6 | 4B | "
+            "0.40.19 | 1.0.16 | 3 of 3 | 1.42, faster | 0.97, about as fast | "
+            "[#12](https://github.com/RazorII/hayfind/issues/12), octocat |",
+            "| [2026-12-14](benchmarks/runner-speed/2026-12-14-mac14-2-2.json) | Apple M2, 16 GB, Mac14,2 | 26.6 | "
+            "27B MXFP8 | 0.40.19 | 1.0.16 | 2 of 3 | 0.91, not comparable | 0.80, not comparable | "
+            "[#13](https://github.com/RazorII/hayfind/issues/13) |", "", BR.END]))
+        self.assertNotIn(BR.PRE_RELEASE, text)
+
+    def test_no_result_yet_and_a_heading_only_with_its_script(self):
+        self.assertEqual(self.run_br("page")[0], 0)
+        text = self.page()
+        self.assertEqual(text.count(BR.NO_RESULT), 2)
+        self.git("rm", "-q", "scripts/bench_scifact.py")
+        self.assertEqual(self.run_br("page")[0], 0)
+        self.assertNotIn("### SciFact", self.page())
+        self.assertEqual(self.page().count(BR.NO_RESULT), 1)
+
+    def test_a_second_version_starts_a_table_of_its_own_above_the_first(self):
+        self.assertEqual(self.run_br("add", self.pair(), ours=True)[0], 0)
+        spec = BR.BENCHMARKS["runner-speed"]
+        readers = dict(spec["readers"])
+        readers[(PAIR_CONTRACT, 2)] = readers[(PAIR_CONTRACT, 1)]
+        old = spec["readers"]
+        spec["readers"] = readers
+        self.addCleanup(spec.__setitem__, "readers", old)
+        path = self.root / "docs" / "benchmarks" / "runner-speed" / "2026-12-14-mac14-2-1.json"
+        env = json.loads(path.read_text(encoding="utf-8"))
+        env["result"]["version"] = env["result_version"] = 2
+        (path.parent / "2026-12-15-mac14-2-1.json").write_text(dump(dict(env, date="2026-12-15")), encoding="utf-8")
+        self.assertEqual(self.run_br("page")[0], 0)
+        text = self.page()
+        two, one = text.index("#### Version 2\n"), text.index("#### Version 1\n")
+        self.assertLess(two, one)
+        self.assertLess(two, text.index("2026-12-15-mac14-2-1.json"))
+        self.assertLess(text.index("2026-12-15-mac14-2-1.json"), one)
+        self.assertLess(one, text.index("2026-12-14-mac14-2-1.json"))
+
+    def test_what_page_refuses(self):
+        self.assertEqual(self.run_br("add", self.pair(), ours=True)[0], 0)
+        top = self.root / "docs" / "benchmarks"
+        path = top / "runner-speed" / "2026-12-14-mac14-2-1.json"
+        moved = top / "runner-speed" / "2026-12-13-mac14-2-1.json"
+        path.rename(moved)
+        got = self.run_br("page")
+        self.assertEqual((got[0], got[2]), (1, "failed: docs/benchmarks/runner-speed/2026-12-13-mac14-2-1.json isn't "
+                                               "named by its own date and Mac\n"))
+        moved.rename(path)
+        (top / "notes.txt").write_text("a note\n", encoding="utf-8")
+        got = self.run_br("page")
+        self.assertEqual((got[0], got[2]), (1, "failed: docs/benchmarks/notes.txt isn't a benchmark's file\n"))
+        (top / "notes.txt").unlink()
+        env = json.loads(path.read_text(encoding="utf-8"))
+        for change in ({"credit": "[a](https://example.com)"}, {"source": "issue"}, {"benchmark": "scifact"},
+                       {"result_version": 9}):
+            path.write_text(dump(dict(env, **change)), encoding="utf-8")
+            got = self.run_br("page")
+            self.assertEqual((got[0], got[2]), (1, "failed: docs/benchmarks/runner-speed/2026-12-14-mac14-2-1.json "
+                                                   "isn't a benchmark's file\n"), change)
+        (self.root / "docs" / "benchmarks.md").write_text(PAGE + PAGE, encoding="utf-8")
+        got = self.run_br("page")
+        self.assertEqual((got[0], got[2]), (1, "failed: docs/benchmarks.md needs each of its two markers once\n"))
+
+# ------------------------------------------------------------------ the readers and what is pinned
+
+
+# One fixture per result contract and version any copy of benchmark_results.py has read, with the facts and rows its
+# reader gives. A reader that changes must still read these.
+FIXTURES = {
+    ("hayfind-bench-scifact", 1): (
+        {"contract": "hayfind-bench-scifact", "version": 1, "run": "x-full", "ended_utc": "2026-11-25",
+         "machine": {"model": "Mac15,3", "chip": "Apple M3", "memory_gib": 24, "macos": "26.6"},
+         "hayfind": {"version": "0.1.4"},
+         "profile": {"embedder": "nemotron3-8b", "reranker": "nemotron35-rerank-8b"},
+         "builds": [{"collect": {"wall_s": 120.0}, "embed": {"run_s": 1650.0}}],
+         "search": {"full": {"modes_used": {"full": 300}, "quality": {"ndcg@10": 0.8351, "recall@10": 0.9444},
+                             "cold": {"client_ms": 22930.0}, "warm": {"client_ms": {"p50": 7920.4}}},
+                    "fast": {"modes_used": {"fast": 300}, "quality": {"ndcg@10": 0.8259, "recall@10": 0.94},
+                             "cold": {"client_ms": 7420.0}, "warm": {"client_ms": {"p50": 220.0}}}}},
+        ("2026-11-25", {"model": "Mac15,3", "chip": "Apple M3", "memory_gb": 24, "macos": "26.6"}, "0.1.4"),
+        ["| [2026-11-25](benchmarks/scifact/x.json) | Apple M3, 24 GB, Mac15,3 | 26.6 | 0.1.4 | `nemotron3-8b` and "
+         "`nemotron35-rerank-8b` | full | 0.835 | 0.944 | 29.5 min | 22.93 s | 7.92 s | ours |",
+         "| [2026-11-25](benchmarks/scifact/x.json) | Apple M3, 24 GB, Mac15,3 | 26.6 | 0.1.4 | `nemotron3-8b` | fast "
+         "| 0.826 | 0.940 | 29.5 min | 7.42 s | 0.22 s | ours |"]),
+    ("hayfind-bench-runner-speed-pair", 1): (
+        {"contract": "hayfind-bench-runner-speed-pair", "version": 1,
+         "first": {"date": "2026-12-13", "machine": {"model": "Mac14,2", "chip": "Apple M2", "memory_gb": 16,
+                                                     "macos": "26.6"},
+                   "runner": {"name": "ollama", "version": "0.40.19"}, "model": {"id": "qwen3.8:27b-dflash2-nvfp4"}},
+         "second": {"date": "2026-12-14", "machine": {"model": "Mac14,2", "chip": "Apple M2", "memory_gb": 16,
+                                                      "macos": "26.6"},
+                    "runner": {"name": "osaurus", "version": "1.0.16"},
+                    "model": {"id": "mlx-community/Qwen3.8-27B-nvfp4"}},
+         "checks": [{"check": "same_mac", "held": True}, {"check": "long_answers", "held": False}],
+         "results": {"overall": {"prefill": {"ratio": 0.914, "verdict": "about as fast"},
+                                 "decode": {"ratio": None, "verdict": "not comparable"}}}},
+        ("2026-12-14", {"model": "Mac14,2", "chip": "Apple M2", "memory_gb": 16, "macos": "26.6"}, None),
+        ["| [2026-12-14](benchmarks/runner-speed/x.json) | Apple M2, 16 GB, Mac14,2 | 26.6 | 27B DFlash 2 | 0.40.19 | "
+         "1.0.16 | 1 of 2 | 0.91, about as fast | not comparable | [#13](https://github.com/RazorII/hayfind/issues/13) |"]),
+}
+
+
+@needs_script
+class TestTheReaders(unittest.TestCase):
+    def test_every_reader_still_reads_its_fixture(self):
+        readers = {k: v for b in BR.ORDER for k, v in BR.BENCHMARKS[b]["readers"].items()}
+        self.assertEqual(set(readers), set(FIXTURES))
+        for key, (result, facts, rows) in FIXTURES.items():
+            with self.subTest(reader=key):
+                facts_of, rows_of = readers[key]
+                self.assertEqual(facts_of(copy.deepcopy(result)), facts)
+                b = [b for b in BR.ORDER if key in BR.BENCHMARKS[b]["readers"]][0]
+                env = {"result": result, "date": facts[0], "mac": facts[1], "hayfind": facts[2],
+                       "source": "ours" if b == "scifact" else "issue", "issue": None if b == "scifact" else 13,
+                       "credit": None}
+                self.assertEqual(rows_of("benchmarks/%s/x.json" % b, env), rows)
+
+    def test_a_cell_holds_no_character_that_would_end_it(self):
+        self.assertEqual(BR.cell("a|b\nc"), "a b c")
+        self.assertEqual((BR.cell(None), BR.cell("")), ("-", "-"))
+
+    @unittest.skipUnless(KIT.is_file(), "the kit is only in a work tree")
+    def test_the_pairs_are_the_kits(self):
+        kit = load(KIT, "bench_runner_speed_for_pairs")
+        self.assertEqual({p[0] for p in BR.PAIRS}, set(kit.MATCHED_PAIRS))
+        for key, _name, ollama, osaurus in BR.PAIRS:
+            self.assertEqual((ollama, osaurus), (kit.MATCHED_PAIRS[key]["ollama"], kit.MATCHED_PAIRS[key]["osaurus"]))
+        self.assertEqual([p[1] for p in BR.PAIRS], ["4B", "27B NVFP4", "27B DFlash 2", "27B MXFP8"])
+        both = {"first": {"model": {"id": "qwen3.8:27b-mlx"}},
+                "second": {"model": {"id": "mlx-community/Qwen3.8-27B-nvfp4"}}}
+        self.assertEqual(BR.pair_name(both), "27B NVFP4")
+        both["first"]["model"]["id"] = "qwen3.8:27b-dflash2-nvfp4"
+        self.assertEqual(BR.pair_name(both), "27B DFlash 2")
+        both["first"]["model"]["id"] = "llama3:8b"
+        self.assertEqual(BR.pair_name(both), "another model")
+
+    def test_the_mac_in_a_file_name(self):
+        self.assertEqual([BR.mac_part(m) for m in ("Mac14,2", "MacBookAir10,1", "Mac17,8")],
+                         ["mac14-2", "macbookair10-1", "mac17-8"])
+
+
+@needs_script
+class TestTheCommandLine(unittest.TestCase):
+    HELP = {
+        "check": "check a file a benchmark script's combine wrote, and change nothing",
+        "add": "check a file, then add each run of a set, or the pair, to docs/benchmarks/ and write the page",
+        "uncredit": "take the author's username out of a file, as its author asked, and write the page",
+        "page": "write the tables on docs/benchmarks.md from the files in docs/benchmarks/",
+        "FILE": "the file a benchmark script's combine wrote (for uncredit, a file in docs/benchmarks/)",
+        "--ours": "the file is one of our own runs",
+        "--issue": "the number of the issue the file came from",
+        "--author": "the GitHub username of the issue's author; unless --credit, the file must not hold it",
+        "--credit": "put the author's username in the file, as the report asked",
+        "--data": "SciFact only: the folder fetch wrote, so no query's text goes in",
+        "--refuse": "another name for combine to refuse, such as a name of the Mac a run of ours was made on",
+        "--ref": "where to look for the versions of the script (default main)",
+        "--check": "write nothing, and fail when the page differs from the files",
+    }
+
+    def test_the_subcommands_options_and_help_are_pinned(self):
+        ap = BR.build_parser()
+        subs = [a for a in ap._actions if isinstance(a, argparse._SubParsersAction)][0]
+        self.assertEqual(sorted(subs.choices), ["add", "check", "page", "uncredit"])
+        for c in subs._choices_actions:
+            self.assertEqual(c.help, self.HELP[c.dest])
+        want = {"check": ["FILE", "--ours", "--issue", "--author", "--credit", "--data", "--refuse", "--ref"],
+                "add": ["FILE", "--ours", "--issue", "--author", "--credit", "--data", "--refuse", "--ref"],
+                "uncredit": ["FILE"], "page": ["--check"]}
+        for name, p in subs.choices.items():
+            got = []
+            for a in p._actions:
+                if isinstance(a, argparse._HelpAction):
+                    continue
+                key = a.option_strings[0] if a.option_strings else a.metavar
+                got.append(key)
+                self.assertEqual(a.help, self.HELP[key], (name, key))
+            self.assertEqual(got, want[name])
+        a = ap.parse_args(["check", "f.json", "--issue", "12", "--author", "octocat"])
+        self.assertEqual((a.ref, a.refuse, a.ours, a.credit, a.data), ("main", [], False, False, None))
+
+    def test_the_docstring_and_the_exit_codes(self):
+        doc = BR.__doc__
+        for phrase in ("python3 scripts/benchmark_results.py check FILE", "uncredit FILE", "page [--check]",
+                       "Exit codes: 0 done; 1 a check failed; 2 usage; 3 refused for what the file holds.",
+                       "Standard library only; Python 3.9 and later"):
+            self.assertIn(phrase, doc)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(SystemExit) as e:
+                BR.main(["check"])
+        self.assertEqual(e.exception.code, 2)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(BR.main([]), 2)
+
+    def test_the_39_grammar_the_standard_library_only_and_ascii(self):
+        import ast
+        src = SCRIPT.read_text(encoding="utf-8")
+        tree = ast.parse(src, feature_version=(3, 9))
+        mods = set()
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Import):
+                mods |= {a.name.split(".")[0] for a in n.names}
+            elif isinstance(n, ast.ImportFrom) and n.level == 0:
+                mods.add(n.module.split(".")[0])
+        self.assertEqual(mods, {"__future__", "argparse", "hashlib", "json", "os", "re", "shutil", "subprocess", "sys",
+                                "tempfile"})
+        self.assertEqual([c for c in src if ord(c) > 126 or (ord(c) < 32 and c != "\n")], [])
+
+    def test_the_systems_python_finds_its_repository(self):
+        py = "/usr/bin/python3"
+        if not os.path.exists(py):
+            self.skipTest("no /usr/bin/python3")
+        with tempfile.TemporaryDirectory(prefix="br-", dir="/tmp") as d:
+            (Path(d) / "scripts").mkdir()
+            (Path(d) / "docs").mkdir()
+            shutil.copyfile(str(SCRIPT), os.path.join(d, "scripts", "benchmark_results.py"))
+            (Path(d) / "docs" / "benchmarks.md").write_text(PAGE, encoding="utf-8")
+            r = subprocess.run([py, "-I", "-B", os.path.join(d, "scripts", "benchmark_results.py"), "page"],
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd="/", timeout=120)
+            self.assertEqual((r.returncode, r.stdout.decode(), r.stderr.decode()), (0, "wrote docs/benchmarks.md\n", ""))
+            r = subprocess.run([py, "-I", "-B", os.path.join(d, "scripts", "benchmark_results.py"), "page", "--check"],
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd="/", timeout=120)
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+
+@needs_script
+@needs_git
+class TestTheNovemberSetInTheHistory(unittest.TestCase):
+    """The real November set, from the repository's history, where it has one: check finds its runs in already."""
+
+    def test_the_november_set_is_in_already(self):
+        def git(*args):
+            try:
+                r = subprocess.run(["git", "-C", str(ROOT)] + list(args), stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, timeout=120, env=dict(os.environ, GIT_OPTIONAL_LOCKS="0"))
+            except (OSError, subprocess.SubprocessError):
+                return None
+            return r.stdout if r.returncode == 0 else None
+        raw = git("show", "c27c7c7375f81ade3e0414639f489ed3674f9ace:docs/benchmarks/scifact-2026-11.json")
+        if raw is None:
+            self.skipTest("the repository's history isn't here (a one-commit checkout)")
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), BR.NOVEMBER_SET_SHA256)
+        script = git("show", "c27c7c7375f81ade3e0414639f489ed3674f9ace:scripts/bench_scifact.py")
+        self.assertEqual(hashlib.sha256(script).hexdigest(), BR.NOVEMBER_SCRIPT_SHA256)
+        with tempfile.TemporaryDirectory(prefix="br-", dir="/tmp") as d:
+            p = os.path.join(d, "scifact-2026-11.json")
+            with open(p, "wb") as f:
+                f.write(raw)
+            o = SimpleNamespace(file=p, ours=True, issue=None, author=None, credit=False, data=None, refuse=[],
+                                ref="HEAD")
+            with self.assertRaises(BR.Stop) as e:
+                BR.check(str(ROOT), o, say=lambda s: None)
+        self.assertEqual((e.exception.code, e.exception.line),
+                         (1, "failed: scifact-2026-11.json is in docs/benchmarks/ already, as "
+                             "scifact/2026-11-25-mac17-8-1.json"))
+
+
+if __name__ == "__main__":
+    unittest.main()
