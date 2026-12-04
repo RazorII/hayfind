@@ -84,8 +84,9 @@ The published set. `combine` puts several runs' result.json files into one file,
 labels, the keys sorted. Each run's start and end are kept as their UTC date only, so a published set gives no time
 of day. Each input must be a finished run with real models (contract "hayfind-bench-scifact",
 version 1, fake_models false, neither failed nor a dry run), every label different. The set gets result.json's
-refusal as a whole, and more: it is refused if it names the account's home folder, any /Users/<name> path (with or
-without a slash after it; the Shared folder there aside), the account's name, its full name or a word of it of four
+refusal as a whole, and more: it is refused if it names the account's home folder, any /Users/<name>/ path (the Shared
+folder's too), a /Users/<name> with no slash after it other than the Shared folder, the account's name, its full name
+or a word of it of four
 letters or more, this Mac's host name, computer name or local host name, or a name given with `--refuse` (the other
 Mac's host or account name, say), the names matched as whole words in any letter case; or if it holds a time of
 day anywhere else (a date with a clock time after it, or a clock time with its seconds or a zone), as the install
@@ -1704,7 +1705,7 @@ def load_results(paths):
 
 def table(results):
     """One Markdown table, a row per run: nDCG@10, Recall@10, index time and docs a second, peak memory, the index
-    per 10,000 documents, cold and warm search."""
+    per 10,000 documents, cold and warm search. The run, Mac and model cells are plain text (_cell_text)."""
     head = ("| Run | Mac | Models | nDCG@10 | Recall@10 | Index time | Docs/s | Peak memory | Index per 10k docs | "
             "Cold search | Warm search (p50) |")
     rows = [head, "|" + "---|" * 11]
@@ -1717,7 +1718,8 @@ def table(results):
         peak = max([x for x in (e.get("peak_footprint_mb"), s.get("server_peak_mb")) if x] or [0])
         models = r["profile"]["embedder"] + (" + " + r["profile"]["reranker"] if r["profile"].get("reranker") else "")
         rows.append("| %s | %s, %s GB | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
-            r.get("run"), m.get("chip"), m.get("memory_gib"), models, _f(q.get("ndcg@10"), 3),
+            _cell_text(r.get("run")), _cell_text(m.get("chip")), _cell_text(m.get("memory_gib")), _cell_text(models),
+            _f(q.get("ndcg@10"), 3),
             _f(q.get("recall@10"), 3),
             _mins((b.get("collect") or {}).get("wall_s", 0) + (e.get("run_s") or 0)), _f(e.get("docs_per_s"), 1),
             _gib(peak), _mib(b.get("index_kib_per_10k")), _secs((s.get("cold") or {}).get("client_ms")),
@@ -1726,6 +1728,17 @@ def table(results):
         rows.append("")
         rows.append("Fake models: these numbers prove the pipeline only and mean nothing.")
     return "\n".join(rows)
+
+
+def _cell_text(v):
+    """`v` as plain text in a table's cell: no character that would end the cell or the row, and a backslash before
+    each character GFM or HTML reads in a line, before GitHub's #, $ and @, and before the dot of "www.", so a
+    Markdown reader shows the value as it is, never as a link, an HTML tag or emphasis. That was checked with a GFM
+    reader, not on GitHub: in the issue the table is pasted into, GitHub finds @mentions, #references and :emoji: in
+    the text the Markdown gives, and a backslash may not stop those."""
+    t = re.sub(r"[|\r\n]+", " ", "%s" % (v,))
+    t = re.sub(r"[\\`*_~\[\]!<>&:@$#]", lambda m: "\\" + m.group(0), t)
+    return re.sub(r"(?i)(www)\.", lambda m: m.group(1) + "\\.", t)
 
 
 def _f(v, n):

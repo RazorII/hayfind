@@ -3685,5 +3685,32 @@ class TestCommandLine(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
 
 
+@needs_script
+class TestTheDecodeVerdictByTwoAnswers(unittest.TestCase):
+    """Where both runs have decode by two answers at a size, decode is judged on that rate, not on the rate from the
+    first delta to the last, which here says the second runner is 60% faster."""
+
+    @staticmethod
+    def side(first_to_last, two_answers):
+        return {"results": [{"target_prompt_tokens": 1024, "actual_prompt_tokens": [1014],
+                             "uncached": {"decode_tps": {"median": first_to_last}, "prefill_tps": {"median": 1000.0},
+                                          "ttft_ms": {"median": 500.0}},
+                             "decode_diff_tps": {"median": two_answers}, "cached_ttft_ms": {"median": 100.0}}]}
+
+    def test_decode_is_judged_on_the_two_answers_rate_where_both_runs_have_it(self):
+        checks = [{"check": "same_mac", "held": True, "affects": list(B.MEASURES)}]
+        rows, overall = B.verdicts(self.side(50.0, 50.0), self.side(80.0, 50.5), checks)
+        self.assertEqual(rows[0]["decode_by"], B.BY_TWO_ANSWERS)
+        self.assertEqual(rows[0]["decode"], {"first": 50.0, "second": 50.5, "ratio": 1.01, "verdict": "about as fast"})
+        self.assertEqual((overall["decode"]["ratio"], overall["decode"]["verdict"]), (1.01, "about as fast"))
+
+    def test_without_them_in_one_run_decode_is_judged_from_the_first_delta_to_the_last(self):
+        checks = [{"check": "same_mac", "held": True, "affects": list(B.MEASURES)}]
+        rows, overall = B.verdicts(self.side(50.0, 50.0), self.side(80.0, None), checks)
+        self.assertEqual(rows[0]["decode_by"], B.FIRST_TO_LAST)
+        self.assertEqual(rows[0]["decode"], {"first": 50.0, "second": 80.0, "ratio": 1.6, "verdict": "faster"})
+        self.assertEqual((overall["decode"]["ratio"], overall["decode"]["verdict"]), (1.6, "faster"))
+
+
 if __name__ == "__main__":
     unittest.main()

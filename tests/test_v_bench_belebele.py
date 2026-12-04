@@ -328,5 +328,68 @@ class TestTheRankingRules(unittest.TestCase):
         self.assertFalse((self.tmp / "th-other" / "tmp" / "embed-calls.jsonl").exists())   # nothing embedded
 
 
+@unittest.skipUnless(B is not None, "scripts/ is only in a work tree")
+@unittest.skipUnless(numpy_there(), "the model process needs numpy")
+class TestAPassagePastTheDepth(unittest.TestCase):
+    """hayfind's own depth, 20, over 25 passages: a question whose passage the vectors rank past the 20 the reranker
+    orders keeps that rank in the reranked order too (23 and 25 here, never 21), and one inside them is reranked."""
+
+    N = 25
+    PLACED = {0: 23, 1: 25, 2: 3}             # question: the rank the vectors give its own passage (others: k + 1)
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp(prefix="bbd-", dir="/tmp"))
+        n = cls.N
+        texts = ["Passage %02d tells of the %s." % (k, ("dunes", "keeper", "stones", "ferry", "bees")[k % 5])
+                 for k in range(n)]
+        questions = ["What does passage %02d tell of?" % k for k in range(n)]
+        cls.want = {"vectors": [], "reranked": []}
+        table = {"docs": {}, "queries": {}, "reranker": {}}
+        for k in range(n):
+            table["docs"][texts[k]] = [1.0 if i == k else 0.0 for i in range(n)]
+            rank = cls.PLACED.get(k, k % 20 + 1)
+            others = [j for j in range(n) if j != k]
+            order = others[:rank - 1] + [k] + others[rank - 1:]          # the vectors' order, best first
+            scores = [0.0] * n
+            for pos, j in enumerate(order):
+                scores[j] = 1.0 - pos / float(n)
+            table["queries"][questions[k]] = scores
+            reranked = 1 if k == 2 else rank                              # only question 2's passage is moved up
+            table["reranker"][questions[k]] = {texts[k][:16]: 0.9} if k == 2 else {texts[order[0]][:16]: 0.9}
+            cls.want["vectors"].append(rank)
+            cls.want["reranked"].append(reranked)
+        src = cls.tmp / "src"
+        (src / "hayfind").mkdir(parents=True)
+        for name, body in STANDIN.items():
+            (src / "hayfind" / name).write_text(body if name != "common.py" else "DEPTH = 20\nRR_CHARS = 16\n",
+                                                encoding="utf-8")
+        (src / "hayfind" / "table.json").write_text(json.dumps(table), encoding="utf-8")
+        (cls.tmp / "data").mkdir()
+        rows = [{"link": "passage-%02d" % k, "question_number": 1, "question": questions[k], "flores_passage": texts[k]}
+                for k in range(n)]
+        (cls.tmp / "data" / ("%s.jsonl" % B.FILES["en"][0])).write_text(
+            "".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+        a = SimpleNamespace(data=str(cls.tmp / "data"), test_home=str(cls.tmp / "th"), tier="large", embedder=None,
+                            pairs="en>en", label="standin-depth", out=str(cls.tmp / "out"), hayfind_src=str(src),
+                            venv_python=sys.executable, hub=None, fake_models=True, gpu_lock_dir=None,
+                            share_gpu_lock=False, sandbox=False, accept_other_data=True)
+        cls.result = B.Run(a).run()
+        cls.calls = [json.loads(line) for line in
+                     (cls.tmp / "th" / "tmp" / "reranker-calls.jsonl").read_text(encoding="utf-8").splitlines()]
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(str(cls.tmp), ignore_errors=True)
+
+    def test_a_passage_past_the_depth_keeps_the_vectors_rank(self):
+        (pair,) = self.result["pairs"]
+        self.assertEqual(self.result["models"]["depth"], 20)
+        self.assertEqual(pair["ranks"]["vectors"], self.want["vectors"])
+        self.assertEqual(pair["ranks"]["reranked"], self.want["reranked"])
+        self.assertEqual([pair["ranks"]["reranked"][k] for k in (0, 1, 2)], [23, 25, 1])
+        self.assertEqual([len(c[1]) for c in self.calls], [20] * self.N)      # the reranker saw the first 20 only
+
+
 if __name__ == "__main__":
     unittest.main()

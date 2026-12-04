@@ -572,6 +572,32 @@ class TestCheck(Repo):
         q.write_text(json.dumps({"x": "y" * (5 * 1000 * 1000)}), encoding="utf-8")
         self.failed(q, "failed: notes.json can't be read as JSON, or is bigger than 5 MB")
 
+    def test_left_out_is_a_whole_count_for_each_run_or_the_file_is_refused(self):
+        p = self.pair()
+        msg = ("refused: %s holds something in left_out other than a count for each of its two runs; send the file "
+               "combine wrote, unchanged")
+        bad = (("a path", {"first": 0, "second": "/Users/example/x/plan.txt"}, {}),
+               ("a question's text", {"first": QUERY, "second": 0}, {}),
+               ("an object", {"first": {"kept": "a note"}, "second": 0}, {}),
+               ("a third key", {"first": 0, "second": 0, "note": "kept"}, {}),
+               ("a list", [0, 0], {}),
+               ("the author's username", {"first": "octocat", "second": 0}, {"issue": 12, "author": "octocat"}),
+               ("a bool", {"first": True, "second": 0}, {}),
+               ("a negative", {"first": 0, "second": -1}, {}),
+               ("a float", {"first": 1.5, "second": 0}, {}),
+               ("a whole float", {"first": 2.0, "second": 0}, {}),
+               ("one count only", {"first": 0}, {}))
+        for what, value, kw in bad:
+            with self.subTest(left_out=what):
+                q = self.edited(p, lambda d, value=value: d.update(left_out=value))
+                self.failed(q, msg % os.path.basename(str(q)), code=3, **(kw or {"ours": True}))
+                self.assertEqual(self.run_br("add", q, **(kw or {"ours": True}))[0], 3)
+                self.assertEqual(self.files("runner-speed"), [])
+        for value in ({"first": 0, "second": 0}, {"first": 7, "second": 120}):    # any whole count passes
+            q = self.edited(p, lambda d, value=value: d.update(left_out=value))
+            code, _out, err = self.run_br("check", q, ours=True)
+            self.assertEqual(code, 0, (value, err))
+
     def test_a_version_ref_never_held_is_refused(self):
         self.git("checkout", "-q", "-b", "side")
         sha = self.commit_script("bench_runner_speed.py", KIT_STANDIN + "# on a side branch\n")
@@ -731,6 +757,50 @@ class TestAdd(Repo):
         sha = hashlib.sha256(s.read_bytes()).hexdigest()
         self.assertEqual({self.envelope("scifact", n)["attachment_sha256"] for n in self.files("scifact")}, {sha})
 
+    @unittest.skipUnless((ROOT / "scripts" / "bench_belebele.py").is_file(), "the Belebele script is in a work tree")
+    def test_a_belebele_set_the_real_combine_wrote_is_a_file_per_run_with_its_rows(self):
+        real = (ROOT / "scripts" / "bench_belebele.py").read_text(encoding="utf-8")
+        sha = self.commit_script("bench_belebele.py", real)
+
+        def run(label, emb, rr):
+            m = {"mrr": 0.8056, "recall@1": 0.6667, "recall@5": 1.0}
+            return {"contract": "hayfind-bench-belebele", "version": 1, "run": label, "fake_models": False,
+                    "date": "2026-12-04", "wall_s": 12.5, "script_sha256": sha,
+                    "machine": {"model": "Mac16,1", "chip": "Apple M4", "memory_gb": 48, "macos": "26.6"},
+                    "hayfind": {"wheel_sha256": None, "version": "0.1.4"},
+                    "dataset": {"repo": "facebook/belebele",
+                                "revision": "7899cdfa4e1e0d733fd77c848e2c273cb1d32be2", "licence": "CC BY-SA 4.0",
+                                "files": {"en": "a" * 64}, "hashes_match": "match", "questions": 6, "passages": 3,
+                                "questions_sha256": "b" * 64},
+                    "models": {"tier": label, "embedder": emb, "reranker": rr, "depth": 20},
+                    "pairs": [{"pair": "en>en", "q_lang": "en", "p_lang": "en", "n": 6, "vectors": m,
+                               "reranked": m if rr else None, "drop": None,
+                               "ranks": {"vectors": [1, 2, 1, 1, 3, 1],
+                                         "reranked": [1, 2, 1, 1, 3, 1] if rr else None}}],
+                    "notes": []}
+        paths = []
+        for i, r in enumerate((run("large", "nemotron3-8b", "nemotron35-rerank-8b"),
+                               run("small", "f2llm-v2-0.6b", None))):
+            d = self.work / ("bb-%d" % i)
+            d.mkdir()
+            (d / "result.json").write_text(json.dumps(r), encoding="utf-8")
+            paths.append(str(d / "result.json"))
+        out = self.work / "belebele-set.json"
+        r = subprocess.run([sys.executable, "-I", "-B", str(self.root / "scripts" / "bench_belebele.py"), "combine",
+                            "--out", str(out)] + paths, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace"))
+        code, _out, err = self.run_br("add", out, ours=True)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.files("belebele"), ["2026-12-04-mac16-1-1.json", "2026-12-04-mac16-1-2.json"])
+        self.assertEqual(self.envelope("belebele", "2026-12-04-mac16-1-1.json")["script_sha256"], sha)
+        page = self.page()
+        self.assertIn("| [2026-12-04](benchmarks/belebele/2026-12-04-mac16-1-1.json) | Apple M4, 48 GB, Mac16,1 | "
+                      "0.1.4 | `nemotron3-8b` and `nemotron35-rerank-8b` | English, English | 0.806 | 0.667 | 1.000 | "
+                      "ours |", page)
+        self.assertIn("| [2026-12-04](benchmarks/belebele/2026-12-04-mac16-1-2.json) | Apple M4, 48 GB, Mac16,1 | "
+                      "0.1.4 | `f2llm-v2-0.6b` | English, English | 0.806 | 0.667 | 1.000 | ours |", page)
+        self.assertEqual(self.run_br("page", check=True)[0], 0)
+
     def test_it_never_writes_over_a_file(self):
         self.assertEqual(self.run_br("add", self.pair(), ours=True)[0], 0)
         before = (self.root / "docs" / "benchmarks" / "runner-speed" / "2026-12-14-mac14-2-1.json").read_bytes()
@@ -873,6 +943,25 @@ class TestPage(Repo):
             "[#13](https://github.com/RazorII/hayfind/issues/13) |", "", BR.END]))
         self.assertNotIn(BR.PRE_RELEASE, text)
 
+    def test_markup_in_a_scifact_run_reaches_the_page_as_plain_text(self):
+        run = self.scifact_run("a-t1", machine={"model": "Mac14,2", "chip": "[a link](https://example.com) <b>M2</b>",
+                                                "memory_gib": 16, "macos": "26.6"},
+                               profile={"tier": "small", "embedder": "f`<b>x</b>` [a link](https://example.com)",
+                                        "reranker": None})
+        self.assertEqual(self.run_br("add", self.scifact_set(run), ours=True, data=self.data)[0], 0)
+        text = self.page()
+        self.assertIn(r"| \[a link\](https\://example.com) \<b\>M2\</b\>, 16 GB, Mac14,2 | 26.6 | 0.1.4 | "
+                      "``f`<b>x</b>` [a link](https://example.com)`` | fast |", text)
+        self.assertNotIn("| [a link]", text)
+        self.assertNotIn(" <b>M2", text)
+        self.assertEqual(self.run_br("page", check=True)[0], 0)
+
+    def test_the_pre_release_sentence_is_a_paragraph_of_its_own(self):
+        run = self.scifact_run("a-t1", hayfind={"wheel_sha256": "e" * 64, "version": "0.0.0"})
+        self.assertEqual(self.run_br("add", self.scifact_set(run), ours=True, data=self.data)[0], 0)
+        self.assertIn("\n".join(["### SciFact", "", BR.BENCHMARKS["scifact"]["intro"][0], "", BR.PRE_RELEASE, "",
+                                 BR.SCIFACT_HEAD[0]]), self.page())
+
     def test_no_result_yet_and_a_heading_only_with_its_script(self):
         self.assertEqual(self.run_br("page")[0], 0)
         text = self.page()
@@ -948,6 +1037,25 @@ FIXTURES = {
          "`nemotron35-rerank-8b` | full | 0.835 | 0.944 | 29.5 min | 22.93 s | 7.92 s | ours |",
          "| [2026-11-25](benchmarks/scifact/x.json) | Apple M3, 24 GB, Mac15,3 | 26.6 | 0.1.4 | `nemotron3-8b` | fast "
          "| 0.826 | 0.940 | 29.5 min | 7.42 s | 0.22 s | ours |"]),
+    ("hayfind-bench-belebele", 1): (
+        {"contract": "hayfind-bench-belebele", "version": 1, "run": "x-large", "date": "2026-12-05",
+         "machine": {"model": "Mac15,3", "chip": "Apple M3", "memory_gb": 48, "macos": "26.6"},
+         "hayfind": {"version": "0.1.4"},
+         "models": {"embedder": "nemotron3-8b", "reranker": "nemotron35-rerank-8b"},
+         "pairs": [{"pair": "en>en", "q_lang": "en", "p_lang": "en", "vectors": {"mrr": 0.9421, "recall@1": 0.8911,
+                                                                                 "recall@5": 0.99},
+                    "reranked": {"mrr": 0.9612, "recall@1": 0.9333, "recall@5": 0.9944}},
+                   {"pair": "nb>en", "q_lang": "nb", "p_lang": "en", "vectors": {"mrr": 0.8814, "recall@1": 0.8389,
+                                                                                 "recall@5": 0.9344},
+                    "reranked": None}]},
+        ("2026-12-05", {"model": "Mac15,3", "chip": "Apple M3", "memory_gb": 48, "macos": "26.6"}, "0.1.4"),
+        ["| [2026-12-05](benchmarks/belebele/x.json) | Apple M3, 48 GB, Mac15,3 | 0.1.4 | `nemotron3-8b` | English, "
+         "English | 0.942 | 0.891 | 0.990 | [#13](https://github.com/RazorII/hayfind/issues/13) |",
+         "| [2026-12-05](benchmarks/belebele/x.json) | Apple M3, 48 GB, Mac15,3 | 0.1.4 | `nemotron3-8b` and "
+         "`nemotron35-rerank-8b` | English, English | 0.961 | 0.933 | 0.994 | "
+         "[#13](https://github.com/RazorII/hayfind/issues/13) |",
+         "| [2026-12-05](benchmarks/belebele/x.json) | Apple M3, 48 GB, Mac15,3 | 0.1.4 | `nemotron3-8b` | Norwegian "
+         "Bokmal, English | 0.881 | 0.839 | 0.934 | [#13](https://github.com/RazorII/hayfind/issues/13) |"]),
     ("hayfind-bench-runner-speed-pair", 1): (
         {"contract": "hayfind-bench-runner-speed-pair", "version": 1,
          "first": {"date": "2026-12-13", "machine": {"model": "Mac14,2", "chip": "Apple M2", "memory_gb": 16,
@@ -980,6 +1088,52 @@ class TestTheReaders(unittest.TestCase):
                        "source": "ours" if b == "scifact" else "issue", "issue": None if b == "scifact" else 13,
                        "credit": None}
                 self.assertEqual(rows_of("benchmarks/%s/x.json" % b, env), rows)
+
+    def test_a_scifact_rows_chip_and_model_names_are_plain_text(self):
+        result = copy.deepcopy(FIXTURES[("hayfind-bench-scifact", 1)][0])
+        result["machine"]["chip"] = "[a link](https://example.com) <b>bold</b>"
+        result["profile"] = {"embedder": "x`<b>bold</b>` [a link](https://example.com)",
+                             "reranker": "<i>rr</i> [a link](https://example.com)"}
+        facts = BR.scifact_facts(result)
+        env = {"result": result, "date": facts[0], "mac": facts[1], "hayfind": facts[2], "source": "ours",
+               "issue": None, "credit": None}
+        chip = r"\[a link\](https\://example.com) \<b\>bold\</b\>"
+        self.assertEqual(BR.scifact_rows("benchmarks/scifact/x.json", env), [
+            "| [2026-11-25](benchmarks/scifact/x.json) | %s, 24 GB, Mac15,3 | 26.6 | 0.1.4 | "
+            "``x`<b>bold</b>` [a link](https://example.com)`` and `<i>rr</i> [a link](https://example.com)` | full | "
+            "0.835 | 0.944 | 29.5 min | 22.93 s | 7.92 s | ours |" % chip,
+            "| [2026-11-25](benchmarks/scifact/x.json) | %s, 24 GB, Mac15,3 | 26.6 | 0.1.4 | "
+            "``x`<b>bold</b>` [a link](https://example.com)`` | fast | 0.826 | 0.940 | 29.5 min | 7.42 s | 0.22 s | "
+            "ours |" % chip])
+
+    def test_a_belebele_rows_chip_model_names_and_languages_are_plain_text(self):
+        result = copy.deepcopy(FIXTURES[("hayfind-bench-belebele", 1)][0])
+        result["machine"]["chip"] = "[a link](https://example.com) <b>bold</b>"
+        result["models"] = {"embedder": "x`<b>bold</b>` [a link](https://example.com)", "reranker": "<i>rr</i>"}
+        result["pairs"][0]["reranked"] = None
+        result["pairs"][1].update(q_lang="<b>xx</b>", p_lang={"a": "b"})
+        facts = BR.belebele_facts(result)
+        env = {"result": result, "date": facts[0], "mac": facts[1], "hayfind": facts[2], "source": "ours",
+               "issue": None, "credit": None}
+        chip = r"\[a link\](https\://example.com) \<b\>bold\</b\>"
+        self.assertEqual(BR.belebele_rows("benchmarks/belebele/x.json", env), [
+            "| [2026-12-05](benchmarks/belebele/x.json) | %s, 48 GB, Mac15,3 | 0.1.4 | "
+            "``x`<b>bold</b>` [a link](https://example.com)`` | English, English | 0.942 | 0.891 | 0.990 | ours |"
+            % chip,
+            "| [2026-12-05](benchmarks/belebele/x.json) | %s, 48 GB, Mac15,3 | 0.1.4 | "
+            "``x`<b>bold</b>` [a link](https://example.com)`` | \\<b\\>xx\\</b\\>, {'a'\\: 'b'} | 0.881 | 0.839 | "
+            "0.934 | ours |" % chip])
+
+    def test_plain_text_and_code_spans(self):
+        for v, want in (("Apple M5 Pro", "Apple M5 Pro"), ("27.2.1", "27.2.1"), (None, "-"), (16, "16"),
+                        ("a_b *c* ~d~", r"a\_b \*c\* \~d\~"), ("<img src=x>", r"\<img src=x\>"),
+                        ("[a](b) ![c](d)", r"\[a\](b) \!\[c\](d)"), ("https://example.com", r"https\://example.com"),
+                        ("WWW.example.com and www.example.com", r"WWW\.example.com and www\.example.com"),
+                        ("a@example.com #12 $x$ &amp; \\", r"a\@example.com \#12 \$x\$ \&amp; \\")):
+            self.assertEqual(BR.plain(v), want, v)
+        for v, want in (("nemotron3-8b", "`nemotron3-8b`"), (None, "`-`"), ("a`b", "``a`b``"),
+                        ("a``b`", "``` a``b` ```"), ("`<b>x</b>`", "`` `<b>x</b>` ``")):
+            self.assertEqual(BR.code(v), want, v)
 
     def test_a_cell_holds_no_character_that_would_end_it(self):
         self.assertEqual(BR.cell("a|b\nc"), "a b c")
