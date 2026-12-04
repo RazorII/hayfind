@@ -365,7 +365,7 @@ def load_items(data_dir, langs, expect=True):
         for r in read_rows(file_of(data_dir, lang)):
             q = qid_of(r)
             if q in rs:
-                raise CheckFailed("%s holds the question %d times or more" % (file_of(data_dir, lang).name, 2))
+                raise CheckFailed("%s holds the question %s more than once" % (file_of(data_dir, lang).name, q))
             rs[q] = r
         rows[lang] = rs
     en = rows["en"]

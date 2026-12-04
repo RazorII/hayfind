@@ -287,6 +287,16 @@ class TestData(Temp):
         with self.assertRaises(B.CheckFailed):
             B.load_items(d, [], expect=False)
 
+    def test_refuses_a_question_held_twice(self):
+        for lang in ("en", "es"):
+            rows = {"en": rows_of("en"), "es": rows_of("es")}
+            rows[lang].append(dict(rows[lang][2], question="The same link and number again?"))
+            d = write_data(self.tmp / lang, rows=rows)
+            with self.assertRaises(B.CheckFailed) as cm:
+                B.load_items(d, ["es"], expect=False)
+            self.assertEqual(str(cm.exception), "%s.jsonl holds the question passage-1#1 more than once"
+                             % B.FILES[lang][0])
+
     def test_hashes_against_the_published_ones(self):
         d = write_data(self.tmp / "data")
         got, verdict = B.data_hashes(d, ["en", "es"])
