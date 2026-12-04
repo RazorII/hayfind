@@ -3473,7 +3473,11 @@ class TestKitRecords(CombineCase):
 
 # The definitions that measure or judge: a change to any of them makes a run of the new script measure or judge
 # differently from one of the old, unless its pin below says why runs of the two still compare. A top-level
-# function, class or assignment by its name, or a method as Class.method.
+# function, class or assignment by its name, or a method as Class.method. They include what a run records for a check
+# to judge (its draft head and speculative decoding) and what combine takes in and keeps of a run before it judges
+# (check_run, clean_run). Left out on purpose: the probes and readers that find the Mac's and the runners' facts, the
+# network and file code, the texts of notes and messages, the private-string checks, the pair's own fields, which only
+# table reads, and the table; a run's script_sha256 names its exact version all the same.
 MEASURING = (
     "SENTENCE", "INSTRUCTION", "PROMPT_KIND", "DEFAULT_MAX_TOKENS", "REPEAT_DIVISOR", "WARMUP_PROMPT",
     "CALIBRATION_CHARS", "CALIBRATION_TOKENS", "CHARS_PER_TOKEN_GUESS", "DRAFT_SETTLE_WINDOW", "DRAFT_SETTLE_SHARE",
@@ -3490,13 +3494,15 @@ MEASURING = (
     "_answers", "_deltas_by_answer", "decode_basis", "stream_counts", "hold_unsure", "_thinking_at",
     "_repeat_tokens", "_osaurus_groups", "stream_check", "held_back", "prefill_flag", "_repeat_bound",
     "prefill_unreadable", "_same_draft", "fairness", "warnings_of", "judge", "_ratio", "_counts_median", "verdicts",
-    "planned_prefill_only", "planned_by_checks", "combine")
+    "planned_prefill_only", "planned_by_checks", "combine",
+    "SpeedRun.declared_head", "SpeedRun.after_warm_up", "SpeedRun.osaurus_draft", "check_run", "RUN_FIELDS", "_clean",
+    "clean_run")
 
 # (SCRIPT_VERSION, the SHA-256 of MEASURING's source, why). When the test below fails, raise SCRIPT_VERSION in the
 # same change, or, if runs of the new script still compare with runs of the old, add a pin for the same version
 # with the reason.
 VERSION_PINS = (
-    (1, "bda173e792a728cf0ff89d22b5fe22f21585fe5040d7751f311d7fa26530f7aa",
+    (1, "1bdc5ad28c926b52e125af452e13a48c449ae37776908835b85c1010582632bd",
      "the measuring code as the script first shipped"),
 )
 
@@ -3593,6 +3599,13 @@ class TestTheVersionMovesWithTheMeasuringCode(unittest.TestCase):
             self.assertEqual(src.count(old), 1, old)
             return src.replace(old, new)
         for old, new in (("ABOUT_AS_FAST = 0.90\n", "ABOUT_AS_FAST = 0.85\n"),
+                         ('        if strategy.startswith("native_mtp"):\n',
+                          '        if strategy.startswith("native_mtp_"):\n'),
+                         ('        if seen and seen["kind"] != "unknown":\n', '        if seen:\n'),
+                         ('"power_source": _one_of("ac", "battery", "ups", "unknown")',
+                          '"power_source": _one_of("ac", "battery", "unknown")'),
+                         ('    if not isinstance(doc, dict) or doc.get("contract") != CONTRACT:\n',
+                          '    if not isinstance(doc, dict):\n'),
                          ("SHORT_ANSWER_SHARE = 0.5 ", "SHORT_ANSWER_SHARE = 0.4 "),
                          ("    if round(ratio, 6) < tolerance:\n", "    if round(ratio, 3) < tolerance:\n"),
                          ("WARMUP_PROMPT, WARMUP_TOKENS = \"Say hello.\", 8\n",
