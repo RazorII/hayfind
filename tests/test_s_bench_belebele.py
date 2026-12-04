@@ -1,0 +1,684 @@
+"""test_s_bench_belebele.py - scripts/bench_belebele.py, the Belebele benchmark: its measures, drops and sign test on
+hand-computed ranks, the pairs it takes, the fetch on canned answers (no network; sizes and hashes checked, nothing
+kept that differs, nothing asked twice), the data's reading on a tiny invented dataset in two languages, the tier's
+models as the package's tiers.json gives them, the profile it writes (read back by hayfind's own config and tier
+selection), every refusal of a test home and a lock folder, the result the run fills from the model process's ranks,
+a run whose model process fails, the set file combine publishes (its refusals, the names it refuses, one Mac, the
+table it gives), the script's own SHA-256 in every result, and the options, which keep their names and defaults.
+
+    scripts/run-tests.sh test_s_bench_belebele
+
+Standard library only. Nothing reaches the network; every folder it writes is a temp folder.
+"""
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import importlib.util
+import io
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+import urllib.error
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from _harness import PKG             # noqa: E402  (puts the package on sys.path; work tree or deploy)
+from hayfind import config           # noqa: E402
+from hayfind import tiers            # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts" / "bench_belebele.py"
+
+
+def load_script():
+    spec = importlib.util.spec_from_file_location("bench_belebele", str(SCRIPT))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+B = load_script() if SCRIPT.is_file() else None
+needs_script = unittest.skipUnless(B is not None, "scripts/ is only in a work tree")
+
+# An invented dataset in Belebele's row shape: three passages, two questions each, in English and a made-up second
+# language written with other words.
+PASSAGES = {"en": ["The heron folded its wings beside the quiet lake at dawn.",
+                   "Copper kettles shine again after lemon juice and coarse salt.",
+                   "The night tram to the observatory leaves every twelve minutes."],
+            "es": ["La garza plego sus alas junto al lago tranquilo al alba.",
+                   "Las teteras de cobre brillan con jugo de limon y sal gruesa.",
+                   "El tranvia nocturno al observatorio sale cada doce minutos."]}
+QUESTIONS = {"en": [["Where did the heron fold its wings?", "When was the heron at the lake?"],
+                    ["What makes copper kettles shine?", "Which salt cleans the kettles?"],
+                    ["How often does the night tram leave?", "Where does the tram go?"]],
+             "es": [["Donde plego la garza sus alas?", "Cuando estaba la garza en el lago?"],
+                    ["Que hace brillar las teteras de cobre?", "Que sal limpia las teteras?"],
+                    ["Cada cuanto sale el tranvia nocturno?", "Adonde va el tranvia?"]]}
+
+
+def rows_of(lang, passages=PASSAGES, questions=QUESTIONS):
+    out = []
+    for i, text in enumerate(passages[lang]):
+        for n, q in enumerate(questions[lang][i], 1):
+            out.append({"link": "passage-%d" % i, "question_number": n, "question": q,
+                        "flores_passage": text, "mc_answer1": "a", "mc_answer2": "b", "mc_answer3": "c",
+                        "mc_answer4": "d", "correct_answer_num": "1", "dialect": lang, "ds": "2023-01-01"})
+    return out
+
+
+def write_data(d, langs=("en", "es"), rows=None):
+    """A data folder holding each language's file under Belebele's own file name."""
+    d = Path(d)
+    d.mkdir(parents=True, exist_ok=True)
+    for lang in langs:
+        rs = rows_of(lang) if rows is None else rows[lang]
+        (d / ("%s.jsonl" % B.FILES[lang][0])).write_text("".join(json.dumps(r) + "\n" for r in rs), encoding="utf-8")
+    return d
+
+
+def run_result(label, chip="Apple M4", mrr=0.9, fake=False, hashes="match", model="Mac16,1"):
+    """A finished run's result as run writes one, with invented values."""
+    ranks = [1, 2, 1, 1, 3, 1]
+    return {"contract": B.CONTRACT, "version": B.SCRIPT_VERSION, "run": label, "fake_models": fake,
+            "date": "2026-12-04", "wall_s": 12.5, "script_sha256": "e" * 64,
+            "machine": {"model": model, "chip": chip, "memory_gb": 16, "macos": "26.6", "macos_build": "25G1",
+                        "arch": "arm64"},
+            "hayfind": {"version": "0.1.4"},
+            "dataset": {"repo": B.REPO, "revision": B.COMMIT, "licence": B.LICENCE, "files": {"en": "a" * 64},
+                        "hashes_match": hashes, "questions": 6, "passages": 3, "questions_sha256": "b" * 64},
+            "models": {"tier": "small", "embedder": "f2llm-v2-0.6b", "embedder_tag": "f2llm-v2-0.6b@12345678",
+                       "dtype": "float16", "dim": 1024, "reranker": None, "reranker_tag": None, "depth": 20},
+            "gpu_lock": "the test home's own",
+            "pairs": [{"pair": "en>en", "q_lang": "en", "p_lang": "en", "n": 6,
+                       "vectors": {"mrr": mrr, "recall@1": 0.6667, "recall@5": 1.0}, "reranked": None, "drop": None,
+                       "ranks": {"vectors": ranks, "reranked": None}}],
+            "timings": {"gpu_wait_s": 0.0, "load_s": 2.0, "embed_s": 3.0, "rerank_load_s": None, "rerank_s": None,
+                        "model_process_s": 6.0, "peak_footprint_mb": 900.0},
+            "notes": []}
+
+
+class Temp(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="bb-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, str(self.tmp), True)
+
+
+@needs_script
+class TestMeasures(unittest.TestCase):
+    def test_measures_by_hand(self):
+        m = B.measures([1, 2, 5, 10])
+        self.assertEqual(m["mrr"], round((1 + 0.5 + 0.2 + 0.1) / 4, 4))
+        self.assertEqual(m["recall@1"], 0.25)
+        self.assertEqual(m["recall@5"], 0.75)
+        self.assertEqual(B.measures([]), {"mrr": None, "recall@1": None, "recall@5": None})
+
+    def test_sign_test_by_hand(self):
+        self.assertEqual(B.sign_p(0, 5), 2.0 / 32)
+        self.assertEqual(B.sign_p(5, 0), 2.0 / 32)
+        self.assertEqual(B.sign_p(3, 3), 1.0)
+        self.assertEqual(B.sign_p(0, 0), 1.0)
+        self.assertAlmostEqual(B.sign_p(1, 9), 2.0 * (1 + 10) / 1024)
+
+    def test_drop_on_the_same_questions(self):
+        d = B.drop([1, 1, 2, 1], [2, 1, 1, 4])
+        self.assertEqual(d["english_better"], 2)
+        self.assertEqual(d["other_better"], 1)
+        self.assertEqual(d["mrr"], round(((1 + 1 + 0.5 + 1) - (0.5 + 1 + 1 + 0.25)) / 4, 4))
+        self.assertEqual(d["sign_p"], 1.0)
+        with self.assertRaises(B.CheckFailed):
+            B.drop([1, 2], [1])
+
+
+@needs_script
+class TestPairs(unittest.TestCase):
+    def test_english_over_english_comes_first(self):
+        self.assertEqual(B.parse_pairs("es>es,en>es"), [("en", "en"), ("es", "es"), ("en", "es")])
+        self.assertEqual(B.parse_pairs("es>en, en>en ,es>en"), [("en", "en"), ("es", "en")])
+
+    def test_refuses_what_isnt_a_pair(self):
+        for bad in ("", ",", "en-es", "en>xx", "EN>ES", "en>es>de", "fr>en"):
+            with self.assertRaises(ValueError):
+                B.parse_pairs(bad)
+
+    def test_the_default_pairs(self):
+        pairs = B.parse_pairs(B.DEFAULT_PAIRS)
+        self.assertEqual(len(pairs), 16)
+        for x in B.LANGS:
+            self.assertIn((x, x), pairs)
+            if x != "en":
+                self.assertIn(("en", x), pairs)
+                self.assertIn((x, "en"), pairs)
+        self.assertEqual(B.LANGS, ("en", "es", "th", "hu", "de", "nb"))
+
+
+class FakeResponse(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class FakeHub(object):
+    """Canned bodies for the resolve URLs; it records every URL asked and the User-Agent."""
+
+    def __init__(self, bodies, fail=None):
+        self.bodies, self.fail = bodies, dict(fail or {})
+        self.urls, self.agents = [], set()
+
+    def open(self, req, timeout=None):
+        url = req.full_url
+        self.urls.append(url)
+        self.agents.add(req.headers.get("User-agent"))
+        for part, codes in list(self.fail.items()):
+            if part in url and codes:
+                raise urllib.error.HTTPError(url, codes.pop(0), "canned", {}, None)
+        for name, body in self.bodies.items():
+            if url.endswith("/data/%s.jsonl" % name):
+                return FakeResponse(body)
+        raise AssertionError("unexpected URL %s" % url)
+
+
+@needs_script
+class TestFetch(Temp):
+    def files(self, bodies):
+        """FILES as the canned bodies would publish them."""
+        return {lang: (name, len(body), hashlib.sha256(body).hexdigest())
+                for lang, (name, body) in bodies.items()}
+
+    def bodies(self):
+        return {lang: (B.FILES[lang][0], "".join(json.dumps(r) + "\n" for r in rows_of(lang)).encode("utf-8"))
+                for lang in ("en", "es")}
+
+    def test_downloads_checks_and_asks_once(self):
+        bodies = self.bodies()
+        hub = FakeHub({name: body for name, body in bodies.values()})
+        with mock.patch.dict(B.FILES, self.files(bodies)):
+            man = B.fetch(self.tmp / "data", ("en", "es"), opener=hub, sleep=lambda s: None)
+            self.assertEqual(len(hub.urls), 2)
+            for url in hub.urls:
+                self.assertIn("/datasets/facebook/belebele/resolve/%s/data/" % B.COMMIT, url)
+            self.assertEqual(hub.agents, {B.USER_AGENT})
+            self.assertEqual(man["revision"], B.COMMIT)
+            self.assertEqual(man["licence"], "CC BY-SA 4.0")
+            self.assertEqual(json.loads((self.tmp / "data" / "MANIFEST.json").read_text()), man)
+            for lang, (name, body) in bodies.items():
+                self.assertEqual((self.tmp / "data" / ("%s.jsonl" % name)).read_bytes(), body)
+            B.fetch(self.tmp / "data", ("en", "es"), opener=hub, sleep=lambda s: None)
+            self.assertEqual(len(hub.urls), 2)                    # both files there: nothing asked again
+
+    def test_a_file_that_differs_is_never_kept(self):
+        bodies = self.bodies()
+        files = self.files(bodies)
+        files["es"] = (files["es"][0], files["es"][1], "0" * 64)          # the published hash isn't this body's
+        hub = FakeHub({name: body for name, body in bodies.values()})
+        with mock.patch.dict(B.FILES, files):
+            with self.assertRaises(B.CheckFailed):
+                B.fetch(self.tmp / "data", ("en", "es"), opener=hub, sleep=lambda s: None)
+        names = sorted(os.listdir(str(self.tmp / "data")))
+        self.assertEqual(names, ["%s.jsonl" % B.FILES["en"][0]])        # no es file, no .part, no manifest
+
+    def test_retries_429_and_5xx_and_stops_on_404(self):
+        bodies = self.bodies()
+        waits = []
+        hub = FakeHub({name: body for name, body in bodies.values()}, fail={"eng_Latn": [429, 503]})
+        with mock.patch.dict(B.FILES, self.files(bodies)):
+            B.fetch(self.tmp / "a", ("en",), opener=hub, sleep=waits.append)
+            self.assertEqual(len(hub.urls), 3)
+            self.assertEqual(waits, [2.0, 4.0])
+            hub = FakeHub({}, fail={"eng_Latn": [404]})
+            with self.assertRaises(B.FetchError):
+                B.fetch(self.tmp / "b", ("en",), opener=hub, sleep=lambda s: None)
+            self.assertEqual(len(hub.urls), 1)
+
+    def test_the_pinned_data(self):
+        self.assertEqual(B.REPO, "facebook/belebele")
+        self.assertEqual(B.COMMIT, "7899cdfa4e1e0d733fd77c848e2c273cb1d32be2")
+        self.assertEqual({k: v[:2] for k, v in B.FILES.items()},
+                         {"en": ("eng_Latn", 836071), "es": ("spa_Latn", 1000865), "th": ("tha_Thai", 3370632),
+                          "hu": ("hun_Latn", 1165232), "de": ("deu_Latn", 965468), "nb": ("nob_Latn", 892129)})
+        for _name, _size, sha in B.FILES.values():
+            self.assertRegex(sha, r"^[0-9a-f]{64}$")
+        self.assertEqual(B.EXPECT, {"questions": 900, "passages": 488})
+
+
+@needs_script
+class TestData(Temp):
+    def test_items_line_up_across_languages(self):
+        d = write_data(self.tmp / "data")
+        items = B.load_items(d, ["es"], expect=False)
+        self.assertEqual(len(items["qids"]), 6)
+        self.assertEqual(len(items["pids"]), 3)
+        self.assertEqual(sorted(items["q"]), ["en", "es"])               # English is always read
+        for lang in ("en", "es"):
+            for i, q in enumerate(items["qids"]):
+                passage = items["p"][lang][items["answers"][i]]
+                n = int(q.split("#")[1]) - 1
+                k = PASSAGES[lang].index(passage)
+                self.assertEqual(items["q"][lang][i], QUESTIONS[lang][k][n])
+        self.assertEqual(items["pids"], sorted(B.pid_of(t) for t in PASSAGES["en"]))
+        self.assertEqual(B.questions_sha256(items["qids"]),
+                         hashlib.sha256("\n".join(items["qids"]).encode("utf-8")).hexdigest())
+
+    def test_belebeles_own_counts_unless_told_otherwise(self):
+        d = write_data(self.tmp / "data")
+        with self.assertRaises(B.CheckFailed) as cm:
+            B.load_items(d, ["es"])
+        self.assertIn("expected 900 questions over 488 passages", str(cm.exception))
+
+    def test_refuses_data_that_doesnt_line_up(self):
+        es = rows_of("es")[:-1]                                          # one question missing
+        d = write_data(self.tmp / "a", rows={"en": rows_of("en"), "es": es})
+        with self.assertRaises(B.CheckFailed):
+            B.load_items(d, ["es"], expect=False)
+        es = rows_of("es")
+        es[1] = dict(es[1], flores_passage="Another text for the same passage.")
+        d = write_data(self.tmp / "b", rows={"en": rows_of("en"), "es": es})
+        with self.assertRaises(B.CheckFailed):
+            B.load_items(d, ["es"], expect=False)
+        d = self.tmp / "c"
+        d.mkdir()
+        (d / "eng_Latn.jsonl").write_text('{"link": 1}\n', encoding="utf-8")
+        with self.assertRaises(B.CheckFailed):
+            B.load_items(d, [], expect=False)
+
+    def test_hashes_against_the_published_ones(self):
+        d = write_data(self.tmp / "data")
+        got, verdict = B.data_hashes(d, ["en", "es"])
+        self.assertEqual(verdict, "differ: en,es")
+        self.assertEqual(got["en"], hashlib.sha256((d / "eng_Latn.jsonl").read_bytes()).hexdigest())
+        with mock.patch.dict(B.FILES, {"en": (B.FILES["en"][0], 0, got["en"])}):
+            self.assertEqual(B.data_hashes(d, ["en"])[1], "match")
+        with self.assertRaises(B.CheckFailed):
+            B.data_hashes(d, ["th"])
+
+
+@needs_script
+class TestTiers(unittest.TestCase):
+    def test_the_tiers_models_from_the_package(self):
+        src = str(PKG.parent)
+        self.assertEqual(B.tier_models(src, "small")[:2], ("f2llm-v2-0.6b", None))
+        self.assertEqual(B.tier_models(src, "small", "voyage-4-nano")[:2], ("voyage-4-nano", None))
+        self.assertEqual(B.tier_models(src, "medium")[:2], ("f2llm-v2-4b", None))
+        emb, rr, repos = B.tier_models(src, "large")
+        self.assertEqual((emb, rr), ("nemotron3-8b", "nemotron35-rerank-8b"))
+        self.assertEqual(sorted(repos), ["nemotron3-8b", "nemotron35-rerank-8b"])
+        for r in repos.values():
+            self.assertRegex(r["revision"], r"^[0-9a-f]{40}$")
+            self.assertIn("/", r["repo"])
+
+    def test_refuses_another_tiers_model(self):
+        src = str(PKG.parent)
+        for tier, emb in (("small", "f2llm-v2-4b"), ("large", "voyage-4-nano"), ("exact", None), ("huge", None)):
+            with self.assertRaises(ValueError):
+                B.tier_models(src, tier, emb)
+        with self.assertRaises(ValueError):
+            B.tier_models("/nonexistent/src", "small")
+
+    def test_the_version_the_package_says(self):
+        self.assertRegex(B.hayfind_version(str(PKG.parent)) or "", r"^\d+\.\d+\.\d+")
+        self.assertIsNone(B.hayfind_version("/nonexistent/src"))
+
+
+@needs_script
+class TestProfile(unittest.TestCase):
+    def test_the_profile_hayfind_reads_and_the_models_it_selects(self):
+        for tier, emb, rr in (("small", "voyage-4-nano", None), ("medium", "f2llm-v2-4b", None),
+                              ("large", "nemotron3-8b", "nemotron35-rerank-8b")):
+            p = B.make_profile(tier, emb, rr, "/somewhere/run" if rr else None)
+            self.assertEqual(p["roots"], [])
+            self.assertEqual(p["sources"], {"claude_transcripts": False, "apple_notes": False,
+                                            "apple_reminders": False})
+            self.assertEqual(p["schedule"], {"policy": "off"})
+            self.assertNotEqual(p["launchd"]["label_prefix"], "io.github.razorii.hayfind")
+            self.assertEqual("gpu" in p, bool(rr))
+            prof = config.loads(json.dumps(p), source="bench")
+            got = config.effective(prof)                                          # hayfind's own reading
+            self.assertEqual((got["tier"], got["timezone"], got["schedule.policy"]), (tier, "UTC", "off"))
+            sel = tiers.select(prof, record=None)
+            self.assertEqual((sel["main"], sel["reranker"], sel["exact_only"]), (emb, rr, False))
+
+
+@needs_script
+class TestRefusals(Temp):
+    def setUp(self):
+        super().setUp()
+        self.home = str(self.tmp / "acct")            # a stand-in account home
+        os.makedirs(self.home)
+
+    def refused(self, th):
+        with self.assertRaises(B.Refused):
+            B.check_test_home(th, self.home)
+
+    def test_the_home_and_what_holds_it(self):
+        self.refused(self.home)
+        self.refused(str(self.tmp))
+        self.refused("/")
+        self.refused("relative/th")
+
+    def test_hayfinds_own_folders_and_the_protected_ones(self):
+        for sub in (".hayfind/x", ".hayfind", ".config/hayfind/x", ".cache/huggingface/x", ".local/share/x",
+                    "Library/x", "Documents/x", "Desktop/x", "Downloads/x", "iCloud Drive/x"):
+            self.refused(os.path.join(self.home, sub))
+
+    def test_through_a_link(self):
+        os.makedirs(os.path.join(self.home, "Documents"))
+        os.symlink(os.path.join(self.home, "Documents"), str(self.tmp / "link"))
+        self.refused(str(self.tmp / "link" / "th"))
+
+    def test_a_folder_in_use_and_one_this_script_made(self):
+        th = self.tmp / "th"
+        th.mkdir()
+        (th / "something").write_text("x")
+        self.refused(str(th))
+        (th / B.MARKER).write_text("{}")
+        self.assertEqual(B.check_test_home(str(th), self.home), os.path.realpath(str(th)))
+        f = self.tmp / "file"
+        f.write_text("x")
+        self.refused(str(f))
+        self.assertEqual(B.check_test_home(str(self.tmp / "new"), self.home), os.path.realpath(str(self.tmp / "new")))
+
+    def test_inside_a_folder_holding_an_index(self):
+        os.makedirs(os.path.join(self.home, "state"))
+        Path(self.home, "state", "index.db").write_text("")
+        self.refused(os.path.join(self.home, "state", "th"))
+
+    def test_the_lock_folder(self):
+        th = str(self.tmp / "th")
+        self.assertIsNone(B.check_lock_dir(None, th, False))
+        self.assertEqual(B.check_lock_dir(th + "/run", th, False), th + "/run")
+        self.assertEqual(B.check_lock_dir("/elsewhere/run", th, True), "/elsewhere/run")
+        for lock, share in (("/elsewhere/run", False), ("relative/run", True), (None, True)):
+            with self.assertRaises(B.Refused):
+                B.check_lock_dir(lock, th, share)
+
+
+def run_args(tmp, **kw):
+    a = dict(data=str(tmp / "data"), test_home=str(tmp / "th"), tier="large", embedder=None, pairs="en>en,en>es,es>es",
+             label="fake-large", out=str(tmp / "out"), hayfind_src=str(PKG.parent), venv_python="/usr/bin/false",
+             hub=None, fake_models=True, gpu_lock_dir=None, share_gpu_lock=False, sandbox=False,
+             accept_other_data=True)
+    a.update(kw)
+    return SimpleNamespace(**a)
+
+
+@needs_script
+class TestFill(Temp):
+    def test_the_measures_and_drops_from_the_model_process(self):
+        r = B.Run(run_args(self.tmp))
+        got = {"embedder_tag": "nemotron3-8b@0000abcd", "reranker_tag": "nemotron35-rerank-8b@f88f8d91",
+               "dtype": "bfloat16", "dim": 4096, "depth": 20, "gpu_wait_s": 0.0, "load_s": 1.0, "embed_s": 2.0,
+               "rerank_load_s": 1.0, "rerank_s": 3.0, "model_process_s": 7.0, "peak_footprint_mb": 10.0,
+               "ranks": {"en>en": {"vectors": [1, 1, 2, 1], "reranked": [1, 1, 1, 1]},
+                         "en>es": {"vectors": [2, 1, 3, 1], "reranked": [1, 1, 2, 1]},
+                         "es>es": {"vectors": [1, 3, 1, 1], "reranked": [1, 2, 1, 1]}}}
+        result = {"models": {}}
+        r.fill(result, got, 4, 3)
+        self.assertEqual([e["pair"] for e in result["pairs"]], ["en>en", "en>es", "es>es"])
+        en, xes, es = result["pairs"]
+        self.assertIsNone(en["drop"])
+        self.assertEqual(en["vectors"], B.measures([1, 1, 2, 1]))
+        self.assertEqual(en["reranked"], B.measures([1, 1, 1, 1]))
+        self.assertEqual(xes["drop"]["vectors"], B.drop([1, 1, 2, 1], [2, 1, 3, 1]))
+        self.assertEqual(es["drop"]["reranked"], B.drop([1, 1, 1, 1], [1, 2, 1, 1]))
+        self.assertEqual((xes["q_lang"], xes["p_lang"], xes["n"]), ("en", "es", 4))
+        self.assertEqual(result["models"]["depth"], 20)
+        self.assertEqual(result["timings"]["rerank_s"], 3.0)
+
+    def test_refuses_ranks_that_dont_fit(self):
+        r = B.Run(run_args(self.tmp))
+        good = {"vectors": [1, 1, 1], "reranked": [1, 1, 1]}
+        for bad in ({"vectors": [1, 1], "reranked": [1, 1, 1]}, {"vectors": [1, 1, 4], "reranked": [1, 1, 1]},
+                    {"vectors": [1, 1, 1], "reranked": None}, {"vectors": [1, True, 1], "reranked": [1, 1, 1]}):
+            with self.assertRaises(B.CheckFailed):
+                r.fill({"models": {}}, {"ranks": {"en>en": good, "en>es": bad, "es>es": good}}, 3, 3)
+        small = B.Run(run_args(self.tmp, tier="small"))
+        result = {"models": {}}
+        small.fill(result, {"ranks": {p: {"vectors": [1, 2, 1], "reranked": None}
+                                      for p in ("en>en", "en>es", "es>es")}}, 3, 3)
+        self.assertTrue(all(e["reranked"] is None and e["ranks"]["reranked"] is None for e in result["pairs"]))
+        self.assertIsNone(result["pairs"][1]["drop"]["reranked"])
+
+
+@needs_script
+class TestRunThatFails(Temp):
+    def test_a_failed_model_process_leaves_a_failed_result_and_no_texts(self):
+        write_data(self.tmp / "data")
+        a = run_args(self.tmp)
+        with self.assertRaises(B.CheckFailed):
+            B.Run(a).run()
+        th, out = self.tmp / "th", self.tmp / "out"
+        self.assertFalse((out / "result.json").exists())
+        failed = json.loads((out / "result-failed.json").read_text(encoding="utf-8"))
+        self.assertIn("the model process exited 1", failed["failed"])
+        self.assertEqual(failed["script_sha256"], B.SCRIPT_SHA256)
+        self.assertEqual(failed["dataset"]["hashes_match"], "differ: en,es")
+        self.assertNotIn(str(th), json.dumps(failed))
+        self.assertFalse((th / "work").exists())                         # the texts given to it are gone
+        self.assertTrue((out / "logs" / "model-process.log").is_file())
+        prof = th / ".config" / "hayfind" / "profile.json"
+        self.assertEqual(oct(prof.stat().st_mode & 0o777), "0o600")
+        self.assertEqual(json.loads(prof.read_text())["models"],
+                         {"embedder": "nemotron3-8b", "reranker": "nemotron35-rerank-8b"})
+        for d in (th, th / ".hayfind", th / ".config" / "hayfind"):
+            self.assertEqual(oct(d.stat().st_mode & 0o777), "0o700")
+
+    def test_the_command_line_says_failed_and_refused(self):
+        write_data(self.tmp / "data")
+        base = ["run", "--data", str(self.tmp / "data"), "--tier", "small", "--label", "x", "--pairs", "en>es",
+                "--hayfind-src", str(PKG.parent), "--venv-python", "/usr/bin/false", "--fake-models", "--no-sandbox"]
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rc = B.main(base + ["--test-home", str(self.tmp / "th1"), "--out", str(self.tmp / "o1")])
+        self.assertEqual(rc, 1)                                           # the data's hashes aren't the published
+        self.assertIn("--accept-other-data", err.getvalue())
+        self.assertFalse((self.tmp / "th1").exists())
+        with contextlib.redirect_stderr(io.StringIO()):
+            rc = B.main(base + ["--test-home", B.account_home(), "--out", str(self.tmp / "o2"),
+                                "--accept-other-data"])
+        self.assertEqual(rc, 3)
+        self.assertFalse((self.tmp / "o2").exists())
+        for extra in (["--tier", "exact"], ["--embedder", "nemotron3-8b"], ["--pairs", "en>fr"]):
+            with contextlib.redirect_stderr(io.StringIO()):
+                rc = B.main(base + ["--test-home", str(self.tmp / "th3"), "--out", str(self.tmp / "o3"),
+                                    "--accept-other-data"] + extra)
+            self.assertEqual(rc, 2, extra)
+            self.assertFalse((self.tmp / "th3").exists())
+
+    def test_the_sandbox_denies_the_network(self):
+        self.assertIn("(deny network*)", B.OFFLINE_RULES)
+        self.assertNotIn("(allow network-outbound", B.OFFLINE_RULES)
+
+
+@needs_script
+class TestResult(Temp):
+    def test_the_result_names_no_path_or_account(self):
+        r = run_result("x")
+        B.write_result(self.tmp / "ok.json", r, ["/nonexistent/home"])
+        self.assertTrue((self.tmp / "ok.json").is_file())
+        for planted in ("/nonexistent/home/th", "/Users/someone/th"):
+            bad = dict(r, notes=["a log at %s" % planted])
+            with self.assertRaises(B.CheckFailed):
+                B.write_result(self.tmp / "bad.json", bad, ["/nonexistent/home"])
+        self.assertFalse((self.tmp / "bad.json").exists())
+
+
+@needs_script
+class TestCombine(Temp):
+    """combine: the one published file of several runs, and table reading it."""
+
+    def setUp(self):
+        super().setUp()
+        self.home = str(self.tmp / "acct")                    # a stand-in account home
+        os.makedirs(self.home)
+
+    def put(self, folder, result):
+        d = self.tmp / folder
+        d.mkdir()
+        (d / "result.json").write_text(json.dumps(result, indent=1, sort_keys=True), encoding="utf-8")
+        return str(d / "result.json")
+
+    def combine(self, paths, names=(), refuse=(), out="set.json"):
+        return B.combine(paths, self.tmp / out, refuse=refuse, home=self.home, names=list(names))
+
+    def refused(self, result, names=(), refuse=(), says=None):
+        with self.assertRaises(B.CheckFailed) as cm:
+            self.combine([self.put("out-%d" % len(os.listdir(str(self.tmp))), result)], names, refuse)
+        self.assertFalse((self.tmp / "set.json").exists())
+        if says:
+            self.assertIn(says, str(cm.exception))
+        return str(cm.exception)
+
+    def test_one_set_in_label_order_with_sorted_keys(self):
+        paths = [self.put("o1", run_result("tier1-voyage")), self.put("o2", run_result("tier1-f2llm"))]
+        self.assertEqual(self.combine(paths), ["tier1-f2llm", "tier1-voyage"])
+        raw = (self.tmp / "set.json").read_bytes()
+        doc = json.loads(raw)
+        self.assertEqual((doc["contract"], doc["version"]), ("hayfind-bench-belebele-set", 1))
+        self.assertEqual([r["run"] for r in doc["runs"]], ["tier1-f2llm", "tier1-voyage"])
+        self.assertEqual(raw.decode("utf-8"), json.dumps(doc, ensure_ascii=False, indent=1, sort_keys=True) + "\n")
+        self.assertEqual(oct((self.tmp / "set.json").stat().st_mode & 0o777), "0o644")
+
+    def test_combine_writes_its_own_runs_again_byte_for_byte(self):
+        paths = [self.put("o1", run_result("b")), self.put("o2", run_result("a"))]
+        self.combine(paths)
+        first = (self.tmp / "set.json").read_bytes()
+        again = []
+        for i, run in enumerate(json.loads(first)["runs"]):
+            again.append(self.put("again-%d" % i, run))
+        self.combine(again, out="set2.json")
+        self.assertEqual((self.tmp / "set2.json").read_bytes(), first)
+
+    def test_refuses_fake_failed_other_data_and_bad_labels(self):
+        self.refused(run_result("x", fake=True), says="fake models")
+        self.refused(dict(run_result("x"), failed="CheckFailed: no"), says="failed")
+        self.refused(run_result("x", hashes="differ: en"), says="other data")
+        self.refused(dict(run_result("x"), run=" "), says="no run label")
+        self.refused(dict(run_result("x"), contract="hayfind-bench-scifact"), says="contract")
+        self.refused(dict(run_result("x"), version=2), says="version")
+        self.refused(dict(run_result("x"), version=True), says="version")
+        with self.assertRaises(B.CheckFailed):
+            self.combine([self.put("o1", run_result("same")), self.put("o2", run_result("same"))])
+
+    def test_refuses_runs_of_two_macs(self):
+        paths = [self.put("o1", run_result("a", chip="Apple M4")), self.put("o2", run_result("b", chip="Apple M2"))]
+        with self.assertRaises(B.CheckFailed) as cm:
+            self.combine(paths)
+        self.assertIn("more than one Mac", str(cm.exception))
+        paths = [self.put("o3", run_result("c")), self.put("o4", run_result("d", model="Mac15,3"))]
+        with self.assertRaises(B.CheckFailed):
+            self.combine(paths)
+
+    def test_refuses_a_planted_path_name_time_or_question(self):
+        msg = self.refused(dict(run_result("x"), notes=["see /Users/someone/out"]), says="a path")
+        self.assertNotIn("someone", msg)
+        self.refused(dict(run_result("x"), notes=["under %s" % self.home]), says="a path")
+        msg = self.refused(dict(run_result("x"), notes=["ran on Quillmoor's Mac"]), names=["Quillmoor"],
+                           says="a name")
+        self.assertNotIn("Quillmoor", msg)
+        self.refused(dict(run_result("x"), notes=["ran on the box"]), refuse=["box"], says="a name")
+        self.refused(dict(run_result("x"), notes=["started 2026-12-04T03:10"]), says="a time of day")
+        self.refused(dict(run_result("x"), notes=["at 03:10:22"]), says="a time of day")
+        for key in ("query", "text", "question", "claim"):
+            msg = self.refused(dict(run_result("x"), extra={key: "how far is the moon"}), says='"%s"' % key)
+            self.assertNotIn("moon", msg)
+
+    def test_the_names_of_an_account_and_a_mac(self):
+        names = B.names_of("qmoor", "Quill Moorbrook", ["Quills-Mini.local"])
+        for n in ("qmoor", "Quill Moorbrook", "Quill", "Moorbrook", "Quills-Mini.local", "Quills-Mini"):
+            self.assertIn(n, names)
+        self.assertEqual(B.private_names("by quill moorbrook", names), ["Quill Moorbrook", "Quill", "Moorbrook"])
+        self.assertNotIn("Max", B.names_of("acct", "Max Quillmoor", []))     # too short a word on its own
+        self.assertEqual(B.private_names("an Apple M4 Max on localhost", ["localhost", "ab"]), [])
+
+    def test_never_over_a_file(self):
+        (self.tmp / "set.json").write_text("{}")
+        with self.assertRaises(B.Refused):
+            self.combine([self.put("o1", run_result("a"))])
+        with self.assertRaises(B.CheckFailed):
+            self.combine([self.put("o2", run_result("b"))], out="missing/set.json")
+        with self.assertRaises(B.CheckFailed):
+            self.combine([], out="set3.json")
+
+    def test_table_from_the_set_equals_the_files(self):
+        r1 = run_result("a")
+        r1["models"].update({"tier": "large", "embedder": "nemotron3-8b", "reranker": "nemotron35-rerank-8b"})
+        r1["pairs"].append({"pair": "en>es", "q_lang": "en", "p_lang": "es", "n": 6,
+                            "vectors": {"mrr": 0.8, "recall@1": 0.5, "recall@5": 1.0},
+                            "reranked": {"mrr": 0.85, "recall@1": 0.6667, "recall@5": 1.0},
+                            "drop": {"vectors": {"mrr": 0.1, "english_better": 2, "other_better": 0, "sign_p": 0.5},
+                                     "reranked": {"mrr": 0.05, "english_better": 1, "other_better": 0,
+                                                  "sign_p": 1.0}},
+                            "ranks": {"vectors": [1, 2, 2, 1, 3, 1], "reranked": [1, 2, 1, 1, 3, 1]}})
+        r1["pairs"][0]["reranked"] = {"mrr": 0.9, "recall@1": 0.6667, "recall@5": 1.0}
+        paths = [self.put("o1", r1), self.put("o2", run_result("b"))]
+        self.combine(paths)
+        from_set = B.table(B.load_results([str(self.tmp / "set.json")]))
+        self.assertEqual(from_set, B.table(B.load_results(paths)))
+        lines = from_set.splitlines()
+        self.assertEqual(lines[0], "| Run | Mac | Models | Pair | MRR | Recall@1 | Recall@5 | Drop from en>en |")
+        self.assertIn("| a | Apple M4, 16 GB | nemotron3-8b + nemotron35-rerank-8b | en>es | 0.850 | 0.667 | 1.000 "
+                      "| 0.050 |", lines)
+        self.assertIn("| a | Apple M4, 16 GB | nemotron3-8b | en>en | 0.900 | 0.667 | 1.000 | - |", lines)
+        self.assertEqual(len(lines), 2 + 4 + 1)
+        self.assertNotIn("Fake models", from_set)
+        self.assertIn("Fake models", B.table([run_result("f", fake=True)]))
+
+    def test_table_refuses_a_set_of_another_version(self):
+        (self.tmp / "s.json").write_text(json.dumps({"contract": B.SET_CONTRACT, "version": 2, "runs": []}))
+        with self.assertRaises(B.CheckFailed):
+            B.load_results([str(self.tmp / "s.json")])
+
+    def test_the_command_line(self):
+        paths = [self.put("o1", run_result("a"))]
+        with mock.patch.object(B, "own_names", return_value=[]):
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(B.main(["combine", "--out", str(self.tmp / "c.json")] + paths), 0)
+                self.assertEqual(B.main(["combine", "--out", str(self.tmp / "c.json")] + paths), 3)
+                self.assertEqual(B.main(["combine", "--refuse", "ab", "--out", str(self.tmp / "d.json")] + paths), 2)
+                fake = [self.put("o2", run_result("f", fake=True))]
+                self.assertEqual(B.main(["combine", "--out", str(self.tmp / "e.json")] + fake), 1)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(B.main(["table", str(self.tmp / "c.json")]), 0)
+            self.assertIn("| a | Apple M4, 16 GB | f2llm-v2-0.6b | en>en |", out.getvalue())
+
+
+@needs_script
+class TestTheScriptsOwnSha256(Temp):
+    def test_it_is_the_files_own(self):
+        self.assertEqual(B.SCRIPT_SHA256, hashlib.sha256(SCRIPT.read_bytes()).hexdigest())
+
+    def test_combine_keeps_it_as_the_run_wrote_it(self):
+        d = self.tmp / "o"
+        d.mkdir()
+        (d / "result.json").write_text(json.dumps(run_result("a")), encoding="utf-8")
+        B.combine([str(d / "result.json")], self.tmp / "s.json", home=str(self.tmp / "acct"), names=[])
+        self.assertEqual(json.loads((self.tmp / "s.json").read_text())["runs"][0]["script_sha256"], "e" * 64)
+
+
+@needs_script
+class TestCommandLineOptions(unittest.TestCase):
+    def test_options_keep_their_names_and_defaults(self):
+        p = B.build_parser()
+        a = p.parse_args(["run", "--data", "d", "--test-home", "/t", "--tier", "small", "--label", "l", "--out", "o",
+                          "--hayfind-src", "s", "--venv-python", "/p"])
+        self.assertEqual(a.pairs, B.DEFAULT_PAIRS)
+        self.assertEqual((a.embedder, a.hub, a.gpu_lock_dir), (None, None, None))
+        self.assertEqual((a.fake_models, a.share_gpu_lock, a.sandbox, a.accept_other_data), (False, False, True, False))
+        a = p.parse_args(["fetch", "--data", "d"])
+        self.assertEqual(a.langs, "en,es,th,hu,de,nb")
+        a = p.parse_args(["combine", "--out", "s.json", "r.json"])
+        self.assertEqual((a.refuse, a.results), ([], ["r.json"]))
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(B.main([]), 2)
+            self.assertEqual(B.main(["fetch", "--data", "/nonexistent/d", "--langs", "en,fr"]), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
