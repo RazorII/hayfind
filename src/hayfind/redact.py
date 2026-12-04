@@ -36,13 +36,13 @@ the secret itself out of the report) and replaced with `[redacted: <RuleID>]`. T
     it needs around it are withheld (ls-unsliceable). A chunk sees its window's edges another way than the text
     does (its header before the window, nothing after it), so every finding one chunk keeps is redacted in every
     other chunk of that text holding a part of it too, and the card rule reads the joined text as well.
-  * a reader that cuts a text at its headings (or into pages or turns) keeps a rule's words in one section from
-    its match in the next: a document's sections are joined back by a line break, with the headings its reader put
-    in no chunk, and the card rule reads that text; gitleaks reads it again only in a window around each join,
+  * a reader that cuts a text at its headings (or into pages or turns) keeps a rule's words in one section from its
+    match in the next: a document's sections are joined back by a line break, with the headings its reader put in
+    no chunk, and the card rule reads that text; gitleaks reads it again only in a window around each join,
     _join_reach() characters on each side, where the window holds the words of a rule that needn't have them in its
-    match, so no rule runs on text further from its words than that. Such a rule's match within 100 characters of
-    its words lies in the window with them, and in a window the app-password rule keeps a match only that near its
-    words. Every finding is redacted in every chunk holding a part of it (_doc_seams).
+    match. Such a rule's match within 100 characters of its words lies in the window with them, and in a window the
+    app-password rule keeps a match only that near its words. Every finding is redacted in every chunk holding a
+    part of it (_doc_seams).
   * each chunk's header line, and a document's extra strings, links and session-file paths, can repeat a heading
     or other text of its chunks: the text of every finding in a document's chunks or in those windows (a heading in
     no chunk included) is redacted in those too, except inside the document's path or title as they stand there;

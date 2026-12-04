@@ -5,11 +5,10 @@ state folder, on the venv's Python.
 
 Only `hayfind setup` makes the state folder. The commands off the search path and the job programs make most of their
 folders inside it with make(), the job's shell programs with their state_dir function: each folder 0700 whatever the
-umask, never the state folder itself. A known gap, not a contract: neither make() nor state_dir refuses a path with `..`
-after the state folder (no caller passes one), and make() makes one as a folder outside, with its parents, the state
-folder among them when it is missing. Every command that needs the state folder says the same when it is missing. The
-checks are in _state_folder_make_checks.py; test_s_state_folder_make runs them on /usr/bin/python3, with the job's shell
-programs.
+umask, never the state folder itself. Both refuse a path with `..` after the state folder before anything is made
+(make() with ValueError). Every command that needs the state folder says the same when it is missing. The checks
+are in _state_folder_make_checks.py; test_s_state_folder_make runs them on /usr/bin/python3, with the job's
+shell programs.
 """
 from __future__ import annotations
 
