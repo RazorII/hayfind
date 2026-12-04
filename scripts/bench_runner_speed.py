@@ -189,8 +189,8 @@ It checks that the pair is fair, and records each check, held or not:
   10. same prompt tokens: at each size the two prompts' token counts (their medians) within PROMPT_TOKENS_MARGIN of
      each other, so a prompt a runner cut to its context size shows;
   11. runner idle: no run's runner busy with anything else when the run began (Osaurus's /health says it);
-  12. cool: the Mac's thermal state nominal or fair at the start and the end of both runs (macOS slows a Mac down
-     from serious);
+  12. cool: the Mac's thermal state neither serious nor critical at the start and the end of both runs (macOS
+     slows a Mac down from serious; a state that isn't known passes, and a warning says so);
   13. long answers: at every size of both runs, no more than half of the first (uncached) answers ended before
      SHORT_ANSWER_SHARE of --max-tokens, since decode over a handful of tokens is noisy, and decode by two answers
      needs the first to run longer than the repeat.
@@ -227,11 +227,13 @@ over the first's (the ratio), and "faster", "about as fast" or "slower". About a
 least ABOUT_AS_FAST (0.90, a proposal kept in this one constant) of the other's rate. Overall is the median of the
 sizes' ratios. The time to the first token and the repeated (cached) prompt are reported, not judged.
 
-`table` prints a pair file as a Markdown table to paste into the issue, with the notes that decide how to read it
-(first the matched pair's caveat, as "same weights: a matched pair", then a prefill-only outcome as planned, each
-run's notes, the DFlash 2 drafter Osaurus's settings named, the short answers, the draft warm-up, what was left out)
-and the warnings (a run's note that the warnings say too, a spread or decode rising run after run, once, among
-them). Each row is labelled by
+`table` prints a pair file as a Markdown table to paste into the issue: what ran (the short answers and the draft
+warm-up among its rows), how many fairness checks hold, the notes that decide how to read it (first how check 5
+found the same weights, as "same weights: ...", then a prefill-only outcome as planned, a --same-weights that the
+script's own rules contradicted, the sizes whose decode is from the first delta to the last, and each run's notes,
+the DFlash 2 drafter Osaurus's settings named and what was left out) and the warnings (a run's note that the
+warnings say too, a spread or decode rising run after run, once, among them), then a row per prompt size and
+measure. Each row is labelled by
 the size asked for, with each run's own count of the prompt's tokens, or by those counts alone ("797 / 793 (asked for
 1024)") where one is more than PROMPT_SIZE_MARGIN off the size. It holds no path and no time of day, and a file
 holding private text is refused, as combine refuses it.
