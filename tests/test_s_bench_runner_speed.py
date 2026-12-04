@@ -3714,6 +3714,16 @@ class TestTheDecodeVerdictByTwoAnswers(unittest.TestCase):
 # ------------------------------------------------------------------ what the help, the notes and the refusals say
 
 
+class BusierOsaurus(StandIn):
+    """Osaurus with requests in flight besides its active chats, as /health says them."""
+
+    def answer(self, h, method, path, body):
+        if path == "/health":
+            send = h.send_json
+            h.send_json = lambda status, obj: send(status, dict(obj, http_inflight=2))
+        return StandIn.answer(self, h, method, path, body)
+
+
 @needs_script
 class TestWhatTheTextsSay(CombineCase):
     """The help of run's --out and --unload-other, the busy note, the name a refusal names, the access-key message
@@ -3732,6 +3742,17 @@ class TestWhatTheTextsSay(CombineCase):
                                                                "under test has loaded (keep_alive 0) instead of "
                                                                "refusing; never the runner under test, and Osaurus has "
                                                                "no unload request"))
+
+    def test_the_busy_note_writes_osauruss_fields_with_spaces(self):
+        st = BusierOsaurus("osaurus", model=OSA_MODEL, busy=1,
+                           root=self.osaurus_folder(org="mlx-community", repo="Qwen3.5-4B-nvfp4"))
+        code, doc, err = self.run_speed("osaurus", OSA_MODEL, osaurus=self.net.add(st))
+        self.assertEqual(code, 0, err)
+        self.assertEqual((doc["runner_busy_at_start"]["chat_active"], doc["runner_busy_at_start"]["http_inflight"]),
+                         (1, 2))
+        self.assertIn(("note: Osaurus is busy with something else (chat active, http inflight); the samples may be "
+                       "slower") + "\n", err)
+        self.assertNotIn("_", [line for line in err.splitlines() if "busy with something else" in line][0])
 
 
 if __name__ == "__main__":

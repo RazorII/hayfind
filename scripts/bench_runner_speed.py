@@ -1772,7 +1772,7 @@ class SpeedRun(object):
         if any(busy.values()):
             self.notes.append(NOTE_BUSY)
             self.tag("note: Osaurus is busy with something else (%s); the samples may be slower"
-                     % ", ".join(k for k, v in sorted(busy.items()) if v))
+                     % ", ".join(k.replace("_", " ") for k, v in sorted(busy.items()) if v))
         version = _version(read_app_version(OSAURUS_APP_PLISTS))
         source = "the app bundle" if version else None
         if not version and self.a.runner_version:
