@@ -1597,8 +1597,10 @@ def _apply_placed(text, findings, more):
 class _Found(dict):
     """scan_and_redact's result, {key: (redacted_text, n_redactions, rule_ids)}, and as `found` one dict for each of
     its runs, {text: [rule ids]}: the text of every finding the scan kept in the run's chunks and in its seams (one
-    in a gap among them), as the scan read it."""
+    in a gap among them), as the scan read it; and as `digits`, when it ran the card rule, one set for each run: the
+    digits of every number the card rule found in it (_card_findings), else None."""
     found = ()
+    digits = None
 
 
 def scan_and_redact(items, staging_dir, runs=(), cards=None):
@@ -1733,7 +1735,8 @@ def scan_and_redact(items, staging_dir, runs=(), cards=None):
                             note(r, texts[i][a:z], rule)
                     except _Unmappable:
                         pass                             # that chunk is withheld below (_apply)
-        found_cards = _card_findings(texts, run_idx, cards, gaps=run_gaps) if cards is not None else {}
+        card_digits = [set() for _r in run_idx] if cards is not None else None
+        found_cards = _card_findings(texts, run_idx, cards, card_digits, run_gaps) if cards is not None else {}
         for i, spans in found_cards.items():
             more.setdefault(i, []).extend(spans)
         for idxs in run_idx:                             # what one chunk keeps goes onto the chunks holding it too
@@ -1753,6 +1756,7 @@ def scan_and_redact(items, staging_dir, runs=(), cards=None):
                     more.setdefault(i, []).extend(spans)
         out = _Found()
         out.found = finds
+        out.digits = card_digits
         redone = []
         skipped = unsliceable = 0
         for i, (k, t) in enumerate(zip(keys, texts)):
@@ -1860,7 +1864,10 @@ def scan_and_redact(items, staging_dir, runs=(), cards=None):
 CARD_WORDS = ("card", "visa", "mastercard", "amex", "credit", "debit", "kreditkarte", "karte", "kártya",
               "carte", "tarjeta", "carta", "cartão", "cartões", "cartoes", "kaart",
               "\u0e1a\u0e31\u0e15\u0e23")
-_CARD = re.compile(r"(?<![0-9])(?<![0-9][ -])([0-9](?:[ -]?[0-9]){14,15})(?![ -]?[0-9])")
+# A number of 15 or 16 digits, one space or hyphen allowed between two, with no digit (nor a digit and a space or
+# hyphen) right before it or after it. The checks on what comes before it are made after its first digit, so the
+# pattern starts with a digit, and re skips ahead to one instead of trying every place in the text: the same matches.
+_CARD = re.compile(r"([0-9](?<![0-9][0-9])(?<![0-9][ -][0-9])(?:[ -]?[0-9]){14,15})(?![ -]?[0-9])")
 
 
 def _exempt_line(keys):
@@ -2200,7 +2207,7 @@ def _meta_cards(text, digits):
 
 
 def _apply_meta(doc, redacted, digits=()):
-    """(doc or None, withheld?). digits: the numbers the card rule found in the document's chunks (_doc_card_digits);
+    """(doc or None, withheld?). digits: the numbers the card rule found in the document's chunks (_Found.digits);
     the card rule runs over the title, every extra string, link and session-file path alone, and a number of digits
     is redacted in them too. A card number in the path (also the document's id) refuses it."""
     if redacted is None:
@@ -2270,7 +2277,8 @@ def withheld_line(doc):
 def _doc_card_digits(docs, exempts):
     """[set of digits] for each of docs: every number the card rule finds in its chunks, read as the scan reads them
     (each chunk, the text its windows were cut from, its sections joined; _card_findings), with its reader's exempt
-    keys. _apply_meta redacts them in the document's title, extra strings, links and session-file paths too."""
+    keys. _apply_meta redacts them in the document's title, extra strings, links and session-file paths too.
+    redact_docs reads them here only when its scan gave none (_Found.digits; a stand-in scan)."""
     texts, runs = [], []
     for d in docs:
         runs.append(list(range(len(texts), len(texts) + len(d.chunks))))
@@ -2427,7 +2435,9 @@ def redact_docs(docs, staging_dir):
             items.append(("p%d" % di, _meta_lines(d)[0][2] + "\n"))           # its path line alone
     res = scan_and_redact(items, staging_dir, runs=[_doc_run(di, d) for di, d in enumerate(docs)], cards=exempts)
     found = getattr(res, "found", None) or [{} for _d in docs]   # a stand-in scan may give none
-    digits = _doc_card_digits(docs, exempts)
+    digits = getattr(res, "digits", None)               # the scan's card numbers, read again only when it gave none
+    if digits is None or len(digits) != len(docs):
+        digits = _doc_card_digits(docs, exempts)
     kept = []
     for di, d in enumerate(docs):
         exempt = exempts[di]

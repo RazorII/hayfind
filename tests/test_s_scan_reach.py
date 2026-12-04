@@ -24,6 +24,11 @@ changes its title, and in header lines, extra strings, links and session-file pa
 document's path and title as they stand there; a secret under a later heading is still taken out of the header lines
 that repeat that heading.
 
+TestCardPattern, without gitleaks: the card rule's pattern began with its checks on what comes before a number, so
+re tried a match at every place in a text; it now starts with the number's first digit, and finds the same numbers.
+TestCardsReadOnce, with gitleaks: redact_docs read every document's card numbers a second time after the scan had read
+them; it now takes the scan's, and the numbers redacted in the title are the same.
+
 The classes that run gitleaks skip without it, as the other gitleaks tests do. The texts are invented and the
 passwords random: never a real secret.
 
@@ -35,6 +40,7 @@ import collections
 import dataclasses
 import os
 import random
+import re
 import secrets
 import shutil
 import tempfile
@@ -449,6 +455,44 @@ class TestFindingTextElsewhere(Staging, unittest.TestCase):
         self.assertEqual(got.extra["folder"], "notes")
         for ch in got.chunks:
             self.assertNotIn("## Key " + pw, ch.text)
+
+
+# ------------------------------------------------------------------ the card rule's cost
+
+class TestCardPattern(unittest.TestCase):
+    BEFORE = re.compile(r"(?<![0-9])(?<![0-9][ -])([0-9](?:[ -]?[0-9]){14,15})(?![ -]?[0-9])")
+
+    def test_the_same_numbers(self):
+        self.assertTrue(X._CARD.pattern.startswith("([0-9]"))
+        rng = random.Random(20261204)
+        alphabet = "0123456789" * 6 + " -" * 4 + "ab\n"
+        texts = ["".join(rng.choice(alphabet) for _ in range(rng.randint(1, 90))) for _ in range(5000)]
+        texts += ["4111 1111 1111 1111", "x4111-1111-1111-1111x", "1 4111111111111111", "1-4111111111111111",
+                  "41111111111111112", "4111111111111111 2", "378282246310005", "12 378282246310005 34"]
+        found = 0
+        for t in texts:
+            want = [m.span(1) for m in self.BEFORE.finditer(t)]
+            self.assertEqual([m.span(1) for m in X._CARD.finditer(t)], want, repr(t))
+            found += len(want)
+        self.assertGreater(found, 100)
+
+
+@unittest.skipUnless(HAVE_GITLEAKS, "the secret scan needs gitleaks")
+class TestCardsReadOnce(Staging, unittest.TestCase):
+    def test_the_scans_numbers(self):
+        number = "4" + "".join(secrets.choice("0123456789") for _ in range(14))
+        number += [c for c in "0123456789" if X._luhn(number + c)][0]
+        text = text_of(prose(300, 170), "Paid with this card:", "## Payment", number + " expires next year.",
+                       prose(300, 171))
+        doc = dataclasses.replace(file_doc(text, "notes/paid.md"), title="Order " + number)
+        want = X._doc_card_digits([doc], [X._spec("file").card_exempt_keys])
+        self.assertEqual(want, [{number}])
+        with mock.patch.object(X, "_doc_card_digits", side_effect=AssertionError("read again")):
+            kept, _stats = X.redact_docs([doc], self.staging)
+        self.assertEqual(kept[0].title, "Order [redacted: %s]" % X.CARD_RULE)
+        for ch in kept[0].chunks:
+            self.assertNotIn(number, ch.text)
+        self.assert_nothing_staged()
 
 
 if __name__ == "__main__":
