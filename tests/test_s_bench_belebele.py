@@ -501,7 +501,7 @@ class TestResult(Temp):
         r = run_result("x")
         B.write_result(self.tmp / "ok.json", r, ["/nonexistent/home"])
         self.assertTrue((self.tmp / "ok.json").is_file())
-        for planted in ("/nonexistent/home/th", "/Users/someone/th"):
+        for planted in ("/nonexistent/home/th", "/Users/example/th"):
             bad = dict(r, notes=["a log at %s" % planted])
             with self.assertRaises(B.CheckFailed):
                 B.write_result(self.tmp / "bad.json", bad, ["/nonexistent/home"])
@@ -575,8 +575,8 @@ class TestCombine(Temp):
             self.combine(paths)
 
     def test_refuses_a_planted_path_name_time_or_question(self):
-        msg = self.refused(dict(run_result("x"), notes=["see /Users/someone/out"]), says="a path")
-        self.assertNotIn("someone", msg)
+        msg = self.refused(dict(run_result("x"), notes=["see /Users/example/out"]), says="a path")
+        self.assertNotIn("example", msg)
         self.refused(dict(run_result("x"), notes=["under %s" % self.home]), says="a path")
         msg = self.refused(dict(run_result("x"), notes=["ran on Quillmoor's Mac"]), names=["Quillmoor"],
                            says="a name")
