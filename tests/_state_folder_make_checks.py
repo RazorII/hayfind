@@ -9,10 +9,8 @@ inside it with hayfind.statefolder.make(), the job's shell programs with their s
 - HelperChecks: make() never makes the state folder (without one it raises Missing, a FileNotFoundError whose text is
   the one wording), makes each missing folder below it 0700 whatever the umask, closes one it finds open to other
   accounts and leaves the state folder itself and a link as they are; a folder outside the state folder is made with
-  its parents, as before. A known gap, not a contract: make() doesn't refuse a path with `..` after the state folder
-  (no caller passes one). It takes one as a folder outside and makes it with its parents, the state folder among
-  them when it is missing; the test of it holds only that, with the state folder there, no folder already there is
-  set to 0700 through it.
+  its parents, as before; a path that climbs out of the state folder with `..` after it is refused (ValueError)
+  before anything is made.
 - MakerChecks: each place that makes a folder inside the state folder, called in a child on this interpreter: with
   the state folder missing under a missing folder it makes nothing (the ones that would make a folder in it refuse
   with the one wording; notify falls back to the logs folder outside it, the plug-in deploy switch to none); with the
@@ -21,8 +19,9 @@ inside it with hayfind.statefolder.make(), the job's shell programs with their s
 - RefusalChecks: `hayfind pages`, `hayfind collect`, the re-derive steps and deploy.sh refuse without a state folder
   in that one wording and make nothing; collect.run() and derived.open_store() raise it too.
 - JobScriptChecks (stdlib file only): run_job.sh, job_steps.sh and deploy.sh share one state_dir function, which
-  makes each folder 0700 one level at a time and never the state folder; job_steps.sh without a state folder makes
-  nothing, and with one makes stores/ and stores/raw/ 0700 for the copy fallback.
+  makes each folder 0700 one level at a time and never the state folder, and refuses a folder with `..` after the
+  state folder before anything is made; job_steps.sh without a state folder makes nothing, and with one makes
+  stores/ and stores/raw/ 0700 for the copy fallback.
 
 Every child gets its own HOME, the tests' fixture profile with its invented overlay (no plug-in folders, page fetching
 on with curl /usr/bin/false, the GPU lock in its default place), fake models, no launchd, no autodeploy. Every path
@@ -69,6 +68,16 @@ def remove(path):
 
 def mode(path):
     return stat.S_IMODE(os.lstat(str(path)).st_mode)
+
+
+def modes_under(top):
+    """Every folder, file and link under `top` (not `top` itself), each with its mode, sorted."""
+    out = []
+    for d, subs, files in os.walk(top):
+        for n in subs + files:
+            p = os.path.join(d, n)
+            out.append((os.path.relpath(p, top), mode(p)))
+    return sorted(out)
 
 
 def child_env(base, home):
@@ -166,33 +175,32 @@ class HelperChecks(object):
                     self.SF.make(path, self.home)
         self.assertTrue(os.path.isfile(os.path.join(self.home, "run")))
 
-    def test_a_path_that_climbs_out_with_dotdot_is_not_inside_it(self):
-        """A path with `..` after the state folder is never taken as a folder inside it (_below gives None), so with
-        the state folder there make() sets no folder already there to 0700 through it: not the folder holding the
-        state folder, not a folder beside it, and not the state folder itself. Only the folder asked for, when it is
-        new, is made (0700, with its parents), as for any folder outside. That make() doesn't refuse such a path is
-        a known gap, not a contract: without the state folder it makes the state folder too, and any folder on the
-        way, at the umask's mode. No caller passes one; this test holds only the guard, and changes if make() comes
-        to refuse one."""
-        self.make_home(0o750)
+    def test_a_path_that_climbs_out_with_dotdot_is_refused(self):
+        """A path with `..` after the state folder is refused with ValueError before anything is made, with the
+        state folder there and without it, exclusive or not: no folder is made or changed through it. A name that
+        only holds two dots ("run..") is an ordinary name inside it."""
         above = os.path.dirname(self.home)
-        os.chmod(above, 0o755)
-        beside = os.path.join(above, "beside")
-        os.mkdir(beside)
-        os.chmod(beside, 0o755)
-        for parts in (("..",), ("..", "beside"), ("run", "..", ".."), ("..", "state", "run"), ("run", "..", "x")):
-            with self.subTest(parts=parts):
-                self.assertIsNone(self.SF._below(os.path.join(self.home, *parts), self.home))
-        self.assertIsNotNone(self.SF._below(os.path.join(self.home, "run..", "x"), self.home))
-        for parts in (("..",), ("..", "beside"), ("..", "state")):
-            with self.subTest(parts=parts):
-                got = self.SF.make(os.path.join(self.home, *parts), self.home)
-                self.assertEqual(got, Path(os.path.join(self.home, *parts)))
-                self.assertEqual((mode(above), mode(beside), mode(self.home)), (0o755, 0o755, 0o750))
-        made = self.under_umask(0o022, self.SF.make, os.path.join(self.home, "..", "beside", "new"), self.home)
-        self.assertEqual(mode(made), 0o700)
-        self.assertEqual((mode(above), mode(beside), mode(self.home)), (0o755, 0o755, 0o750))
+        cases = (("..",), ("..", "beside"), ("run", "..", ".."), ("..", "state", "run"), ("run", "..", "x"))
+        for there in (False, True):
+            if there:
+                self.make_home(0o750)
+                os.chmod(above, 0o755)
+                os.mkdir(os.path.join(above, "beside"), 0o755)
+            for parts in cases:
+                with self.subTest(parts=parts):
+                    self.assertIsNone(self.SF._below(os.path.join(self.home, *parts), self.home))
+                for exclusive in (False, True):
+                    with self.subTest(there=there, parts=parts, exclusive=exclusive):
+                        before = modes_under(self.tmp)
+                        with self.assertRaises(ValueError):
+                            self.under_umask(0o022, self.SF.make, os.path.join(self.home, *parts), self.home,
+                                             exclusive)
+                        self.assertEqual(modes_under(self.tmp), before)
+        self.assertEqual(os.listdir(self.tmp), ["a"])
         self.assertEqual(sorted(os.listdir(above)), ["beside", "state"])
+        made = self.SF.make(os.path.join(self.home, "run..", "x"), self.home)
+        self.assertEqual(mode(made), 0o700)
+        self.assertEqual(mode(os.path.dirname(str(made))), 0o700)
 
     def test_the_state_folder_itself_is_left_as_it_is(self):
         self.make_home(0o750)
@@ -239,9 +247,10 @@ class HelperChecks(object):
         self.assertEqual(mode(out), 0o700)
         self.assertFalse(os.path.lexists(os.path.join(self.tmp, "a")))
         self.make_home()
-        beside = os.path.join(self.home, "..", "beside")             # climbs out of it: made as written, as before
-        self.assertEqual(self.SF.make(beside, self.home), Path(beside))
-        self.assertTrue(os.path.isdir(os.path.join(self.tmp, "a", "beside")))
+        beside = os.path.join(self.home, "..", "beside")             # climbs out of it: refused, nothing made
+        with self.assertRaises(ValueError):
+            self.SF.make(beside, self.home)
+        self.assertEqual(os.listdir(os.path.join(self.tmp, "a")), ["state"])
 
 # ------------------------------------------------------------------ the places that make a folder in it
 
@@ -683,6 +692,31 @@ class JobScriptChecks(object):
                 r = self.bash(home, 'state_dir "$H/logs"; echo "rc=$?"', program=program)
                 self.assertEqual(r.stdout.strip(), "rc=1", r.stderr)
                 self.assertEqual(mode(afile), 0o644)
+
+    def test_state_dir_refuses_a_path_that_climbs_out_with_dotdot(self):
+        """A DIR with `..` after the state folder is refused (1) in each of the three programs before anything is
+        made or changed through it, with the state folder and its run/ there and open: not the folder holding the
+        state folder, not a folder beside it, not the state folder itself, not run/. A name that only holds two
+        dots ("run..") is an ordinary name inside it, made 0700."""
+        for program in JOB_SCRIPTS:
+            with self.subTest(program=program):
+                top = os.path.join(self.tmp, program)
+                home = os.path.join(top, "state")
+                os.makedirs(os.path.join(home, "run"))
+                os.mkdir(os.path.join(top, "beside"))
+                for p, m in ((top, 0o755), (home, 0o750), (os.path.join(home, "run"), 0o755),
+                             (os.path.join(top, "beside"), 0o755)):
+                    os.chmod(p, m)
+                before = (mode(top), modes_under(top))
+                for arg in ('"$H/.."', '"$H/../beside"', '"$H/../beside/new"', '"$H/run/.."', '"$H/run/../.."',
+                            '"$H/../state/run"', '"$H/run/../x"', '"$H/run/../run"'):
+                    with self.subTest(program=program, arg=arg):
+                        r = self.bash(home, 'state_dir %s; echo "rc=$?"' % arg, program=program)
+                        self.assertEqual(r.stdout.strip(), "rc=1", r.stderr)
+                        self.assertEqual((mode(top), modes_under(top)), before)
+                r = self.bash(home, 'state_dir "$H/run.."; echo "rc=$?"', program=program)
+                self.assertEqual(r.stdout.strip(), "rc=0", r.stderr)
+                self.assertEqual(mode(os.path.join(home, "run..")), 0o700)
 
     def world(self):
         """A made-up deploy outside the state folder: the package files the job and its alerts need, a stub command
