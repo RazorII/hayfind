@@ -3,8 +3,10 @@ Python (3.9).
 
     scripts/run-tests.sh test_s_venv_starts
 
-The venv's Python is started in four places, and each passes -I -B before the program, so no PYTHON* variable
-(PYTHONPATH, PYTHONHOME, PYTHONSTARTUP), user site-packages or script folder reaches it, and it writes no bytecode:
+The job scripts and setup's own runs of the venv's Python (its probe, compileall and the hub) already pass -I -B, and
+selftest's test runs are not covered here. Besides those, the venv's Python is started in four places, and each
+passes -I -B before the program, so no PYTHON* variable (PYTHONPATH, PYTHONHOME, PYTHONSTARTUP), user site-packages
+or script folder reaches it, and it writes no bytecode:
   - client.spawn_direct: `<venv> -I -B <hayfind-run> server serve --bind <sock>`;
   - cli.exec_venv (`hayfind embed`, `hayfind embed gc`, `hayfind replay`): `<venv> -I -B <hayfind-run> embed|replay
     ...`;
