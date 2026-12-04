@@ -541,7 +541,7 @@ class SampleError(Exception):
 
 
 class KeyNeeded(SampleError):
-    """Osaurus answered 401: it wants an access key."""
+    """A runner answered 401: it wants an access key. Any runner's 401 raises it; only Osaurus is sent a key."""
 
 
 def say(msg):
