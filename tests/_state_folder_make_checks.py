@@ -10,12 +10,15 @@ inside it with hayfind.statefolder.make(), the job's shell programs with their s
   the one wording), makes each missing folder below it 0700 whatever the umask, closes one it finds open to other
   accounts and leaves the state folder itself and a link as they are; a folder outside the state folder is made with
   its parents, as before; a path that climbs out of the state folder with `..` after it is refused (ValueError)
-  before anything is made.
+  before anything is made. Both go by the path as written: one that doesn't start with the state folder's own
+  spelling (a `..` before it, another letter case, a link to it) counts as outside and is made with its parents,
+  the state folder among them. A known gap; no caller passes such a path.
 - MakerChecks: each place that makes a folder inside the state folder, called in a child on this interpreter: with
   the state folder missing under a missing folder it makes nothing (the ones that would make a folder in it refuse
   with the one wording; notify falls back to the logs folder outside it, the plug-in deploy switch to none); with the
   state folder there, every folder it makes is 0700 under the umasks 022 and 277, and every folder it uses that was
-  left open is 0700 afterwards (but the GPU lock folder, which a model process only makes when it isn't there).
+  left open is 0700 afterwards (but the GPU lock folder, which a model process only makes when it isn't there); a
+  GPU lock folder named with `..` after the state folder, which make() refuses, is made 0700 at its first use.
 - RefusalChecks: `hayfind pages`, `hayfind collect`, the re-derive steps and deploy.sh refuse without a state folder
   in that one wording and make nothing; collect.run() and derived.open_store() raise it too.
 - JobScriptChecks (stdlib file only): run_job.sh, job_steps.sh and deploy.sh share one state_dir function, which
