@@ -1,7 +1,8 @@
 """statefolder.py: the folders hayfind makes inside the state folder, made as `hayfind setup` leaves its own.
 
 Only `hayfind setup` makes the state folder: 0700, excluded from Time Machine before anything lands in it, and each
-folder in it 0700. Every other place that makes a folder inside it calls make(), which
+folder in it 0700. The commands off the search path and the job programs make most of their folders inside it with
+make(), which
 
 - never makes the state folder itself: without it, it raises Missing (a FileNotFoundError) whose text is the one a
   command prints for a missing state folder (missing_text), and makes nothing;
@@ -15,6 +16,8 @@ folder in it 0700. Every other place that makes a folder inside it calls make(),
 
 A folder outside the state folder (a test's own, a plug-in's) is made as before, with its parents. The job's shell
 programs (run_job.sh, job_steps.sh, deploy.sh) do the same through their state_dir function, a link included.
+Other folders inside it are made where they are used (the search path's own, a deploy's copy, the secret scan's and
+the files reader's work folders, a model load's working folder); each is inside the 0700 state folder.
 
 stdlib only; runs on /usr/bin/python3 3.9 and the venv. notify imports it with no profile read, so it takes the state
 folder as an argument and imports nothing of hayfind's.
