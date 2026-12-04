@@ -115,11 +115,13 @@ it); the model id, its quantisation and size where the runner or its model folde
 speculative decoding setting and where it came from (with Osaurus's SSD cache setting and the DFlash 2 drafter its
 settings name); the thinking field sent and the reasoning seen anyway; how the prompts were sized (the calibration's
 characters and the runner's counts) and the draft warm-up; the free disk at the start and the end, in whole GB; the
-run's date (UTC, no time of day); and every sample with the medians (each answer's tokens, deltas and time from its
-first delta to its last among them, the times of its early deltas after its first, and the runner's own speed
-figure where it sends one). It prints progress on
-stderr and writes nothing but the --out file. A run file without decode by two answers (from before it) still
-combines: decode is then judged from the first delta to the last, and its delta counts decide check 9.
+run's date (UTC, no time of day); the SHA-256 of this script's own file as it ran (script_sha256), so a run says
+which version of the script made it; and every sample with the medians (each answer's tokens, deltas and time from
+its first delta to its last among them, the times of its early deltas after its first, and the runner's own speed
+figure where it sends one). It prints progress on stderr and writes nothing but the --out file. A run file without
+decode by two answers (from before it) still combines: decode is then judged from the first delta to the last, and
+its delta counts decide check 9. The version goes up whenever a change to this script measures or judges differently,
+so runs of one version compare.
 
 What it refuses, and why (exit 3):
   - Any address off this Mac. Only 127.0.0.1, ::1 and localhost are taken (localhost is reached as 127.0.0.1, so no
@@ -246,6 +248,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import hashlib
 import http.client
 import json
 import os
@@ -263,6 +266,19 @@ import uuid
 from datetime import datetime, timezone
 
 SCRIPT_VERSION = 1
+
+
+def _own_sha256():
+    """The SHA-256 of this script's own file as it runs, or None where the file can't be read."""
+    try:
+        with open(os.path.abspath(__file__), "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+    except OSError:
+        return None
+
+
+# Written into every run file as script_sha256, so a run says which version of the script made it.
+SCRIPT_SHA256 = _own_sha256()
 CONTRACT = "hayfind-bench-runner-speed"
 PAIR_CONTRACT = "hayfind-bench-runner-speed-pair"
 # "About as fast": each runner reaches at least this share of the other's rate. A project decision, proposed here;
@@ -365,6 +381,7 @@ MAC_MODEL = re.compile(r"[A-Za-z]{2,30}\d{1,3},\d{1,3}")
 CHIP = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ()+.,-]{0,59}")
 MACOS = re.compile(r"\d{1,3}(?:\.\d{1,3}){0,3}")
 DIGEST = re.compile(r"[0-9a-f]{12}")
+SHA256 = re.compile(r"[0-9a-f]{64}")
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 # Models known to be the same model and quantisation in Ollama and in Osaurus (from the Hugging Face repos and
 # Ollama's registry, read 2026-11-30). None of them holds the same weights byte for byte: Ollama's 27B NVFP4 copies
@@ -2056,8 +2073,8 @@ class SpeedRun(object):
             self.tag("note: the model thought anyway (%d reasoning deltas, %d reasoning tokens in the usage blocks): "
                      "combine will call such a pair not comparable"
                      % (thoughts["reasoning_deltas"], thoughts["reasoning_tokens"] or 0))
-        report = {"contract": CONTRACT, "version": SCRIPT_VERSION, "date": utc_date(), "machine": machine,
-                  "runner": runner, "model": model, "draft_head": head, "speculative": spec,
+        report = {"contract": CONTRACT, "version": SCRIPT_VERSION, "date": utc_date(), "script_sha256": SCRIPT_SHA256,
+                  "machine": machine, "runner": runner, "model": model, "draft_head": head, "speculative": spec,
                   "runner_settings": settings, "other_runners": others, "request": request,
                   "settings": run_settings, "warmup_seconds": _r(warm_s), "prompt_sizing": sizing.record(),
                   "draft_warmup": draft, "thinking": thoughts, "disk_free_gb": disk, "results": results,
@@ -2175,7 +2192,7 @@ _STAT = {"median": _is_num, "samples": ("list", _is_num)}
 _PER_REQUEST = {"uncached": ("list", _is_int), "cached": ("list", _is_int)}
 _PER_REQUEST_NUM = {"uncached": ("list", _is_num), "cached": ("list", _is_num)}
 RUN_FIELDS = {
-    "contract": _one_of(CONTRACT), "version": _is_int, "date": _written(DATE),
+    "contract": _one_of(CONTRACT), "version": _is_int, "date": _written(DATE), "script_sha256": _written(SHA256),
     "machine": {"model": _written(MAC_MODEL), "chip": _written(CHIP), "memory_gb": _is_int, "macos": _written(MACOS),
                 "power_source": _one_of("ac", "battery", "ups", "unknown"), "low_power_mode": _is_bool,
                 "pmset_powermode": _is_int, "thermal_state": _one_of(*THERMAL_STATES.values(), "unknown"),

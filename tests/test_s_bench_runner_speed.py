@@ -8,7 +8,9 @@ one runner), Osaurus's access key, the pair combine writes (every privacy refusa
 writes, every fairness check both ways, a grouped stream told by its settings or by counting, the warnings, the
 verdict at, just above and just below the tolerance), the table it prints (its notes and warnings, no path, no time
 of day, and nothing printed when it would hold private text), a held-back start told by each answer's early deltas,
-the draft warm-up's rule and decode that rose after it, its command line and its 3.9 grammar.
+the draft warm-up's rule and decode that rose after it, the script's own SHA-256 in every run file (and in both
+runs of a pair), the version that moves with the measuring code (VERSION_PINS), its command line and its 3.9
+grammar.
 
     scripts/run-tests.sh test_s_bench_runner_speed
 
@@ -24,6 +26,7 @@ import argparse
 import ast
 import contextlib
 import copy
+import hashlib
 import http.client
 import http.server
 import importlib.util
@@ -3466,6 +3469,134 @@ class TestKitRecords(CombineCase):
         self.assertIn("less than %d GB of free disk" % B.DISK_FREE_FLOOR_GB, top)
 
 
+# ------------------------------------------------------------------ which version of the script made a run
+
+# The definitions that measure or judge: a change to any of them makes a run of the new script measure or judge
+# differently from one of the old, unless its pin below says why runs of the two still compare. A top-level
+# function, class or assignment by its name, or a method as Class.method.
+MEASURING = (
+    "SENTENCE", "INSTRUCTION", "PROMPT_KIND", "DEFAULT_MAX_TOKENS", "REPEAT_DIVISOR", "WARMUP_PROMPT",
+    "CALIBRATION_CHARS", "CALIBRATION_TOKENS", "CHARS_PER_TOKEN_GUESS", "DRAFT_SETTLE_WINDOW", "DRAFT_SETTLE_SHARE",
+    "DRAFT_SLOPE_SHARE", "THINKING_OFF", "THINKING_DEFAULT", "REASONING_KEYS", "PROMPT_SIZES_BY_MEMORY",
+    "PROMPT_SIZES_UNKNOWN", "SHORT_ANSWER_SHARE", "STREAM_MARGIN", "STREAM_SLACK", "EARLY_DELTAS", "BURST_SHARE",
+    "PACE_SHARE", "PACE_DELTAS", "HOLD_SHARE", "HOLD_MIN_TOKENS", "SPREAD_SHARE", "PROMPT_SIZE_MARGIN",
+    "PROMPT_TOKENS_MARGIN", "ABOUT_AS_FAST", "CHECKS", "DECODE_ONLY_CHECKS", "MATCHED_PAIRS",
+    "prompt_of_length", "Sizing", "make_prompt", "chat_request", "read_stream", "measure", "send", "sample", "med",
+    "_r", "repeat_tokens", "_two_answer_rate", "burst_len", "paced", "held_tokens", "repeat_in_hold",
+    "decode_between", "size_result", "trend", "draft_settled", "decode_rising", "decode_rises", "_delta_a_token",
+    "rising_at", "spread_of", "judged_samples", "default_sizes",
+    "SpeedRun.calibrate", "SpeedRun.draft_warm_up", "SpeedRun._go",
+    "pairs_of", "matched_pair", "known_weights", "weights_conflict", "same_weights", "_sizes", "_results",
+    "_answers", "_deltas_by_answer", "decode_basis", "stream_counts", "hold_unsure", "_thinking_at",
+    "_repeat_tokens", "_osaurus_groups", "stream_check", "held_back", "prefill_flag", "_repeat_bound",
+    "prefill_unreadable", "_same_draft", "fairness", "warnings_of", "judge", "_ratio", "_counts_median", "verdicts",
+    "planned_prefill_only", "planned_by_checks", "combine")
+
+# (SCRIPT_VERSION, the SHA-256 of MEASURING's source, why). When the test below fails, raise SCRIPT_VERSION in the
+# same change, or, if runs of the new script still compare with runs of the old, add a pin for the same version
+# with the reason.
+VERSION_PINS = (
+    (1, "bda173e792a728cf0ff89d22b5fe22f21585fe5040d7751f311d7fa26530f7aa",
+     "the measuring code as the script first shipped"),
+)
+
+
+def measuring_source(src, names=MEASURING):
+    """(each of `names` with its source as `src` holds it, in that order; the names `src` doesn't hold)."""
+    tree = ast.parse(src)
+    top = {}
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            top[node.name] = node
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                for n in [target] if isinstance(target, ast.Name) else getattr(target, "elts", []):
+                    if isinstance(n, ast.Name):
+                        top[n.id] = node
+    parts, missing = [], []
+    for name in names:
+        outer, _, inner = name.partition(".")
+        node = top.get(outer)
+        if inner:
+            node = next((n for n in node.body if isinstance(n, ast.FunctionDef) and n.name == inner), None) \
+                if isinstance(node, ast.ClassDef) else None
+        if node is None:
+            missing.append(name)
+            continue
+        parts.append("%s\n%s\n" % (name, ast.get_source_segment(src, node)))
+    return "".join(parts), missing
+
+
+def measuring_sha256(src):
+    text, missing = measuring_source(src)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest(), missing
+
+
+@needs_script
+class TestTheScriptsOwnSha256(Case):
+    def test_a_run_file_names_the_scripts_own_sha256_and_combine_keeps_it_in_both_runs(self):
+        own = hashlib.sha256(SCRIPT.read_bytes()).hexdigest()
+        self.assertEqual(B.SCRIPT_SHA256, own)
+        oll = StandIn("ollama", model="qwen3.5:4b-nvfp4")
+        osa = StandIn("osaurus", model=OSA_MODEL, root=self.osaurus_folder(org="mlx-community",
+                                                                          repo="Qwen3.5-4B-nvfp4"))
+        ob, sb = self.net.add(oll), self.net.add(osa)
+        first, second, pair = self.tmp / "ollama.json", self.tmp / "osaurus.json", self.tmp / "pair.json"
+        code, a, err = self.run_speed("ollama", "qwen3.5:4b-nvfp4", ollama=ob, osaurus=sb, out=first)
+        self.assertEqual(code, 0, err)
+        oll.ps = []
+        code, b, err = self.run_speed("osaurus", OSA_MODEL, ollama=ob, osaurus=sb, out=second)
+        self.assertEqual(code, 0, err)
+        self.assertEqual((a["script_sha256"], b["script_sha256"]), (own, own))
+        code, _o, err = main_of(["combine", "--out", str(pair), str(first), str(second)])
+        doc = json.loads(pair.read_text(encoding="utf-8"))
+        self.assertEqual((doc["first"]["script_sha256"], doc["second"]["script_sha256"]), (own, own))
+        self.assertEqual(doc["left_out"], {"first": 0, "second": 0})
+
+    def test_a_value_that_isnt_a_sha256_is_left_out(self):
+        for bad in ("A" * 64, "0" * 63, 7, ["0" * 64]):
+            doc, left = B.clean_run(run_doc(script_sha256=bad))
+            self.assertIsNone(doc["script_sha256"], bad)
+            self.assertEqual(left, 1, bad)
+        doc, left = B.clean_run(run_doc(script_sha256="0" * 64))
+        self.assertEqual((doc["script_sha256"], left), ("0" * 64, 0))
+
+
+@needs_script
+class TestTheVersionMovesWithTheMeasuringCode(unittest.TestCase):
+    def test_the_measuring_code_is_the_pinned_one_for_this_version(self):
+        got, missing = measuring_sha256(SCRIPT.read_text(encoding="utf-8"))
+        self.assertEqual(missing, [], "a name in MEASURING is gone from the script: update MEASURING and the pin")
+        pins = [p for p in VERSION_PINS if p[0] == B.SCRIPT_VERSION]
+        self.assertTrue(pins, "SCRIPT_VERSION %d has no pin in VERSION_PINS: add one" % B.SCRIPT_VERSION)
+        self.assertEqual(got, pins[-1][1], "the measuring code changed while SCRIPT_VERSION stayed %d: raise it, or "
+                                           "add a pin with the reason if runs of the two still compare"
+                         % B.SCRIPT_VERSION)
+        for version, sha, why in VERSION_PINS:
+            self.assertTrue(isinstance(version, int) and re.fullmatch(r"[0-9a-f]{64}", sha) and why.strip())
+        self.assertEqual([p[0] for p in VERSION_PINS], sorted(p[0] for p in VERSION_PINS))
+
+    def test_the_version_rule_catches_what_it_is_for(self):
+        src = SCRIPT.read_text(encoding="utf-8")
+        base, _missing = measuring_sha256(src)
+
+        def changed(old, new):
+            self.assertEqual(src.count(old), 1, old)
+            return src.replace(old, new)
+        for old, new in (("ABOUT_AS_FAST = 0.90\n", "ABOUT_AS_FAST = 0.85\n"),
+                         ("SHORT_ANSWER_SHARE = 0.5 ", "SHORT_ANSWER_SHARE = 0.4 "),
+                         ("    if round(ratio, 6) < tolerance:\n", "    if round(ratio, 3) < tolerance:\n"),
+                         ("WARMUP_PROMPT, WARMUP_TOKENS = \"Say hello.\", 8\n",
+                          "WARMUP_PROMPT, WARMUP_TOKENS = \"Say hello.\", 16\n")):
+            self.assertNotEqual(measuring_sha256(changed(old, new))[0], base, old)
+        # what neither measures nor judges leaves it as it was
+        self.assertEqual(measuring_sha256(changed('USER_AGENT = "hayfind-bench/1"\n',
+                                                  'USER_AGENT = "hayfind-bench/2"\n'))[0], base)
+        # a measuring name that goes is named
+        renamed = changed("def decode_between(long, short):\n", "def decode_between_two(long, short):\n")
+        self.assertEqual(measuring_sha256(renamed)[1], ["decode_between"])
+
+
 @needs_script
 class TestCommandLine(unittest.TestCase):
     def subparsers(self):
@@ -3514,9 +3645,9 @@ class TestCommandLine(unittest.TestCase):
                 mods |= {a.name.split(".")[0] for a in n.names}
             elif isinstance(n, ast.ImportFrom) and n.level == 0:
                 mods.add(n.module.split(".")[0])
-        self.assertEqual(mods, {"__future__", "argparse", "copy", "datetime", "http", "json", "os", "plistlib", "pwd",
-                                "re", "socket", "statistics", "struct", "subprocess", "sys", "time", "urllib",
-                                "uuid"})
+        self.assertEqual(mods, {"__future__", "argparse", "copy", "datetime", "hashlib", "http", "json", "os",
+                                "plistlib", "pwd", "re", "socket", "statistics", "struct", "subprocess", "sys", "time",
+                                "urllib", "uuid"})
         self.assertEqual([c for c in src if ord(c) > 126 or (ord(c) < 32 and c not in "\n")], [])
 
     def test_the_systems_python_runs_it(self):
