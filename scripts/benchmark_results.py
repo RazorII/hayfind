@@ -155,12 +155,14 @@ def cell(v):
     return re.sub(r"[|\r\n]+", " ", str(v)).strip() or "-"
 
 
-MARKUP = re.compile(r"[\\`*_~\[\]!<>&:@$#]")             # what Markdown, HTML and GitHub's links read in a line
+MARKUP = re.compile(r"[\\`*_~\[\]!<>&:@$#]")             # what GFM and HTML read in a line, and GitHub's #, $ and @
 
 
 def plain(v):
-    """cell()'s text as plain text: a backslash before each character Markdown, HTML or GitHub's links would read
-    (and before the dot of "www."), so the page shows the value as it is, never as a link, a tag or emphasis."""
+    """cell()'s text as plain text: a backslash before each character of MARKUP (and before the dot of "www."), so a
+    Markdown reader shows the value as it is, never as a link, an HTML tag or emphasis. That was checked with a GFM
+    reader, not on GitHub, which finds @mentions, #references and :emoji: in the text the Markdown gives: a
+    backslash may not stop those."""
     t = MARKUP.sub(lambda m: "\\" + m.group(0), cell(v))
     return re.sub(r"(?i)(www)\.", lambda m: m.group(1) + "\\.", t)
 

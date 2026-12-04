@@ -1732,8 +1732,10 @@ def table(results):
 
 def _cell_text(v):
     """`v` as plain text in a table's cell: no character that would end the cell or the row, and a backslash before
-    each character Markdown, HTML or GitHub's links would read (and before the dot of "www."), so the issue the table
-    is pasted into shows the value as it is, never as a link, a tag or emphasis."""
+    each character GFM or HTML reads in a line, before GitHub's #, $ and @, and before the dot of "www.", so a
+    Markdown reader shows the value as it is, never as a link, an HTML tag or emphasis. That was checked with a GFM
+    reader, not on GitHub: in the issue the table is pasted into, GitHub finds @mentions, #references and :emoji: in
+    the text the Markdown gives, and a backslash may not stop those."""
     t = re.sub(r"[|\r\n]+", " ", "%s" % (v,))
     t = re.sub(r"[\\`*_~\[\]!<>&:@$#]", lambda m: "\\" + m.group(0), t)
     return re.sub(r"(?i)(www)\.", lambda m: m.group(1) + "\\.", t)
