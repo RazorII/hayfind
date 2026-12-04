@@ -1,4 +1,5 @@
-"""test_s_scan_reach.py: how far the secret scan reads a document's sections joined.
+"""test_s_scan_reach.py: how far the secret scan reads a document's sections joined, and where the text of a finding
+is looked for afterwards.
 
     scripts/run-tests.sh test_s_scan_reach
 
@@ -14,6 +15,14 @@ over 96,000 bytes among them. The app-password rule kept such a match as "alone 
 thousands of characters from its words, and it was redacted, in the title and the header lines too; it is stored as
 written now. So is a match on the other side of a join from its words that lies past the window, while an app
 password alone on its line inside the window is still redacted.
+
+TestFindingTextElsewhere, with gitleaks: a 16-letter word in a file's path, or such a word or four 4-letter words as
+a document's title, that the app-password rule took in a chunk's header line, near its words or alone on that line,
+as it does in a chunk on its own: its text was then looked for in the document's path, which refused the document, and
+in the title and every chunk's header line, which were redacted. A finding's text now never refuses a document or
+changes its title, and in header lines, extra strings, links and session-file paths it is redacted only outside the
+document's path and title as they stand there; a secret under a later heading is still taken out of the header lines
+that repeat that heading.
 
 The classes that run gitleaks skip without it, as the other gitleaks tests do. The texts are invented and the
 passwords random: never a real secret.
@@ -326,6 +335,120 @@ class TestFarProse(Staging, unittest.TestCase):
             self.assertNotIn(pw, ch.text)
         self.assertEqual(stats["redactions." + APP], 1)
         self.assert_nothing_staged()
+
+
+# ------------------------------------------------------------------ a finding's text in the path, title and headers
+
+class TestFindingTextInThePath(Staging, unittest.TestCase):
+    """Without gitleaks (a stand-in scan)."""
+
+    def test_a_long_word_in_the_path_the_meta_withheld(self):
+        """A document whose meta item no slicing is safe for is kept with its meta withheld when its path holds no
+        secret and no card number, a finding's text from its chunks included."""
+        rel = "-p/%s/33333333-3333-4759-893f-13945942549b.jsonl" % WORD16
+        links = [C.Link("https://example.com/a/%s" % "".join(secrets.choice(LOWER) for _ in range(30)), "cited", None)
+                 for _ in range(2500)]
+        d = C.Doc(doc_id="convo:33333333-3333-4759-893f-13945942549b", source="convo", title="Links", date=DATE,
+                  date_last=DATE, path=rel, content_hash="h", source_key="k",
+                  chunks=[C.ChunkIn(0, "Session: Links - %s\nAlex: the mail one." % DATE, None)],
+                  extra={"project": "-p"}, links=links)
+        self.assertGreaterEqual(len(X.meta_item(d).encode("utf-8")), X.FRAGMENT_MIN_BYTES)
+
+        def scan(items, staging_dir, runs=(), cards=None):
+            out = X._Found((k, (None, 0, [X.UNSLICEABLE]) if t.startswith("path: ") and t.count("\n") > 1
+                            else (t, 0, [])) for k, t in items)
+            out.found = [{WORD16: [APP]} for _r in runs]
+            return out
+        with mock.patch.object(X, "scan_and_redact", scan):
+            kept, stats = X.redact_docs([d], self.staging)
+        self.assertEqual(kept, [X._withheld(d)])
+        self.assertEqual((stats["meta_withheld"], stats["refused_secret_path"]), (1, 0))
+
+
+@unittest.skipUnless(HAVE_GITLEAKS, "the secret scan needs gitleaks")
+class TestFindingTextElsewhere(Staging, unittest.TestCase):
+    def kept_one(self, doc):
+        kept, stats = X.redact_docs([doc], self.staging)
+        self.assertEqual([d.doc_id for d in kept], [doc.doc_id], "the document was refused")
+        self.assertEqual(stats["refused_secret_path"], 0)
+        self.assertEqual((kept[0].title, kept[0].path), (doc.title, doc.path))
+        self.assert_nothing_staged()
+        return kept[0], stats
+
+    def assert_others_as_written(self, doc, got, word):
+        """Every chunk but the one holding the rule's words is stored as the reader made it."""
+        for ch, new in zip(doc.chunks, got.chunks):
+            if "app password" not in ch.text:
+                self.assertEqual(new.text, ch.text)
+                self.assertIn(word, new.text.split("\n", 1)[0])     # the header line still names the path or title
+
+    def test_a_long_word_in_the_path(self):
+        """The header line names the path, the 16-letter word in it alone between / and . : the chunk holding the
+        rule's words takes it there, as a chunk on its own always did; the document is kept, its path and id as
+        they are, and no other chunk's header line changes."""
+        text = text_of(prose(300, 120), KEY_LINE, prose(400, 121), "## Garden", prose(900, 122), "## Kitchen",
+                       prose(900, 123))
+        doc = file_doc(text, "notes/%s.md" % WORD16)
+        self.assertGreaterEqual(len(doc.chunks), 3)
+        got, _stats = self.kept_one(doc)
+        self.assert_others_as_written(doc, got, WORD16)
+
+    def test_a_long_word_as_the_title(self):
+        """The first heading, the title, in the same section as the rule's words: that chunk takes the word in its
+        header line and its heading line, as it always did; the title stays."""
+        text = text_of("# " + WORD16, prose(200, 130), KEY_LINE, prose(300, 131), "## Garden", prose(900, 132),
+                       "## Kitchen", prose(900, 133))
+        doc = read_file(self, "notes/plan.md", text)
+        self.assertEqual(doc.title, WORD16)
+        got, _stats = self.kept_one(doc)
+        for ch, new in zip(doc.chunks, got.chunks):
+            if "app password" not in ch.text:
+                self.assertEqual(new.text, ch.text)
+
+    def test_four_words_as_a_page_title(self):
+        """A page's title is in every chunk's header line: the chunk holding the rule's words takes it there, and no
+        other header line or the title changes."""
+        text = text_of(prose(400, 140), "## Garden", prose(900, 141), KEY_LINE, prose(300, 142), "## Kitchen",
+                       prose(900, 143), "## Shed", prose(900, 144))
+        doc = read_page(self, "four", text, RUN4)
+        self.assertEqual(doc.title, RUN4)
+        self.assertGreaterEqual(len(doc.chunks), 4)
+        self.assertTrue(all(RUN4 in ch.text.split("\n", 1)[0] for ch in doc.chunks))
+        got, _stats = self.kept_one(doc)
+        self.assert_others_as_written(doc, got, RUN4)
+
+    def test_a_secret_under_a_later_heading_leaves_its_header_lines(self):
+        """Not the title: an app password in a later heading, its words ending the section before, is redacted in
+        that section's chunk and in the header lines that repeat the heading."""
+        pw = app_password()
+        text = text_of("# Plan", prose(400, 150), "The mail app password is this one:", "## Key " + pw,
+                       prose(4000, 151), "## Garden", prose(400, 152))
+        doc = read_file(self, "notes/later.md", text)
+        self.assertEqual(doc.title, "Plan")
+        holding = [ch for ch in doc.chunks if pw in ch.text]
+        self.assertGreaterEqual(len(holding), 2)         # a run of windows under that heading
+        got, stats = self.kept_one(doc)
+        for ch in got.chunks:
+            self.assertNotIn(pw, ch.text)
+        self.assertTrue(all(new.text.split("\n", 1)[0].endswith("Key " + APP_MARK)
+                            for ch, new in zip(doc.chunks, got.chunks) if ch in holding))
+        self.assertGreaterEqual(stats["redactions." + APP], len(holding) + 1)
+
+    def test_an_extra_string(self):
+        """A finding's text in an extra string is redacted there; where an extra string repeats the title, the
+        title's text in it stays as the title does."""
+        pw = app_password()
+        text = text_of(prose(300, 160), "The mail app password is this one:", "## Key " + pw, prose(400, 161))
+        doc = file_doc(text, "notes/extra.md")
+        self.assertEqual(doc.title, "Key " + pw)
+        doc = dataclasses.replace(doc, extra={"folder": "notes", "ext": "md", "eml_subject": "Re: Key " + pw,
+                                              "eml_to": "the code " + pw})
+        got, _stats = self.kept_one(doc)
+        self.assertEqual(got.extra["eml_to"], "the code " + APP_MARK)
+        self.assertEqual(got.extra["eml_subject"], "Re: Key " + pw)
+        self.assertEqual(got.extra["folder"], "notes")
+        for ch in got.chunks:
+            self.assertNotIn("## Key " + pw, ch.text)
 
 
 if __name__ == "__main__":

@@ -33,13 +33,14 @@ of the chunk it comes before, and their chunks are as before.
 TestKeptDocsCarryNoGaps, with gitleaks: the Docs redact_docs returns carried those headings' text still, a secret
 in one included; they now carry none.
 TestFoundTextInTitleAndHeaders, with gitleaks: the files reader also takes the first heading as the title, and each
-chunk's header line names the heading it is under, so a secret the scan found in such a heading only with the section
-before it (in no chunk, or in a chunk's text) was stored in the title and in that header line. The text of every
-finding in a document's chunks, or in its sections read joined, is now redacted in its title, extra strings, links,
-session-file paths and every chunk's header line too, and one in its path refuses the document.
+chunk's header line names the heading it is under. A secret the scan finds in such a heading only with the section
+before it is redacted in the chunk whose text holds the heading; the title, its copy in a header line or an extra
+string, and the path are left as they are, and the document is kept: a finding's text is never looked for in the path
+or the title, which may hold it as ordinary words (test_s_scan_reach), and the meta item's own scan judges both.
 TestThePathWhenTheMetaIsWithheld, without gitleaks (a stand-in scan): a document whose meta item no slicing is safe
 for is kept with its meta withheld when its path line is clean, and its path, also its id, was kept then even when
-it held a card number its chunks showed, or such a finding text. Such a document is now refused.
+it held a card number its chunks showed. Such a document is now refused; one whose path holds only a finding's text
+from its chunks is kept, as with a clean path.
 
 TestOrdinaryText: ordinary sectioned text with card words, dates, short numbers and numbers that fail Luhn is stored
 as it is, with short headings too, and so is a card number with no card word in either section, one whose word a
@@ -641,19 +642,19 @@ APP_MARK = "[redacted: ls-google-app-password]"
 
 @unittest.skipUnless(HAVE_GITLEAKS, "the secret scan needs gitleaks")
 class TestFoundTextInTitleAndHeaders(Staging, unittest.TestCase):
-    """An app password in a short heading, its words in the section before: the scan finds it only in the document's
-    sections read joined, and the title and the chunks' header lines hold the heading too."""
+    """An app password in a short heading, its words in the section before: the scan finds it only in the window
+    around the join between the two, and the title and the chunks' header lines hold the heading too. It is redacted
+    in the chunk text holding the heading; the title, which is that heading, is left as it is, and so is its copy in
+    a header line or an extra string."""
     def text(self, pw, gap):
         return (prose(200, 220) + "\nThe mail app password is this one.\n## Key " + pw
                 + ("\n### Next\n" if gap else "\n") + prose(300, 221))
 
-    def assert_none_left(self, kept, pw):
+    def assert_kept_as_titled(self, kept, stats, pw):
         self.assertEqual(len(kept), 1)
-        self.assertNotIn(pw, kept[0].title)
-        self.assertEqual(kept[0].title, "Key " + APP_MARK)
-        for ch in kept[0].chunks:
-            self.assertNotIn(pw, ch.text)
-        self.assertNotIn(pw, repr(kept[0]))
+        self.assertEqual(kept[0].title, "Key " + pw)
+        self.assertEqual(stats["refused_secret_path"] + stats["meta_withheld"] + stats["chunks_withheld"], 0)
+        self.assert_nothing_staged()
 
     def test_a_heading_in_no_chunk_is_the_title(self):
         pw = app_password()
@@ -662,11 +663,9 @@ class TestFoundTextInTitleAndHeaders(Staging, unittest.TestCase):
         self.assertEqual(doc.title, "Key " + pw)
         self.assertFalse([ch.seq for ch in doc.chunks if pw in ch.text])
         kept, stats = X.redact_docs([doc], self.staging)
-        self.assert_none_left(kept, pw)
-        self.assertEqual(stats["redactions.ls-google-app-password"], 1)
-        self.assertEqual(stats["redactions"], 1)
-        self.assertEqual(stats["refused_secret_path"] + stats["meta_withheld"] + stats["chunks_withheld"], 0)
-        self.assert_nothing_staged()
+        self.assert_kept_as_titled(kept, stats, pw)
+        self.assertEqual([ch.text for ch in kept[0].chunks], [ch.text for ch in doc.chunks])
+        self.assertEqual(stats["redactions"], 0)
 
     def test_a_heading_in_a_chunk_and_its_header_line(self):
         pw = app_password()
@@ -676,13 +675,15 @@ class TestFoundTextInTitleAndHeaders(Staging, unittest.TestCase):
         self.assertTrue(holding)
         self.assertTrue(all(pw in ch.text.split("\n", 1)[0] for ch in holding))
         kept, stats = X.redact_docs([doc], self.staging)
-        self.assert_none_left(kept, pw)
+        self.assert_kept_as_titled(kept, stats, pw)
         for ch in kept[0].chunks:
             if ch.seq in [h.seq for h in holding]:
-                self.assertTrue(ch.text.split("\n", 1)[0].endswith(" Key " + APP_MARK), ch.text[:120])
-                self.assertEqual(ch.redactions, 2)
-        self.assertEqual(stats["redactions"], 3)
-        self.assert_nothing_staged()
+                head, body = ch.text.split("\n", 1)
+                self.assertTrue(head.endswith(" Key " + pw), head)      # the title's copy
+                self.assertNotIn(pw, body)
+                self.assertIn("## Key " + APP_MARK, body)
+                self.assertEqual(ch.redactions, 1)
+        self.assertEqual(stats["redactions"], 1)
 
     def test_an_extra_string_and_the_path(self):
         pw = app_password()
@@ -694,15 +695,22 @@ class TestFoundTextInTitleAndHeaders(Staging, unittest.TestCase):
                                                                                                DATE),
                          extra={"folder": "notes", "ext": "md", "eml_subject": "Re: Key " + pw},
                          born=zoned(DATE + "T00:00:00"), gaps=F.heading_gaps(text))
-        kept, stats = X.redact_docs([doc_at("notes/key-%s.md" % pw)], self.staging)
-        self.assertEqual(kept, [])
-        self.assertEqual(stats["refused_secret_path"], 1)
-        kept, stats = X.redact_docs([doc_at("notes/key.md")], self.staging)
-        self.assert_none_left(kept, pw)
-        self.assertEqual(kept[0].extra["eml_subject"], "Re: Key " + APP_MARK)
-        self.assertEqual(kept[0].extra["folder"], "notes")
-        self.assertEqual(stats["redactions"], 2)
-        self.assert_nothing_staged()
+        for rel in ("notes/key-%s.md" % pw, "notes/key.md"):
+            with self.subTest(path=rel):
+                doc = doc_at(rel)
+                kept, stats = X.redact_docs([doc], self.staging)
+                self.assert_kept_as_titled(kept, stats, pw)
+                self.assertEqual((kept[0].doc_id, kept[0].path), (doc.doc_id, rel))
+                self.assertEqual(kept[0].extra, doc.extra)
+                # the chunk holding the words takes the password alone in its header line's path, as a chunk on its
+                # own always did; no other chunk changes
+                took = [ch.seq for ch in doc.chunks if "app password" in ch.text and pw in ch.text]
+                for ch, new in zip(doc.chunks, kept[0].chunks):
+                    if ch.seq in took:
+                        self.assertEqual(new.text, ch.text.replace(pw, APP_MARK, 1))
+                    else:
+                        self.assertEqual(new.text, ch.text)
+                self.assertEqual(stats["redactions"], len(took))
 
 
 class TestThePathWhenTheMetaIsWithheld(Staging, unittest.TestCase):
@@ -746,13 +754,13 @@ class TestThePathWhenTheMetaIsWithheld(Staging, unittest.TestCase):
 
     @unittest.skipUnless(hasattr(X, "UNSLICEABLE"), "this tree's scan doesn't slice")
     def test_a_finding_text(self):
+        """A finding's text from its chunks in its path, or not: kept with its meta withheld either way."""
         pw = app_password()
-        d = self.doc("key " + pw, "the mail one.")
-        kept, stats = self.run_scan([d], {pw: ["ls-google-app-password"]})
-        self.assertEqual((kept, stats["refused_secret_path"], stats["meta_withheld"]), ([], 1, 0))
-        d = self.doc("key", "the mail one.")
-        kept, stats = self.run_scan([d], {pw: ["ls-google-app-password"]})
-        self.assertEqual(kept, [X._withheld(d)])
+        for folder in ("key " + pw, "key"):
+            d = self.doc(folder, "the mail one.")
+            kept, stats = self.run_scan([d], {pw: ["ls-google-app-password"]})
+            self.assertEqual(kept, [X._withheld(d)])
+            self.assertEqual((stats["meta_withheld"], stats["refused_secret_path"]), (1, 0))
 
 
 @unittest.skipUnless(HAVE_GITLEAKS, "the secret scan needs gitleaks")

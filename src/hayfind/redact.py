@@ -42,9 +42,11 @@ the secret itself out of the report) and replaced with `[redacted: <RuleID>]`. T
     _join_reach() characters on each side, where the window holds the words of a rule that needn't have them in its
     match, so no rule runs on text further from its words than that. Every finding is redacted in every chunk
     holding a part of it (_doc_seams).
-  * a document's title, extra strings, links and session-file paths, and each chunk's header line, can repeat a
-    heading or other text of its chunks: the text of every finding in a document's chunks or in its sections joined
-    (a heading in no chunk included) is redacted in those too, and one in its path refuses it (redact_docs).
+  * each chunk's header line, and a document's extra strings, links and session-file paths, can repeat a heading
+    or other text of its chunks: the text of every finding in a document's chunks or in those windows (a heading in
+    no chunk included) is redacted in those too, except inside the document's path or title as they stand there.
+    Such a text never changes the title or refuses the document: the meta item's own scan and the card rule judge
+    those (redact_docs).
 
 Fail closed: a missing binary, a crash, a timeout or an unreadable report raises SecretScanError, and the
 collector stores nothing from that batch. The staged files are deleted in a finally block.
@@ -2321,33 +2323,48 @@ def _known_texts(found):
     return re.compile("|".join(re.escape(t) for t in sorted(by, key=len, reverse=True))), by
 
 
-def _redact_known(text, known):
+def _redact_known(text, known, keep=()):
     """(text, n, rule ids): each of a document's finding texts (_known_texts) where it stands in text becomes
-    [redacted: <its rule ids>], n the number of them, their rule ids one each."""
+    [redacted: <its rule ids>], n the number of them, their rule ids one each; one that lies wholly inside a copy of
+    one of `keep` (the document's path and title) in text stays as it is there."""
     if not text or known is None:
         return text, 0, []
     pattern, by = known
+    kept = [(i, i + len(k)) for k in keep if k for i in _positions_of(text, k)]
     got = []
 
     def mark(m):
+        if any(a <= m.start() and m.end() <= z for a, z in kept):
+            return m.group(0)
         got.append(by[m.group(0)])
         return "[redacted: %s]" % "+".join(by[m.group(0)])
     text = pattern.sub(mark, text)
     return text, len(got), [r for rules in got for r in rules]
 
 
-def _meta_known(doc, known):
-    """(doc, n, rule ids): a document's finding texts (_known_texts) redacted in its title, extra strings, links and
-    session-file paths (_redact_known)."""
+def _positions_of(text, part):
+    """Where part starts in text, overlapping copies included."""
+    out, i = [], text.find(part)
+    while i >= 0:
+        out.append(i)
+        i = text.find(part, i + 1)
+    return out
+
+
+def _meta_known(doc, known, keep=()):
+    """(doc, n, rule ids): a document's finding texts (_known_texts) redacted in its extra strings, links and
+    session-file paths, except inside a copy of `keep` (its path and title as the reader gave them; _redact_known).
+    The title is left as it is: a finding's text in it, as in the path, may be ordinary words there (an app
+    password's shape is four short words or one long one), and the meta scan has read it with the rules that apply to
+    it alone."""
     if known is None:
         return doc, 0, []
     n, rules = 0, []
 
     def red(text):
-        out, k, r = _redact_known(text, known)
+        out, k, r = _redact_known(text, known, keep)
         rules.extend(r)
         return out, k
-    title, n = red(doc.title)
     extra = dict(doc.extra)
     for key, v in doc.extra.items():
         if isinstance(v, str):
@@ -2366,7 +2383,7 @@ def _meta_known(doc, known):
             n += k
     if not n:
         return doc, 0, []
-    return dataclasses.replace(doc, title=title, extra=extra, links=links, files=files), n, rules
+    return dataclasses.replace(doc, extra=extra, links=links, files=files), n, rules
 
 
 def redact_docs(docs, staging_dir):
@@ -2391,10 +2408,11 @@ def redact_docs(docs, staging_dir):
     which finds nothing after those. The numbers the card rule
     found in a document's chunks are redacted in its title, extra strings, links and session-file paths as well, and
     the rule reads each of those alone; one in its path refuses it (_apply_meta). The text of every other finding the
-    scan kept in a document's chunks, or in its sections read joined (a heading in no chunk included), of
-    FOUND_TEXT_MIN characters or more, is redacted where it stands in its title, extra strings, links, session-file
-    paths and each kept chunk's first line (its header) too (_meta_known, _redact_known); one in its path refuses it.
-    Every Doc returned has empty gaps."""
+    scan kept in a document's chunks, or in the windows of its sections read joined (a heading in no chunk included),
+    of FOUND_TEXT_MIN characters or more, is redacted where it stands in its extra strings, links, session-file paths
+    and each kept chunk's first line (its header) too, except inside a copy of its path or title there (_meta_known,
+    _redact_known); such a text never changes the title or refuses the document. Every Doc returned has empty
+    gaps."""
     unsliceable = globals().get("UNSLICEABLE")          # the slicing's rule id; None on a tree that doesn't slice
     stats = collections.Counter()
     specs = [_spec(d.source) for d in docs]
@@ -2419,15 +2437,15 @@ def redact_docs(docs, staging_dir):
         if nd is None and unsliceable and unsliceable in mrules \
                 and res.get("p%d" % di, (None, 1, []))[1:] == (0, []):
             nd, withheld = _withheld(d), True            # the path is clean: keep the document, its meta withheld
-        if nd is not None and d.path and (_card_hits(d.path, None) or _known_cards(d.path, digits[di])[1]
-                                          or _redact_known(d.path, known)[1]):
-            nd = None                                    # what the scan found in its text is in its path, also its id
+        if nd is not None and d.path and (_card_hits(d.path, None) or _known_cards(d.path, digits[di])[1]):
+            nd = None                                    # a card number in its path, also its id
         if nd is None:
             stats["refused_secret_path"] += 1
             continue
         if withheld:
             stats["meta_withheld"] += 1
-        nd, fn, frules = _meta_known(nd, known)
+        keep = tuple(x for x in (d.path, d.title) if x)  # a finding's text is never looked for in these
+        nd, fn, frules = _meta_known(nd, known, keep)
         stats["redactions"] += mn + fn
         for r in mrules + frules:
             stats["redactions." + r] += 1
@@ -2440,7 +2458,7 @@ def redact_docs(docs, staging_dir):
             else:                                        # the card rule ran in the scan, after it too (_cards_after);
                 t, nc = _cards_in_stored(t, exempt)      # once more here, on this chunk alone, should one be left
                 head = t.find("\n") + 1 or len(t)        # its header: a heading or path a finding text may be in
-                h, nk, kr = _redact_known(t[:head], known)
+                h, nk, kr = _redact_known(t[:head], known, keep)
                 t = h + t[head:]
                 n += nc + nk
                 rules = rules + [CARD_RULE] * nc + kr
