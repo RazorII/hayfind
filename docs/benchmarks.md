@@ -1,11 +1,11 @@
 # Benchmarks
 
 How fast hayfind installs, indexes and answers on two Macs, and how well it finds the right documents, measured
-on one public retrieval benchmark, SciFact. Every number in the tables comes from
+on one public retrieval benchmark, SciFact. Every number in the SciFact tables comes from
 [`scripts/bench_scifact.py`](../scripts/bench_scifact.py) (the MacBook Air's cold install was measured just before
-its run and handed to the script), and the raw results are in
-[`benchmarks/scifact-2026-11.json`](benchmarks/scifact-2026-11.json). The script reruns on any Mac hayfind runs on
-(*How to rerun*, below).
+its run and handed to the script), and our runs' raw results are in [`benchmarks/scifact/`](benchmarks/scifact/),
+a file per run. The script reruns on any Mac hayfind runs on (*How to rerun*, below). [All runs](#all-runs) lists
+every run of each benchmark, ours and those sent in reports.
 
 ## The runs
 
