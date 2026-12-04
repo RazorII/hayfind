@@ -248,6 +248,12 @@ hayfind 0.0.0 is the pre-release of 0.1.0 that our runs of November installed, a
 | [2026-11-25](benchmarks/scifact/2026-11-25-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 27.2.1 | 0.0.0 | `f2llm-v2-0.6b` | fast | 0.699 | 0.833 | 5.0 min | 2.69 s | 0.11 s | ours |
 | [2026-11-26](benchmarks/scifact/2026-11-26-macbookair10-1-1.json) | Apple M1, 16 GB, MacBookAir10,1 | 26.6 | 0.0.0 | `f2llm-v2-0.6b` | fast | 0.699 | 0.833 | 50.5 min | 7.44 s | 0.22 s | ours |
 
+### Belebele
+
+Each row is one model, or a model and its reranker, on one pair of languages: the questions in the first, the passages in the second.
+
+No result yet.
+
 ### Runner speed
 
 Each row is one pair. Prefill and Decode are its Overall rows: Osaurus's rate over Ollama's, then the verdict, as

@@ -9,18 +9,18 @@ docs/benchmarks.md.
     python3 scripts/benchmark_results.py uncredit FILE
     python3 scripts/benchmark_results.py page [--check]
 
-FILE is the file a benchmark script's combine step wrote: a SciFact set (scripts/bench_scifact.py) or a runner speed
-pair (scripts/bench_runner_speed.py). check reads it and changes nothing. It finds the version of the script that
-made the file by the SHA-256 the file holds, among the versions REF (main by default) has held. It runs that
-version's combine on the file's runs again, in a new temporary folder, with the options the file records (for a
-pair, --same-weights as same_weights_declared says), with --refuse for each NAME given and, unless --credit, for the
-issue author's username. The file passes only if combine writes the same file again, apart from its count of values
-left out, whatever combine's exit code. So the file is what that version's combine writes from the runs in it, and
-that version's refusals run again here: for the kinds it looks for anywhere, and for the names of this Mac, of the
-issue's author and of --refuse. The tester's own names were looked for on the tester's Mac. When combine refuses the
-runs only because of the author's username, check says so. check also fails a file whose runs come from two Macs, a
-pair that isn't Ollama's run and then Osaurus's, and a run that is in docs/benchmarks/ already. --data is for
-SciFact: the folder fetch wrote, so no query's text goes in.
+FILE is the file a benchmark script's combine step wrote: a SciFact set (scripts/bench_scifact.py), a Belebele set
+(scripts/bench_belebele.py) or a runner speed pair (scripts/bench_runner_speed.py). check reads it and changes
+nothing. It finds the version of the script that made the file by the SHA-256 the file holds, among the versions REF
+(main by default) has held. It runs that version's combine on the file's runs again, in a new temporary folder, with
+the options the file records (for a pair, --same-weights as same_weights_declared says), with --refuse for each NAME
+given and, unless --credit, for the issue author's username. The file passes only if combine writes the same file
+again, apart from its count of values left out, whatever combine's exit code. So the file is what that version's
+combine writes from the runs in it, and that version's refusals run again here: for the kinds it looks for anywhere,
+and for the names of this Mac, of the issue's author and of --refuse. The tester's own names were looked for on the
+tester's Mac. When combine refuses the runs only because of the author's username, check says so. check also fails a
+file whose runs come from two Macs, a pair that isn't Ollama's run and then Osaurus's, and a run that is in
+docs/benchmarks/ already. --data is for SciFact: the folder fetch wrote, so no query's text goes in.
 
 One file is taken without a SHA-256: the SciFact set that was docs/benchmarks/scifact-2026-11.json until 0.1.4,
 known by its own SHA-256. check reruns it with the bench_scifact.py it was published with, and it needs no --data,
@@ -184,6 +184,13 @@ def scifact_facts(run):
                                    "macos": m.get("macos")}, _get(run, "hayfind", "version"))
 
 
+def belebele_facts(run):
+    """(date, mac, hayfind) of one run of a Belebele set."""
+    m = run.get("machine") if isinstance(run.get("machine"), dict) else {}
+    return (run.get("date"), {"model": m.get("model"), "chip": m.get("chip"), "memory_gb": m.get("memory_gb"),
+                              "macos": m.get("macos")}, _get(run, "hayfind", "version"))
+
+
 def runner_speed_facts(pair):
     """(date, mac, hayfind) of a runner speed pair: the later day of its two runs, the first run's Mac, no hayfind."""
     days = [d for d in (_get(pair, "first", "date"), _get(pair, "second", "date")) if isinstance(d, str)]
@@ -238,6 +245,35 @@ def scifact_rows(rel, env):
     return rows
 
 
+# Belebele's languages, by the codes bench_belebele.py's pairs use.
+LANGUAGES = {"en": "English", "es": "Spanish", "th": "Thai", "hu": "Hungarian", "de": "German",
+             "nb": "Norwegian Bokmal"}
+
+
+def belebele_rows(rel, env):
+    """A row per pair of languages of the run, in its order: the vectors' order, then the reranker's where the run
+    has one."""
+    r, mac = env["result"], env["mac"]
+    models = r.get("models") if isinstance(r.get("models"), dict) else {}
+    rows = []
+    for e in r.get("pairs") if isinstance(r.get("pairs"), list) else []:
+        if not isinstance(e, dict):
+            continue
+        langs = "%s, %s" % tuple(LANGUAGES[x] if isinstance(x, str) and x in LANGUAGES else plain(x)
+                                 for x in (e.get("q_lang"), e.get("p_lang")))
+        for mode in ("vectors", "reranked"):
+            q = e.get(mode)
+            if not isinstance(q, dict):
+                continue
+            names = code(models.get("embedder"))
+            if mode == "reranked":
+                names += " and %s" % code(models.get("reranker"))
+            rows.append("| [%s](%s) | %s | %s | %s | %s | %s | %s | %s | %s |" % (
+                env["date"], rel, mac_cell(mac), plain(env.get("hayfind")), names, langs, _three(q.get("mrr")),
+                _three(q.get("recall@1")), _three(q.get("recall@5")), from_cell(env)))
+    return rows
+
+
 def pair_name(pair):
     """The kit's matched pair the two runs' models are (as its check 5 finds it), by its name, or another model."""
     a = (_get(pair, "first", "model", "id") or "").lower() if isinstance(_get(pair, "first", "model", "id"), str) \
@@ -272,6 +308,8 @@ def runner_speed_rows(rel, env):
 SCIFACT_HEAD = ["| Date | Mac | macOS | hayfind | Models | Mode | nDCG@10 | Recall@10 | Index time | "
                 "First search (loads the model) | Later searches (median) | From |",
                 "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+BELEBELE_HEAD = ["| Date | Mac | hayfind | Models | Questions, passages | MRR | Recall@1 | Recall@5 | From |",
+                 "|---|---|---|---|---|---|---|---|---|"]
 RUNNER_SPEED_HEAD = ["| Date | Mac | macOS | Pair | Ollama | Osaurus | Checks held | Prefill | Decode | From |",
                      "|---|---|---|---|---|---|---|---|---|---|"]
 PRE_RELEASE = ("hayfind 0.0.0 is the pre-release of 0.1.0 that our runs of November installed, as "
@@ -286,6 +324,12 @@ BENCHMARKS = {
         "intro": ["Each row is one search mode of one run. Index time is the first build's collect and embed."],
         "head": SCIFACT_HEAD, "attachment": ("hayfind-bench-scifact-set", (1,)), "run": "hayfind-bench-scifact",
         "readers": {("hayfind-bench-scifact", 1): (scifact_facts, scifact_rows)}},
+    "belebele": {
+        "title": "Belebele", "heading": "Belebele", "script": "scripts/bench_belebele.py",
+        "intro": ["Each row is one model, or a model and its reranker, on one pair of languages: the questions in the "
+                  "first, the passages in the second."],
+        "head": BELEBELE_HEAD, "attachment": ("hayfind-bench-belebele-set", (1,)), "run": "hayfind-bench-belebele",
+        "readers": {("hayfind-bench-belebele", 1): (belebele_facts, belebele_rows)}},
     "runner-speed": {
         "title": "runner speed", "heading": "Runner speed", "script": "scripts/bench_runner_speed.py",
         "intro": ["Each row is one pair. Prefill and Decode are its Overall rows: Osaurus's rate over Ollama's, then "
@@ -294,7 +338,7 @@ BENCHMARKS = {
         "run": "hayfind-bench-runner-speed",
         "readers": {("hayfind-bench-runner-speed-pair", 1): (runner_speed_facts, runner_speed_rows)}},
 }
-ORDER = ("scifact", "runner-speed")
+ORDER = ("scifact", "belebele", "runner-speed")
 NO_RESULT = "No result yet."
 
 # ------------------------------------------------------------------ git
@@ -512,8 +556,8 @@ def same_mac(benchmark, runs):
     if benchmark == "runner-speed":
         keys = [(_get(r, "machine", "model"), _get(r, "machine", "chip"), _get(r, "machine", "memory_gb")) for r in runs]
     else:
-        keys = [(_get(r, "machine", "model"), _get(r, "machine", "chip"), _get(r, "machine", "memory_gib"))
-                for r in runs]
+        mem = "memory_gb" if benchmark == "belebele" else "memory_gib"
+        keys = [(_get(r, "machine", "model"), _get(r, "machine", "chip"), _get(r, "machine", mem)) for r in runs]
     return len({json.dumps(k) for k in keys}) == 1
 
 
