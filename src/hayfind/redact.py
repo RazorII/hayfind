@@ -1378,13 +1378,15 @@ def _join_reach():
 def _doc_seams(texts, idxs, gaps=None):
     """(seams, unpinned) for one document's chunks in order: a window of its sections' joined text (_doc_text, with
     its gaps) around each join, _join_reach() characters on each side, read only when it holds a far keyword
-    (_far_keywords, as gitleaks lower-cases a fragment), its prefix lines that window's own. A rule whose match holds
-    its keyword finds nothing in a window that its chunks' own scans don't (a part after a join starts with a heading,
-    or with a speaker's name), so only a rule whose words needn't be in its match, which gitleaks runs on a fragment
-    that holds them anywhere, needs the part beside its words, and it never runs on text further from them than the
-    window. A window's text may start and end mid-line (cut, for _alone); own: every join in the window. A window the
-    one before already is (a text shorter than a window) is read once. unpinned: how many windows were read on a
-    gitleaks other than BOUNDS_GITLEAKS, whose rules the far keywords may not cover."""
+    (_far_keywords, as gitleaks lower-cases a fragment), its prefix lines that window's own. Only a rule whose words
+    needn't be in its match, which gitleaks runs on a fragment that holds them anywhere, needs the part beside its
+    words, and it never runs on text further from them than the window. A rule whose match holds its keyword finds
+    more there only in a match across the join itself; with the built-in readers a part after a join starts with a
+    heading or a speaker's name, which no such match takes in, and a plug-in reader's joins are read as 0.1.3 read
+    every join (not at all) unless a window holds a far keyword. A window's text may start and end mid-line (cut, for
+    _alone); own: every join in the window. A window the one before already is (a text shorter than a window) is read
+    once. unpinned: how many windows were read on a gitleaks other than BOUNDS_GITLEAKS, whose rules the far keywords
+    may not cover."""
     got = _doc_text(texts, idxs, gaps)
     if got is None:
         return [], 0
