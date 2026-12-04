@@ -1,5 +1,6 @@
-"""test_s_issue_forms.py: the issue forms ask a reporter to check what they post and take no file, and the issue
-chooser keeps blank issues and the private route for a security problem.
+"""test_s_issue_forms.py: the issue forms ask a reporter to check what they post and take no file, a form that takes
+a benchmark's result asks whether we may add it, and the issue chooser keeps blank issues and the private route for a
+security problem.
 
     scripts/run-tests.sh test_s_issue_forms
 
@@ -7,6 +8,9 @@ chooser keeps blank issues and the private route for a security problem.
   2-search-result.yml and 3-test-report.yml, and any form added beside them) has exactly one field with the id
   ``privacy``; it is a ``checkboxes`` field, and each of its options has a label and is ``required: true``, the
   YAML boolean written bare (quoted, it is a string), so GitHub submits the form only once the reporter has ticked it.
+* **Adding your result.** Each form that takes a benchmark's result file (``RESULT_FORMS``) has exactly one field with
+  the id ``add``: a ``dropdown`` labelled "Adding your result", whose options are the three answers in their order
+  (``ADD_ANSWERS``) and which is ``required: true``, the bare boolean, so no report comes without an answer.
 * **No upload field.** Every field of every form is one of the five types the forms use (markdown, input,
   textarea, dropdown, checkboxes), and no line of a form names the ``upload`` type.
 * **The chooser.** config.yml keeps blank issues enabled (``blank_issues_enabled: true``, the boolean written bare)
@@ -25,7 +29,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATES = ROOT / ".github" / "ISSUE_TEMPLATE"
-FORMS = ("1-bug.yml", "2-search-result.yml", "3-test-report.yml")
+FORMS = ("1-bug.yml", "2-search-result.yml", "3-test-report.yml", "4-runner-speed.yml", "5-scifact.yml")
+RESULT_FORMS = ("4-runner-speed.yml", "5-scifact.yml")      # the forms that take a benchmark's result file
+ADD_ANSWERS = ("Add it, with my GitHub username", "Add it, without my username", "Don't add it")
 CONFIG = TEMPLATES / "config.yml"
 SUPPORT = ROOT / "SUPPORT.md"
 FIELD_TYPES = ("markdown", "input", "textarea", "dropdown", "checkboxes")
@@ -160,6 +166,31 @@ def privacy_problems(name, text):
     return problems
 
 
+def add_problems(name, text):
+    """Anything but one field with the id add: a dropdown labelled "Adding your result" whose options are
+    ADD_ANSWERS in their order, required by the bare boolean true."""
+    try:
+        got = [keys for keys in fields(text) if value(keys, "id") == "add"]
+        if len(got) != 1:
+            return ["%s: %d fields with the id add, want 1" % (name, len(got))]
+        field = got[0]
+        attributes = mapping(field["attributes"][1]) if "attributes" in field else {}
+        options = [scalar(o.strip()[1:]) for o in attributes["options"][1]] if "options" in attributes else []
+        checks = mapping(field["validations"][1]) if "validations" in field else {}
+    except Unreadable as e:
+        return ["%s: %s" % (name, e)]
+    problems = []
+    if value(field, "type") != "dropdown":
+        problems.append("%s: the add field is of type %r, not dropdown" % (name, value(field, "type")))
+    if value(attributes, "label") != "Adding your result":
+        problems.append("%s: the add field's label is %r" % (name, value(attributes, "label")))
+    if tuple(options) != ADD_ANSWERS:
+        problems.append("%s: the add field's options are %r" % (name, options))
+    if bare(checks, "required") != "true":
+        problems.append("%s: the add field isn't required: true, the bare boolean" % name)
+    return problems
+
+
 def config_problems(text):
     """Blank issues not enabled by the bare boolean true (a quoted "true" is a string), or no contact link to the
     private security advisory form."""
@@ -213,6 +244,28 @@ class TestTheForms(unittest.TestCase):
                     text + text[text.index(box):],
                     self.changed(text, tick, another)):
             self.assertNotEqual(privacy_problems("form", bad), [])
+
+    def test_every_form_that_takes_a_result_asks_adding_your_result(self):
+        for name in RESULT_FORMS:
+            with self.subTest(form=name):
+                self.assertEqual(add_problems(name, self.read(TEMPLATES / name)), [])
+
+    def test_the_adding_rule_catches_what_it_is_for(self):
+        text = self.read(TEMPLATES / RESULT_FORMS[0])
+        field = text[text.index("  - type: dropdown\n    id: add\n"):]
+        field = field[:field.index("\n  - type:", 1) + 1] if "\n  - type:" in field[1:] else field
+        for bad in (self.changed(text, "        - Don't add it\n", ""),
+                    self.changed(text, "        - Add it, without my username\n        - Don't add it\n",
+                                 "        - Don't add it\n        - Add it, without my username\n"),
+                    self.changed(text, "      label: Adding your result\n", "      label: Adding it\n"),
+                    self.changed(text, "    id: add\n", "    id: consent\n"),
+                    self.changed(text, "  - type: dropdown\n    id: add\n", "  - type: checkboxes\n    id: add\n"),
+                    text + field):
+            self.assertNotEqual(add_problems("form", bad), [])
+        required = field[field.index("    validations:\n"):]
+        for flag in ("\n", '"true"\n', "false\n"):
+            again = self.changed(text, field, field.replace(required, "    validations:\n      required: " + flag))
+            self.assertNotEqual(add_problems("form", again), [])
 
     def test_the_upload_rule_catches_what_it_is_for(self):
         text = self.read(TEMPLATES / FORMS[0])

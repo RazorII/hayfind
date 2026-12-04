@@ -58,6 +58,17 @@ body:
       description: Drag `pair.json`, the file `combine` wrote, into this field. It holds both runs and every sample.
     validations:
       required: true
+  - type: dropdown
+    id: add
+    attributes:
+      label: Adding your result
+      description: If the file passes our check, we add it to the repository, under the MIT licence like the rest of hayfind, and show it in [All runs](https://github.com/RazorII/hayfind/blob/main/docs/benchmarks.md#all-runs). Without your username, All runs shows only this issue's number, but the issue itself shows your username. You can ask here later for us to take it out or to drop your username, but the repository's history keeps what we added.
+      options:
+        - Add it, with my GitHub username
+        - Add it, without my username
+        - Don't add it
+    validations:
+      required: true
   - type: textarea
     id: printed
     attributes:

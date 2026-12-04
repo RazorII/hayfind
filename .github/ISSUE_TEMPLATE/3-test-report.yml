@@ -151,7 +151,7 @@ body:
     id: benchmark
     attributes:
       label: Benchmark result
-      description: If you ran the SciFact benchmark, attach the file `scripts/bench_scifact.py combine` wrote. It refuses paths, names and questions, so it can go in as it is.
+      description: A benchmark's file goes in that benchmark's own form, such as a [SciFact report](https://github.com/RazorII/hayfind/issues/new?template=5-scifact.yml), so we can add it to [All runs](https://github.com/RazorII/hayfind/blob/main/docs/benchmarks.md#all-runs). Link that issue here.
   - type: textarea
     id: reranker
     attributes:
