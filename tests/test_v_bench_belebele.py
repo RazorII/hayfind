@@ -172,8 +172,9 @@ class TestTheWholeRun(unittest.TestCase):
 
 
 # A stand-in hayfind package for the ranking rules: its embedder gives each text the vector a table names, so every
-# score is set by hand (one passage per axis, so a question's vector is its scores), and its reranker scores a
-# passage only by its text cut to RR_CHARS, writing down what each call was given. The depth is 3, not 20.
+# score is set by hand (one passage per axis, so a question's vector is its scores), a passage's from the documents'
+# side only and a question's from the questions' side only (each side's call written down), and its reranker scores
+# a passage only by its text cut to RR_CHARS, writing down what each call was given. The depth is 3, not 20.
 STANDIN = {
     "__init__.py": '__version__ = "0.0.0"\n',
     "tiers.json": json.dumps({"tiers": [{"name": "large", "embedder": "standin-embed",
@@ -198,8 +199,15 @@ STANDIN = {
                   "    def lock_row(self):\n"
                   "        return {'dtype': 'float64'}\n\n"
                   "    def encode_docs(self, texts):\n"
-                  "        return np.array([TABLE['vectors'][t] for t in texts], dtype=np.float64)\n\n"
-                  "    encode_queries = encode_docs\n\n"
+                  "        return self._encode('docs', texts)\n\n"
+                  "    def encode_queries(self, texts):\n"
+                  "        return self._encode('queries', texts)\n\n"
+                  "    def _encode(self, side, texts):\n"
+                  "        with open(os.path.join(os.environ['TMPDIR'], 'embed-calls.jsonl'), 'a',"
+                  " encoding='utf-8') as f:\n"
+                  "            f.write(json.dumps([side, list(texts)]) + '\\n')\n"
+                  "        return np.array([TABLE[side].get(t, [0.0] * self.dim) for t in texts],"
+                  " dtype=np.float64)\n\n"
                   "    def unload(self):\n"
                   "        pass\n\n\n"
                   "class Reranker(object):\n"
@@ -250,12 +258,13 @@ class TestTheRankingRules(unittest.TestCase):
         }
         cls.expect = {mode: [scenes[c][2][k] for c in LETTERS] for k, mode in enumerate(("vectors", "reranked"))}
         cls.questions = ["What does passage %s tell of?" % c for c in LETTERS]
-        table = {"vectors": {}, "reranker": {}}
+        cls.texts = texts
+        table = {"docs": {}, "queries": {}, "reranker": {}}
         for k, c in enumerate(LETTERS):
-            table["vectors"][texts[c]] = [1.0 if i == k else 0.0 for i in range(len(LETTERS))]
-            table["vectors"][cls.questions[k]] = [scenes[c][0].get(o, 0.0) for o in LETTERS]
+            table["docs"][texts[c]] = [1.0 if i == k else 0.0 for i in range(len(LETTERS))]
+            table["queries"][cls.questions[k]] = [scenes[c][0].get(o, 0.0) for o in LETTERS]
             table["reranker"][cls.questions[k]] = {texts[o][:16]: s for o, s in scenes[c][1].items()}
-        src = cls.tmp / "src"
+        cls.src = src = cls.tmp / "src"
         (src / "hayfind").mkdir(parents=True)
         for name, body in STANDIN.items():
             (src / "hayfind" / name).write_text(body, encoding="utf-8")
@@ -272,6 +281,8 @@ class TestTheRankingRules(unittest.TestCase):
         cls.result = B.Run(a).run()
         cls.calls = [json.loads(line) for line in
                      (cls.tmp / "th" / "tmp" / "reranker-calls.jsonl").read_text(encoding="utf-8").splitlines()]
+        cls.embeds = [json.loads(line) for line in
+                      (cls.tmp / "th" / "tmp" / "embed-calls.jsonl").read_text(encoding="utf-8").splitlines()]
 
     @classmethod
     def tearDownClass(cls):
@@ -289,6 +300,32 @@ class TestTheRankingRules(unittest.TestCase):
         self.assertEqual(pair["reranked"], B.measures(self.expect["reranked"]))
         self.assertEqual([c[0] for c in self.calls], self.questions)     # each question once, its own text
         self.assertEqual([c[1] for c in self.calls], [[16, 16, 16]] * 6)  # the depth's passages, cut to RR_CHARS
+
+    def test_questions_and_passages_are_each_embedded_as_their_side(self):
+        sides = {"docs": [], "queries": []}
+        for side, texts in self.embeds:
+            sides[side].extend(texts)
+        self.assertEqual(sorted(sides["docs"]), sorted(self.texts.values()))    # the passages, as documents
+        self.assertEqual(sides["queries"], self.questions)                       # the questions, as queries
+
+    def test_a_profile_that_selects_other_models_stops_the_model_process(self):
+        src = self.tmp / "src-other"
+        shutil.copytree(str(self.src), str(src))
+        models = src / "hayfind" / "models.py"
+        text = models.read_text(encoding="utf-8")
+        self.assertEqual(text.count("MAIN, RERANK = 'standin-embed',"), 1)
+        models.write_text(text.replace("MAIN, RERANK = 'standin-embed',", "MAIN, RERANK = 'other-embed',"),
+                          encoding="utf-8")
+        a = SimpleNamespace(data=str(self.tmp / "data"), test_home=str(self.tmp / "th-other"), tier="large",
+                            embedder=None, pairs="en>en", label="other", out=str(self.tmp / "out-other"),
+                            hayfind_src=str(src), venv_python=sys.executable, hub=None, fake_models=True,
+                            gpu_lock_dir=None, share_gpu_lock=False, sandbox=False, accept_other_data=True)
+        with self.assertRaises(B.CheckFailed) as cm:
+            B.Run(a).run()
+        self.assertIn("the model process exited 1", str(cm.exception))
+        log = (self.tmp / "out-other" / "logs" / "model-process.log").read_text(encoding="utf-8")
+        self.assertIn("the profile selects other-embed and standin-rerank, not standin-embed and standin-rerank", log)
+        self.assertFalse((self.tmp / "th-other" / "tmp" / "embed-calls.jsonl").exists())   # nothing embedded
 
 
 if __name__ == "__main__":

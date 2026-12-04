@@ -582,6 +582,107 @@ class TestRunThatFails(Temp):
 
 
 @needs_script
+class TestTheModelProcess(Temp):
+    """The command and the environment the model process is started with, subprocess.run stood in for: the sandbox
+    that denies the network around it unless --no-sandbox, and the switches that keep it offline and out of launchd."""
+
+    def started(self, **kw):
+        r = B.Run(run_args(self.tmp, **kw))
+        r.make_home()
+        seen = []
+
+        def fake_run(argv, **kwargs):
+            seen.append((argv, kwargs))
+            return SimpleNamespace(returncode=0)
+
+        with mock.patch.dict(os.environ, {"HF_ENDPOINT": "http://hub.example.invalid", "HF_HUB_OFFLINE": "0"}):
+            with mock.patch.object(B.subprocess, "run", fake_run):
+                self.assertEqual(r.model_process("/spec/spec.json", "/spec/ranks.json"), 0)
+        self.assertEqual(len(seen), 1)
+        return r, seen[0][0], seen[0][1]
+
+    def test_the_sandbox_denies_the_network_around_it(self):
+        r, argv, _kw = self.started(sandbox=True)
+        self.assertEqual(argv[:3], ["/usr/bin/sandbox-exec", "-p", B.OFFLINE_RULES])
+        self.assertEqual(argv[3:8], ["/usr/bin/false", "-I", "-B", os.path.abspath(B.__file__), "_worker"])
+        r, argv, _kw = self.started(sandbox=False, test_home=str(self.tmp / "th2"), out=str(self.tmp / "out2"))
+        self.assertEqual(argv[:5], ["/usr/bin/false", "-I", "-B", os.path.abspath(B.__file__), "_worker"])
+        self.assertNotIn("/usr/bin/sandbox-exec", argv)
+
+    def test_its_environment_is_offline_and_in_the_test_home(self):
+        r, _argv, kw = self.started(sandbox=True)
+        env = kw["env"]
+        for k in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "HAYFIND_NO_LAUNCHD", "HAYFIND_NO_AUTODEPLOY",
+                  "HAYFIND_FAKE_MODELS"):
+            self.assertEqual(env.get(k), "1", k)
+        self.assertNotIn("HF_ENDPOINT", env)                              # built from nothing, not from ours
+        self.assertEqual(env["HOME"], r.th)
+        for k in ("HAYFIND_HOME", "HAYFIND_PROFILE", "TMPDIR"):
+            self.assertTrue(B._inside(env[k], r.th), k)
+        self.assertEqual((kw["cwd"], kw["stdin"]), (r.th, subprocess.DEVNULL))
+        _r, _argv, kw = self.started(fake_models=False, test_home=str(self.tmp / "th2"), out=str(self.tmp / "out2"))
+        self.assertNotIn("HAYFIND_FAKE_MODELS", kw["env"])
+        self.assertEqual(kw["env"]["HF_HUB_OFFLINE"], "1")
+
+
+@needs_script
+@unittest.skipUnless(sys.platform == "darwin", "the weights are cloned with APFS's clonefile")
+class TestTheWeightsClone(Temp):
+    """clone_weights on an invented hub cache holding a tier 1 model's folder as the library lays one out: the pinned
+    revision's snapshot of links into blobs."""
+
+    def setUp(self):
+        super().setUp()
+        emb, _rr, repos = B.tier_models(str(PKG.parent), "small")
+        self.rev = repos[emb]["revision"]
+        self.hub = self.tmp / "hub"
+        self.model = self.hub / ("models--" + repos[emb]["repo"].replace("/", "--"))
+        (self.model / "blobs").mkdir(parents=True)
+        (self.model / "blobs" / "b1").write_text("invented weights\n", encoding="utf-8")
+        self.snap = self.model / "snapshots" / self.rev
+        self.snap.mkdir(parents=True)
+        os.symlink("../../blobs/b1", str(self.snap / "config.json"))
+
+    def run_in(self, name):
+        r = B.Run(run_args(self.tmp, tier="small", fake_models=False, hub=str(self.hub),
+                           test_home=str(self.tmp / name), out=str(self.tmp / ("out-" + name))))
+        r.make_home()
+        return r
+
+    def clone_of(self, r):
+        return Path(r.th) / ".cache" / "huggingface" / "hub" / self.model.name
+
+    def test_the_pinned_revision_is_cloned_into_the_test_home(self):
+        r = self.run_in("th")
+        r.clone_weights()
+        c = self.clone_of(r) / "snapshots" / self.rev / "config.json"
+        self.assertEqual(c.read_text(encoding="utf-8"), "invented weights\n")
+        self.assertEqual(os.readlink(str(c)), "../../blobs/b1")
+        self.assertEqual(B.links_leaving(str(self.clone_of(r))), [])
+        (self.clone_of(r) / "blobs" / "b1").write_text("changed in the clone\n", encoding="utf-8")
+        self.assertEqual((self.model / "blobs" / "b1").read_text(encoding="utf-8"), "invented weights\n")
+
+    def test_refuses_weights_without_the_pinned_revision(self):
+        self.snap.rename(self.model / "snapshots" / ("0" * 40))           # another revision only
+        r = self.run_in("th")
+        with self.assertRaises(B.CheckFailed) as cm:
+            r.clone_weights()
+        self.assertIn("pinned weights aren't in", str(cm.exception))
+        self.assertFalse(self.clone_of(r).exists())
+
+    def test_refuses_a_link_that_leads_out_of_the_clone(self):
+        (self.hub / "elsewhere").write_text("not the model's\n", encoding="utf-8")
+        for name, target in (("abs", str(self.hub / "elsewhere")), ("up", "../../../elsewhere")):
+            link = self.snap / ("x-" + name)
+            os.symlink(target, str(link))
+            r = self.run_in("th-" + name)
+            with self.assertRaises(B.Refused) as cm:
+                r.clone_weights()
+            self.assertIn("lead out of it", str(cm.exception))
+            link.unlink()
+
+
+@needs_script
 class TestResult(Temp):
     def test_the_result_names_no_path_or_account(self):
         r = run_result("x")
