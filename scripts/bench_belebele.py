@@ -52,8 +52,9 @@ home, loads no job into launchd and starts no hayfind server.
 
 result.json (contract "hayfind-bench-belebele", version 1):
     run, fake_models, date (the UTC day the run ended), wall_s, machine{model, chip, memory_gb, macos, macos_build,
-    arch}, hayfind{version}, dataset{repo, revision, licence, files{lang: sha256}, hashes_match, questions, passages,
-    questions_sha256}, models{tier, embedder, embedder_tag, dtype, dim, reranker, reranker_tag, depth}, gpu_lock,
+    arch}, hayfind{wheel_sha256, version}, dataset{repo, revision, licence, files{lang: sha256}, hashes_match,
+    questions, passages, questions_sha256}, models{tier, embedder, embedder_tag, dtype, dim, reranker, reranker_tag,
+    depth}, gpu_lock,
     pairs[{pair, q_lang, p_lang, n, vectors{mrr, recall@1, recall@5}, reranked{...} or null,
            drop{vectors{mrr, english_better, other_better, sign_p}, reranked{...} or null} or null,
            ranks{vectors[...], reranked[...] or null}}],
@@ -61,9 +62,10 @@ result.json (contract "hayfind-bench-belebele", version 1):
     script_sha256
 
 A pair's ranks are the rank of each question's passage, in the order of the questions' ids sorted (the SHA-256 of
-that list is questions_sha256), so two runs compare question by question. script_sha256 is the SHA-256 of this
-script's own file as it ran, so a run says which version of the script made it. The version goes up whenever a
-change to this script measures or judges differently, so runs of one version compare.
+that list is questions_sha256), so two runs compare question by question. In hayfind, wheel_sha256 is null, since
+the run loads the package from --hayfind-src, not from a wheel, and version is the __version__ that package says.
+script_sha256 is the SHA-256 of this script's own file as it ran, so a run says which version of the script made it.
+The version goes up whenever a change to this script measures or judges differently, so runs of one version compare.
 
 The published set. `combine` puts several runs' result.json files into one file, the one to attach to a Belebele
 report: {"contract": "hayfind-bench-belebele-set", "version": 1, "runs": [result, ...]}, the runs in the order of
@@ -687,7 +689,7 @@ class Run(object):
         self.out.mkdir(mode=0o700, parents=True, exist_ok=True)
         result = {"contract": CONTRACT, "version": SCRIPT_VERSION, "run": a.label, "fake_models": bool(a.fake_models),
                   "machine": machine(), "notes": self.notes, "script_sha256": SCRIPT_SHA256,
-                  "hayfind": {"version": hayfind_version(self.src)},
+                  "hayfind": {"wheel_sha256": None, "version": hayfind_version(self.src)},
                   "dataset": {"repo": REPO, "revision": COMMIT, "licence": LICENCE, "files": got,
                               "hashes_match": hashes, "questions": len(items["qids"]),
                               "passages": len(items["pids"]), "questions_sha256": questions_sha256(items["qids"])},

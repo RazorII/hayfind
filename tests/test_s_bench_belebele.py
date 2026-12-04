@@ -92,7 +92,7 @@ def run_result(label, chip="Apple M4", mrr=0.9, fake=False, hashes="match", mode
             "date": "2026-12-04", "wall_s": 12.5, "script_sha256": "e" * 64,
             "machine": {"model": model, "chip": chip, "memory_gb": 16, "macos": "26.6", "macos_build": "25G1",
                         "arch": "arm64"},
-            "hayfind": {"version": "0.1.4"},
+            "hayfind": {"wheel_sha256": None, "version": "0.1.4"},
             "dataset": {"repo": B.REPO, "revision": B.COMMIT, "licence": B.LICENCE, "files": {"en": "a" * 64},
                         "hashes_match": hashes, "questions": 6, "passages": 3, "questions_sha256": "b" * 64},
             "models": {"tier": "small", "embedder": "f2llm-v2-0.6b", "embedder_tag": "f2llm-v2-0.6b@12345678",
@@ -501,6 +501,7 @@ class TestRunThatFails(Temp):
         failed = json.loads((out / "result-failed.json").read_text(encoding="utf-8"))
         self.assertIn("the model process exited 1", failed["failed"])
         self.assertEqual(failed["script_sha256"], B.SCRIPT_SHA256)
+        self.assertEqual(failed["hayfind"], {"wheel_sha256": None, "version": B.hayfind_version(str(PKG.parent))})
         self.assertEqual(failed["dataset"]["hashes_match"], "differ: en,es")
         self.assertNotIn(str(th), json.dumps(failed))
         self.assertFalse((th / "work").exists())                         # the texts given to it are gone
