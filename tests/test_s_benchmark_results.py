@@ -18,17 +18,19 @@ into docs/benchmarks/: the repository's own files and page, check, add, uncredit
   pair whatever combine's exit code; refuses an edited script, no SHA-256 (the pinned November set aside), two of
   them, a pair whose checks don't follow from its runs, runs from two Macs, Osaurus first, another runner, a run's
   own file, a name given with --refuse, a result already in, and a version REF never held; refuses the author's
-  username in an uncredited file (exit 3, saying it is the author's, without the name) and takes it in a credited
-  one; passes a pair whose only difference is its count of values left out; and passes the pinned November set
-  without --data, while the same set with one byte changed doesn't.
+  username in an uncredited file (exit 3, saying it is the author's, without the name), and a username too short to
+  look for without --credit, and takes it in a credited one; when combine refuses for something else too, passes on
+  the line it gave without the username; passes a pair whose only difference is its count of values left out; and
+  passes the pinned November set without --data, while the same set with one byte changed doesn't.
 * **add, uncredit and page.** add numbers a second run on the same day and Mac 2, never reuses a removed file's
   number, makes a set a file per run in label order and a pair one file, never writes over a file, puts credit in
   only with --credit and --issue, and changes only the generated part of the page. uncredit sets credit to null,
-  changes nothing else, and fails on a file with no credit. page --check fails on an edited cell and on an edited
-  file; a second version starts a table of its own above the first; every reader still reads its fixture, one per
-  result contract and version ever read.
+  changes nothing else, and fails on a file with no credit; it refuses, changing nothing, a file whose run holds the
+  username as a whole word in any letter case, or whose username is too short to look for. page --check fails on an
+  edited cell and on an edited file; a second version starts a table of its own above the first; every reader still
+  reads its fixture, one per result contract and version ever read.
 * **Pinned.** The map of the kit's matched pairs has exactly the kit's keys and ids; the subcommands, options, help
-  texts and exit codes are pinned.
+  texts and exit codes are pinned; a date, a Mac's model and a file's name take ASCII digits only.
 
 Standard library only; runs on /usr/bin/python3 3.9. Nothing reaches the network; every folder it writes is a temp
 folder, and the repository's own files are only read.
@@ -593,6 +595,22 @@ class TestCheck(Repo):
         code, out, err = self.run_br("check", p, issue=12, author="octocat")
         self.assertNotIn("octocat", out + err)
 
+    def test_a_username_too_short_to_look_for_goes_with_credit_only(self):
+        p = self.pair(a=self.run_file(notes=["kept by ab"]))
+        for author in ("ab", "q"):
+            got = self.run_br("check", p, issue=12, author=author)
+            self.assertEqual((got[0], got[2]), (2, "usage: --author shorter than 3 characters can't be looked for in "
+                                                   "the file, so it goes with --credit only\n"), author)
+        code, out, err = self.run_br("check", p, issue=12, author="ab", credit=True)
+        self.assertEqual(code, 0, err)
+
+    def test_a_refusal_for_another_reason_too_is_passed_on_as_combine_gave_it_without_the_username(self):
+        p = self.pair(a=self.run_file(notes=["kept by octocat"]))
+        doc = json.loads(p.read_text(encoding="utf-8"))
+        doc["first"]["contract"] = "another-contract"
+        p.write_text(dump(doc), encoding="utf-8")
+        self.failed(p, "failed: first.json isn't a run file of this script", issue=12, author="octocat")
+
     def test_a_result_already_in(self):
         p = self.pair()
         self.assertEqual(self.run_br("add", p, ours=True)[0], 0)
@@ -776,6 +794,34 @@ class TestUncredit(Repo):
         self.assertEqual((got[0], got[2]), (1, "failed: docs/benchmarks/runner-speed/2026-12-14-mac14-2-1.json holds "
                                                "no username\n"))
 
+    def credited(self, author, notes):
+        """A pair whose first run's notes are `notes`, added with `author`'s credit; its path and page."""
+        p = self.pair(a=self.run_file(notes=notes))
+        self.assertEqual(self.run_br("add", p, issue=12, author=author, credit=True)[0], 0)
+        path = self.root / "docs" / "benchmarks" / "runner-speed" / "2026-12-14-mac14-2-1.json"
+        return path, path.read_bytes(), self.page()
+
+    def test_a_file_whose_run_holds_the_username_keeps_its_credit(self):
+        path, raw, page = self.credited("octocat", ["kept by OctoCat"])
+        got = self.run_br("uncredit", path)
+        self.assertEqual(got, (3, "", "refused: docs/benchmarks/runner-speed/2026-12-14-mac14-2-1.json holds the "
+                                      "author's username in its run; take the file out instead\n"))
+        self.assertEqual((path.read_bytes(), self.page()), (raw, page))
+
+    def test_the_username_is_looked_for_as_a_whole_word(self):
+        path, _raw, _page = self.credited("octocat", ["kept by octocats and octocat2"])
+        code, _out, err = self.run_br("uncredit", path)
+        self.assertEqual(code, 0, err)
+        self.assertIsNone(json.loads(path.read_text(encoding="utf-8"))["credit"])
+
+    def test_a_username_too_short_to_look_for_keeps_its_credit(self):
+        path, raw, page = self.credited("ab", [])
+        got = self.run_br("uncredit", path)
+        self.assertEqual(got, (3, "", "refused: the username in "
+                                      "docs/benchmarks/runner-speed/2026-12-14-mac14-2-1.json is too short to look "
+                                      "for in its run; take the file out instead\n"))
+        self.assertEqual((path.read_bytes(), self.page()), (raw, page))
+
 
 class TestPage(Repo):
     def test_check_fails_on_an_edited_cell_and_an_edited_file(self):
@@ -957,6 +1003,14 @@ class TestTheReaders(unittest.TestCase):
     def test_the_mac_in_a_file_name(self):
         self.assertEqual([BR.mac_part(m) for m in ("Mac14,2", "MacBookAir10,1", "Mac17,8")],
                          ["mac14-2", "macbookair10-1", "mac17-8"])
+
+    def test_only_ascii_digits_make_a_date_a_mac_or_a_files_name(self):
+        def other_digits(s):
+            return "".join(chr(0x0660 + int(c)) if c in "0123456789" else c for c in s)
+        for pattern, text, part in ((BR.DATE, "2026-12-14", "2026-12-14"), (BR.MAC_MODEL, "Mac14,2", "14,2"),
+                                    (BR.FILE_NAME, "2026-12-14-mac14-2-1.json", "2026-12-14")):
+            self.assertIsNotNone(pattern.fullmatch(text), text)
+            self.assertIsNone(pattern.fullmatch(text.replace(part, other_digits(part))), text)
 
 
 @needs_script

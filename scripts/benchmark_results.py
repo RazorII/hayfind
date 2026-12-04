@@ -75,10 +75,10 @@ GIT_TIMEOUT_S = 120
 COMBINE_TIMEOUT_S = 900
 NAME_MIN = 3                                             # the scripts' --refuse takes no shorter name
 SHA256 = re.compile(r"[0-9a-f]{64}")
-DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
-MAC_MODEL = re.compile(r"[A-Za-z]{2,30}\d{1,3},\d{1,3}")
+DATE = re.compile(r"\d{4}-\d{2}-\d{2}", re.ASCII)
+MAC_MODEL = re.compile(r"[A-Za-z]{2,30}\d{1,3},\d{1,3}", re.ASCII)
 LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}")    # a GitHub username
-FILE_NAME = re.compile(r"(\d{4}-\d{2}-\d{2})-([a-z0-9]+(?:-[a-z0-9]+)*)-([1-9][0-9]*)\.json")
+FILE_NAME = re.compile(r"(\d{4}-\d{2}-\d{2})-([a-z0-9]+(?:-[a-z0-9]+)*)-([1-9][0-9]*)\.json", re.ASCII)
 
 # The one file taken without a SHA-256 in its runs: the SciFact set that was docs/benchmarks/scifact-2026-11.json until
 # 0.1.4, known by its own SHA-256, rechecked with the bench_scifact.py it was published with (that file's SHA-256).
@@ -371,7 +371,6 @@ def envelope_ok(benchmark, env):
             and (env.get("result_contract"), env.get("result_version")) in BENCHMARKS[benchmark]["readers"]
             and isinstance(env.get("date"), str) and DATE.fullmatch(env["date"]) is not None
             and isinstance(mac, dict) and isinstance(mac.get("model"), str) and MAC_MODEL.fullmatch(mac["model"])
-            and (source, issue, credit) != ()
             and ((source == "ours" and issue is None and credit is None)
                  or (source == "issue" and isinstance(issue, int) and not isinstance(issue, bool) and issue > 0
                      and (credit is None or (isinstance(credit, str) and LOGIN.fullmatch(credit) is not None)))))
@@ -560,6 +559,9 @@ def check_options(o):
     if o.ours == (o.issue is not None) or (o.issue is not None) != (o.author is not None) \
             or (o.issue is not None and (o.issue < 1 or not LOGIN.fullmatch(o.author))):
         raise usage("give --ours, or --issue with --author")
+    if o.author is not None and not o.credit and len(o.author) < NAME_MIN:
+        raise usage("--author shorter than %d characters can't be looked for in the file, so it goes with --credit "
+                    "only" % NAME_MIN)
 
 
 def check(root, o, say=print):
@@ -599,15 +601,16 @@ def check(root, o, say=print):
         if who != ("ollama", "osaurus"):
             raise failed("%s isn't Ollama against Osaurus" % name)
     refuse = list(o.refuse or [])
-    author = o.author if o.author and not o.credit and len(o.author) >= NAME_MIN else None
+    author = o.author if o.author and not o.credit else None
     script_name = os.path.basename(spec["script"])
     written, code, line = run_combine(script_name, script, benchmark, doc, runs, refuse + ([author] if author else []),
                                       o.data)
     if written is None and author:
-        again, _code, _line = run_combine(script_name, script, benchmark, doc, runs, refuse, o.data)
+        again, again_code, again_line = run_combine(script_name, script, benchmark, doc, runs, refuse, o.data)
         if again is not None:
             raise refused("%s holds the issue author's username; check it with --credit only if the report asked for "
                           "credit" % name)
+        code, line = again_code, again_line         # refused for something else too: say that, as it says it
     if written is None:
         raise Stop(code or 1, line or "failed: %s isn't what combine writes from its own runs; send the file combine "
                                       "wrote, unchanged" % name)
@@ -678,6 +681,22 @@ def add(root, o, say=print):
     page(root, say=say)
 
 
+def holds_name(value, name):
+    """Whether a string in the JSON value `value` holds `name` as a whole word, in any letter case, as the benchmark
+    scripts' --refuse looks for one."""
+    word = re.compile(r"(?<![A-Za-z0-9])%s(?![A-Za-z0-9])" % re.escape(name), re.I)
+    stack = [value]
+    while stack:
+        v = stack.pop()
+        if isinstance(v, dict):
+            stack.extend(v.values())
+        elif isinstance(v, list):
+            stack.extend(v)
+        elif isinstance(v, str) and word.search(v):
+            return True
+    return False
+
+
 def uncredit(root, path, say=print):
     full = os.path.realpath(os.path.abspath(path))
     top = os.path.realpath(os.path.join(root, FOLDER))
@@ -688,6 +707,10 @@ def uncredit(root, path, say=print):
         raise failed("%s isn't a benchmark's file" % rel)
     if env.get("credit") is None:
         raise failed("%s holds no username" % rel)
+    if len(env["credit"]) < NAME_MIN:
+        raise refused("the username in %s is too short to look for in its run; take the file out instead" % rel)
+    if holds_name(env["result"], env["credit"]):
+        raise refused("%s holds the author's username in its run; take the file out instead" % rel)
     env["credit"] = None
     write_over(full, dump(env).encode("utf-8"))
     say("wrote %s (the username taken out)" % rel)
