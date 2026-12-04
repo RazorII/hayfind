@@ -92,8 +92,10 @@ def term_text(s):
     sequence in a document's text, a title, a URL or a stored query can't retitle, relink or drive the terminal;
     and the characters that turn text around or break it unseen (the direction overrides and embeddings
     U+202A to U+202E, the isolates U+2066 to U+2069, the separators U+2028 and U+2029, the byte-order mark
-    U+FEFF) written as escapes, a backslash, "u" and four hex digits, so a name reads as it is stored. The
-    zero-width characters and direction marks (U+200B to U+200F) stay. Filtering twice changes nothing more.
+    U+FEFF) written as escapes, a backslash, "u" and four hex digits, so a name that turns its text around is
+    shown in the order it is stored. A backslash itself isn't escaped, so a text that holds such an escape's six
+    characters prints the same as one that holds the character; --json tells them apart. The zero-width
+    characters and direction marks (U+200B to U+200F) stay. Filtering twice changes nothing more.
     --json output goes through json_text instead; the MCP server keeps its own rules."""
     return str(s).translate(_TERM)
 
