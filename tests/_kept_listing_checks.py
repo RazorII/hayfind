@@ -679,9 +679,9 @@ class KeptListingChecks(object):
     def test_a_folder_or_a_parent_swapped_and_swapped_back_around_any_step_of_its_listing_keeps_no_other_listing(
             self):
         # Right after any one call _kept_listing makes to os.stat, os.open or os.scandir, the folder or its parent is
-        # swapped with another (or the parent is replaced by a link to another), and the swap is undone right after
-        # any later call, or after _kept_listing returns. The folder's next listing must be its own names, and no
-        # descriptor is left open.
+        # swapped with another, or replaced by a link to another, and the swap is undone right after any later call,
+        # or after _kept_listing returns. The folder's next listing must be its own names, and no descriptor is left
+        # open.
         base = K.mkdtemp("hf-kl-every-step-")
         self.addCleanup(shutil.rmtree, base, True)
         self.skip_unless_kept_on(base)
