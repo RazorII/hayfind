@@ -354,7 +354,7 @@ An existing index keeps its zone, recorded as `timezone`, and that recorded zone
 
 ## Amendments to version 1
 
-Amendments 1 to 9 were made before the first release, so the version stays 1. Amendment 10 came with 0.1.1 and adds a front end but nothing to the socket's protocol, so it changes no version either, and neither does amendment 11, which came with 0.1.2 and adds a plug-in hook that a front end asks.
+Amendments 1 to 9 were made before the first release, so the version stays 1. Amendment 10 came with 0.1.1 and adds a front end but nothing to the socket's protocol, so it changes no version either, and neither does amendment 11, which came with 0.1.2 and adds a plug-in hook that a front end asks, or amendment 12, which came with 0.1.4 and adds an optional field a reader may fill.
 
 1. **Optional trailing `ReaderSpec` fields** after `named_places`: `result`, `on_gone`, `meta_prefix`, `claims` and `stat_keys` (2.1), and the probe's call shape, `probe(source, fresh=False, stats=None)`.
 2. **Two `ctx` fields for particular readers** (2.2): `db`, a read-only index connection for a reader that builds on what the index holds, and `stores`, a folder for lasting copies a reader keeps between runs. `stats` is listed with the rest.
@@ -367,3 +367,4 @@ Amendments 1 to 9 were made before the first release, so the version stays 1. Am
 9. **Optional trailing `ReaderSpec` fields for how a source is listed, shown and redacted** (2.1): `listed_after`, `plural`, `id_prefix`, `describe`, `withheld_title` and `card_exempt_keys`, so a plug-in reader is listed, shown and redacted as precisely as a built-in one and the core names no source it doesn't ship. A reader that sets none behaves as before.
 10. **`hayfind mcp`, a front end over stdio** (3.1), with 0.1.1: two read-only tools over `search` and `show`, no port, and no op only the owner may call. The HTTP facade stays planned, and the transport for off-Mac askers stays open only for it (5).
 11. **Link hooks** (3.1, 4.2), with 0.1.2: a plug-in may declare `LINK_HOOK` or `LINK_HOOKS`, which give a result in `hayfind mcp` an open link and the place its document is; without one, `hayfind mcp` shows the path as text. `hayfind mcp` reads the plug-ins from the deploy's copies when the deploy copied them. Nothing changes in the socket's protocol or in a result's fields.
+12. **A `Doc`'s optional `gaps`** (2.2), with 0.1.4: `(seq, text)` pairs of text a reader read and put in no chunk, such as a short heading right above another. The secret scan reads them with the chunks around them, and nothing stores them. A reader that sets none behaves as before.
