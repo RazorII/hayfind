@@ -1055,7 +1055,8 @@ def _f(v, n=3):
 
 
 def table(results):
-    """One Markdown table: a row per run, pair of languages and order (the vectors', then the reranker's)."""
+    """One Markdown table: a row per run, pair of languages and order (the vectors', then the reranker's). The run,
+    Mac and model cells are plain text (_cell_text)."""
     rows = ["| Run | Mac | Models | Pair | MRR | Recall@1 | Recall@5 | Drop from en>en |", "|" + "---|" * 8]
     for r in results:
         m = r.get("machine") or {}
@@ -1070,12 +1071,24 @@ def table(results):
                     models += " + %s" % mo.get("reranker")
                 d = (e.get("drop") or {}).get(mode) or {}
                 rows.append("| %s | %s, %s GB | %s | %s | %s | %s | %s | %s |" % (
-                    r.get("run"), m.get("chip"), m.get("memory_gb"), models, e.get("pair"), _f(q.get("mrr")),
-                    _f(q.get("recall@1")), _f(q.get("recall@5")), _f(d.get("mrr"))))
+                    _cell_text(r.get("run")), _cell_text(m.get("chip")), _cell_text(m.get("memory_gb")),
+                    _cell_text(models), e.get("pair"), _f(q.get("mrr")), _f(q.get("recall@1")),
+                    _f(q.get("recall@5")), _f(d.get("mrr"))))
     if any(r.get("fake_models") for r in results):
         rows.append("")
         rows.append("Fake models: these numbers prove the pipeline only and mean nothing.")
     return "\n".join(rows)
+
+
+def _cell_text(v):
+    """`v` as plain text in a table's cell: no character that would end the cell or the row, and a backslash before
+    each character GFM or HTML reads in a line, before GitHub's #, $ and @, and before the dot of "www.", so a
+    Markdown reader shows the value as it is, never as a link, an HTML tag or emphasis. That was checked with a GFM
+    reader, not on GitHub: in the issue the table is pasted into, GitHub finds @mentions, #references and :emoji: in
+    the text the Markdown gives, and a backslash may not stop those."""
+    t = re.sub(r"[|\r\n]+", " ", "%s" % (v,))
+    t = re.sub(r"[\\`*_~\[\]!<>&:@$#]", lambda m: "\\" + m.group(0), t)
+    return re.sub(r"(?i)(www)\.", lambda m: m.group(1) + "\\.", t)
 
 # ------------------------------------------------------------------ the command line
 

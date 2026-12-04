@@ -548,10 +548,23 @@ def runs_of(benchmark, doc):
     return runs if runs and all(isinstance(r, dict) for r in runs) else None
 
 
-def left_out_ok(v):
-    """Whether a pair's left_out is what combine writes there: a whole number of 0 or more for each of its runs."""
+def values_in(value):
+    """How many values the JSON value `value` holds: each value of a mapping and each item of a list, at any depth."""
+    n, stack = 0, [value]
+    while stack:
+        v = stack.pop()
+        items = list(v.values()) if isinstance(v, dict) else v if isinstance(v, list) else []
+        n += len(items)
+        stack.extend(items)
+    return n
+
+
+def left_out_ok(v, runs):
+    """Whether a pair's left_out is what combine writes there: for each of its runs (`runs`, the first's and the
+    second's), a whole number of 0 or more and no larger than the number of values that run holds (values_in)."""
     return isinstance(v, dict) and set(v) == {"first", "second"} and all(
-        isinstance(n, int) and not isinstance(n, bool) and n >= 0 for n in v.values())
+        isinstance(v[k], int) and not isinstance(v[k], bool) and 0 <= v[k] <= values_in(r)
+        for k, r in zip(("first", "second"), runs))
 
 
 def same_mac(benchmark, runs):
@@ -650,7 +663,7 @@ def check(root, o, say=print):
     runs = runs_of(benchmark, doc)
     if runs is None:
         raise failed("%s isn't what combine writes from its own runs; send the file combine wrote, unchanged" % name)
-    if benchmark == "runner-speed" and "left_out" in doc and not left_out_ok(doc["left_out"]):
+    if benchmark == "runner-speed" and "left_out" in doc and not left_out_ok(doc["left_out"], runs):
         raise refused("%s holds something in left_out other than a count for each of its two runs; send the file "
                       "combine wrote, unchanged" % name)
     if november:

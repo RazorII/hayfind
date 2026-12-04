@@ -231,7 +231,7 @@ the two differ. Each file holds a run (for runner speed, a pair of runs) as its 
 came from. Before we add a file, we run the same version of its script's `combine` on the runs in it, and the file
 must come out the same. A benchmark's version goes up when a change to its script measures or judges differently.
 Each version gets a table of its own. To add a run of yours, follow its benchmark's steps: *How to rerun*, below,
-for SciFact, and [docs/runner-speed.md](runner-speed.md) for runner speed.
+for SciFact, *Languages* for Belebele, and [docs/runner-speed.md](runner-speed.md) for runner speed.
 
 <!-- Written by scripts/benchmark_results.py page from the files in docs/benchmarks/. Edit those, not this part. -->
 
