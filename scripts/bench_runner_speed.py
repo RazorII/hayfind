@@ -273,7 +273,7 @@ def _own_sha256():
     try:
         with open(os.path.abspath(__file__), "rb") as f:
             return hashlib.sha256(f.read()).hexdigest()
-    except OSError:
+    except (OSError, NameError):                # NameError: run from standard input, with no file
         return None
 
 

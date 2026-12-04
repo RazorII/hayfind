@@ -3561,6 +3561,15 @@ class TestTheScriptsOwnSha256(Case):
         doc, left = B.clean_run(run_doc(script_sha256="0" * 64))
         self.assertEqual((doc["script_sha256"], left), ("0" * 64, 0))
 
+    def test_a_script_run_from_standard_input_names_none(self):
+        src = SCRIPT.read_text(encoding="utf-8")
+        ns = {"__name__": "a_script_without_a_file"}
+        exec(compile(src, "<stdin>", "exec"), ns)
+        self.assertIsNone(ns["SCRIPT_SHA256"])
+        r = subprocess.run([sys.executable, "-I", "-B", "-", "--help"], input=src.encode("utf-8"),
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd="/", timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace"))
+
 
 @needs_script
 class TestTheVersionMovesWithTheMeasuringCode(unittest.TestCase):
