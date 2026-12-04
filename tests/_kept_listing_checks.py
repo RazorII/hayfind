@@ -33,6 +33,8 @@ What they hold the code to, each time on a user's folder 'Webkit' (read) renamed
     folder's first stat and swapped back right after the listing (a stand-in for os.stat and os.scandir that does
     each), so the path reaches the folder again, a parent's swap leaving its identity as it was: the store is refused
     at once and later (skipped where no listing is kept, as below);
+  * a folder opened to be listed, when an error nothing there expects stops the listing right after the open (where
+    the home folder's volume is told, or where the open descriptor is wrapped): the descriptor is closed again;
   * reads under one folder on the home folder's volume list it once for each way it is spelled (skipped where the
     account's home folder isn't on the Mac's data volume, since no listing is kept there), and on an exFAT volume
     every read lists it, also when HOME names that volume; and when the account's home folder is on a volume other
@@ -46,6 +48,7 @@ stdlib only; runs on /usr/bin/python3 3.9 and the venv.
 """
 from __future__ import annotations
 
+import errno
 import math
 import os
 import plistlib
@@ -517,7 +520,7 @@ class KeptListingChecks(object):
             for _ in range(2):
                 self.refused(path)
 
-    def test_a_folder_whose_parent_is_swapped_while_it_is_listed_and_swapped_back_is_listed_again(self):
+    def test_a_folder_whose_parent_is_swapped_after_its_first_stat_and_swapped_back_is_listed_again(self):
         # Right after the folder's first stat, its parent is swapped with another folder's parent, and it is
         # swapped back after the read. The folder's own identity is the same throughout, so the other folder's
         # listing must not be kept under it.
@@ -587,6 +590,39 @@ class KeptListingChecks(object):
                     self.assertEqual(hook.fired, ["there", "back"], "the swap didn't land between the steps")
                     for _ in range(2):
                         self.refused(path)
+
+    def test_a_folder_opened_to_be_listed_is_closed_again_whatever_stops_its_listing(self):
+        # Right after the folder is opened to be listed, an error nothing there expects stops the listing: where the
+        # home folder's volume is told (as an error other than a missing account or an unreadable folder would, the
+        # first time it is told), or where the open descriptor is wrapped. Every descriptor opened is closed again.
+        base = K.mkdtemp("hf-kl-closed-")
+        self.addCleanup(shutil.rmtree, base, True)
+        real = os.path.realpath(os.path.join(base, "user"))
+        os.mkdir(real)
+        real_open = os.open
+
+        class Stopped(Exception):
+            """The error nothing in the kept listing expects."""
+
+        def stop(*a, **kw):
+            raise Stopped()
+        for case, where in (("telling the home folder's volume", "_home_volume"),
+                            ("wrapping the open descriptor", "_OpenFolder")):
+            with self.subTest(stopped_by=case):
+                opened = []
+
+                def spy(path, flags, *a, **kw):
+                    fd = real_open(path, flags, *a, **kw)
+                    opened.append(fd)
+                    return fd
+                G._KEPT.pop(real, None)                        # nothing kept: the folder is opened to be listed
+                with mock.patch.object(os, "open", spy), mock.patch.object(G, where, stop):
+                    with self.assertRaises(Stopped):
+                        G._kept_listing(real)
+                for fd in opened:
+                    with self.assertRaises(OSError, msg="descriptor %d left open" % fd) as cm:
+                        os.fstat(fd)
+                    self.assertEqual(cm.exception.errno, errno.EBADF)
 
     def test_a_folder_on_the_home_folder_s_volume_keeps_its_listing_and_one_on_another_volume_is_listed_each_time(
             self):
