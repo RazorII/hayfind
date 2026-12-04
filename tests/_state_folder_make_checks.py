@@ -500,6 +500,47 @@ class MakerChecks(object):
                                      "%s: %s (%s)" % (name, p, got))
                 self.reached(name, home, got)
 
+    def run_with_lock_dir(self, name, code, base, home, lock_dir, umask):
+        """run_code with the fixture profile's gpu.lock_dir set to `lock_dir`, as written."""
+        env = child_env(base, home)
+        with open(env["HAYFIND_PROFILE"], encoding="utf-8") as f:
+            prof = json.load(f)
+        prof.setdefault("gpu", {})["lock_dir"] = lock_dir
+        with open(env["HAYFIND_PROFILE"], "w", encoding="utf-8") as f:
+            json.dump(prof, f, indent=1)
+        r = subprocess.run([sys.executable, "-I", "-B", "-c", CHILD, str(SRC), code, umask, self.src_db],
+                           env=env, capture_output=True, text=True, timeout=TIMEOUT, stdin=subprocess.DEVNULL,
+                           cwd=base)
+        lines = r.stdout.strip().splitlines()
+        self.assertTrue(lines, "%s: %s%s" % (name, r.stdout, r.stderr))
+        return json.loads(lines[-1])
+
+    def test_a_gpu_lock_folder_spelled_with_dotdot_is_made_0700_at_its_first_use(self):
+        """The profile's gpu.lock_dir may hold a `..` (setup makes the folder at that very path). Missing at its
+        first use with its parent there, the model process makes that one folder 0700 under the umasks 022 and 277,
+        as setup does, opens the lock in it, and makes nothing else, whether the path stays in the state folder or
+        climbs out of it; make() itself still refuses such a path."""
+        code = ("from hayfind import gpu, statefolder, common as C\nimport os\n"
+                "SEEN['dir'] = str(gpu._gpu_dir())\nos.close(gpu._open_lock())\n"
+                "try:\n    statefolder.make(C.GPU_DIR, C.HOME)\nexcept ValueError:\n    SEEN['make'] = 'ValueError'")
+        for spelled, made, in_home in ((("run", "..", "gpu"), ("state", "gpu"), ["gpu", "run"]),
+                                       (("..", "state-gpu"), ("state-gpu",), ["run"])):
+            for umask in ("022", "277"):
+                with self.subTest(lock_dir=spelled, umask=umask):
+                    base = self.new_base("gpu-dotdot-%s-%s" % (len(spelled), umask))
+                    home = os.path.join(base, "state")
+                    os.mkdir(home, 0o700)
+                    os.mkdir(os.path.join(home, "run"), 0o700)
+                    lock_dir = os.path.join(home, *spelled)
+                    got = self.run_with_lock_dir("gpu lock folder", code, base, home, lock_dir, umask)
+                    self.assertTrue(got["ok"], got)
+                    self.assertEqual(got["seen"], {"dir": lock_dir, "make": "ValueError"})
+                    folder = os.path.join(base, *made)
+                    self.assertEqual(mode(folder), 0o700, got)
+                    self.assertEqual(os.listdir(folder), ["gpu.lock"])
+                    self.assertEqual(sorted(os.listdir(home)), in_home)
+                    self.assertEqual((mode(home), os.listdir(os.path.join(home, "run"))), (0o700, []))
+
     def test_a_runs_own_folder_is_made_new_never_one_already_there(self):
         """A collect run's and a re-derive gate run's own folder under staging/ is made by the run: when its name
         is taken (here by a link to a folder elsewhere) the run stops with FileExistsError before it opens anything,
