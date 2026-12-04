@@ -84,8 +84,9 @@ The published set. `combine` puts several runs' result.json files into one file,
 labels, the keys sorted. Each run's start and end are kept as their UTC date only, so a published set gives no time
 of day. Each input must be a finished run with real models (contract "hayfind-bench-scifact",
 version 1, fake_models false, neither failed nor a dry run), every label different. The set gets result.json's
-refusal as a whole, and more: it is refused if it names the account's home folder, any /Users/<name> path (with or
-without a slash after it; the Shared folder there aside), the account's name, its full name or a word of it of four
+refusal as a whole, and more: it is refused if it names the account's home folder, any /Users/<name>/ path (the Shared
+folder's too), a /Users/<name> with no slash after it other than the Shared folder, the account's name, its full name
+or a word of it of four
 letters or more, this Mac's host name, computer name or local host name, or a name given with `--refuse` (the other
 Mac's host or account name, say), the names matched as whole words in any letter case; or if it holds a time of
 day anywhere else (a date with a clock time after it, or a clock time with its seconds or a zone), as the install
