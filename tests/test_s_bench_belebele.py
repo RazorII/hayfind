@@ -16,10 +16,12 @@ import contextlib
 import hashlib
 import importlib.util
 import io
+import errno
 import json
 import math
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -535,6 +537,24 @@ class TestRunThatFails(Temp):
     def test_the_sandbox_denies_the_network(self):
         self.assertIn("(deny network*)", B.OFFLINE_RULES)
         self.assertNotIn("(allow network-outbound", B.OFFLINE_RULES)
+
+    def test_the_sandbox_rules_load_and_deny_a_connect(self):
+        sx = "/usr/bin/sandbox-exec"
+        try:
+            probe = subprocess.run([sx, "-p", "(version 1)\n(allow default)", "/usr/bin/true"],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+        except OSError:
+            self.skipTest("no sandbox-exec here")
+        if probe.returncode != 0:
+            self.skipTest("this test runs in a sandbox already, and sandboxes don't nest")
+        p = subprocess.run([sx, "-p", B.OFFLINE_RULES, "/usr/bin/true"], stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, universal_newlines=True, timeout=30)
+        self.assertEqual(p.returncode, 0, p.stdout)                      # the rules load as they are written
+        code = ("import socket\ns = socket.socket()\ntry:\n    s.connect(('127.0.0.1', 9))\n"
+                "except OSError as e:\n    print(e.errno)\nelse:\n    print('connected')\n")
+        p = subprocess.run([sx, "-p", B.OFFLINE_RULES, sys.executable, "-I", "-B", "-c", code], stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, universal_newlines=True, timeout=60)
+        self.assertEqual(p.stdout.strip(), str(errno.EPERM), p.stdout)    # denied, not refused by the port
 
 
 @needs_script
