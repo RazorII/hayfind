@@ -912,6 +912,12 @@ class TestPage(Repo):
         self.assertNotIn(" <b>M2", text)
         self.assertEqual(self.run_br("page", check=True)[0], 0)
 
+    def test_the_pre_release_sentence_is_a_paragraph_of_its_own(self):
+        run = self.scifact_run("a-t1", hayfind={"wheel_sha256": "e" * 64, "version": "0.0.0"})
+        self.assertEqual(self.run_br("add", self.scifact_set(run), ours=True, data=self.data)[0], 0)
+        self.assertIn("\n".join(["### SciFact", "", BR.BENCHMARKS["scifact"]["intro"][0], "", BR.PRE_RELEASE, "",
+                                 BR.SCIFACT_HEAD[0]]), self.page())
+
     def test_no_result_yet_and_a_heading_only_with_its_script(self):
         self.assertEqual(self.run_br("page")[0], 0)
         text = self.page()

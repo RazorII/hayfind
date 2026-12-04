@@ -406,7 +406,7 @@ def render(root):
             continue                                  # a benchmark gets its heading with its script
         lines += ["", "### %s" % spec["heading"], ""] + list(spec["intro"])
         if b == "scifact" and any(env.get("hayfind") == "0.0.0" for _n, env in files[b]):
-            lines.append(PRE_RELEASE)
+            lines += ["", PRE_RELEASE]                # a paragraph of its own
         lines.append("")
         if not files[b]:
             lines.append(NO_RESULT)

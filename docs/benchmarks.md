@@ -238,6 +238,7 @@ for SciFact, and [docs/runner-speed.md](runner-speed.md) for runner speed.
 ### SciFact
 
 Each row is one search mode of one run. Index time is the first build's collect and embed.
+
 hayfind 0.0.0 is the pre-release of 0.1.0 that our runs of November installed, as [The runs](#the-runs) says.
 
 | Date | Mac | macOS | hayfind | Models | Mode | nDCG@10 | Recall@10 | Index time | First search (loads the model) | Later searches (median) | From |
