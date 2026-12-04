@@ -12,6 +12,7 @@ loads, and every folder and file here is invented. stdlib only; runs on /usr/bin
 from __future__ import annotations
 
 import os
+import shutil
 import unittest
 
 from _harness import SRC as _SRC            # noqa: E402,F401  (puts the package on sys.path)
@@ -28,34 +29,43 @@ class LoadUmaskChecks(object):
     fresh = F.ModelWorkdirChecks.fresh
     load_folders = F.ModelWorkdirChecks.load_folders
 
-    def open_load_folders(self):
-        """Each load folder left behind opened to its owner again, so the temp tree can be removed (only when the
-        load left one, under a umask that took the owner's bits away)."""
+    def remove_load_folders(self):
+        """Each load folder left behind opened to its owner again and removed, so the next case starts without one
+        and the temp tree can be removed (only when a load left one, under a umask that took the owner's bits
+        away)."""
         for n in self.load_folders():
-            os.chmod(os.path.join(self.state, n), 0o700)
+            folder = os.path.join(self.state, n)
+            os.chmod(folder, 0o700)
+            shutil.rmtree(folder)
+
+    def load_under(self, mask, key, row, load):
+        """One load under the umask `mask`, and what the library saw of the folder it ran in."""
+        self.fresh()
+        self.snapshot(row["id"], row["rev"])
+        old = os.umask(mask)
+        try:
+            load(key)
+        finally:
+            back = os.umask(old)
+        self.assertEqual(back, mask, "the load changed the process's umask")
+        self.assertEqual(len(self.seen), 1, self.seen)
+        got = self.seen[0]
+        self.assertIsNotNone(got["folder"], "the library ran outside a load folder of the state folder")
+        self.assertEqual(oct(got["mode"]), oct(0o700))
+        self.assertEqual(got["uid"], os.getuid())
+        self.assertEqual(got["listing"], [])
+        self.assertFalse(os.path.exists(got["folder"]))
+        self.assertEqual(self.load_folders(), [])
 
     def test_the_load_folder_is_0700_whatever_the_umask(self):
-        self.addCleanup(self.open_load_folders)
         self.behaviour["write"] = True                  # the library writes into the folder it runs in
         for what, key, row, load in self.loaders():
             for mask in UMASKS:
                 with self.subTest(loader=what, umask=oct(mask)):
-                    self.fresh()
-                    self.snapshot(row["id"], row["rev"])
-                    old = os.umask(mask)
                     try:
-                        load(key)
+                        self.load_under(mask, key, row, load)
                     finally:
-                        back = os.umask(old)
-                    self.assertEqual(back, mask, "the load changed the process's umask")
-                    self.assertEqual(len(self.seen), 1, self.seen)
-                    got = self.seen[0]
-                    self.assertIsNotNone(got["folder"], "the library ran outside a load folder of the state folder")
-                    self.assertEqual(oct(got["mode"]), oct(0o700))
-                    self.assertEqual(got["uid"], os.getuid())
-                    self.assertEqual(got["listing"], [])
-                    self.assertFalse(os.path.exists(got["folder"]))
-                    self.assertEqual(self.load_folders(), [])
+                        self.remove_load_folders()      # a folder one case left never reaches the next
 
 
 class TestModelLoadUmask(LoadUmaskChecks, unittest.TestCase):
