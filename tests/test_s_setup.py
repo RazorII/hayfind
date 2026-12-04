@@ -424,7 +424,7 @@ class TestRendered(unittest.TestCase):
             self.assertEqual(len(args), 2)
             self.assertEqual(args[1], os.path.join(w.libexec, script))
         self.assertEqual(index["StandardErrorPath"], os.path.join(logs, "launchd.err.log"))
-        self.assertEqual(server["ProgramArguments"], [os.path.join(w.state, "venv", "bin", "python"),
+        self.assertEqual(server["ProgramArguments"], [os.path.join(w.state, "venv", "bin", "python"), "-I", "-B",
                                                       os.path.join(w.state, "code", "hayfind", "libexec", "hayfind-run"),
                                                       "server", "serve", "--launchd"])
         self.assertEqual(server["Sockets"], {"Listener": {"SockPathName": os.path.join(w.state, "run", "server.sock"),

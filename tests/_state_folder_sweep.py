@@ -119,7 +119,9 @@ for name, node in tree["subs"].items():
     except Grab:
         pass
     if caught and isinstance(caught[0], list):
-        node["venv"] = caught[0][2:]
+        argv = caught[0]                                   # <venv> [its flags] <hayfind-run> NAME ARGS...
+        run = next(i for i in range(1, len(argv)) if not argv[i].startswith("-"))
+        node["venv"] = argv[run + 1:]
         del caught[:]
         try:
             mod = importlib.import_module("hayfind." + node["venv"][0])

@@ -444,8 +444,8 @@ class TestCli(_owner.cases("Cli"), Base):
             LS.main(["embed", "--model", "main", "--full"])
             LS.main(["replay", "--since", "2026-11-01"])
         run = str(C.P.code / "hayfind" / "libexec" / "hayfind-run")
-        self.assertEqual(calls[0][1][1:], [run, "embed", "run", "--model", "main", "--full"])
-        self.assertEqual(calls[1][1][1:], [run, "replay", "run", "--since", "2026-11-01"])
+        self.assertEqual(calls[0][1][1:], ["-I", "-B", run, "embed", "run", "--model", "main", "--full"])
+        self.assertEqual(calls[1][1][1:], ["-I", "-B", run, "replay", "run", "--since", "2026-11-01"])
         self.assertEqual(calls[0][2]["HF_HUB_OFFLINE"], "1")
 
 # ------------------------------------------------------------------ result format
