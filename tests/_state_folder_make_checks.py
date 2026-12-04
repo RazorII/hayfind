@@ -168,7 +168,8 @@ class HelperChecks(object):
         """A path with `..` after the state folder is never taken as a folder inside it (_below gives None), so
         make() sets no folder outside the state folder to 0700 through it: not the folder holding the state folder,
         not a folder beside it, and not the state folder itself. Only the folder asked for, when it is new, is made
-        (0700, with its parents), as for any folder outside."""
+        (0700, with its parents), as for any folder outside. make() doesn't refuse such a path, and this test pins
+        that on purpose."""
         self.make_home(0o750)
         above = os.path.dirname(self.home)
         os.chmod(above, 0o755)
