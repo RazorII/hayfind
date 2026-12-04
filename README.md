@@ -104,7 +104,7 @@ On SciFact, a public retrieval benchmark of 5,183 scientific abstracts and 300 t
 | `pro-full` | the same | 3, fast (no reranker) | 0.826 | 0.940 | the same index | 7.42 s | 0.22 s |
 | `pro-t1` | the same | 1 | 0.699 | 0.833 | 5.0 min | 2.69 s | 0.11 s |
 
-[docs/benchmarks.md](docs/benchmarks.md) says how the runs went and how to rerun them, with the install, memory, disk and heat figures and what the numbers don't show, and the raw results are in [docs/benchmarks/scifact-2026-11.json](docs/benchmarks/scifact-2026-11.json).
+[docs/benchmarks.md](docs/benchmarks.md) says how the runs went and how to rerun them, with the install, memory, disk and heat figures and what the numbers don't show, and the raw results are in [docs/benchmarks/scifact/](docs/benchmarks/scifact/), a file per run.
 
 ## Full Disk Access
 

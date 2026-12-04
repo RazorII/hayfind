@@ -1,0 +1,776 @@
+#!/usr/bin/env python3
+"""benchmark_results.py: adds a benchmark run's file to docs/benchmarks/, and writes the tables of every run on
+docs/benchmarks.md.
+
+    python3 scripts/benchmark_results.py check FILE (--ours | --issue N --author LOGIN [--credit])
+                                               [--data DIR] [--refuse NAME ...] [--ref REF]
+    python3 scripts/benchmark_results.py add FILE (--ours | --issue N --author LOGIN [--credit])
+                                             [--data DIR] [--refuse NAME ...] [--ref REF]
+    python3 scripts/benchmark_results.py uncredit FILE
+    python3 scripts/benchmark_results.py page [--check]
+
+FILE is the file a benchmark script's combine step wrote: a SciFact set (scripts/bench_scifact.py) or a runner speed
+pair (scripts/bench_runner_speed.py). check reads it and changes nothing. It finds the version of the script that
+made the file by the SHA-256 the file holds, among the versions REF (main by default) has held. It runs that
+version's combine on the file's runs again, in a new temporary folder, with the options the file records (for a
+pair, --same-weights as same_weights_declared says), with --refuse for each NAME given and, unless --credit, for the
+issue author's username. The file passes only if combine writes the same file again, apart from its count of values
+left out, whatever combine's exit code. So the file is what that version's combine writes from the runs in it, and
+that version's refusals run again here: for the kinds it looks for anywhere, and for the names of this Mac, of the
+issue's author and of --refuse. The tester's own names were looked for on the tester's Mac. When combine refuses the
+runs only because of the author's username, check says so. check also fails a file whose runs come from two Macs, a
+pair that isn't Ollama's run and then Osaurus's, and a run that is in docs/benchmarks/ already. --data is for
+SciFact: the folder fetch wrote, so no query's text goes in.
+
+One file is taken without a SHA-256: the SciFact set that was docs/benchmarks/scifact-2026-11.json until 0.1.4,
+known by its own SHA-256. check reruns it with the bench_scifact.py it was published with, and it needs no --data,
+since all it holds was public already.
+
+add runs check, then writes each run of a set, or the pair, to docs/benchmarks/<benchmark>/<date>-<mac>-<n>.json,
+never over a file, and runs page. <date> is the UTC day the run ended (for a pair, the later of its two). <mac> is
+the Mac's model in lower case, with each run of other characters made one hyphen (Mac14,2 is mac14-2). <n> is one
+more than the highest number that day and Mac has had, in the folder or in REF's history, so no number is used
+twice. --credit puts the issue author's username in the file, when the report asked for it. uncredit takes it out
+again, when its author asks, and runs page.
+
+Each file holds: contract and version (the file's own, hayfind-bench-result 1); benchmark (its folder's name);
+result_contract and result_version (the run's); script_sha256 and script_commit (the script that made the run, both
+null for the set taken without one); hayfind (the version the run measured, or null); date; mac (model, chip,
+memory_gb and macos); source (ours or issue), issue and credit; attachment_sha256 (the file as it came in); and
+result (the run, unchanged).
+
+page writes the tables between the two markers on docs/benchmarks.md from the files: a table per benchmark and
+version, the newest version first, and the rows in the order of the files' names. With --check it writes nothing
+and fails when the page differs. tests/test_s_benchmark_results.py fails then too.
+
+Exit codes: 0 done; 1 a check failed; 2 usage; 3 refused for what the file holds. When the benchmark script's
+combine fails or refuses the runs, check passes on its line and its exit code as they are.
+
+Standard library only; Python 3.9 and later (the Mac's /usr/bin/python3 runs it). check and add need git and the
+repository's history.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FOLDER = "docs/benchmarks"
+PAGE = "docs/benchmarks.md"
+CONTRACT, VERSION = "hayfind-bench-result", 1            # the envelope's own shape
+BEGIN = ("<!-- Written by scripts/benchmark_results.py page from the files in docs/benchmarks/. Edit those, not this "
+         "part. -->")
+END = "<!-- End of the part scripts/benchmark_results.py page writes. -->"
+MAX_BYTES = 5 * 1000 * 1000                              # a file bigger than this isn't read
+ISSUES = "https://github.com/RazorII/hayfind/issues/"
+DEFAULT_REF = "main"
+GIT_TIMEOUT_S = 120
+COMBINE_TIMEOUT_S = 900
+NAME_MIN = 3                                             # the scripts' --refuse takes no shorter name
+SHA256 = re.compile(r"[0-9a-f]{64}")
+DATE = re.compile(r"\d{4}-\d{2}-\d{2}", re.ASCII)
+MAC_MODEL = re.compile(r"[A-Za-z]{2,30}\d{1,3},\d{1,3}", re.ASCII)
+LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}")    # a GitHub username
+FILE_NAME = re.compile(r"(\d{4}-\d{2}-\d{2})-([a-z0-9]+(?:-[a-z0-9]+)*)-([1-9][0-9]*)\.json", re.ASCII)
+
+# The one file taken without a SHA-256 in its runs: the SciFact set that was docs/benchmarks/scifact-2026-11.json until
+# 0.1.4, known by its own SHA-256, rechecked with the bench_scifact.py it was published with (that file's SHA-256).
+NOVEMBER_SET_SHA256 = "9f1944e4a1318a196f3978b00da1a616f5a4ef0fc4b5bb26df582da9a3d5ff27"
+NOVEMBER_SCRIPT_SHA256 = "191d5444a1a8abed32bfbea64d0690c393eb9ecdd55e7806bbc883dfaf91f9c2"
+
+# The kit's matched pairs (scripts/bench_runner_speed.py's MATCHED_PAIRS), by the names its page and form give them:
+# key, name, Ollama's ids, Osaurus's ids. A test holds this to the kit's keys and ids.
+PAIRS = (
+    ("qwen3.5-4b-nvfp4", "4B", ("qwen3.5:4b-nvfp4", "qwen3.5:4b-mlx"), ("mlx-community/qwen3.5-4b-nvfp4",)),
+    ("qwen3.8-27b-nvfp4", "27B NVFP4", ("qwen3.8:27b-mlx", "qwen3.8:27b-nvfp4"), ("mlx-community/qwen3.8-27b-nvfp4",)),
+    ("qwen3.8-27b-dflash2", "27B DFlash 2", ("qwen3.8:27b-dflash2-nvfp4",), ("mlx-community/qwen3.8-27b-nvfp4",)),
+    ("qwen3.8-27b-mxfp8", "27B MXFP8", ("qwen3.8:27b-mxfp8",), ("osaurusai/qwen3.8-27b-mxfp8",)),
+)
+ANOTHER_MODEL = "another model"
+
+
+class Stop(Exception):
+    """The line to print and the exit code."""
+
+    def __init__(self, code, line):
+        Exception.__init__(self, line)
+        self.code, self.line = code, line
+
+
+def failed(msg):
+    return Stop(1, "failed: " + msg)
+
+
+def refused(msg):
+    return Stop(3, "refused: " + msg)
+
+
+def usage(msg):
+    return Stop(2, "usage: " + msg)
+
+
+def dump(doc):
+    """JSON as the benchmark scripts write it: keys sorted, indent 1, a final newline."""
+    return json.dumps(doc, ensure_ascii=False, indent=1, sort_keys=True) + "\n"
+
+
+def canonical(doc):
+    return json.dumps(doc, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def sha256_of(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def mac_part(model):
+    """A Mac's model as a file name has it: lower case, each run of other characters one hyphen."""
+    return re.sub(r"[^a-z0-9]+", "-", model.lower()).strip("-")
+
+
+def _get(d, *keys):
+    for k in keys:
+        if not isinstance(d, dict):
+            return None
+        d = d.get(k)
+    return d
+
+
+def _num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and v == v and v not in (float("inf"),
+                                                                                            float("-inf"))
+
+
+def cell(v):
+    """A table cell's text: "-" for no value, and no character that would end the cell or the row."""
+    if v is None or v == "":
+        return "-"
+    return re.sub(r"[|\r\n]+", " ", str(v)).strip() or "-"
+
+# ------------------------------------------------------------------ the benchmarks
+
+
+def scifact_facts(run):
+    """(date, mac, hayfind) of one run of a SciFact set."""
+    m = run.get("machine") if isinstance(run.get("machine"), dict) else {}
+    return (run.get("ended_utc"), {"model": m.get("model"), "chip": m.get("chip"), "memory_gb": m.get("memory_gib"),
+                                   "macos": m.get("macos")}, _get(run, "hayfind", "version"))
+
+
+def runner_speed_facts(pair):
+    """(date, mac, hayfind) of a runner speed pair: the later day of its two runs, the first run's Mac, no hayfind."""
+    days = [d for d in (_get(pair, "first", "date"), _get(pair, "second", "date")) if isinstance(d, str)]
+    m = _get(pair, "first", "machine")
+    m = m if isinstance(m, dict) else {}
+    return (max(days) if len(days) == 2 else None, {"model": m.get("model"), "chip": m.get("chip"),
+                                                    "memory_gb": m.get("memory_gb"), "macos": m.get("macos")}, None)
+
+
+def _secs(ms):
+    return "%.2f s" % (ms / 1000.0) if _num(ms) else "-"
+
+
+def _three(v):
+    return "%.3f" % v if _num(v) else "-"
+
+
+def mac_cell(mac):
+    return "%s, %s GB, %s" % (cell(mac.get("chip")), cell(mac.get("memory_gb")), cell(mac.get("model")))
+
+
+def from_cell(env):
+    if env.get("source") == "ours":
+        return "ours"
+    link = "[#%d](%s%d)" % (env["issue"], ISSUES, env["issue"])
+    return link + (", %s" % env["credit"] if env.get("credit") else "")
+
+
+def scifact_rows(rel, env):
+    """A row per search mode of the run: full first, then fast."""
+    r, mac = env["result"], env["mac"]
+    b0 = (r.get("builds") or [{}])[0] if isinstance(r.get("builds"), list) else {}
+    b0 = b0 if isinstance(b0, dict) else {}
+    collect, embed = _get(b0, "collect", "wall_s"), _get(b0, "embed", "run_s")
+    index = "%.1f min" % ((collect + embed) / 60.0) if _num(collect) and _num(embed) else "-"
+    profile = r.get("profile") if isinstance(r.get("profile"), dict) else {}
+    search = r.get("search") if isinstance(r.get("search"), dict) else {}
+    rows = []
+    for phase in ("full", "fast"):
+        p = search.get(phase)
+        if not isinstance(p, dict):
+            continue
+        used = sorted(p.get("modes_used") or {}) if isinstance(p.get("modes_used"), dict) else []
+        mode = " and ".join(used) if used else cell(p.get("mode"))
+        models = "`%s`" % cell(profile.get("embedder"))
+        if mode == "full" and profile.get("reranker"):
+            models += " and `%s`" % cell(profile.get("reranker"))
+        rows.append("| [%s](%s) | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
+            env["date"], rel, mac_cell(mac), cell(mac.get("macos")), cell(env.get("hayfind")), models, cell(mode),
+            _three(_get(p, "quality", "ndcg@10")), _three(_get(p, "quality", "recall@10")), index,
+            _secs(_get(p, "cold", "client_ms")), _secs(_get(p, "warm", "client_ms", "p50")), from_cell(env)))
+    return rows
+
+
+def pair_name(pair):
+    """The kit's matched pair the two runs' models are (as its check 5 finds it), by its name, or another model."""
+    a = (_get(pair, "first", "model", "id") or "").lower() if isinstance(_get(pair, "first", "model", "id"), str) \
+        else ""
+    b = (_get(pair, "second", "model", "id") or "").lower() if isinstance(_get(pair, "second", "model", "id"), str) \
+        else ""
+    for _key, name, ollama, osaurus in PAIRS:
+        if a in ollama and b in osaurus:
+            return name
+    return ANOTHER_MODEL
+
+
+def _overall(pair, measure):
+    o = _get(pair, "results", "overall", measure)
+    o = o if isinstance(o, dict) else {}
+    ratio, verdict = o.get("ratio"), o.get("verdict")
+    if _num(ratio):
+        return "%.2f, %s" % (ratio, cell(verdict))
+    return cell(verdict)
+
+
+def runner_speed_rows(rel, env):
+    pair, mac = env["result"], env["mac"]
+    checks = [c for c in pair.get("checks") or [] if isinstance(c, dict)]
+    held = sum(1 for c in checks if c.get("held") is True)
+    return ["| [%s](%s) | %s | %s | %s | %s | %s | %d of %d | %s | %s | %s |" % (
+        env["date"], rel, mac_cell(mac), cell(mac.get("macos")), pair_name(pair),
+        cell(_get(pair, "first", "runner", "version")), cell(_get(pair, "second", "runner", "version")), held,
+        len(checks), _overall(pair, "prefill"), _overall(pair, "decode"), from_cell(env))]
+
+
+SCIFACT_HEAD = ["| Date | Mac | macOS | hayfind | Models | Mode | nDCG@10 | Recall@10 | Index time | "
+                "First search (loads the model) | Later searches (median) | From |",
+                "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+RUNNER_SPEED_HEAD = ["| Date | Mac | macOS | Pair | Ollama | Osaurus | Checks held | Prefill | Decode | From |",
+                     "|---|---|---|---|---|---|---|---|---|---|"]
+PRE_RELEASE = ("hayfind 0.0.0 is the pre-release of 0.1.0 that our runs of November installed, as "
+               "[The runs](#the-runs) says.")
+
+# Each benchmark: its folder, its title in messages, its heading on the page and the line under it, its script, the
+# file its combine writes (contract, the versions this copy takes, and the run files' contract), and a reader per
+# result contract and version ever read: (the run's facts, its table's rows).
+BENCHMARKS = {
+    "scifact": {
+        "title": "SciFact", "heading": "SciFact", "script": "scripts/bench_scifact.py",
+        "intro": ["Each row is one search mode of one run. Index time is the first build's collect and embed."],
+        "head": SCIFACT_HEAD, "attachment": ("hayfind-bench-scifact-set", (1,)), "run": "hayfind-bench-scifact",
+        "readers": {("hayfind-bench-scifact", 1): (scifact_facts, scifact_rows)}},
+    "runner-speed": {
+        "title": "runner speed", "heading": "Runner speed", "script": "scripts/bench_runner_speed.py",
+        "intro": ["Each row is one pair. Prefill and Decode are its Overall rows: Osaurus's rate over Ollama's, then "
+                  "the verdict, as", "[docs/runner-speed.md](runner-speed.md#reading-the-table) says."],
+        "head": RUNNER_SPEED_HEAD, "attachment": ("hayfind-bench-runner-speed-pair", (1,)),
+        "run": "hayfind-bench-runner-speed",
+        "readers": {("hayfind-bench-runner-speed-pair", 1): (runner_speed_facts, runner_speed_rows)}},
+}
+ORDER = ("scifact", "runner-speed")
+NO_RESULT = "No result yet."
+
+# ------------------------------------------------------------------ git
+
+
+def git(root, args, binary=False):
+    """git's output in the repository at `root`, or None when it fails."""
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0")
+    try:
+        r = subprocess.run(["git", "-C", root] + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           env=env, timeout=GIT_TIMEOUT_S)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode != 0:
+        return None
+    return r.stdout if binary else r.stdout.decode("utf-8", "replace")
+
+
+def script_versions(root, ref, script):
+    """{the SHA-256 of a copy of `script`: (the first commit of REF's history that holds it, the copy's bytes)}."""
+    out = git(root, ["log", "--format=%H", "--full-history", "--reverse", "--end-of-options", ref, "--", script])
+    found, blobs = {}, {}
+    for commit in (out or "").split():
+        blob = git(root, ["rev-parse", "--verify", "--quiet", "%s:%s" % (commit, script)])
+        if not blob:
+            continue
+        blob = blob.strip()
+        if blob not in blobs:
+            data = git(root, ["cat-file", "blob", blob], binary=True)
+            blobs[blob] = (sha256_of(data), data) if data is not None else None
+        if blobs[blob] and blobs[blob][0] not in found:
+            found[blobs[blob][0]] = (commit, blobs[blob][1])
+    return found
+
+
+def names_in_history(root, ref, folder):
+    """Every file name under `folder` that REF's history has held."""
+    out = git(root, ["log", "--format=", "--name-only", "--full-history", "--end-of-options", ref, "--", folder])
+    return {os.path.basename(p) for p in (out or "").splitlines() if p.strip()}
+
+# ------------------------------------------------------------------ the files in docs/benchmarks/
+
+
+def read_envelope(path):
+    """The envelope a file in docs/benchmarks/ holds, or None when it isn't one."""
+    try:
+        with open(path, "rb") as f:
+            raw = f.read(MAX_BYTES + 1)
+        env = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError):
+        return None
+    if len(raw) > MAX_BYTES or not isinstance(env, dict) or env.get("contract") != CONTRACT \
+            or env.get("version") != VERSION or not isinstance(env.get("result"), dict):
+        return None
+    return env
+
+
+def accepted(root):
+    """{benchmark: [(file name, envelope), ...] in the order of the files' names}. Stop for a file that isn't a
+    benchmark's, or isn't named by its own date and Mac."""
+    top = os.path.join(root, FOLDER)
+    out = {b: [] for b in ORDER}
+    if not os.path.isdir(top):
+        return out
+    for entry in sorted(os.listdir(top)):
+        path = os.path.join(top, entry)
+        rel = "%s/%s" % (FOLDER, entry)
+        if entry not in BENCHMARKS or not os.path.isdir(path) or os.path.islink(path):
+            raise failed("%s isn't a benchmark's file" % rel)
+        for name in sorted(os.listdir(path)):
+            frel = "%s/%s" % (rel, name)
+            env = read_envelope(os.path.join(path, name))
+            if name.startswith(".") or not FILE_NAME.fullmatch(name) or env is None \
+                    or os.path.islink(os.path.join(path, name)) or not envelope_ok(entry, env):
+                raise failed("%s isn't a benchmark's file" % frel)
+            m = FILE_NAME.fullmatch(name)
+            if (m.group(1), m.group(2)) != (env["date"], mac_part(env["mac"]["model"])):
+                raise failed("%s isn't named by its own date and Mac" % frel)
+            out[entry].append((name, env))
+    for b in out:
+        out[b].sort(key=lambda ne: name_key(ne[0]))
+    return out
+
+
+def name_key(name):
+    m = FILE_NAME.fullmatch(name)
+    return (m.group(1), m.group(2), int(m.group(3))) if m else (name, "", 0)
+
+
+def envelope_ok(benchmark, env):
+    """Whether `env` is an envelope this copy reads, in `benchmark`'s folder."""
+    mac = env.get("mac")
+    source, issue, credit = env.get("source"), env.get("issue"), env.get("credit")
+    return (env.get("benchmark") == benchmark
+            and (env.get("result_contract"), env.get("result_version")) in BENCHMARKS[benchmark]["readers"]
+            and isinstance(env.get("date"), str) and DATE.fullmatch(env["date"]) is not None
+            and isinstance(mac, dict) and isinstance(mac.get("model"), str) and MAC_MODEL.fullmatch(mac["model"])
+            and ((source == "ours" and issue is None and credit is None)
+                 or (source == "issue" and isinstance(issue, int) and not isinstance(issue, bool) and issue > 0
+                     and (credit is None or (isinstance(credit, str) and LOGIN.fullmatch(credit) is not None)))))
+
+
+def render(root):
+    """The part of docs/benchmarks.md between the two markers, the markers included, from the files."""
+    files = accepted(root)
+    lines = [BEGIN]
+    for b in ORDER:
+        spec = BENCHMARKS[b]
+        if not files[b] and not os.path.isfile(os.path.join(root, spec["script"])):
+            continue                                  # a benchmark gets its heading with its script
+        lines += ["", "### %s" % spec["heading"], ""] + list(spec["intro"])
+        if b == "scifact" and any(env.get("hayfind") == "0.0.0" for _n, env in files[b]):
+            lines.append(PRE_RELEASE)
+        lines.append("")
+        if not files[b]:
+            lines.append(NO_RESULT)
+            continue
+        versions = sorted({env["result_version"] for _n, env in files[b]}, reverse=True)
+        for i, v in enumerate(versions):
+            if len(versions) > 1:
+                lines += (["", ] if i else []) + ["#### Version %d" % v, ""]
+            lines += list(spec["head"])
+            for name, env in files[b]:
+                if env["result_version"] == v:
+                    rows = spec["readers"][(env["result_contract"], v)][1]
+                    lines += rows("benchmarks/%s/%s" % (b, name), env)
+    lines += ["", END]
+    return "\n".join(lines) + "\n"
+
+
+def page_text(root):
+    path = os.path.join(root, PAGE)
+    with open(path, "r", encoding="utf-8") as f:
+        text = f.read()
+    lines = text.split("\n")
+    if lines.count(BEGIN) != 1 or lines.count(END) != 1 or lines.index(BEGIN) > lines.index(END):
+        raise failed("docs/benchmarks.md needs each of its two markers once")
+    a, b = lines.index(BEGIN), lines.index(END)
+    before, after = "\n".join(lines[:a]), "\n".join(lines[b + 1:])
+    return text, (before + "\n" if a else "") + render(root) + after
+
+
+def page(root, check=False, say=print):
+    old, new = page_text(root)
+    if check:
+        if old != new:
+            raise failed("docs/benchmarks.md doesn't show what docs/benchmarks/ holds; run python3 "
+                         "scripts/benchmark_results.py page")
+        return
+    if old != new:
+        write_over(os.path.join(root, PAGE), new.encode("utf-8"))
+    say("wrote %s" % PAGE)
+
+
+def write_over(path, data):
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    with open(tmp, "wb") as f:
+        f.write(data)
+    os.replace(tmp, path)
+
+# ------------------------------------------------------------------ check
+
+
+def read_attachment(path):
+    name = os.path.basename(path)
+    try:
+        with open(path, "rb") as f:
+            raw = f.read(MAX_BYTES + 1)
+        doc = json.loads(raw.decode("utf-8")) if len(raw) <= MAX_BYTES else None
+    except (OSError, ValueError, RecursionError):
+        doc = None
+    if not isinstance(doc, dict):
+        raise failed("%s can't be read as JSON, or is bigger than 5 MB" % name)
+    return name, raw, doc
+
+
+def _shown(v):
+    """A value from the file as a message may show it: plain text as it is, anything else as JSON in ASCII."""
+    if isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,80}", v):
+        return v
+    return json.dumps(v, ensure_ascii=True)[:80]
+
+
+def kind_of(name, doc):
+    """The benchmark a file combine wrote belongs to, or Stop."""
+    contract, version = doc.get("contract"), doc.get("version")
+    for b in ORDER:
+        spec = BENCHMARKS[b]
+        if contract == spec["run"]:
+            raise failed("%s is one run's file; send the file combine wrote" % name)
+        if contract == spec["attachment"][0]:
+            if not (isinstance(version, int) and not isinstance(version, bool) and version in spec["attachment"][1]):
+                break
+            return b
+    raise failed("%s is %s version %s, which this copy of benchmark_results.py doesn't take"
+                 % (name, _shown(contract), _shown(version)))
+
+
+def runs_of(benchmark, doc):
+    """The runs a file holds: a set's, or the pair's two. None when they aren't there as combine writes them."""
+    if benchmark == "runner-speed":
+        runs = [doc.get("first"), doc.get("second")]
+    else:
+        runs = doc.get("runs") if isinstance(doc.get("runs"), list) else []
+    return runs if runs and all(isinstance(r, dict) for r in runs) else None
+
+
+def same_mac(benchmark, runs):
+    if benchmark == "runner-speed":
+        keys = [(_get(r, "machine", "model"), _get(r, "machine", "chip"), _get(r, "machine", "memory_gb")) for r in runs]
+    else:
+        keys = [(_get(r, "machine", "model"), _get(r, "machine", "chip"), _get(r, "machine", "memory_gib"))
+                for r in runs]
+    return len({json.dumps(k) for k in keys}) == 1
+
+
+def run_combine(script_name, script, benchmark, doc, runs, refuse, data):
+    """(the file the script's combine wrote, or None; its exit code; the last line it printed)."""
+    tmp = tempfile.mkdtemp(prefix="benchmark-results-")
+    try:
+        sdir, idir, odir = (os.path.join(tmp, d) for d in ("script", "in", "out"))
+        for d in (sdir, idir, odir):
+            os.mkdir(d)
+        sp = os.path.join(sdir, script_name)
+        with open(sp, "wb") as f:
+            f.write(script)
+        args = ["combine"]
+        if benchmark == "runner-speed":
+            inputs = [os.path.join(idir, n) for n in ("first.json", "second.json")]
+            out = os.path.join(odir, "pair.json")
+            if doc.get("same_weights_declared") in ("yes", "no"):
+                args += ["--same-weights", doc["same_weights_declared"]]
+            for n in refuse:
+                args += ["--refuse", n]
+            args += ["--out", out]
+        else:
+            inputs = [os.path.join(idir, "run-%d" % i, "result.json") for i in range(1, len(runs) + 1)]
+            out = os.path.join(odir, "set.json")
+            args += ["--out", out]
+            for n in refuse:
+                args += ["--refuse", n]
+            if data:
+                args += ["--data", os.path.abspath(data)]
+        for p, run in zip(inputs, runs):
+            if not os.path.isdir(os.path.dirname(p)):
+                os.mkdir(os.path.dirname(p))
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(dump(run))
+        try:
+            r = subprocess.run([sys.executable, "-I", "-B", sp] + args + inputs, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, cwd=tmp, timeout=COMBINE_TIMEOUT_S)
+        except (OSError, subprocess.SubprocessError):
+            return None, 1, ""
+        written = None
+        if os.path.isfile(out):
+            with open(out, "rb") as f:
+                written = f.read()
+        lines = [ln for ln in r.stderr.decode("utf-8", "replace").splitlines() if ln.strip()]
+        return written, r.returncode, (lines[-1] if lines else "")
+    finally:
+        shutil.rmtree(tmp, True)
+
+
+def same_file(benchmark, written, raw):
+    """Whether combine wrote the file as it came in: byte for byte, apart from a pair's count of values left out."""
+    if written == raw:
+        return True
+    if benchmark != "runner-speed":
+        return False
+    try:
+        got, want = json.loads(written.decode("utf-8")), json.loads(raw.decode("utf-8"))
+    except ValueError:
+        return False
+    if not (isinstance(got, dict) and isinstance(want, dict) and "left_out" in want):
+        return False
+    got["left_out"] = want["left_out"]
+    return dump(got).encode("utf-8") == raw
+
+
+def check_options(o):
+    if o.credit and (o.ours or o.issue is None):
+        raise usage("--credit goes with --issue only")
+    if o.ours == (o.issue is not None) or (o.issue is not None) != (o.author is not None) \
+            or (o.issue is not None and (o.issue < 1 or not LOGIN.fullmatch(o.author))):
+        raise usage("give --ours, or --issue with --author")
+    if o.author is not None and not o.credit and len(o.author) < NAME_MIN:
+        raise usage("--author shorter than %d characters can't be looked for in the file, so it goes with --credit "
+                    "only" % NAME_MIN)
+
+
+def check(root, o, say=print):
+    """Check the file `o.file` with the options `o`; print an ok line per file add would write, and return them as
+    [(path in the repository, envelope)]. Stop when it fails."""
+    check_options(o)
+    name, raw, doc = read_attachment(o.file)
+    benchmark = kind_of(name, doc)
+    spec = BENCHMARKS[benchmark]
+    november = benchmark == "scifact" and sha256_of(raw) == NOVEMBER_SET_SHA256
+    if (benchmark == "scifact" and o.data is None and not november) or (benchmark != "scifact" and o.data):
+        raise usage("a SciFact file needs --data, and only a SciFact file takes it")
+    runs = runs_of(benchmark, doc)
+    if runs is None:
+        raise failed("%s isn't what combine writes from its own runs; send the file combine wrote, unchanged" % name)
+    if november:
+        sha = NOVEMBER_SCRIPT_SHA256
+    else:
+        shas = [r.get("script_sha256") for r in runs]
+        if not all(isinstance(s, str) and SHA256.fullmatch(s) for s in shas):
+            raise failed("%s doesn't say which version of its script made it; get the script again and run the test "
+                         "again" % name)
+        if len(set(shas)) > 1:
+            raise failed("%s holds runs made by two versions of the script; run them again with one" % name)
+        sha = shas[0]
+    held = script_versions(root, o.ref, spec["script"]).get(sha)
+    if held is None:
+        raise failed("%s was made by a version of %s that %s never held; get the script again, unchanged, and run "
+                     "the test again" % (name, spec["script"], o.ref))
+    commit, script = held
+    if not november and not same_mac(benchmark, runs):
+        raise failed("%s holds runs from more than one Mac" % name)
+    if benchmark == "runner-speed":
+        who = (_get(runs[0], "runner", "name"), _get(runs[1], "runner", "name"))
+        if who == ("osaurus", "ollama"):
+            raise failed("%s has Osaurus's run first; give combine Ollama's file first" % name)
+        if who != ("ollama", "osaurus"):
+            raise failed("%s isn't Ollama against Osaurus" % name)
+    refuse = list(o.refuse or [])
+    author = o.author if o.author and not o.credit else None
+    script_name = os.path.basename(spec["script"])
+    written, code, line = run_combine(script_name, script, benchmark, doc, runs, refuse + ([author] if author else []),
+                                      o.data)
+    if written is None and author:
+        again, again_code, again_line = run_combine(script_name, script, benchmark, doc, runs, refuse, o.data)
+        if again is not None:
+            raise refused("%s holds the issue author's username; check it with --credit only if the report asked for "
+                          "credit" % name)
+        code, line = again_code, again_line         # refused for something else too: say that, as it says it
+    if written is None:
+        raise Stop(code or 1, line or "failed: %s isn't what combine writes from its own runs; send the file combine "
+                                      "wrote, unchanged" % name)
+    if not same_file(benchmark, written, raw):
+        raise failed("%s isn't what combine writes from its own runs; send the file combine wrote, unchanged" % name)
+    have = accepted(root)
+    for fname, env in have[benchmark]:
+        theirs = runs_of(benchmark, env["result"]) or [env["result"]] if benchmark == "runner-speed" \
+            else [env["result"]]
+        if {canonical(r) for r in theirs} & {canonical(r) for r in runs}:
+            raise failed("%s is in docs/benchmarks/ already, as %s/%s" % (name, benchmark, fname))
+    results = [doc] if benchmark == "runner-speed" else runs
+    taken = {}
+    planned = []
+    for result in results:
+        version = result.get("version")
+        reader = spec["readers"].get((result.get("contract"), version))
+        if reader is None:
+            raise failed("%s is %s version %s, which this copy of benchmark_results.py doesn't take"
+                         % (name, _shown(result.get("contract")), _shown(version)))
+        date, mac, hayfind = reader[0](result)
+        if not (isinstance(mac.get("model"), str) and MAC_MODEL.fullmatch(mac["model"])):
+            raise failed("%s doesn't name the Mac's model" % name)
+        if not (isinstance(date, str) and DATE.fullmatch(date)):
+            raise failed("%s isn't what combine writes from its own runs; send the file combine wrote, unchanged"
+                         % name)
+        n = next_number(root, o.ref, benchmark, date, mac_part(mac["model"]), taken)
+        fname = "%s-%s-%d.json" % (date, mac_part(mac["model"]), n)
+        env = {"contract": CONTRACT, "version": VERSION, "benchmark": benchmark,
+               "result_contract": result.get("contract"), "result_version": version,
+               "script_sha256": None if november else sha, "script_commit": None if november else commit,
+               "hayfind": hayfind, "date": date, "mac": mac,
+               "source": "ours" if o.ours else "issue", "issue": None if o.ours else o.issue,
+               "credit": o.author if o.credit else None, "attachment_sha256": sha256_of(raw), "result": result}
+        rel = "%s/%s/%s" % (FOLDER, benchmark, fname)
+        planned.append((rel, env))
+        say("ok: %s (%s, %s, %s GB, %s, %s, script %s)" % (rel, spec["title"], cell(mac.get("chip")),
+                                                          cell(mac.get("memory_gb")), mac["model"], date, commit[:7]))
+    return planned
+
+
+def next_number(root, ref, benchmark, date, mac, taken):
+    """One more than the highest number `date` and `mac` have had in the folder, in REF's history and in `taken`
+    (the numbers this add gives), which it then holds."""
+    folder = os.path.join(root, FOLDER, benchmark)
+    names = set(os.listdir(folder)) if os.path.isdir(folder) else set()
+    names |= names_in_history(root, ref, "%s/%s" % (FOLDER, benchmark))
+    used = [0] + taken.get((date, mac), [])
+    for n in names:
+        m = FILE_NAME.fullmatch(n)
+        if m and (m.group(1), m.group(2)) == (date, mac):
+            used.append(int(m.group(3)))
+    n = max(used) + 1
+    taken.setdefault((date, mac), []).append(n)
+    return n
+
+
+def add(root, o, say=print):
+    page_text(root)                                     # the page's markers, before anything is written
+    planned = check(root, o, say)
+    for rel, env in planned:
+        path = os.path.join(root, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(dump(env))
+        say("wrote %s" % rel)
+    page(root, say=say)
+
+
+def holds_name(value, name):
+    """Whether a string in the JSON value `value` holds `name` as a whole word, in any letter case, as the benchmark
+    scripts' --refuse looks for one."""
+    word = re.compile(r"(?<![A-Za-z0-9])%s(?![A-Za-z0-9])" % re.escape(name), re.I)
+    stack = [value]
+    while stack:
+        v = stack.pop()
+        if isinstance(v, dict):
+            stack.extend(v.values())
+        elif isinstance(v, list):
+            stack.extend(v)
+        elif isinstance(v, str) and word.search(v):
+            return True
+    return False
+
+
+def uncredit(root, path, say=print):
+    full = os.path.realpath(os.path.abspath(path))
+    top = os.path.realpath(os.path.join(root, FOLDER))
+    rel = os.path.relpath(full, os.path.realpath(root)).replace(os.sep, "/")
+    parts = os.path.relpath(full, top).split(os.sep)
+    env = read_envelope(full) if os.path.isfile(full) else None
+    if len(parts) != 2 or parts[0] not in BENCHMARKS or env is None or not envelope_ok(parts[0], env):
+        raise failed("%s isn't a benchmark's file" % rel)
+    if env.get("credit") is None:
+        raise failed("%s holds no username" % rel)
+    if len(env["credit"]) < NAME_MIN:
+        raise refused("the username in %s is too short to look for in its run; take the file out instead" % rel)
+    if holds_name(env["result"], env["credit"]):
+        raise refused("%s holds the author's username in its run; take the file out instead" % rel)
+    env["credit"] = None
+    write_over(full, dump(env).encode("utf-8"))
+    say("wrote %s (the username taken out)" % rel)
+    page(root, say=say)
+
+# ------------------------------------------------------------------ the command line
+
+
+def build_parser():
+    ap = argparse.ArgumentParser(prog="benchmark_results.py", description=__doc__.split("\n\n")[0],
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd")
+    file_help = "the file a benchmark script's combine wrote (for uncredit, a file in docs/benchmarks/)"
+    for cmd, text in (("check", "check a file a benchmark script's combine wrote, and change nothing"),
+                      ("add", "check a file, then add each run of a set, or the pair, to docs/benchmarks/ and write "
+                              "the page")):
+        p = sub.add_parser(cmd, help=text, description=text)
+        p.add_argument("file", metavar="FILE", help=file_help)
+        p.add_argument("--ours", action="store_true", help="the file is one of our own runs")
+        p.add_argument("--issue", type=int, metavar="N", help="the number of the issue the file came from")
+        p.add_argument("--author", metavar="LOGIN", help="the GitHub username of the issue's author; unless "
+                                                         "--credit, the file must not hold it")
+        p.add_argument("--credit", action="store_true", help="put the author's username in the file, as the report "
+                                                             "asked")
+        p.add_argument("--data", metavar="DIR", help="SciFact only: the folder fetch wrote, so no query's text goes "
+                                                     "in")
+        p.add_argument("--refuse", metavar="NAME", action="append", default=[],
+                       help="another name for combine to refuse, such as a name of the Mac a run of ours was made on")
+        p.add_argument("--ref", metavar="REF", default=DEFAULT_REF, help="where to look for the versions of the "
+                                                                          "script (default main)")
+    text = "take the author's username out of a file, as its author asked, and write the page"
+    p = sub.add_parser("uncredit", help=text, description=text)
+    p.add_argument("file", metavar="FILE", help=file_help)
+    text = "write the tables on docs/benchmarks.md from the files in docs/benchmarks/"
+    p = sub.add_parser("page", help=text, description=text)
+    p.add_argument("--check", action="store_true", help="write nothing, and fail when the page differs from the "
+                                                        "files")
+    return ap
+
+
+def main(argv=None, root=ROOT):
+    ap = build_parser()
+    a = ap.parse_args(argv)
+    if not a.cmd:
+        ap.print_help()
+        return 2
+    try:
+        if a.cmd == "check":
+            check(root, a)
+        elif a.cmd == "add":
+            add(root, a)
+        elif a.cmd == "uncredit":
+            uncredit(root, a.file)
+        else:
+            page(root, check=a.check)
+        return 0
+    except Stop as e:
+        print(e.line, file=sys.stderr)
+        return e.code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
