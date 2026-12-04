@@ -37,12 +37,18 @@ the secret itself out of the report) and replaced with `[redacted: <RuleID>]`. T
     does (its header before the window, nothing after it), so every finding one chunk keeps is redacted in every
     other chunk of that text holding a part of it too, and the card rule reads the joined text as well.
   * a reader that cuts a text at its headings (or into pages or turns) keeps a rule's words in one section from
-    its match in the next: a document's sections are joined back by a line break and scanned again around each
-    join, every finding redacted in every chunk holding a part of it (_doc_seams), and the card rule reads that
-    text too.
-  * a document's title, extra strings, links and session-file paths, and each chunk's header line, can repeat a
-    heading or other text of its chunks: the text of every finding in a document's chunks or in its sections joined
-    (a heading in no chunk included) is redacted in those too, and one in its path refuses it (redact_docs).
+    its match in the next: a document's sections are joined back by a line break, with the headings its reader put
+    in no chunk, and the card rule reads that text; gitleaks reads it again only in a window around each join,
+    _join_reach() characters on each side, where the window holds the words of a rule that needn't have them in its
+    match, so no rule runs on text further from its words than that. Such a rule's match within 100 characters of
+    its words lies in the window with them, and in a window the app-password rule keeps a match only that near its
+    words. Every finding is redacted in every chunk holding a part of it (_doc_seams).
+  * each chunk's header line, and a document's extra strings, links and session-file paths, can repeat a heading
+    or other text of its chunks: the text of every finding in a document's chunks or in those windows (a heading in
+    no chunk included) is redacted in those too, except inside the document's path or title as they stand there;
+    an app password's, which has the shape of ordinary words, only in the header lines of the chunks under a
+    heading it was found in. Such a text never changes the title or refuses the document: the meta item's own scan
+    and the card rule judge those (redact_docs).
 
 Fail closed: a missing binary, a crash, a timeout or an unreadable report raises SecretScanError, and the
 collector stores nothing from that batch. The staged files are deleted in a finally block.
@@ -939,7 +945,15 @@ def _drop_twins(t, fs):
 # The price, taken knowingly: a real app password mid-sentence, more than that many characters from the words and not
 # alone on its line, is stored as it is. Prose four four-letter words or a sixteen-letter word long is far commoner in
 # a text that names the words (the steps that make such a password) than a password set apart from them that way.
+# In a join's window (_doc_seams) a finding is kept only near one of its keywords: the window reads two chunks' text
+# together only for the words of one and the match in the other, and a match alone on its line, past that reach of
+# words in another chunk, is stored as it is, as each chunk alone stores it.
 NEAR_RULES = {"ls-google-app-password": 100}
+NEAR_MATCH = {"ls-google-app-password": 19}     # each one's longest match: four groups of four letters, 3 spaces
+# The longest match, in characters, of each of the pinned config's rules whose keywords needn't be in their match
+# (_FAR_KEYWORDS), by gitleaks 8.30.1's regexes; test_s_scan_reach reads them from the gitleaks the package runs.
+FAR_MATCH = {"airtable-personnal-access-token": 82, "facebook-access-token": 59, "sidekiq-sensitive-url": 52,
+             "slack-config-access-token": 178, "slack-webhook-url": 90, "sourcegraph-access-token": 63}
 _MARK = re.compile(r"\[redacted: [^\]\n]*\]")
 _ALONE_BEFORE = re.compile(r"(?:^|[^A-Za-z \t])[ \t]*$")
 _ALONE_AFTER = re.compile(r"[ \t]*(?:$|[^A-Za-z \t])")
@@ -971,10 +985,11 @@ def _alone(t, s, e, lo):
                 and not _MARK_BEFORE.search(before) and not _MARK_AFTER.match(after))
 
 
-def _drop_far(t, fs, lo=0):
+def _drop_far(t, fs, lo=0, near=False):
     """fs, t's findings in its own lines and columns, without each finding of a NEAR_RULES rule that is neither near
-    one of its keywords nor alone on its line, t read from character lo on (a seam's or slice's prefix lines before
-    lo are the scan's own). A finding whose place can't be read is kept (_apply then withholds the item)."""
+    one of its keywords nor alone on its line (with near, a join's window's: not near one of its keywords), t read
+    from character lo on (a seam's or slice's prefix lines before lo are the scan's own). A finding whose place can't
+    be read is kept (_apply then withholds the item)."""
     if not any(f["rule"] in NEAR_RULES for f in fs):
         return fs
     low = t.translate(_GO_LOWER).lower()
@@ -994,7 +1009,7 @@ def _drop_far(t, fs, lo=0):
                 continue
             s, e = len(b[:bs].decode("utf-8")), len(b[:be].decode("utf-8"))
             kws = [k.lower() for r in R.RULES if r["id"] == f["rule"] for k in (r.get("keywords") or ())]
-            if not (_near_keyword(low, t, s, e, kws, n, lo) or _alone(t, s, e, lo)):
+            if not (_near_keyword(low, t, s, e, kws, n, lo) or (not near and _alone(t, s, e, lo))):
                 continue
         out.append(f)
     return out
@@ -1132,10 +1147,11 @@ def _stage_and_scan(work, name, items, canary, probe, spare, seams=()):
 # as written), reads each redacted chunk as the scan left it, once, and puts what it finds on every chunk of the run
 # holding a part of it.
 
-_Seam = collections.namedtuple("_Seam", "text pre g0 g1 n own members")
+_Seam = collections.namedtuple("_Seam", "text pre g0 g1 n own members near", defaults=(False,))
 # text: the staged text, `pre` characters of prefix lines (_slice_prefix of the run's whole text) and then the run's
 # text from character g0 to g1 (of n); own: the edges of the cuts this seam is for; members: (item index, the window's
-# start in the run's text, its length, its chunk's header length) for every chunk whose window meets [g0, g1).
+# start in the run's text, its length, its chunk's header length) for every chunk whose window meets [g0, g1); near:
+# a join's window (_doc_seams), where a NEAR_RULES finding is kept only near one of its keywords (_drop_far).
 
 
 def _cut_runs(texts, idxs):
@@ -1283,10 +1299,10 @@ def _run_seams(texts, run, h):
 
 def _plan_seams(texts, runs, gaps=None, owners=None):
     """(seams, withheld, unpinned) for runs, each one document's chunks in order (indexes into texts): every run's
-    seams and every document's seams across its sections (_doc_seams; gaps: None, or one {position: [text]} for each
-    run, its document's gaps), {item index: [UNSLICEABLE]} for the chunks no run's seam covers, and how many seams
-    were cut without the bounds (_run_seams, _doc_seams). owners: None, or a list each seam's run (its index in
-    runs) is appended to, in the seams' order."""
+    seams and every document's windows around the joins of its sections (_doc_seams; gaps: None, or one {position:
+    [text]} for each run, its document's gaps), {item index: [UNSLICEABLE]} for the chunks no run's seam covers, and
+    how many seams were cut, or windows read, on a gitleaks other than BOUNDS_GITLEAKS (_run_seams, _doc_seams).
+    owners: None, or a list each seam's run (its index in runs) is appended to, in the seams' order."""
     seams, withheld, unpinned = [], {}, 0
     for r, idxs in enumerate(runs):
         at = len(seams)
@@ -1354,49 +1370,54 @@ def _doc_text(texts, idxs, gaps=None):
     return "".join(parts), tuple(members), joins
 
 
+def _join_reach():
+    """How many characters a document's sections are read on each side of a join (_doc_seams): a NEAR_RULES rule's
+    reach (its words within that many characters of its match: 100), the longest match of a rule whose words needn't
+    be in it (NEAR_MATCH, FAR_MATCH: slack-config-access-token's 178) and the longest far keyword (_far_keywords: 25),
+    303. A match of such a rule within 100 characters of its words on the other side of a join, or across a heading
+    between (a gap, under 40 characters), lies in the join's window with them and away from its edges: a rule's words
+    at the end of one section, or in a heading in no chunk, and its match under the next, which is what the joined
+    reading is for. A gitleaks rule's match further from its words than that, across a join, is read as each chunk
+    alone reads it, and the app-password rule keeps nothing past its reach in a window (_drop_far)."""
+    return (max(NEAR_RULES.values()) + max(list(NEAR_MATCH.values()) + list(FAR_MATCH.values()))
+            + max(len(k) for k in _far_keywords()))
+
+
 def _doc_seams(texts, idxs, gaps=None):
-    """(seams, unpinned) for one document's chunks in order: the seams of its sections' joined text (_doc_text, with
-    its gaps), cut
-    as _run_seams cuts a run's text: the whole text when it is SLICE_BYTES or less, else the stretch around each join
-    that holds every match across it (_cut_stretches, the join's line break as the cut), the stretches of joins in a
-    row joined while they fit; their prefix lines hold the far keywords of every chunk and gap of the document. A
-    join whose
-    stretch is over SLICE_BYTES gets the bounded rules' reach around it instead, and nothing is withheld for it: the
-    chunks' own scans are what a section always had. unpinned: how many seams were cut on bounds this gitleaks may not
-    hold to."""
+    """(seams, unpinned) for one document's chunks in order: a window of its sections' joined text (_doc_text, with
+    its gaps) around each join, _join_reach() characters on each side, read only when it holds a far keyword
+    (_far_keywords, as gitleaks lower-cases a fragment), its prefix lines that window's own. Only a rule whose words
+    needn't be in its match, which gitleaks runs on a fragment that holds them anywhere, needs the part beside its
+    words, and it never runs on text further from them than the window. A rule whose match holds its keyword finds
+    more there only in a match across the join itself; with the built-in readers a part after a join starts with a
+    heading or a speaker's name, which no such match takes in, and a plug-in reader's joins are read as 0.1.3 read
+    every join (not at all) unless a window holds a far keyword. A window's text may start and end mid-line, and a
+    NEAR_RULES finding in it is kept only near one of its keywords (near, _drop_far), never as alone on its line;
+    own: every join in the window. A window the one before already is (a text shorter than a window) is read once.
+    unpinned: how many windows were read on a gitleaks other than BOUNDS_GITLEAKS, whose rules the far keywords may
+    not cover."""
     got = _doc_text(texts, idxs, gaps)
     if got is None:
         return [], 0
     body, members, joins = got
-    n = len(body)
-    prefix = _slice_prefix("\n".join([texts[i] for i in idxs] + [g for _p, gs in sorted((gaps or {}).items())
-                                                                for g in gs]))
-
-    def seam(g0, g1, js):
-        return _Seam(prefix + body[g0:g1], len(prefix), g0, g1, n, tuple(sorted(x for j in js for x in (j, j + 1))),
-                     tuple(m for m in members if m[1] < g1 and m[1] + m[2] > g0))
-
-    if len(body.encode("utf-8")) <= SLICE_BYTES:
-        return [seam(0, n, joins)], 0
-    lb = 3 * LONGEST_BOUNDED_MATCH
-    stretch = _cut_stretches(body, [(j, j + 1) for j in joins])
-    at = _byte_offsets(body, [x for span in stretch for x in span])
-    for m, j in enumerate(joins):
-        lo, hi = stretch[m]
-        if at[hi] - at[lo] > SLICE_BYTES:                # the bounded rules' reach: at most 4 bytes a character
-            stretch[m] = (max(0, j - lb - 1), min(n, j + 1 + lb + 1))
-    at = _byte_offsets(body, [x for span in stretch for x in span])
-    out, m = [], 0
-    while m < len(joins):
-        lo, hi = stretch[m]
-        last = m
-        while last + 1 < len(joins):
-            lo2, hi2 = min(lo, stretch[last + 1][0]), max(hi, stretch[last + 1][1])
-            if at[hi2] - at[lo2] > SLICE_BYTES:
-                break
-            lo, hi, last = lo2, hi2, last + 1
-        out.append(seam(lo, hi, joins[m:last + 1]))
-        m = last + 1
+    n, r, kws = len(body), _join_reach(), _far_keywords()
+    out, last = [], None
+    for j in joins:
+        g0, g1 = max(0, j - r), min(n, j + 1 + r)
+        if (g0, g1) == last:
+            continue
+        text = body[g0:g1]
+        low = text.translate(_GO_LOWER).lower()
+        if not any(k in low for k in kws):
+            continue
+        last = (g0, g1)
+        prefix = _slice_prefix(text)
+        out.append(_Seam(prefix + text, len(prefix), g0, g1, n,
+                         tuple(x for k in joins if g0 <= k < g1 for x in (k, k + 1)),
+                         tuple(m for m in members if m[1] < g1 and m[1] + m[2] > g0),
+                         True))
+    if not out:
+        return [], 0
     return out, 0 if _gitleaks_version() == BOUNDS_GITLEAKS else len(out)
 
 
@@ -1447,6 +1468,26 @@ def _onto_chunks(seam, kept):
             if lo < hi:
                 out.setdefault(i, []).append((h + lo - a, h + hi - a, rule))
     return out
+
+
+def _seam_heading(seam, bs, be):
+    """The item index of the chunk whose section starts with the line holding a join window's finding [bs, be) (in
+    the run's text): that line the first after a join, the heading a heading section's chunks repeat in their header
+    lines; else None, as for a finding in a gap (no chunk starts there) or in any other seam."""
+    if not seam.near:
+        return None
+    t, off = seam.text, seam.pre - seam.g0
+    nl = t.rfind("\n", seam.pre, off + bs)
+    if nl < 0 or "\n" in t[off + bs:off + be] or nl - off not in seam.own[::2]:
+        return None
+    return next((i for i, a, _n, _h in seam.members if a == nl - off + 1), None)
+
+
+def _in_first_line(t, s, e):
+    """Whether t[s:e], in a chunk's text, stands in the first line after its header line: the heading a heading
+    section's first chunk starts with."""
+    h = t.find("\n") + 1
+    return 0 < h <= s and "\n" not in t[h:e]
 
 
 def _windows_of(texts, run, h):
@@ -1587,8 +1628,13 @@ def _apply_placed(text, findings, more):
 class _Found(dict):
     """scan_and_redact's result, {key: (redacted_text, n_redactions, rule_ids)}, and as `found` one dict for each of
     its runs, {text: [rule ids]}: the text of every finding the scan kept in the run's chunks and in its seams (one
-    in a gap among them), as the scan read it."""
+    in a gap among them), as the scan read it; as `heads` one dict for each run, {text: {item keys}}: the text of each
+    NEAR_RULES finding that stands in a section's first line, its heading (_seam_heading, _in_first_line), and the
+    key of the chunk that section starts with; and as `digits`, when it ran the card rule, one set for each run: the
+    digits of every number the card rule found in it (_card_findings), else None."""
     found = ()
+    heads = ()
+    digits = None
 
 
 def scan_and_redact(items, staging_dir, runs=(), cards=None):
@@ -1632,7 +1678,8 @@ def scan_and_redact(items, staging_dir, runs=(), cards=None):
 
     The result's `found` (_Found) holds, for each of runs, the text of every finding a chunk of it kept and every
     finding of its seams, a finding in a gap included, with its rule ids (redact_docs redacts it elsewhere in the
-    document); the card rule's are not among them."""
+    document); the card rule's are not among them. Its `heads` holds, for each of runs, the text of every NEAR_RULES
+    finding in the first line of a section, its heading, and the chunk that section starts with."""
     keys = [k for k, _ in items]
     if len(set(keys)) != len(keys):
         raise ValueError("scan_and_redact: duplicate item keys")
@@ -1664,11 +1711,14 @@ def scan_and_redact(items, staging_dir, runs=(), cards=None):
         owner = []                                       # each seam's run
         seams, withheld, loose = _plan_seams(texts, run_idx, run_gaps, owner)
         finds = [{} for _r in run_idx]                   # each run's finding texts (_Found.found)
+        heads = [{} for _r in run_idx]                   # each run's NEAR_RULES texts in a heading (_Found.heads)
 
-        def note(r, text, rule):                         # a finding's text, for _Found.found
-            rules = finds[r].setdefault(text, [])
+        def note(r, text, rule, head=None):              # a finding's text, for _Found.found; head: the chunk whose
+            rules = finds[r].setdefault(text, [])        # section's first line, its heading, holds it
             if rule not in rules:
                 rules.append(rule)
+            if head is not None and rule in NEAR_RULES:
+                heads[r].setdefault(text, set()).add(keys[head])
         if loose:                                        # seams cut on bounds this gitleaks may not hold to
             C.log_event("scan-bounds-unpinned", seams=loose, gitleaks=_gitleaks_version()[:40],
                         bounds=BOUNDS_GITLEAKS)
@@ -1685,7 +1735,7 @@ def scan_and_redact(items, staging_dir, runs=(), cards=None):
         more, marked = {}, []
         for j, s in enumerate(seams):
             fs, seen = _item_findings(s.text, None, units[n_items + j], found)
-            fs = _drop_far(s.text, _drop_twins(s.text, fs), s.pre)
+            fs = _drop_far(s.text, _drop_twins(s.text, fs), s.pre, s.near)
             rules = [f["rule"] for f in fs]
             if not seen:                                 # gitleaks never read the seam: its chunks are withheld
                 withhold(s, rules + [UNSCANNED])
@@ -1699,7 +1749,8 @@ def scan_and_redact(items, staging_dir, runs=(), cards=None):
                 withhold(s, rules)
                 continue
             for a, z, rule in kept:                      # one wholly in a gap included: no chunk holds it
-                note(owner[j], s.text[s.pre + a - s.g0:s.pre + z - s.g0], rule)
+                note(owner[j], s.text[s.pre + a - s.g0:s.pre + z - s.g0], rule,
+                     _seam_heading(s, a, z) if rule in NEAR_RULES else None)
             if kept:
                 for i, spans in _onto_chunks(s, kept).items():
                     more.setdefault(i, []).extend(spans)
@@ -1714,20 +1765,24 @@ def scan_and_redact(items, staging_dir, runs=(), cards=None):
                 own[i] = e
                 continue
             own[i] = (_drop_far(t, _drop_twins(t, fs)), seen)
+        cuts = [_cut_runs(texts, idxs) for idxs in run_idx]
         for r, idxs in enumerate(run_idx):               # each run's chunks' own findings, for _Found.found
+            inside = {i for run, _h in cuts[r] for i in run[1:]}     # a window that starts inside its section
             for i in idxs:
                 got = own.get(i)
                 if isinstance(got, tuple) and got[0] and got[1]:
                     try:
                         for a, z, rule in _char_spans(texts[i], got[0]):
-                            note(r, texts[i][a:z], rule)
+                            note(r, texts[i][a:z], rule, i if rule in NEAR_RULES and i not in inside
+                                 and _in_first_line(texts[i], a, z) else None)
                     except _Unmappable:
                         pass                             # that chunk is withheld below (_apply)
-        found_cards = _card_findings(texts, run_idx, cards, gaps=run_gaps) if cards is not None else {}
+        card_digits = [set() for _r in run_idx] if cards is not None else None
+        found_cards = _card_findings(texts, run_idx, cards, card_digits, run_gaps) if cards is not None else {}
         for i, spans in found_cards.items():
             more.setdefault(i, []).extend(spans)
-        for idxs in run_idx:                             # what one chunk keeps goes onto the chunks holding it too
-            for run, h in _cut_runs(texts, idxs):
+        for run_cuts in cuts:                            # what one chunk keeps goes onto the chunks holding it too
+            for run, h in run_cuts:
                 _body, members = _windows_of(texts, run, h)
                 kept = {}
                 for i, _a, _n, _h in members:
@@ -1743,6 +1798,8 @@ def scan_and_redact(items, staging_dir, runs=(), cards=None):
                     more.setdefault(i, []).extend(spans)
         out = _Found()
         out.found = finds
+        out.heads = heads
+        out.digits = card_digits
         redone = []
         skipped = unsliceable = 0
         for i, (k, t) in enumerate(zip(keys, texts)):
@@ -1815,7 +1872,7 @@ def scan_and_redact(items, staging_dir, runs=(), cards=None):
                     skipped += 0 if seen else 1
             for c, ((_j, s, _kept), (text, places)) in enumerate(zip(marked, checks)):
                 fs, seen = _item_findings(text, None, units2[len(redone) + c], again)
-                fs = _drop_far(text, _drop_twins(text, fs), s.pre)
+                fs = _drop_far(text, _drop_twins(text, fs), s.pre, s.near)
                 bad = {}                                 # item index -> the rules that withhold it
                 every = [i for i, _a, _n, _h in s.members]
                 try:
@@ -1850,7 +1907,10 @@ def scan_and_redact(items, staging_dir, runs=(), cards=None):
 CARD_WORDS = ("card", "visa", "mastercard", "amex", "credit", "debit", "kreditkarte", "karte", "kártya",
               "carte", "tarjeta", "carta", "cartão", "cartões", "cartoes", "kaart",
               "\u0e1a\u0e31\u0e15\u0e23")
-_CARD = re.compile(r"(?<![0-9])(?<![0-9][ -])([0-9](?:[ -]?[0-9]){14,15})(?![ -]?[0-9])")
+# A number of 15 or 16 digits, one space or hyphen allowed between two, with no digit (nor a digit and a space or
+# hyphen) right before it or after it. The checks on what comes before it are made after its first digit, so the
+# pattern starts with a digit, and re skips ahead to one instead of trying every place in the text: the same matches.
+_CARD = re.compile(r"([0-9](?<![0-9][0-9])(?<![0-9][ -][0-9])(?:[ -]?[0-9]){14,15})(?![ -]?[0-9])")
 
 
 def _exempt_line(keys):
@@ -2190,7 +2250,7 @@ def _meta_cards(text, digits):
 
 
 def _apply_meta(doc, redacted, digits=()):
-    """(doc or None, withheld?). digits: the numbers the card rule found in the document's chunks (_doc_card_digits);
+    """(doc or None, withheld?). digits: the numbers the card rule found in the document's chunks (_Found.digits);
     the card rule runs over the title, every extra string, link and session-file path alone, and a number of digits
     is redacted in them too. A card number in the path (also the document's id) refuses it."""
     if redacted is None:
@@ -2260,7 +2320,8 @@ def withheld_line(doc):
 def _doc_card_digits(docs, exempts):
     """[set of digits] for each of docs: every number the card rule finds in its chunks, read as the scan reads them
     (each chunk, the text its windows were cut from, its sections joined; _card_findings), with its reader's exempt
-    keys. _apply_meta redacts them in the document's title, extra strings, links and session-file paths too."""
+    keys. _apply_meta redacts them in the document's title, extra strings, links and session-file paths too.
+    redact_docs reads them here only when its scan gave none (_Found.digits; a stand-in scan)."""
     texts, runs = [], []
     for d in docs:
         runs.append(list(range(len(texts), len(texts) + len(d.chunks))))
@@ -2304,42 +2365,84 @@ FOUND_TEXT_MIN = 8
 # an ordinary word there.
 
 
-def _known_texts(found):
+def _known_texts(found, heading=()):
     """(pattern, {text: rule ids}) for one document's finding texts (_Found.found: {text: [rule ids]}) of
-    FOUND_TEXT_MIN characters or more, the longest first, or None when it has none."""
-    by = {t: list(r) for t, r in (found or {}).items() if len(t.strip()) >= FOUND_TEXT_MIN}
+    FOUND_TEXT_MIN characters or more, the longest first, or None when it has none. A NEAR_RULES rule's text has the
+    shape of ordinary words (four short ones, or one long one), so it counts only where it is among `heading`: the
+    texts found in the heading a header line repeats (_Found.heads)."""
+    by = {}
+    for t, rules in (found or {}).items():
+        rules = [r for r in rules if r not in NEAR_RULES or t in heading]
+        if rules and len(t.strip()) >= FOUND_TEXT_MIN:
+            by[t] = rules
     if not by:
         return None
     return re.compile("|".join(re.escape(t) for t in sorted(by, key=len, reverse=True))), by
 
 
-def _redact_known(text, known):
+def _redact_known(text, known, keep=()):
     """(text, n, rule ids): each of a document's finding texts (_known_texts) where it stands in text becomes
-    [redacted: <its rule ids>], n the number of them, their rule ids one each."""
+    [redacted: <its rule ids>], n the number of them, their rule ids one each; one that lies wholly inside a copy of
+    one of `keep` (the document's path and title) in text stays as it is there."""
     if not text or known is None:
         return text, 0, []
     pattern, by = known
+    kept = [(i, i + len(k)) for k in keep if k for i in _positions_of(text, k)]
     got = []
 
     def mark(m):
+        if any(a <= m.start() and m.end() <= z for a, z in kept):
+            return m.group(0)
         got.append(by[m.group(0)])
         return "[redacted: %s]" % "+".join(by[m.group(0)])
     text = pattern.sub(mark, text)
     return text, len(got), [r for rules in got for r in rules]
 
 
-def _meta_known(doc, known):
-    """(doc, n, rule ids): a document's finding texts (_known_texts) redacted in its title, extra strings, links and
-    session-file paths (_redact_known)."""
+def _positions_of(text, part):
+    """Where part starts in text, overlapping copies included."""
+    out, i = [], text.find(part)
+    while i >= 0:
+        out.append(i)
+        i = text.find(part, i + 1)
+    return out
+
+
+def _header_line(text):
+    """A chunk's first line, its header line."""
+    i = text.find("\n")
+    return text if i < 0 else text[:i]
+
+
+def _heading_known(doc, di, found, heads):
+    """{header line: _known_texts}: for one document (redact_docs' di-th), the header line of each chunk a section
+    starts with whose heading holds a NEAR_RULES finding's text (heads: _Found.heads' {text: {item keys}}), and the
+    finding texts (found: _Found.found's) redacted in every header line that is the same, that one's included."""
+    if not heads:
+        return {}
+    lines = {"c%d.%d" % (di, ci): _header_line(ch.text) for ci, ch in enumerate(doc.chunks)}
+    under = {}
+    for text, keys in heads.items():
+        for k in keys:
+            if k in lines:
+                under.setdefault(lines[k], set()).add(text)
+    return {line: _known_texts(found, texts) for line, texts in under.items()}
+
+
+def _meta_known(doc, known, keep=()):
+    """(doc, n, rule ids): a document's finding texts (_known_texts, none of a NEAR_RULES rule) redacted in its extra
+    strings, links and session-file paths, except inside a copy of `keep` (its path and title as the reader gave
+    them; _redact_known). The title is left as it is: a finding's text in it, as in the path, may be ordinary words
+    there (an app password's shape is four short words or one long one), and the meta scan has read it with the
+    rules that apply to it alone."""
     if known is None:
         return doc, 0, []
     n, rules = 0, []
 
     def red(text):
-        out, k, r = _redact_known(text, known)
+        out, k, r = _redact_known(text, known, keep)
         rules.extend(r)
         return out, k
-    title, n = red(doc.title)
     extra = dict(doc.extra)
     for key, v in doc.extra.items():
         if isinstance(v, str):
@@ -2358,7 +2461,7 @@ def _meta_known(doc, known):
             n += k
     if not n:
         return doc, 0, []
-    return dataclasses.replace(doc, title=title, extra=extra, links=links, files=files), n, rules
+    return dataclasses.replace(doc, extra=extra, links=links, files=files), n, rules
 
 
 def redact_docs(docs, staging_dir):
@@ -2377,16 +2480,18 @@ def redact_docs(docs, staging_dir):
     reader's windows cut, a card number among them, is redacted in every chunk that holds a part of it, and so is what
     one chunk's view of a window's edge finds (scan_and_redact, "windows cut from one text"); a rule's words in one
     section and its match in the next, or in a heading its reader put in no chunk (Doc.gaps), are read together
-    (_doc_seams); and a number a redaction brought within 40
+    (_doc_seams, in a window around each join); and a number a redaction brought within 40
     characters of its card word is redacted in every chunk holding a part of it (_cards_after). The card rule runs
     once more over each kept chunk's redacted text alone, the words inside its marks not read (_cards_in_stored),
     which finds nothing after those. The numbers the card rule
     found in a document's chunks are redacted in its title, extra strings, links and session-file paths as well, and
     the rule reads each of those alone; one in its path refuses it (_apply_meta). The text of every other finding the
-    scan kept in a document's chunks, or in its sections read joined (a heading in no chunk included), of
-    FOUND_TEXT_MIN characters or more, is redacted where it stands in its title, extra strings, links, session-file
-    paths and each kept chunk's first line (its header) too (_meta_known, _redact_known); one in its path refuses it.
-    Every Doc returned has empty gaps."""
+    scan kept in a document's chunks, or in the windows of its sections read joined (a heading in no chunk included),
+    of FOUND_TEXT_MIN characters or more, is redacted where it stands in its extra strings, links, session-file paths
+    and each kept chunk's first line (its header) too, except inside a copy of its path or title there (_meta_known,
+    _redact_known); a NEAR_RULES finding's, which has the shape of ordinary words, only in the header lines of the
+    chunks under a heading it was found in (_heading_known). Such a text never changes the title or refuses the
+    document. Every Doc returned has empty gaps."""
     unsliceable = globals().get("UNSLICEABLE")          # the slicing's rule id; None on a tree that doesn't slice
     stats = collections.Counter()
     specs = [_spec(d.source) for d in docs]
@@ -2401,7 +2506,12 @@ def redact_docs(docs, staging_dir):
             items.append(("p%d" % di, _meta_lines(d)[0][2] + "\n"))           # its path line alone
     res = scan_and_redact(items, staging_dir, runs=[_doc_run(di, d) for di, d in enumerate(docs)], cards=exempts)
     found = getattr(res, "found", None) or [{} for _d in docs]   # a stand-in scan may give none
-    digits = _doc_card_digits(docs, exempts)
+    heads = getattr(res, "heads", None)
+    if not heads or len(heads) != len(docs):
+        heads = [{} for _d in docs]
+    digits = getattr(res, "digits", None)               # the scan's card numbers, read again only when it gave none
+    if digits is None or len(digits) != len(docs):
+        digits = _doc_card_digits(docs, exempts)
     kept = []
     for di, d in enumerate(docs):
         exempt = exempts[di]
@@ -2411,15 +2521,16 @@ def redact_docs(docs, staging_dir):
         if nd is None and unsliceable and unsliceable in mrules \
                 and res.get("p%d" % di, (None, 1, []))[1:] == (0, []):
             nd, withheld = _withheld(d), True            # the path is clean: keep the document, its meta withheld
-        if nd is not None and d.path and (_card_hits(d.path, None) or _known_cards(d.path, digits[di])[1]
-                                          or _redact_known(d.path, known)[1]):
-            nd = None                                    # what the scan found in its text is in its path, also its id
+        if nd is not None and d.path and (_card_hits(d.path, None) or _known_cards(d.path, digits[di])[1]):
+            nd = None                                    # a card number in its path, also its id
         if nd is None:
             stats["refused_secret_path"] += 1
             continue
         if withheld:
             stats["meta_withheld"] += 1
-        nd, fn, frules = _meta_known(nd, known)
+        keep = tuple(x for x in (d.path, d.title) if x)  # a finding's text is never looked for in these
+        nd, fn, frules = _meta_known(nd, known, keep)
+        under = _heading_known(d, di, found[di], heads[di])
         stats["redactions"] += mn + fn
         for r in mrules + frules:
             stats["redactions." + r] += 1
@@ -2432,7 +2543,7 @@ def redact_docs(docs, staging_dir):
             else:                                        # the card rule ran in the scan, after it too (_cards_after);
                 t, nc = _cards_in_stored(t, exempt)      # once more here, on this chunk alone, should one be left
                 head = t.find("\n") + 1 or len(t)        # its header: a heading or path a finding text may be in
-                h, nk, kr = _redact_known(t[:head], known)
+                h, nk, kr = _redact_known(t[:head], under.get(_header_line(ch.text), known) if under else known, keep)
                 t = h + t[head:]
                 n += nc + nk
                 rules = rules + [CARD_RULE] * nc + kr
