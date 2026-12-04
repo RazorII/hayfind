@@ -171,6 +171,14 @@ Nothing here has a date yet.
 - Later: a small helper app that setup builds and signs on your Mac, so Full Disk Access goes to that one app instead of to `/bin/bash`.
 - Later: search for pictures by what they show, as a separate module, once an evaluation has picked the model.
 
+### Only if a test shows it
+
+These depend on a test result, so they may never happen.
+
+- Osaurus without Ollama. On the Osaurus route today, Ollama runs the local model and Osaurus uses it. If a test on the same Mac shows Osaurus running the same model (Qwen or another) in its own engine about as fast as Ollama, or faster, the route drops Ollama and needs only Osaurus. Until then it keeps Ollama.
+
+If you have both apps on a Mac with Apple silicon, you can run that test yourself: [docs/runner-speed.md](docs/runner-speed.md) has the steps and the rules for a fair run. Send us what you get, faster or slower, in a [runner speed report](https://github.com/RazorII/hayfind/issues/new?template=4-runner-speed.yml).
+
 ## Contributing and security
 
 To report a bug or a search that missed, or to tell us how hayfind ran on your Mac, see [SUPPORT.md](SUPPORT.md): it says what a report needs, what never goes in one, and which Macs and setups we most want to hear from. To change the code, see [CONTRIBUTING.md](CONTRIBUTING.md). Report a security problem privately, as [SECURITY.md](SECURITY.md) says, not in a public issue.

@@ -1,0 +1,105 @@
+name: Runner speed report
+description: How fast Ollama and Osaurus ran the same model on your Mac.
+title: "Runner speed: "
+labels: ["test report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for running the test. Its results decide whether the Osaurus route can drop Ollama, so a report helps whatever it says. [docs/runner-speed.md](https://github.com/RazorII/hayfind/blob/main/docs/runner-speed.md) has the steps and the rules for a fair run. In the title, name the Mac's chip and memory and the pair, such as "Runner speed: M3, 24 GB, 4B".
+
+        Paste the table `table` printed, and drag in the file `combine` wrote. Both leave out paths, names and times of day, but this issue is public: read them before you post them. Never post an access key, either app's logs or chats, or a screenshot that shows a folder's name or path.
+  - type: dropdown
+    id: pair
+    attributes:
+      label: The pair you ran
+      options:
+        - 4B, qwen3.5:4b-nvfp4 and mlx-community/Qwen3.5-4B-nvfp4
+        - 27B NVFP4, qwen3.8:27b-nvfp4 and mlx-community/Qwen3.8-27B-nvfp4
+        - 27B DFlash 2, qwen3.8:27b-dflash2-nvfp4 and mlx-community/Qwen3.8-27B-nvfp4 with incoai/Qwen3.8-27B-DFlash2
+        - 27B MXFP8, qwen3.8:27b-mxfp8 and OsaurusAI/Qwen3.8-27B-MXFP8
+        - another model (say which under Notes)
+    validations:
+      required: true
+  - type: dropdown
+    id: speculative
+    attributes:
+      label: Osaurus's Speculative Decoding Mode during its run
+      description: In Osaurus's Settings, Server, Server Settings, Speculative Decoding.
+      options:
+        - Off (AR)
+        - Default
+        - On (Adaptive)
+        - I didn't check
+    validations:
+      required: true
+  - type: dropdown
+    id: drafter
+    attributes:
+      label: Osaurus's DFlash 2 Drafter during its run
+      description: In the same place, under Mode.
+      options:
+        - no folder selected
+        - a folder selected
+        - I didn't check
+    validations:
+      required: true
+  - type: textarea
+    id: table
+    attributes:
+      label: The table
+      description: What `python3 scripts/bench_runner_speed.py table pair.json` printed, pasted as it is.
+    validations:
+      required: true
+  - type: textarea
+    id: pair-file
+    attributes:
+      label: The pair file
+      description: Drag `pair.json`, the file `combine` wrote, into this field. It holds both runs and every sample.
+    validations:
+      required: true
+  - type: textarea
+    id: printed
+    attributes:
+      label: What the steps printed
+      description: |
+        Any line with `note:`, `failed:` or `refused:` in it, and the last line `combine` printed. A failed request's line can hold an app's own error message, so replace a path or a name in it by hand.
+      render: text
+  - type: textarea
+    id: running
+    attributes:
+      label: What else was running
+      description: The apps that stayed open during the runs, by name, and anything else that may have asked Ollama or Osaurus something, such as an agent or a phone, and whether `ollama ps` listed a model right after Osaurus's run. Say none if nothing.
+    validations:
+      required: true
+  - type: textarea
+    id: changed
+    attributes:
+      label: Settings you changed
+      description: |
+        Anything in either app that isn't at its default, such as Ollama's context length (the Osaurus route sets it to 64k), Osaurus's Model Memory, Sampling Defaults or Tokens Per Chunk, or a prefill tuning (`osaurus bench --tune-prefill`). Say none if none.
+    validations:
+      required: true
+  - type: dropdown
+    id: heat
+    attributes:
+      label: Did the Mac get hot?
+      options:
+        - "no"
+        - warm
+        - hot, or the fans got loud
+        - I didn't notice
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes
+      description: Another model you ran, with its Ollama tag and its Hugging Face id, a rule you couldn't keep, or anything that surprised you.
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Before you submit
+      options:
+        - label: I read everything above as it will be posted. That includes the table and the pair file, and none of it holds my file names, folder names or paths, a name of mine or of my Mac, a time of day or an access key.
+          required: true
