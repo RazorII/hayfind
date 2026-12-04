@@ -33,7 +33,11 @@ as it does in a chunk on its own: its text was then looked for in the document's
 in the title and every chunk's header line, which were redacted. A finding's text now never refuses a document or
 changes its title, and in header lines, extra strings, links and session-file paths it is redacted only outside the
 document's path and title as they stand there; a secret under a later heading is still taken out of the header lines
-that repeat that heading.
+that repeat that heading, on a file and on a page. Such words beside "app password" in one section, taken there as a
+chunk on its own always took them, were also redacted in another heading's header lines sections and thousands of
+characters away, in the header lines of their own section's heading thousands of characters before them, and in an
+extra string, a link and a session-file path; an app password's text is now redacted only in the header lines of the
+chunks under a heading it was found in, and those are stored as written.
 
 TestCardPattern, without gitleaks: the card rule's pattern began with its checks on what comes before a number, so
 re tried a match at every place in a text; it now starts with the number's first digit, and finds the same numbers.
@@ -657,21 +661,91 @@ class TestFindingTextElsewhere(Staging, unittest.TestCase):
                             for ch, new in zip(doc.chunks, got.chunks) if ch in holding))
         self.assertGreaterEqual(stats["redactions." + APP], len(holding) + 1)
 
+    def test_a_secret_under_a_later_page_heading_leaves_its_header_lines(self):
+        """The same on a page, whose header lines name the title and the address before the heading."""
+        pw = app_password()
+        text = text_of(prose(400, 155), "The mail app password is this one:", "## Key " + pw, prose(4000, 156),
+                       "## Garden", prose(400, 157))
+        doc = page_doc(text, "later")
+        holding = [ch for ch in doc.chunks if pw in ch.text]
+        self.assertGreaterEqual(len(holding), 2)
+        got, _stats = self.kept_one(doc)
+        for ch, new in zip(doc.chunks, got.chunks):
+            self.assertNotIn(pw, new.text)
+            if ch not in holding:
+                self.assertEqual(new.text, ch.text)
+        self.assertTrue(all(new.text.split("\n", 1)[0].endswith("Key " + APP_MARK)
+                            for ch, new in zip(doc.chunks, got.chunks) if ch in holding))
+
+    def near_and_far(self, doc, word):
+        """Every chunk but the one holding the words "app password" is stored as written, header line included;
+        that one has `word` redacted beside the words, as a chunk on its own always did."""
+        got, stats = self.kept_one(doc)
+        took = [ch.seq for ch in doc.chunks if "app password" in ch.text]
+        self.assertEqual(len(took), 1)
+        for ch, new in zip(doc.chunks, got.chunks):
+            if ch.seq in took:
+                self.assertIn("The app password steps: %s." % APP_MARK, new.text)
+            else:
+                self.assertEqual(new.text, ch.text)
+        self.assertEqual(stats["redactions"], 1)
+        return got
+
+    def test_a_word_near_the_words_leaves_a_later_heading(self):
+        """A 16-letter word or four 4-letter words beside the words "app password", which the rule takes there, and
+        the same words in a heading sections and thousands of characters on: that heading's header lines are stored
+        as written, as its own heading line is."""
+        for word in (WORD16, RUN4):
+            with self.subTest(word=word):
+                text = text_of("# Notes", "The app password steps: %s." % word, prose(3000, 170), "## Team " + word,
+                               prose(800, 171), "## Later", prose(800, 172))
+                doc = file_doc(text, "notes/header-%d.md" % len(word))
+                self.assertTrue([ch for ch in doc.chunks if ch.text.split("\n", 1)[0].endswith("Team " + word)])
+                self.near_and_far(doc, word)
+
+    def test_a_word_near_the_words_leaves_its_own_sections_heading(self):
+        """The same words in the heading of the section that ends with them, thousands of characters before them: the
+        section's header lines are stored as written."""
+        for word in (WORD16, RUN4):
+            with self.subTest(word=word):
+                text = text_of("# Notes", prose(300, 174), "## Team " + word, prose(5000, 175),
+                               "The app password steps: %s." % word, "## Later", prose(800, 176))
+                doc = file_doc(text, "notes/own-%d.md" % len(word))
+                heads = [ch for ch in doc.chunks if ch.text.split("\n", 1)[0].endswith("Team " + word)]
+                self.assertGreaterEqual(len(heads), 2)
+                self.assertNotIn("app password", heads[0].text)
+                self.near_and_far(doc, word)
+
+    def test_a_word_near_the_words_leaves_the_metadata(self):
+        """The same words in an extra string, a link and a session-file path are stored as written there: the meta
+        item's own scan reads those, and the app-password rule needs its words."""
+        text = text_of("# Notes", "The app password steps: %s." % WORD16, prose(400, 173))
+        doc = file_doc(text, "notes/meta.md")
+        doc = dataclasses.replace(doc, extra={"folder": "notes", "ext": "md", "eml_subject": "Team " + WORD16},
+                                  links=[C.Link("https://example.com/team/%s" % WORD16, "cited", None)],
+                                  files=[C.FileRef("work/%s.txt" % WORD16, "read", None)])
+        got = self.near_and_far(doc, WORD16)
+        self.assertEqual((got.extra, got.links, got.files), (doc.extra, doc.links, doc.files))
+
     def test_an_extra_string(self):
         """A finding's text in an extra string is redacted there; where an extra string repeats the title, the
-        title's text in it stays as the title does."""
-        pw = app_password()
-        text = text_of(prose(300, 160), "The mail app password is this one:", "## Key " + pw, prose(400, 161))
-        doc = file_doc(text, "notes/extra.md")
-        self.assertEqual(doc.title, "Key " + pw)
-        doc = dataclasses.replace(doc, extra={"folder": "notes", "ext": "md", "eml_subject": "Re: Key " + pw,
-                                              "eml_to": "the code " + pw})
-        got, _stats = self.kept_one(doc)
-        self.assertEqual(got.extra["eml_to"], "the code " + APP_MARK)
-        self.assertEqual(got.extra["eml_subject"], "Re: Key " + pw)
+        title's text in it stays as the title does. A token of a rule that needs its word anywhere, the word ending
+        one section and the token a line under the next heading, which the meta item alone never reads with it."""
+        token = "pat" + random_of(ALNUM, 14) + "." + random_of(HEX, 64)
+        mark = "[redacted: airtable-personnal-access-token]"
+        text = text_of("# Plan", prose(300, 160), "The airtable token is this one:", "## Access", token,
+                       prose(400, 161))
+        doc = dataclasses.replace(file_doc(text, "notes/extra.md"), title="Key " + token,
+                                  extra={"folder": "notes", "ext": "md", "eml_subject": "Re: Key " + token,
+                                         "eml_to": "the code " + token})
+        got, stats = self.kept_one(doc)
+        self.assertEqual(got.extra["eml_to"], "the code " + mark)
+        self.assertEqual(got.extra["eml_subject"], "Re: Key " + token)
         self.assertEqual(got.extra["folder"], "notes")
         for ch in got.chunks:
-            self.assertNotIn("## Key " + pw, ch.text)
+            self.assertNotIn(token, ch.text)
+        self.assertIn("## Access\n" + mark, "".join(ch.text for ch in got.chunks))
+        self.assertEqual(stats["chunks_withheld"], 0)
 
 
 # ------------------------------------------------------------------ the card rule's cost
