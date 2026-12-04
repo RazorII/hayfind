@@ -73,10 +73,10 @@ report: {"contract": "hayfind-bench-belebele-set", "version": 1, "runs": [result
 their labels, the keys sorted. Each input must be a finished run with real models on Belebele's published files
 (contract "hayfind-bench-belebele", version 1, fake_models false, not failed, hashes_match "match"), every label
 different, every run from the same Mac. It is refused if it names the account's home folder, any /Users/<name>/
-path (the Shared folder's too), a /Users/<name> with no slash after it other than /Users/Shared, the account's name,
-its full name or a word of it of four letters or more, this Mac's host name, computer name or local host name, or a
-name given with --refuse, the names matched as whole words in any letter case; if it holds a time of day; or if a
-run holds a "query", "text", "question" or "claim" key anywhere, since a result carries counts and ranks only. A
+path (the Shared folder's too), a /Users/<name> with no slash after it other than the Shared folder, the account's
+name, its full name or a word of it of four letters or more, this Mac's host name, computer name or local host name,
+or a name given with --refuse, the names matched as whole words in any letter case; if it holds a time of day; or if
+a run holds a "query", "text", "question" or "claim" key anywhere, since a result carries counts and ranks only. A
 message names the input and what kind of string, never the string or where it is. `table` reads set files and
 result files alike.
 

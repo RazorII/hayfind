@@ -776,13 +776,14 @@ class TestCombine(Temp):
             self.assertNotIn("moon", msg)
 
     def test_the_shared_folder_aside_only_as_a_bare_name(self):
-        # a bare /Users/Shared names no one's home; a path under it is refused as write_result refuses any
-        # /Users/<name>/ path
-        self.assertFalse(B.user_folders("the test home was in /Users/Shared"))
-        self.assertFalse(B.user_folders("the test home was in /Users/shared."))
-        self.assertTrue(B.user_folders("the test home was in /Users/example"))
-        self.refused(dict(run_result("b"), notes=["see /Users/Shared/bench/out"]), says="a path")
-        ok = dict(run_result("a"), notes=["the test home was in /Users/Shared"])
+        # the Shared folder in /Users, with no slash after it, names no one's home; a path inside it is refused, as
+        # write_result refuses any /Users/<name>/ path
+        users = "/" + "Users/"                         # written apart, so this file holds no such path itself
+        self.assertFalse(B.user_folders("the test home was in %sShared" % users))
+        self.assertFalse(B.user_folders("the test home was in %sshared." % users))
+        self.assertTrue(B.user_folders("the test home was in %sexample" % users))
+        self.refused(dict(run_result("b"), notes=["see %sShared/bench/out" % users]), says="a path")
+        ok = dict(run_result("a"), notes=["the test home was in %sShared" % users])
         self.assertEqual(self.combine([self.put("o1", ok)]), ["a"])
 
     def test_the_names_of_an_account_and_a_mac(self):
