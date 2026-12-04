@@ -27,12 +27,19 @@ What they hold the code to, each time on a user's folder 'Webkit' (read) renamed
     device, inode, mtime and ctime again: the store is refused;
   * on a FAT32 volume (an image as for exFAT), where the folder is deleted and made again holding the store, with its
     old times put back, and has its old identity again: the store is refused;
-  * a folder whose parent is swapped with another folder's parent between the folder's stat and its listing, and
-    swapped back after the read: the store is refused once it is back;
-  * reads under one folder on the home folder's volume list it once for each way it is spelled, and on an exFAT
-    volume every read lists it, also when HOME names that volume; and when the account's home folder is on a volume
-    other than the Mac's data volume (a share, by a stand-in for os.stat, as for a home folder on a network share;
-    and an exFAT volume), every read lists a folder on the home folder's volume, and one on the data volume too.
+  * a folder whose parent is swapped with another folder's parent right after the folder's first stat, and swapped
+    back after the read: the store is refused once it is back;
+  * the folder, its parent, its parent's parent, or its parent by a link to another folder, swapped right after the
+    folder's first stat and swapped back right after the listing (a stand-in for os.stat and os.scandir that does
+    each), so the path reaches the folder again, a parent's swap leaving its identity as it was: the store is refused
+    at once and later (skipped where no listing is kept, as below);
+  * reads under one folder on the home folder's volume list it once for each way it is spelled (skipped where the
+    account's home folder isn't on the Mac's data volume, since no listing is kept there), and on an exFAT volume
+    every read lists it, also when HOME names that volume; and when the account's home folder is on a volume other
+    than the Mac's data volume (a share, by a stand-in for os.stat, as for a home folder on a network share; and an
+    exFAT volume), every read lists a folder on the home folder's volume, and one on the data volume too.
+The stand-ins for os.stat and os.scandir take the folder a descriptor is open on by the path it names (os.fspath),
+since the kept listing stats and lists a folder through one.
 Every document and path here is invented.
 
 stdlib only; runs on /usr/bin/python3 3.9 and the venv.
@@ -45,6 +52,7 @@ import plistlib
 import pwd
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -58,6 +66,14 @@ from hayfind import guard as G               # noqa: E402
 HDIUTIL = "/usr/bin/hdiutil"
 STORE = "browser storage (WebKit)"
 SHARE_DEV = 0x2A000005                       # an invented device number: a share, not the home folder's volume
+
+
+def named(p):
+    """The path os.stat or os.scandir is given as `p`, or the path a folder's open descriptor names for itself
+    (os.fspath); None for a bare descriptor."""
+    if isinstance(p, (str, bytes, os.PathLike)):
+        return os.fsdecode(p)
+    return None
 
 
 class _Account(object):
@@ -88,7 +104,7 @@ def share_stat(folder, behind, step_ns, origin):
 
     def fake(p, *a, **kw):
         st = real_stat(p, *a, **kw)
-        if os.path.realpath(os.fsdecode(p)) != folder:
+        if named(p) is None or os.path.realpath(named(p)) != folder:
             return st
         o = origin[0]
         cut = [o + (t - o) // step_ns * step_ns - behind * 10 ** 9 for t in (st.st_mtime_ns, st.st_ctime_ns)]
@@ -104,7 +120,7 @@ def stand_in_stat(folder, behind, whole):
 
     def fake(p, *a, **kw):
         st = real_stat(p, *a, **kw)
-        if os.path.realpath(os.fsdecode(p)) != folder:
+        if named(p) is None or os.path.realpath(named(p)) != folder:
             return st
         if whole:
             cut = [(math.floor(t / 1e9) - behind) * 10 ** 9 for t in (st.st_mtime_ns, st.st_ctime_ns)]
@@ -140,7 +156,7 @@ def slow_scandir(folder, delay, listed):
     folder = os.path.realpath(folder)
 
     def fake(p=".", *a, **kw):
-        if isinstance(p, int) or os.path.realpath(os.fsdecode(p)) != folder:
+        if named(p) is None or os.path.realpath(named(p)) != folder:
             return real_scandir(p, *a, **kw)
         with real_scandir(p, *a, **kw) as it:
             entries = list(it)
@@ -148,6 +164,54 @@ def slow_scandir(folder, delay, listed):
         time.sleep(delay)
         return _Listed(entries)
     return mock.patch.object(os, "scandir", fake)
+
+
+class swapped_between_steps(object):
+    """In a `with`: right after _kept_listing's first stat of `folder`, `there()` runs once (the swap lands, so the
+    path reaches another folder); with `back_after_listing`, `back()` runs once right after the listing of what the
+    path then reaches has been read, before anything else (the swap is undone, so the path reaches `folder` again).
+    `fired` holds 'there' and 'back' as each runs."""
+
+    def __init__(self, folder, there, back, back_after_listing):
+        self.folder, self.there, self.back, self.after = os.path.normpath(folder), there, back, back_after_listing
+        self.fired = []
+        self._stat, self._scandir = os.stat, os.scandir
+        self._patches = [mock.patch.object(os, "stat", self.stat), mock.patch.object(os, "scandir", self.scandir)]
+
+    def stat(self, p, *a, **kw):
+        st = self._stat(p, *a, **kw)
+        if (not self.fired and isinstance(p, str) and os.path.normpath(p) == self.folder
+                and sys._getframe(1).f_code.co_name == "_kept_listing"):
+            self.fired.append("there")
+            self.there()
+        return st
+
+    def scandir(self, p=".", *a, **kw):
+        q = named(p)
+        if self.after and self.fired == ["there"] and q is not None and os.path.normpath(q) == self.folder:
+            with self._scandir(p, *a, **kw) as it:
+                entries = list(it)
+            self.fired.append("back")
+            self.back()
+            return _Listed(entries)
+        return self._scandir(p, *a, **kw)
+
+    def __enter__(self):
+        for x in self._patches:
+            x.start()
+        return self
+
+    def __exit__(self, *exc):
+        for x in reversed(self._patches):
+            x.stop()
+        return False
+
+
+def swap(a, b):
+    """Swaps the folders `a` and `b` by name."""
+    os.rename(a, a + ".x")
+    os.rename(b, a)
+    os.rename(a + ".x", b)
 
 
 def detach_at(mnt):
@@ -454,7 +518,7 @@ class KeptListingChecks(object):
                 self.refused(path)
 
     def test_a_folder_whose_parent_is_swapped_while_it_is_listed_and_swapped_back_is_listed_again(self):
-        # Between the folder's stat and its listing, its parent is swapped with another folder's parent, and it is
+        # Right after the folder's first stat, its parent is swapped with another folder's parent, and it is
         # swapped back after the read. The folder's own identity is the same throughout, so the other folder's
         # listing must not be kept under it.
         base = K.mkdtemp("hf-kl-swap-")
@@ -466,34 +530,73 @@ class KeptListingChecks(object):
         K.write(mine, "WebKit/a.md")                           # a store's folder
         K.write(os.path.join(b, "user"), "Webkit/a.md")        # a user's own folder
         path = os.path.join(mine, "webkit", "a.md")
-        real_scandir, armed = os.scandir, []
-
-        def swap():
-            os.rename(a, a + ".x")
-            os.rename(b, a)
-            os.rename(a + ".x", b)
-
-        def scandir(p=".", *args, **kw):
-            if armed and not isinstance(p, int) and os.path.normpath(os.fsdecode(p)) == mine:
-                armed.pop()()                                  # the swap lands between the stat and the listing
-            return real_scandir(p, *args, **kw)
         with mock.patch.object(C, "ROOTS", {"file": [Path(base)]}), K.settled(), \
-                mock.patch.object(os, "scandir", scandir):
-            armed.append(swap)
+                swapped_between_steps(mine, lambda: swap(a, b), None, False) as hook:
             self.assertEqual(G.safe_read_bytes(path), K.TEXT.encode())        # the user's file, while it is there
-            self.assertEqual(armed, [], "the folder wasn't listed")
-            swap()                                             # swapped back
+            self.assertEqual(hook.fired, ["there"], "the folder wasn't looked up")
+            swap(a, b)                                         # swapped back
             for _ in range(2):
                 self.refused(path)
+
+    def skip_unless_kept_on(self, folder):
+        """Skips the test when no listing can be kept for a folder in `folder`: the account's home folder isn't on
+        the Mac's data volume, or `folder` isn't on the home folder's volume."""
+        G._home_volume.cache_clear()                           # found again, as the account's home folder is now
+        dev = G._home_volume()
+        if dev is None:
+            self.skipTest("the account's home folder isn't on the Mac's data volume, so no listing is kept here")
+        if os.stat(folder).st_dev != dev:
+            self.skipTest("the temp folder isn't on the home folder's volume, so no listing is kept there")
+
+    def test_a_folder_or_a_parent_swapped_after_its_stat_and_swapped_back_after_its_listing_keeps_no_other_listing(
+            self):
+        # Right after the folder's first stat, the folder or a parent of it is swapped with another, so the path
+        # reaches a user's own folder; right after that folder's listing is read, the swap is undone, so the path
+        # reaches the store's folder again, whose own identity is what it was at the first stat (a parent's swap
+        # leaves the folder's device, inode, mtime and ctime as they were). The user's folder's listing must not be
+        # kept under the store folder's identity: once it is back, the store is refused, at once and later.
+        base = K.mkdtemp("hf-kl-swap-back-")
+        self.addCleanup(shutil.rmtree, base, True)
+        if not K.case_insensitive(base):
+            self.skipTest("the temp volume is case-sensitive")
+        self.skip_unless_kept_on(base)
+
+        def link_there(a, b):
+            os.rename(a, a + ".x")
+            os.symlink(b, a)
+
+        def link_back(a, b):
+            os.unlink(a)
+            os.rename(a + ".x", a)
+        cases = {                                              # where the store's folder is, and what is swapped
+            "its parent": ("A/user", "A", "B", swap, swap),
+            "its parent's parent": ("A/in/user", "A", "B", swap, swap),
+            "its parent, by a link to the other": ("A/user", "A", "B", link_there, link_back),
+            "the folder itself": ("A/user", "A/user", "A/other", swap, swap),
+        }
+        for i, (case, (rel, x, y, there, back)) in enumerate(sorted(cases.items())):
+            with self.subTest(swapped=case):
+                top = os.path.join(base, "%d" % i)
+                mine, a, b = (os.path.join(top, r) for r in (rel, x, y))
+                K.write(mine, "WebKit/a.md")                   # a store's folder
+                K.write(os.path.join(top, rel.replace(x, y, 1)), "Webkit/a.md")   # a user's own folder
+                path = os.path.join(mine, "webkit", "a.md")
+                with mock.patch.object(C, "ROOTS", {"file": [Path(base)]}), K.settled(), \
+                        swapped_between_steps(mine, lambda: there(a, b), lambda: back(a, b), True) as hook:
+                    self.assertEqual(G.safe_read_bytes(path), K.TEXT.encode())    # read while the swap was there
+                    self.assertEqual(hook.fired, ["there", "back"], "the swap didn't land between the steps")
+                    for _ in range(2):
+                        self.refused(path)
 
     def test_a_folder_on_the_home_folder_s_volume_keeps_its_listing_and_one_on_another_volume_is_listed_each_time(
             self):
         # Every folder counts as settled. Each document is read through two spellings of its folder's parent.
-        mnt = self.exfat()
         home = K.mkdtemp("hf-kl-home-")
         self.addCleanup(shutil.rmtree, home, True)
         if not K.case_insensitive(home):
             self.skipTest("the temp volume is case-sensitive")
+        self.skip_unless_kept_on(home)
+        mnt = self.exfat()
         n = 4
 
         def listings(base):
