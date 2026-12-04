@@ -3,13 +3,14 @@ state folder. test_s_state_folder_make (/usr/bin/python3) and test_v_state_folde
 each on its own interpreter.
 
 Only `hayfind setup` makes the state folder (0700, excluded from Time Machine before anything lands in it), and it
-leaves each folder in it 0700. Every other place that makes a folder inside it goes through
-hayfind.statefolder.make(), and the job's shell programs through their state_dir function:
+leaves each folder in it 0700. The commands off the search path and the job programs make most of their folders
+inside it with hayfind.statefolder.make(), the job's shell programs with their state_dir function:
 
 - HelperChecks: make() never makes the state folder (without one it raises Missing, a FileNotFoundError whose text is
   the one wording), makes each missing folder below it 0700 whatever the umask, closes one it finds open to other
   accounts and leaves the state folder itself and a link as they are; a folder outside the state folder is made with
-  its parents, as before.
+  its parents, as before, and so is a path that climbs out of the state folder with `..` after it: no folder outside
+  the state folder is set to 0700 through it.
 - MakerChecks: each place that makes a folder inside the state folder, called in a child on this interpreter: with
   the state folder missing under a missing folder it makes nothing (the ones that would make a folder in it refuse
   with the one wording; notify falls back to the logs folder outside it, the plug-in deploy switch to none); with the
@@ -162,6 +163,31 @@ class HelperChecks(object):
                 with self.assertRaises(OSError):
                     self.SF.make(path, self.home)
         self.assertTrue(os.path.isfile(os.path.join(self.home, "run")))
+
+    def test_a_path_that_climbs_out_with_dotdot_is_not_inside_it(self):
+        """A path with `..` after the state folder is never taken as a folder inside it (_below gives None), so
+        make() sets no folder outside the state folder to 0700 through it: not the folder holding the state folder,
+        not a folder beside it, and not the state folder itself. Only the folder asked for, when it is new, is made
+        (0700, with its parents), as for any folder outside."""
+        self.make_home(0o750)
+        above = os.path.dirname(self.home)
+        os.chmod(above, 0o755)
+        beside = os.path.join(above, "beside")
+        os.mkdir(beside)
+        os.chmod(beside, 0o755)
+        for parts in (("..",), ("..", "beside"), ("run", "..", ".."), ("..", "state", "run"), ("run", "..", "x")):
+            with self.subTest(parts=parts):
+                self.assertIsNone(self.SF._below(os.path.join(self.home, *parts), self.home))
+        self.assertIsNotNone(self.SF._below(os.path.join(self.home, "run..", "x"), self.home))
+        for parts in (("..",), ("..", "beside"), ("..", "state")):
+            with self.subTest(parts=parts):
+                got = self.SF.make(os.path.join(self.home, *parts), self.home)
+                self.assertEqual(got, Path(os.path.join(self.home, *parts)))
+                self.assertEqual((mode(above), mode(beside), mode(self.home)), (0o755, 0o755, 0o750))
+        made = self.under_umask(0o022, self.SF.make, os.path.join(self.home, "..", "beside", "new"), self.home)
+        self.assertEqual(mode(made), 0o700)
+        self.assertEqual((mode(above), mode(beside), mode(self.home)), (0o755, 0o755, 0o750))
+        self.assertEqual(sorted(os.listdir(above)), ["beside", "state"])
 
     def test_the_state_folder_itself_is_left_as_it_is(self):
         self.make_home(0o750)
