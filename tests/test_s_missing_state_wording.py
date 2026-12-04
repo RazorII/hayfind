@@ -61,8 +61,8 @@ class TestMissingStateWording(unittest.TestCase):
 
     def test_the_server_logs_the_one_wording_and_exits(self):
         sock = os.path.join(self.tmp, "s.sock")
-        r = subprocess.run([sys.executable, "-I", "-B", str(LIBEXEC / "hayfind-run"), "server", "serve", "--bind", sock],
-                           env=self.env(), capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL,
+        argv = [sys.executable, "-I", "-B", str(LIBEXEC / "hayfind-run"), "server", "serve", "--bind", sock]
+        r = subprocess.run(argv, env=self.env(), capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL,
                            cwd=self.tmp)
         self.assertEqual(r.returncode, EXIT_NO_HOME, r.stdout + r.stderr)
         lines = [ln for ln in r.stderr.splitlines() if "doesn't exist" in ln]
