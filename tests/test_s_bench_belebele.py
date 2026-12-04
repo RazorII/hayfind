@@ -392,13 +392,15 @@ class TestRefusals(Temp):
         os.symlink(os.path.join(self.home, "Documents"), str(self.tmp / "link"))
         self.refused(str(self.tmp / "link" / "th"))
 
-    def test_a_folder_in_use_and_one_this_script_made(self):
+    def test_a_folder_in_use_even_one_this_script_made(self):
         th = self.tmp / "th"
         th.mkdir()
+        self.assertEqual(B.check_test_home(str(th), self.home), os.path.realpath(str(th)))     # empty
         (th / "something").write_text("x")
         self.refused(str(th))
-        (th / B.MARKER).write_text("{}")
-        self.assertEqual(B.check_test_home(str(th), self.home), os.path.realpath(str(th)))
+        (th / "something").unlink()
+        (th / B.MARKER).write_text("{}")                                 # an earlier run's, even one that stopped
+        self.refused(str(th))
         f = self.tmp / "file"
         f.write_text("x")
         self.refused(str(f))
@@ -488,6 +490,25 @@ class TestRunThatFails(Temp):
                          {"embedder": "nemotron3-8b", "reranker": "nemotron35-rerank-8b"})
         for d in (th, th / ".hayfind", th / ".config" / "hayfind"):
             self.assertEqual(oct(d.stat().st_mode & 0o777), "0o700")
+
+    def test_a_test_home_in_use_is_refused_before_anything_is_written(self):
+        write_data(self.tmp / "data")
+        th = self.tmp / "th"
+        (th / ".config" / "hayfind").mkdir(parents=True)
+        (th / B.MARKER).write_text('{"label": "earlier"}', encoding="utf-8")
+        (th / ".config" / "hayfind" / "profile.json").write_text("{}", encoding="utf-8")
+        with self.assertRaises(B.Refused) as cm:
+            B.Run(run_args(self.tmp))                                    # an earlier run's test home
+        self.assertIn("isn't empty: give each run its own --test-home", str(cm.exception))
+        th2 = self.tmp / "th2"
+        run = B.Run(run_args(self.tmp, test_home=str(th2)))              # not there when checked ...
+        th2.mkdir()
+        (th2 / "something").write_text("x", encoding="utf-8")            # ... and in use when the run starts
+        with self.assertRaises(B.Refused):
+            run.run()
+        self.assertFalse((self.tmp / "out").exists())                    # no out folder, no result-failed.json
+        self.assertEqual(sorted(p.name for p in th2.iterdir()), ["something"])
+        self.assertEqual(json.loads((th / B.MARKER).read_text(encoding="utf-8")), {"label": "earlier"})
 
     def test_the_command_line_says_failed_and_refused(self):
         write_data(self.tmp / "data")

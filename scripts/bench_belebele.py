@@ -47,8 +47,8 @@ instead when a run fails, and OUT/logs/ (the model process's output, local only:
 
 What it never does. It refuses a test home that is the account's home folder, holds it, or lies inside hayfind's own
 state or profile folders, the uv, cache or config folders, ~/Library, ~/Documents, ~/Desktop or ~/Downloads; and a
-test home that is already in use, unless this script made it. It never sets a state folder outside the test home,
-loads no job into launchd and starts no hayfind server.
+test home that isn't empty, so each run needs a test home of its own. It never sets a state folder outside the test
+home, loads no job into launchd and starts no hayfind server.
 
 result.json (contract "hayfind-bench-belebele", version 1):
     run, fake_models, date (the UTC day the run ended), wall_s, machine{model, chip, memory_gb, macos, macos_build,
@@ -434,7 +434,7 @@ MARKER = ".bench-test-home.json"
 
 def check_test_home(th, home=None):
     """Why the test home `th` can't be used (Refused), else its absolute, resolved path. Compared as written and
-    resolved; a folder that exists must be empty or carry this script's marker."""
+    resolved; a folder that exists must be empty, so every run has a test home of its own."""
     home = home or account_home()
     if not os.path.isabs(str(th)):
         raise Refused("the test home must be an absolute path")
@@ -455,8 +455,8 @@ def check_test_home(th, home=None):
         up = os.path.dirname(up)
     if os.path.lexists(given) and not os.path.isdir(given):
         raise Refused("%s exists and isn't a folder" % th)
-    if os.path.isdir(given) and os.listdir(given) and not os.path.isfile(os.path.join(given, MARKER)):
-        raise Refused("%s isn't empty and this script didn't make it" % th)
+    if os.path.isdir(given) and os.listdir(given):
+        raise Refused("%s isn't empty: give each run its own --test-home" % th)
     return real
 
 
@@ -623,6 +623,9 @@ class Run(object):
         return e
 
     def make_home(self):
+        """The test home, made only if it is still empty: before anything is written to it or to --out."""
+        if os.path.isdir(self.th) and os.listdir(self.th):
+            raise Refused("%s isn't empty: give each run its own --test-home" % self.a.test_home)
         os.makedirs(self.th, mode=0o700, exist_ok=True)
         os.chmod(self.th, 0o700)
         write_json(os.path.join(self.th, MARKER), {"made_by": "scripts/bench_belebele.py", "label": self.a.label})
@@ -633,8 +636,6 @@ class Run(object):
         os.makedirs(cfg, mode=0o700, exist_ok=True)
         for p in (os.path.dirname(cfg), cfg):
             os.chmod(p, 0o700)
-        if os.path.exists(self.profile_path):
-            raise Refused("%s has a profile already" % self.a.test_home)
         write_json(self.profile_path, make_profile(self.a.tier, self.embedder, self.reranker, self.lock_dir))
 
     def clone_weights(self):
@@ -679,8 +680,8 @@ class Run(object):
         items = load_items(a.data, langs, expect=not a.accept_other_data)
         if (self.out / "result.json").exists():
             raise Refused("%s holds a result already: give each run its own --out" % self.out)
-        self.out.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.make_home()
+        self.out.mkdir(mode=0o700, parents=True, exist_ok=True)
         result = {"contract": CONTRACT, "version": SCRIPT_VERSION, "run": a.label, "fake_models": bool(a.fake_models),
                   "machine": machine(), "notes": self.notes, "script_sha256": SCRIPT_SHA256,
                   "hayfind": {"version": hayfind_version(self.src)},
