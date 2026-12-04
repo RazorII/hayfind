@@ -74,9 +74,12 @@ result.json (contract "hayfind-bench-scifact", version 1):
            recall@50}, server_peak_mb, idle{after_s, phys_footprint_mb}, per_query[{qid, client_ms, server_ms,
            ndcg@10, recall@10, recall@50, mode_used}]}},
     samples[{t_s, phase, thermal, thermal_state, pressure, mem_available_pct, swap_used_mb}],
-    throttling{verdict, why, slice_ratio_last_vs_first}, notes[]
+    throttling{verdict, why, slice_ratio_last_vs_first}, notes[], script_sha256
 
-The published set. `combine` puts several runs' result.json files into one file, the one a results page links to:
+script_sha256 is the SHA-256 of this script's own file as it ran, so a run says which version of the script made it.
+The version goes up whenever a change to this script measures or judges differently, so runs of one version compare.
+
+The published set. `combine` puts several runs' result.json files into one file, the one to attach to a SciFact report:
 {"contract": "hayfind-bench-scifact-set", "version": 1, "runs": [result, ...]}, the runs in the order of their
 labels, the keys sorted. Each run's start and end are kept as their UTC date only, so a published set gives no time
 of day. Each input must be a finished run with real models (contract "hayfind-bench-scifact",
@@ -124,6 +127,19 @@ import urllib.request
 from pathlib import Path
 
 SCRIPT_VERSION = 1
+
+
+def _own_sha256():
+    """The SHA-256 of this script's own file as it runs, or None where the file can't be read."""
+    try:
+        with open(os.path.abspath(__file__), "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+    except OSError:
+        return None
+
+
+# Written into every result as script_sha256, so a run says which version of the script made it.
+SCRIPT_SHA256 = _own_sha256()
 CONTRACT = "hayfind-bench-scifact"
 SET_CONTRACT, SET_VERSION = "hayfind-bench-scifact-set", 1       # combine's one published file of several runs
 QUERY_TEXT_KEYS = ("query", "text", "question", "claim")         # what a run's result never holds
@@ -1252,7 +1268,7 @@ class Runner(object):
             raise Refused("%s holds a result already: give each run its own --out" % self.out)
         self.make_home()
         result = {"contract": CONTRACT, "version": SCRIPT_VERSION, "run": a.label, "fake_models": bool(a.fake_models),
-                  "started_utc": utc_now(), "machine": machine(), "notes": self.notes,
+                  "started_utc": utc_now(), "machine": machine(), "notes": self.notes, "script_sha256": SCRIPT_SHA256,
                   "dataset": {"repos": [CORPUS_REPO, QRELS_REPO],
                               "revisions": {k: v["revision"] for k, v in man["sources"].items()},
                               "files": {k: v["sha256"] for k, v in man["files"].items()}, "counts": man["counts"],

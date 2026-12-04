@@ -5,7 +5,7 @@ the profile it writes (read back by hayfind's own config), the parsing of a cann
 parsers, the result's privacy check, the table, every refusal, its collect step through the real command line
 with fake models (HAYFIND_FAKE_MODELS=1) on a stand-in corpus, the set file combine publishes (its refusals, the
 names it refuses, query texts against a stand-in data folder, its runs' dates and no time of day, the table it
-gives, no search-log shape), and run's
+gives, no search-log shape), the script's own SHA-256 in every result, and run's
 options, which keep their names and defaults.
 
     scripts/run-tests.sh test_s_bench_scifact
@@ -15,6 +15,7 @@ Standard library only. Nothing reaches the network; every folder it writes is a 
 from __future__ import annotations
 
 import argparse
+import ast
 import contextlib
 import hashlib
 import importlib.util
@@ -999,6 +1000,41 @@ PINNED_OPTIONS = {
               ("answers", [], None, True, "_StoreAction", None, None, "+")],
     "table": [("results", [], None, True, "_StoreAction", None, None, "+")],
 }
+
+
+@needs_script
+class TestTheScriptsOwnSha256(Temp):
+    def result_literals(self):
+        """The dict literals in the script that start a run's result: those with its contract and start."""
+        out = []
+        for node in ast.walk(ast.parse(SCRIPT.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Dict):
+                keys = [k.value if isinstance(k, ast.Constant) else None for k in node.keys]
+                if "contract" in keys and "started_utc" in keys:
+                    out.append(dict(zip(keys, node.values)))
+        return out
+
+    def test_the_result_names_the_scripts_own_sha256(self):
+        own = hashlib.sha256(SCRIPT.read_bytes()).hexdigest()
+        self.assertEqual(B.SCRIPT_SHA256, own)
+        literals = self.result_literals()
+        self.assertEqual(len(literals), 1)
+        value = literals[0].get("script_sha256")
+        self.assertTrue(isinstance(value, ast.Name) and value.id == "SCRIPT_SHA256", ast.dump(value) if value else None)
+
+    def test_combine_keeps_it_as_the_run_wrote_it(self):
+        home = str(self.tmp / "acct")
+        os.makedirs(home)
+        paths = []
+        for label in ("pro-t1", "air-t1"):
+            d = self.tmp / ("out-" + label)
+            d.mkdir()
+            (d / "result.json").write_text(json.dumps(run_result(label, script_sha256=B.SCRIPT_SHA256)),
+                                           encoding="utf-8")
+            paths.append(str(d / "result.json"))
+        B.combine(paths, self.tmp / "set.json", home=home, names=[])
+        doc = json.loads((self.tmp / "set.json").read_text(encoding="utf-8"))
+        self.assertEqual([r["script_sha256"] for r in doc["runs"]], [B.SCRIPT_SHA256] * 2)
 
 
 @needs_script
