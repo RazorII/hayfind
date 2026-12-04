@@ -3137,8 +3137,12 @@ def table(pair):
         c = overall.get(key) or {}
         lines.append("| %s | %s | | | %s | %s |" % ("Overall" if i == 0 else "", label, _x(c.get("ratio")),
                                                     _cell(c.get("verdict"))))
+    verdict = pair.get("verdict")
+    if planned in MATCHED_PAIRS and verdict == "not comparable":
+        # a pair as its matched pair plans: its file keeps "not comparable", and the line says prefill was judged
+        verdict = "not comparable on decode; prefill judged, as the matched pair %s plans" % planned
     lines += ["", "Verdict: %s. \"About as fast\" means each runner reaches at least %s of the other's rate; "
-              "overall is the median of the sizes' ratios." % (pair.get("verdict"), _share(pair.get("tolerance")))]
+              "overall is the median of the sizes' ratios." % (verdict, _share(pair.get("tolerance")))]
     return "\n".join(lines) + "\n"
 
 

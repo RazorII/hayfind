@@ -3847,6 +3847,27 @@ class TestWhatTheTextsSay(CombineCase):
         before, after = osaurus_text.split("(%s)")
         self.assertRegex(err, self.said(before % "osaurus", after))
 
+    def test_the_verdict_line_of_a_pair_planned_for_prefill_only(self):
+        ollama = run_doc(model=NVFP4_27B[0], draft_head=dict(MTP_HEAD), speculative__value="on")
+        doc = self.pair(a=ollama, b=run_doc("osaurus", NVFP4_27B[1]))
+        self.assertEqual((doc["planned_prefill_only"], doc["verdict"]), ("qwen3.8-27b-nvfp4", "not comparable"))
+        planned = ("Verdict: not comparable on decode; prefill judged, as the matched pair qwen3.8-27b-nvfp4 plans. "
+                   "\"About as fast\" means each runner reaches at least 90% of the other's rate; overall is the "
+                   "median of the sizes' ratios.")
+        self.assertEqual(B.table(doc).splitlines()[-1], planned)
+        code, out, err = main_of(["table", str(self.last_pair)])
+        self.assertEqual((code, out.splitlines()[-1]), (0, planned), err)
+        self.assertEqual(json.loads(self.last_pair.read_text(encoding="utf-8"))["verdict"], "not comparable")
+        # every other pair: the line as it was
+        self.assertEqual(B.table(self.pair()).splitlines()[-1], ("Verdict: comparable. \"About as fast\" means each "
+                                                                 "runner reaches at least 90% of the other's rate; "
+                                                                 "overall is the median of the sizes' ratios."))
+        thought = self.pair(b=run_doc("osaurus", OSA_MODEL, thinking__seen=True))
+        self.assertEqual((thought["planned_prefill_only"], thought["verdict"]), (None, "not comparable"))
+        self.assertEqual(B.table(thought).splitlines()[-1], ("Verdict: not comparable. \"About as fast\" means each "
+                                                             "runner reaches at least 90% of the other's rate; overall "
+                                                             "is the median of the sizes' ratios."))
+
 
 if __name__ == "__main__":
     unittest.main()
