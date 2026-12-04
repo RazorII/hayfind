@@ -473,6 +473,21 @@ def _home_volume():
     return None
 
 
+class _OpenFolder(int):
+    """A folder's descriptor, open for _kept_listing, that also names the path it was opened by. os.stat and
+    os.scandir take it as the descriptor it is (an int: a descriptor is taken before a path), so the folder's identity
+    and its listing both come from the one folder that was opened, wherever its path leads by then; os.fspath gives
+    the path, so whatever wraps os.stat or os.scandir to see which folder they reach is given the folder's path."""
+
+    def __new__(cls, fd, path):
+        self = int.__new__(cls, fd)
+        self.path = path
+        return self
+
+    def __fspath__(self):
+        return self.path
+
+
 def _kept_listing(real):
     """The listing of the resolved folder `real` (_Names), _NO_FOLDER or None, as _listing says, kept across lookups
     (and so across safe_opens) while the folder is unchanged, so reads under one folder list its parent once for
@@ -482,33 +497,48 @@ def _kept_listing(real):
     its mtime and ctime, and a folder made again gets a new inode. A folder on any other volume (an external disk, a
     memory card, a share) is listed on every lookup: there a change can leave its device, inode, mtime and ctime as
     they were (times kept in coarse steps by a clock behind this one, or put back by a program where ctime is a copy
-    of mtime, as on FAT and exFAT, and FAT gives a folder made again its old inode). The folder is stat'ed before it
-    is listed and again after, and its listing is kept only when both give the same device, inode, mtime and ctime,
-    so a folder or a parent swapped while it was listed, and still swapped when it is stat'ed again, leaves no
-    listing behind; a kept listing serves only while the folder's are still those. A folder changed within the last
-    _SETTLED seconds is listed and not kept, so a change in the same step of its times can't be hidden. At most
-    _KEPT_MAX folders are kept (each step on _KEPT is one dict operation, so threads need no lock); the guard rules
-    that let _listing reach the folder are applied on every lookup, kept or not."""
+    of mtime, as on FAT and exFAT, and FAT gives a folder made again its old inode). A kept listing serves while a
+    stat of `real` gives the identity it was kept with: the device, inode, mtime and ctime of the folder it lists.
+    Otherwise the folder is opened (as a folder, and not through a link in its own place: a link found there since
+    it was resolved can't be told), its identity is read from that descriptor, it is listed through the same
+    descriptor, and its identity is read again; the listing is kept, with that identity, only when both reads give
+    the same. So a kept listing is always the listing of the folder whose identity it is kept with, whatever a swap
+    of the folder or of a parent, made and undone at any step, put at the path meanwhile: another folder's listing
+    is kept under that other folder's identity, which a stat of the path no longer gives once the swap is undone,
+    so it serves nothing. A folder changed while it was listed, or within the last _SETTLED seconds, is listed and
+    not kept, so a change in the same step of its times can't be hidden. At most _KEPT_MAX folders are kept (each
+    step on _KEPT is one dict operation, so threads need no lock); the guard rules that let _listing reach the
+    folder are applied on every lookup, kept or not."""
     try:
         st = os.stat(real)
     except OSError as e:
         return _NO_FOLDER if e.errno in (errno.ENOENT, errno.ENOTDIR) else None
-    ident = _identity(st)
     kept = _KEPT.get(real)
-    if kept is not None and kept[0] == ident:
+    if kept is not None and kept[0] == _identity(st):
         return kept[1]
-    keep = st.st_dev == _home_volume() and time.time() - max(st.st_mtime, st.st_ctime) > _SETTLED
     try:
-        with os.scandir(real) as it:
-            names = [C.nfc(e.name) for e in it]
+        fd = _OpenFolder(os.open(real, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW), real)
     except OSError as e:
-        return _NO_FOLDER if e.errno in (errno.ENOENT, errno.ENOTDIR) else None
-    listing = _Names(real, names)
-    if keep:
+        if e.errno == errno.ENOENT or (e.errno == errno.ENOTDIR and not stat.S_ISDIR(st.st_mode)):
+            return _NO_FOLDER
+        return None                                      # a link in its place now, or it can't be opened
+    try:
         try:
-            keep = _identity(os.stat(real)) == ident    # the folder listed is the folder stat'ed
-        except OSError:
-            keep = False
+            st = os.stat(fd)                             # the folder opened, by its descriptor
+            ident = _identity(st)
+            keep = st.st_dev == _home_volume() and time.time() - max(st.st_mtime, st.st_ctime) > _SETTLED
+            with os.scandir(fd) as it:                   # listed through the same descriptor
+                names = [C.nfc(e.name) for e in it]
+        except OSError as e:
+            return _NO_FOLDER if e.errno in (errno.ENOENT, errno.ENOTDIR) else None
+        if keep:
+            try:
+                keep = _identity(os.stat(fd)) == ident  # unchanged while it was listed
+            except OSError:
+                keep = False
+    finally:
+        os.close(fd)
+    listing = _Names(real, names)
     if not keep:
         _KEPT.pop(real, None)
         return listing
