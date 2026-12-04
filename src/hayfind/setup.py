@@ -856,8 +856,9 @@ def server_program(args):
 
 def render(kind, state, env=None, prefix=None):
     """(label, the job's plist as bytes): launchd/<kind>.plist.in with each whole @NAME@ string filled, and
-    non_default_env's variables in EnvironmentVariables. The server job runs on /usr/bin/python3 -I -B marked
-    STDLIB_SERVER when server_on_system_python says why."""
+    non_default_env's variables in EnvironmentVariables. The server job runs its interpreter with -I -B (the
+    template's): the venv's Python, or /usr/bin/python3 marked STDLIB_SERVER when server_on_system_python says
+    why."""
     if kind not in labels.KINDS:
         raise ValueError("unknown job kind %r" % kind)
     with open(str(TEMPLATES / ("%s.plist.in" % kind)), "rb") as f:
@@ -867,7 +868,7 @@ def render(kind, state, env=None, prefix=None):
     d.setdefault("EnvironmentVariables", {}).update(non_default_env(env))
     if kind == "server" and server_on_system_python(state, env):
         args = d["ProgramArguments"]
-        d["ProgramArguments"] = [SYSTEM_PYTHON, "-I", "-B"] + list(args[1:])
+        d["ProgramArguments"] = [SYSTEM_PYTHON] + list(args[1:])         # the template's -I -B stay
         d["EnvironmentVariables"][STDLIB_SERVER] = "1"
     return d["Label"], plistlib.dumps(d, fmt=plistlib.FMT_XML, sort_keys=False)
 

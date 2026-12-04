@@ -1280,7 +1280,7 @@ def _turn_away(listener, other, grace):
 def serve(mode, bind_path=None, idle_s=C.IDLE_EXIT_S, read_timeout=READ_TIMEOUT_S, gpu_wait=GPU_WAIT_S,
           grace=LAUNCHD_GRACE_S):
     if not C.HOME.is_dir():
-        _say("%s doesn't exist: `hayfind setup` creates it" % C.HOME)
+        _say("%s doesn't exist: `hayfind setup` creates it, with its Time Machine exclusion" % C.HOME)
         return EXIT_NO_HOME
     C.P.run.mkdir(mode=0o700, exist_ok=True)
     listener = None
