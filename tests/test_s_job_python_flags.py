@@ -99,8 +99,9 @@ def calls(name):
 # sudo and arch (by name or by any path, with their options, a bare -- among them, and timeout's duration), before
 # it, in any order. A prefix's option takes the next word as its value only when it is one of the options that take
 # a value (nice -n, caffeinate -t, xargs -I, sudo -u or --user, env -u, timeout -s, exec -a, ...): any other is a
-# flag, so the word after it is the command. command and time take only -p, exec only -c, -l and -a NAME, and arch
-# its own: -arch NAME, -e NAME=VALUE, -d NAME and any other one-dash word (-x86_64, -arm64e, -32).
+# flag, so the word after it is the command. command takes only -p, time (/usr/bin/time's) -a, -h, -l, -p and
+# -o FILE, exec only -c, -l and -a NAME, and arch its own: -arch NAME, -e NAME=VALUE, -d NAME and any other one-dash
+# word (-x86_64, -arm64e, -32).
 WORD = r"""(?:"[^"]*"|'[^']*'|\\.|[^\s()|;&<>"'\\])+"""
 CASE_ARM = r"""(?:^|;;&?|;&|\bin\s)\s*\(?\s*%s(?:\s*\|\s*%s)*\s*\)""" % (WORD, WORD)
 VALUE = r"""(?:"[^"]*"|'[^']*'|[^\s;&|()]+)"""
@@ -116,7 +117,7 @@ PREFIXES = {
     "sudo": ("CDcghpRrTtUu", ("chdir", "chroot", "close-from", "command-timeout", "group", "host", "other-user",
                                "prompt", "role", "type", "user"), None, 0),
     "taskpolicy": ("dgcpmjPStl", (), None, 0),
-    "time": ("", (), "p", 0),
+    "time": ("o", (), "ahlp", 0),
     "timeout": ("ks", ("kill-after", "signal"), None, 1),
     "xargs": ("EIJLnPRSs", ("arg-file", "delimiter", "eof", "max-args", "max-chars", "max-lines", "max-procs",
                             "process-slot-var"), None, 0),
@@ -398,7 +399,11 @@ class TestCallCheck(unittest.TestCase):
                      'env -i -u A -- "$MODRUN" notify a b', 'command -p "$CLI" gc', 'timeout -s KILL 5 "$CLI" gc',
                      'timeout --signal TERM -k 2 60 "$MODRUN" notify a b', 'exec -a job "$CLI" gc',
                      'exec -c "$MODRUN" notify a b', 'time -p "$CLI" gc', '/usr/bin/time -p "$CLI" gc',
-                     'if time -p "$CLI" x; then :; fi', 'nohup env -i "$CLI" gc &', 'arch "$CLI" gc',
+                     'if time -p "$CLI" x; then :; fi', '/usr/bin/time -l "$CLI" gc', 'time -h "$CLI" gc',
+                     '/usr/bin/time -o t.txt "$CLI" gc', '/usr/bin/time -a -o t.txt -l "$MODRUN" notify a b',
+                     '/usr/bin/time -lp "$CLI" gc', '/usr/bin/time -ao t.txt "$CLI" gc',
+                     '/usr/bin/time -ot.txt "$CLI" gc', '/usr/bin/time -o t.txt -- "$CLI" gc',
+                     'nohup env -i "$CLI" gc &', 'arch "$CLI" gc',
                      'arch -x86_64 "$CLI" gc', 'arch -arm64e "$CLI" gc',
                      '/usr/bin/arch -arch arm64 "$MODRUN" notify a b', 'arch -e A=1 -arm64 "$CLI" gc',
                      'arch -d HOME -arm64 hayfind collect', '"${CLI:-$LIBEXEC/hayfind}" gc', '${MODRUN:?} notify a b',
@@ -408,6 +413,7 @@ class TestCallCheck(unittest.TestCase):
                          'command -V hayfind', 'sudo --user bob "$PY" -I -B "$CLI" gc', 'env -i "$PY" -I -B "$CLI" gc',
                          'env -u HOME /usr/bin/python3 -I -B "$CLI" gc', 'timeout -s KILL 5 "$PY" -I -B "$CLI" gc',
                          'exec -a job "$PY" -I -B "$MODRUN" notify a b', 'time -p "$PY" -I -B "$CLI" x',
+                         '/usr/bin/time -l "$PY" -I -B "$CLI" x', 'time -a -o t.txt /usr/bin/python3 -I -B "$CLI" x',
                          'arch -arm64 /usr/bin/python3 -I -B "$CLI" x', 'echo "a b) $CLI"', 'echo "arch $CLI"',
                          '"$PY" -I -B "${CLI:-$LIBEXEC/hayfind}" gc', 'echo "${CLI:?}"', '[ -x "${MODRUN:-}" ]')
 

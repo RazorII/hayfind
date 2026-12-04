@@ -139,10 +139,10 @@ class TestTheServerJobFollowsAChangeOfTier(EndToEnd):
         args = list(job["ProgramArguments"])
         self.assertEqual(args[0], str(venv), "a venv: the job runs it, tier 0 or not")
         self.assertNotIn(S.STDLIB_SERVER, job["EnvironmentVariables"])
-        self.assertEqual(args[1:], [str(w.state / "code" / "hayfind" / "libexec" / "hayfind-run"), "server", "serve",
-                                    "--launchd"])
+        self.assertEqual(args[1:], ["-I", "-B", str(w.state / "code" / "hayfind" / "libexec" / "hayfind-run"), "server",
+                                    "serve", "--launchd"])
         sock = str(w.state / "run" / "job.sock")
-        args[1:] = [str(LIBEXEC / "hayfind-run"), "server", "serve", "--bind", sock]
+        args[3:] = [str(LIBEXEC / "hayfind-run"), "server", "serve", "--bind", sock]
         run_env = dict(env)
         run_env.update(job["EnvironmentVariables"])
         log = w.base / "job.log"

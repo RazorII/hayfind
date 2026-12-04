@@ -7,7 +7,8 @@
   strings replaced; HAYFIND_HOME and HAYFIND_PROFILE added when they are not the defaults, HF_HOME and
   HF_HUB_CACHE when setup's caller has them).
 
-  The server runs on the venv's Python, from the home folder, offline: it reads only the state folder and the
+  The server runs on the venv's Python with -I -B (no PYTHON* variable, user site-packages or script folder
+  reaches it, and it writes no bytecode), from the home folder, offline: it reads only the state folder and the
   model cache, never a protected folder, so it needs no Full Disk Access. It does so on every tier once there is
   a venv (on a profile that runs no embedder it answers in exact mode and loads nothing), so a change of tier
   needs no new render. With no venv yet, setup renders it on /usr/bin/python3 -I -B with
@@ -22,6 +23,8 @@
   <key>ProgramArguments</key>
   <array>
     <string>@VENV_PYTHON@</string>
+    <string>-I</string>
+    <string>-B</string>
     <string>@HAYFIND_RUN@</string>
     <string>server</string>
     <string>serve</string>

@@ -252,8 +252,9 @@ def server_python():
 
 def spawn_direct():
     """Start `hayfind-run server serve --bind run/server-direct.sock` and return its pid: on the venv, or on
-    /usr/bin/python3 in isolated mode, marked STDLIB_SERVER, when there is no venv or the profile runs no
-    embedder (server_python). A /bin/sh in a new session backgrounds it and exits at once, so the server is
+    /usr/bin/python3 marked STDLIB_SERVER when there is no venv or the profile runs no embedder (server_python),
+    either one in isolated mode (-I -B: no PYTHON* variable, user site-packages or script folder reaches it, and it
+    writes no bytecode). A /bin/sh in a new session backgrounds it and exits at once, so the server is
     nobody's child: it outlives the command or agent turn that started it, and never lingers as a zombie of the
     client. stdin is /dev/null; stdout and stderr are appended to logs/server.log. The state folder must be there:
     only `hayfind setup` makes it (0700, with its Time Machine exclusion), so without it this refuses and makes
@@ -269,10 +270,9 @@ def spawn_direct():
     os.close(os.open(str(log), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600))
     env = spawn_env()
     env["_HAYFIND_SERVER_LOG"] = str(log)
-    cmd = [str(py)]
     if stdlib:
         env[STDLIB_SERVER] = "1"
-        cmd += ["-I", "-B"]                               # no user site on the system Python; -I ignores the env's -B
+    cmd = [str(py), "-I", "-B"]                           # -I ignores the env's PYTHONDONTWRITEBYTECODE: -B instead
     cmd += [str(script("hayfind-run")), "server", "serve", "--bind", str(C.P.sock_direct)]
     try:
         r = subprocess.run(["/bin/sh", "-c", '"$@" </dev/null >>"$_HAYFIND_SERVER_LOG" 2>&1 & echo $!', "sh"] + cmd,
