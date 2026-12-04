@@ -500,9 +500,10 @@ def _kept_listing(real):
     of mtime, as on FAT and exFAT, and FAT gives a folder made again its old inode). A kept listing serves while a
     stat of `real` gives the identity it was kept with: the device, inode, mtime and ctime of the folder it lists.
     Otherwise the folder is opened (as a folder, and not through a link in its own place: a link found there since
-    it was resolved can't be told), its identity is read from that descriptor, it is listed through the same
-    descriptor, and its identity is read again; the listing is kept, with that identity, only when both reads give
-    the same. So a kept listing is always the listing of the folder whose identity it is kept with, whatever a swap
+    it was resolved can't be told) and listed through that descriptor; when the path's stat lets its listing be kept
+    (on that volume, and settled), the folder's identity is read from the same descriptor before it is listed and
+    again after, and the listing is kept, with that identity, only when both reads give the same and let it be kept
+    too. So a kept listing is always the listing of the folder whose identity it is kept with, whatever a swap
     of the folder or of a parent, made and undone at any step, put at the path meanwhile: another folder's listing
     is kept under that other folder's identity, which a stat of the path no longer gives once the swap is undone,
     so it serves nothing. A folder changed while it was listed, or within the last _SETTLED seconds, is listed and
@@ -522,11 +523,13 @@ def _kept_listing(real):
         if e.errno == errno.ENOENT or (e.errno == errno.ENOTDIR and not stat.S_ISDIR(st.st_mode)):
             return _NO_FOLDER
         return None                                      # a link in its place now, or it can't be opened
+    keep = st.st_dev == _home_volume() and time.time() - max(st.st_mtime, st.st_ctime) > _SETTLED
     try:
         try:
-            st = os.stat(fd)                             # the folder opened, by its descriptor
-            ident = _identity(st)
-            keep = st.st_dev == _home_volume() and time.time() - max(st.st_mtime, st.st_ctime) > _SETTLED
+            if keep:                                     # else nothing is kept, and no identity is needed
+                st = os.stat(fd)                         # the folder opened, by its descriptor
+                ident = _identity(st)
+                keep = st.st_dev == _home_volume() and time.time() - max(st.st_mtime, st.st_ctime) > _SETTLED
             with os.scandir(fd) as it:                   # listed through the same descriptor
                 names = [C.nfc(e.name) for e in it]
         except OSError as e:
