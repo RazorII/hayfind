@@ -236,7 +236,7 @@ def sign_p(a, b):
         return 1.0
     k = min(a, b)
     tail = sum(math.comb(n, i) for i in range(k + 1))
-    return min(1.0, 2.0 * tail / float(2 ** n))
+    return min(1.0, (2 * tail) / (2 ** n))      # whole numbers divided as such: 2 ** n is past a float from 1024 on
 
 
 def drop(base, ranks):

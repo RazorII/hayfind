@@ -17,6 +17,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import math
 import os
 import shutil
 import sys
@@ -123,6 +124,16 @@ class TestMeasures(unittest.TestCase):
         self.assertEqual(B.sign_p(3, 3), 1.0)
         self.assertEqual(B.sign_p(0, 0), 1.0)
         self.assertAlmostEqual(B.sign_p(1, 9), 2.0 * (1 + 10) / 1024)
+
+    def test_sign_test_past_what_a_float_holds(self):
+        # 2 ** n is past a float from n = 1024 on; the p is still found, exact where it can be done by hand
+        self.assertEqual(B.sign_p(0, 1024), math.ldexp(1.0, -1023))       # 2 / 2 ** 1024
+        self.assertEqual(B.sign_p(1000, 1000), 1.0)
+        self.assertEqual(B.sign_p(0, 1100), 0.0)                           # 2 / 2 ** 1100: below any float
+        a, b = 900, 1100
+        near = math.erfc((b - a - 1) / math.sqrt(a + b) / math.sqrt(2))   # the normal approximation
+        self.assertAlmostEqual(B.sign_p(a, b) / near, 1.0, delta=0.05)
+        self.assertEqual(B.drop([1] * 1100, [2] * 1100)["sign_p"], 0.0)
 
     def test_drop_on_the_same_questions(self):
         d = B.drop([1, 1, 2, 1], [2, 1, 1, 4])
