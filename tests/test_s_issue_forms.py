@@ -11,6 +11,8 @@ security problem.
 * **Adding your result.** Each form that takes a benchmark's result file (``RESULT_FORMS``) has exactly one field with
   the id ``add``: a ``dropdown`` labelled "Adding your result", whose options are the three answers in their order
   (``ADD_ANSWERS``) and which is ``required: true``, the bare boolean, so no report comes without an answer.
+* **The benchmarks in the test report.** 3-test-report.yml's "What you tried" field (the id ``tried``) offers the
+  SciFact and the Belebele benchmark (``BENCHMARK_CHOICES``), in that order and next to each other.
 * **No upload field.** Every field of every form is one of the five types the forms use (markdown, input,
   textarea, dropdown, checkboxes), and no line of a form names the ``upload`` type.
 * **The chooser.** config.yml keeps blank issues enabled (``blank_issues_enabled: true``, the boolean written bare)
@@ -32,6 +34,7 @@ TEMPLATES = ROOT / ".github" / "ISSUE_TEMPLATE"
 FORMS = ("1-bug.yml", "2-search-result.yml", "3-test-report.yml", "4-runner-speed.yml", "5-scifact.yml")
 RESULT_FORMS = ("4-runner-speed.yml", "5-scifact.yml")      # the forms that take a benchmark's result file
 ADD_ANSWERS = ("Add it, with my GitHub username", "Add it, without my username", "Don't add it")
+BENCHMARK_CHOICES = ("the SciFact benchmark", "the Belebele benchmark")    # the test report's benchmarks, in order
 CONFIG = TEMPLATES / "config.yml"
 SUPPORT = ROOT / "SUPPORT.md"
 FIELD_TYPES = ("markdown", "input", "textarea", "dropdown", "checkboxes")
@@ -191,6 +194,22 @@ def add_problems(name, text):
     return problems
 
 
+def benchmark_choice_problems(name, text):
+    """The tried field's options without BENCHMARK_CHOICES, in their order and next to each other."""
+    try:
+        got = [keys for keys in fields(text) if value(keys, "id") == "tried"]
+        if len(got) != 1:
+            return ["%s: %d fields with the id tried, want 1" % (name, len(got))]
+        attributes = mapping(got[0]["attributes"][1]) if "attributes" in got[0] else {}
+        options = [scalar(o.strip()[1:]) for o in attributes["options"][1]] if "options" in attributes else []
+    except Unreadable as e:
+        return ["%s: %s" % (name, e)]
+    first = options.index(BENCHMARK_CHOICES[0]) if BENCHMARK_CHOICES[0] in options else -1
+    if first < 0 or tuple(options[first:first + len(BENCHMARK_CHOICES)]) != BENCHMARK_CHOICES:
+        return ["%s: the tried field's options are %r" % (name, options)]
+    return []
+
+
 def config_problems(text):
     """Blank issues not enabled by the bare boolean true (a quoted "true" is a string), or no contact link to the
     private security advisory form."""
@@ -266,6 +285,20 @@ class TestTheForms(unittest.TestCase):
         for flag in ("\n", '"true"\n', "false\n"):
             again = self.changed(text, field, field.replace(required, "    validations:\n      required: " + flag))
             self.assertNotEqual(add_problems("form", again), [])
+
+    def test_the_test_report_offers_every_benchmark(self):
+        self.assertEqual(benchmark_choice_problems("3-test-report.yml", self.read(TEMPLATES / "3-test-report.yml")),
+                         [])
+
+    def test_the_benchmark_choices_rule_catches_what_it_is_for(self):
+        text = self.read(TEMPLATES / "3-test-report.yml")
+        both = "        - the SciFact benchmark\n        - the Belebele benchmark\n"
+        for bad in (self.changed(text, "        - the Belebele benchmark\n", ""),
+                    self.changed(text, both, "        - the Belebele benchmark\n        - the SciFact benchmark\n"),
+                    self.changed(text, both, "        - the SciFact benchmark\n        - uninstalling\n"
+                                             "        - the Belebele benchmark\n"),
+                    self.changed(text, "    id: tried\n", "    id: tested\n")):
+            self.assertNotEqual(benchmark_choice_problems("form", bad), [])
 
     def test_the_upload_rule_catches_what_it_is_for(self):
         text = self.read(TEMPLATES / FORMS[0])
