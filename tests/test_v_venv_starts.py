@@ -3,16 +3,21 @@ alone, on the venv.
 
     scripts/run-tests.sh test_v_venv_starts
 
-Every start of the model environment's Python passes -I -B (test_s_venv_starts). Here, on the venv itself, with a
-planted environment (PYTHONPATH and the working folder holding modules named json, socket, argparse, numpy,
-sqlite_vec, hayfind and a sitecustomize, each of which fails at import; a user site-packages folder under HOME that
-names that folder):
-  - `<venv> -I -B <hayfind-run> server serve` imports the whole server and, with no state folder, says so in the one
-    wording and exits 3; `<venv> -I -B <hayfind-run> embed check --json` imports embed and answers;
-  - a probe that puts the package's folder first on sys.path, as hayfind-run does, imports the server, embed, the
-    models, replay, numpy and sqlite_vec, and every module it loads comes from that folder, the venv or the
-    interpreter's own library; sys.path holds nothing else, the user site is off and no bytecode is written;
-  - the control: the same probe without -I -B imports the planted json and fails.
+Every start of the model environment's Python passes -I -B: test_s_venv_starts checks each start's arguments through
+a stand-in. Here, on the venv itself, with a planted environment (PYTHONPATH and the working folder holding modules
+named json, socket, argparse, numpy, sqlite_vec, hayfind and a sitecustomize, each of which fails at import; a user
+site-packages folder under HOME that names that folder):
+  - `hayfind embed check --json`, with the venv as HAYFIND_VENV_PYTHON, goes through the command line's own start of
+    the venv (cli.exec_venv), which must give it -I: embed is imported on the package and the venv alone and
+    answers;
+  - the other tests give -I -B to the venv themselves, so they show what the flags do on this venv rather than
+    guard one of hayfind's starts:
+    - `<venv> -I -B <hayfind-run> server serve` imports the whole server and, with no state folder, says so in the
+      one wording and exits 3; `<venv> -I -B <hayfind-run> embed check --json` imports embed and answers;
+    - a probe that puts the package's folder first on sys.path, as hayfind-run does, imports the server, embed,
+      the models, replay, numpy and sqlite_vec, and every module it loads comes from that folder, the venv or the
+      interpreter's own library; sys.path holds nothing else, the user site is off and no bytecode is written;
+    - the control: the same probe without -I -B imports the planted json and fails.
 Fake models, no launchd; no model loads and no server listens. Runs on the venv (numpy and sqlite_vec).
 """
 from __future__ import annotations
@@ -101,6 +106,16 @@ class TestTheVenvIsolated(unittest.TestCase):
         self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
         self.assertIn(SENTENCE % home, r.stderr)
         self.assertFalse(os.path.lexists(home))
+
+    def test_the_command_line_starts_embed_on_the_package_and_the_venv_alone(self):
+        env = self.env(self.state)
+        env.update({"HAYFIND_VENV_PYTHON": sys.executable, "HAYFIND_NO_AUTODEPLOY": "1"})
+        r = subprocess.run([sys.executable, "-I", "-B", str(LIBEXEC / "hayfind"), "embed", "check", "--json"],
+                           env=env, capture_output=True, text=True, timeout=TIMEOUT, stdin=subprocess.DEVNULL,
+                           cwd=self.planted)
+        self.assertNotIn("planted", r.stderr)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIsInstance(json.loads(r.stdout), list)
 
     def test_embed_starts_on_the_package_and_the_venv_alone(self):
         r = self.run_venv([RUN, "embed", "check", "--json"], self.state)
