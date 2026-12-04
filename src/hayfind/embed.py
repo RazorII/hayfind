@@ -97,7 +97,8 @@ def open_vec(key, create=False, readonly=False):
     folder = M.vec_folder(key)
     if create and not folder.is_dir():
         if not C.HOME.is_dir():
-            raise FileNotFoundError("%s doesn't exist: `hayfind setup` creates it" % C.HOME)
+            raise FileNotFoundError("%s doesn't exist: `hayfind setup` creates it, with its Time Machine exclusion"
+                                    % C.HOME)
         C.P.vec_dir.mkdir(mode=0o700, exist_ok=True)
         folder.mkdir(mode=0o700, exist_ok=True)
     if not folder.is_dir():
