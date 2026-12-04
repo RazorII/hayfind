@@ -481,6 +481,12 @@ def runs_of(benchmark, doc):
     return runs if runs and all(isinstance(r, dict) for r in runs) else None
 
 
+def left_out_ok(v):
+    """Whether a pair's left_out is what combine writes there: a whole number of 0 or more for each of its runs."""
+    return isinstance(v, dict) and set(v) == {"first", "second"} and all(
+        isinstance(n, int) and not isinstance(n, bool) and n >= 0 for n in v.values())
+
+
 def same_mac(benchmark, runs):
     if benchmark == "runner-speed":
         keys = [(_get(r, "machine", "model"), _get(r, "machine", "chip"), _get(r, "machine", "memory_gb")) for r in runs]
@@ -577,6 +583,9 @@ def check(root, o, say=print):
     runs = runs_of(benchmark, doc)
     if runs is None:
         raise failed("%s isn't what combine writes from its own runs; send the file combine wrote, unchanged" % name)
+    if benchmark == "runner-speed" and "left_out" in doc and not left_out_ok(doc["left_out"]):
+        raise refused("%s holds something in left_out other than a count for each of its two runs; send the file "
+                      "combine wrote, unchanged" % name)
     if november:
         sha = NOVEMBER_SCRIPT_SHA256
     else:

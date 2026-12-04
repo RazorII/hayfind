@@ -572,6 +572,32 @@ class TestCheck(Repo):
         q.write_text(json.dumps({"x": "y" * (5 * 1000 * 1000)}), encoding="utf-8")
         self.failed(q, "failed: notes.json can't be read as JSON, or is bigger than 5 MB")
 
+    def test_left_out_is_a_whole_count_for_each_run_or_the_file_is_refused(self):
+        p = self.pair()
+        msg = ("refused: %s holds something in left_out other than a count for each of its two runs; send the file "
+               "combine wrote, unchanged")
+        bad = (("a path", {"first": 0, "second": "/Users/example/x/plan.txt"}, {}),
+               ("a question's text", {"first": QUERY, "second": 0}, {}),
+               ("an object", {"first": {"kept": "a note"}, "second": 0}, {}),
+               ("a third key", {"first": 0, "second": 0, "note": "kept"}, {}),
+               ("a list", [0, 0], {}),
+               ("the author's username", {"first": "octocat", "second": 0}, {"issue": 12, "author": "octocat"}),
+               ("a bool", {"first": True, "second": 0}, {}),
+               ("a negative", {"first": 0, "second": -1}, {}),
+               ("a float", {"first": 1.5, "second": 0}, {}),
+               ("a whole float", {"first": 2.0, "second": 0}, {}),
+               ("one count only", {"first": 0}, {}))
+        for what, value, kw in bad:
+            with self.subTest(left_out=what):
+                q = self.edited(p, lambda d, value=value: d.update(left_out=value))
+                self.failed(q, msg % os.path.basename(str(q)), code=3, **(kw or {"ours": True}))
+                self.assertEqual(self.run_br("add", q, **(kw or {"ours": True}))[0], 3)
+                self.assertEqual(self.files("runner-speed"), [])
+        for value in ({"first": 0, "second": 0}, {"first": 7, "second": 120}):    # any whole count passes
+            q = self.edited(p, lambda d, value=value: d.update(left_out=value))
+            code, _out, err = self.run_br("check", q, ours=True)
+            self.assertEqual(code, 0, (value, err))
+
     def test_a_version_ref_never_held_is_refused(self):
         self.git("checkout", "-q", "-b", "side")
         sha = self.commit_script("bench_runner_speed.py", KIT_STANDIN + "# on a side branch\n")
