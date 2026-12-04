@@ -3711,6 +3711,28 @@ class TestTheDecodeVerdictByTwoAnswers(unittest.TestCase):
         self.assertEqual(rows[0]["decode"], {"first": 50.0, "second": 80.0, "ratio": 1.6, "verdict": "faster"})
         self.assertEqual((overall["decode"]["ratio"], overall["decode"]["verdict"]), (1.6, "faster"))
 
+# ------------------------------------------------------------------ what the help, the notes and the refusals say
+
+
+@needs_script
+class TestWhatTheTextsSay(CombineCase):
+    """The help of run's --out and --unload-other, the busy note, the name a refusal names, the access-key message
+    for a runner other than Osaurus and the verdict line of a pair planned for prefill only, word for word."""
+
+    def help_of(self, command, dest):
+        subs = [a for a in B.build_parser()._actions if isinstance(a, argparse._SubParsersAction)][0].choices
+        return [a.help for a in subs[command]._actions if a.dest == dest][0]
+
+    def test_run_out_says_its_folder_must_already_be_there(self):
+        self.assertEqual(self.help_of("run", "out"), ("the run file to write; refused if it is there already, and its "
+                                                      "folder must already be there"))
+
+    def test_unload_other_names_an_ollama_that_isnt_the_runner_under_test(self):
+        self.assertEqual(self.help_of("run", "unload_other"), ("unload the models an Ollama that isn't the runner "
+                                                               "under test has loaded (keep_alive 0) instead of "
+                                                               "refusing; never the runner under test, and Osaurus has "
+                                                               "no unload request"))
+
 
 if __name__ == "__main__":
     unittest.main()

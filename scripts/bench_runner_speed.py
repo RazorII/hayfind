@@ -3205,7 +3205,7 @@ def build_parser():
                    help="the model id as the runner names it: an Ollama tag (name it fully, such as "
                         "qwen3.5:4b-nvfp4) or, for Osaurus, the model's full Hugging Face id, org/repo")
     p.add_argument("--out", required=True, metavar="FILE",
-                   help="the run file to write; refused if it is there already, and its folder must be")
+                   help="the run file to write; refused if it is there already, and its folder must already be there")
     p.add_argument("--base", metavar="URL",
                    help="the address of the runner under test, http://HOST:PORT with HOST 127.0.0.1, ::1 or "
                         "localhost: required for other; for ollama and osaurus it defaults to --ollama-base and "
@@ -3242,8 +3242,8 @@ def build_parser():
                         "another address), and otherwise checked for loaded models before the run (default "
                         "%(default)s)")
     p.add_argument("--unload-other", action="store_true",
-                   help="unload the models another runner's Ollama has loaded (keep_alive 0) instead of refusing; "
-                        "never the runner under test, and Osaurus has no unload request")
+                   help="unload the models an Ollama that isn't the runner under test has loaded (keep_alive 0) "
+                        "instead of refusing; never the runner under test, and Osaurus has no unload request")
     p = sub.add_parser("combine", help="check two run files for fairness and write the pair file to attach",
                        description="Check two run files for fairness and write the pair file to attach to an issue.")
     p.add_argument("--out", required=True, metavar="FILE",
