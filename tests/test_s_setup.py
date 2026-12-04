@@ -51,7 +51,10 @@ esac
 LAUNCHCTL = r'''#!/bin/bash
 echo "$*" >> "$CALLS_DIR/launchctl.txt"
 case "$1" in
-  print) [ "${STUB_LOADED:-0}" = 1 ] && { echo "state = running"; exit 0; }; exit 113 ;;
+  print) [ "${STUB_LOADED:-0}" = 1 ] && [ ! -e "$CALLS_DIR/out-${2##*/}" ] && { echo "state = running"; exit 0; }
+         exit 113 ;;
+  bootout) : > "$CALLS_DIR/out-${2##*/}"; exit 0 ;;
+  bootstrap) rm -f "$CALLS_DIR/out-$(basename "$3" .plist)"; exit 0 ;;
   *) exit 0 ;;
 esac
 '''
@@ -433,7 +436,7 @@ class TestRendered(unittest.TestCase):
     def test_the_job_scripts_read_only_on_the_system_python(self):
         """The index and freshness jobs run bash, and everything they read runs on /usr/bin/python3: no other
         interpreter appears in run_job.sh or freshness_check.sh, and job_steps.sh runs collect on $PY, the
-        system Python."""
+        system Python, isolated (-I -B)."""
         for name in ("run_job.sh", "freshness_check.sh"):
             for n, line in enumerate((LIBEXEC / name).read_text(encoding="utf-8").splitlines(), 1):
                 code = line.split("#", 1)[0] if not line.lstrip().startswith("#") else ""
@@ -445,7 +448,7 @@ class TestRendered(unittest.TestCase):
         runs = [ln for ln in steps.splitlines() if ln.startswith("run collect")]
         self.assertTrue(runs)
         for line in runs:
-            self.assertIn('"$PY" "$CLI"', line)
+            self.assertIn('"$PY" -I -B "$CLI"', line)
 
     def test_a_non_default_home_and_profile_go_into_every_job(self):
         w = self.w
@@ -504,13 +507,13 @@ class TestLoading(unittest.TestCase):
         r = w.setup("--no-deploy", "--load", "all", STUB_LOADED="1")       # loaded already: out, then in
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(sorted(os.listdir(la)), sorted(l + ".plist" for l in labels.all_labels()))
-        calls = w.lines("launchctl.txt")
-        self.assertEqual([c.split()[0] for c in calls], ["print", "bootout", "bootstrap"] * 3)
+        calls = w.lines("launchctl.txt")      # bootstrapped once launchd no longer lists the old job
+        self.assertEqual([c.split()[0] for c in calls], ["print", "bootout", "print", "bootstrap"] * 3)
         os.unlink(os.path.join(w.calls, "launchctl.txt"))
         r = w.setup("--no-deploy", "--unload", STUB_LOADED="1")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(os.listdir(la), [])
-        self.assertEqual([c.split()[0] for c in w.lines("launchctl.txt")], ["print", "bootout"] * 3)
+        self.assertEqual([c.split()[0] for c in w.lines("launchctl.txt")], ["print", "bootout", "print"] * 3)
 
     def test_the_real_tools_are_never_stand_ins(self):
         w = World(self)

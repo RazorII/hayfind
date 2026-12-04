@@ -20,7 +20,8 @@ from __future__ import annotations
 import json
 
 from hayfind import common as C
-from hayfind.cli import EXIT_OK, EXIT_NONE, EXIT_NO_INDEX, EXIT_SERVER, EXIT_REFUSED, EXIT_USAGE, die
+from hayfind.cli import EXIT_OK, EXIT_NONE, EXIT_NO_INDEX, EXIT_SERVER, EXIT_REFUSED, EXIT_USAGE, die, json_text
+from hayfind.cli import term_text
 
 
 def cmd_forget(a):
@@ -42,13 +43,13 @@ def cmd_forget(a):
     if "snapshots_deleted" in resp:                      # a page
         out["snapshots_deleted"] = resp["snapshots_deleted"]
     if a.json:
-        print(json.dumps(out, ensure_ascii=False))
+        print(json_text(json.dumps(out, ensure_ascii=False)))
     else:
         snaps = out.get("snapshots_deleted")
-        print("forgot %s (%d chunk%s%s); collect skips it by its %s from now on"
-              % (out["doc_id"], out["chunks_deleted"] or 0, "" if out["chunks_deleted"] == 1 else "s",
-                 "" if snaps is None else ", %d snapshot%s" % (snaps, "" if snaps == 1 else "s"),
-                 "path" if out["skipped_by"] == "path" else "doc id"))
+        print(term_text("forgot %s (%d chunk%s%s); collect skips it by its %s from now on"
+                        % (out["doc_id"], out["chunks_deleted"] or 0, "" if out["chunks_deleted"] == 1 else "s",
+                           "" if snaps is None else ", %d snapshot%s" % (snaps, "" if snaps == 1 else "s"),
+                           "path" if out["skipped_by"] == "path" else "doc id")))
     return EXIT_OK
 
 

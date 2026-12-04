@@ -231,7 +231,7 @@ test home goes too (the tier-3 run reads about 33 GB of model files, which the c
 ```bash
 python3 scripts/bench_scifact.py fetch --data ~/bench/scifact            # about 8 MB, checked by hash
 python3 scripts/bench_scifact.py run --data ~/bench/scifact --test-home ~/bench/th-t1 \
-  --tier small --label my-t1 --out ~/bench/out-t1 --wheel ~/bench/hayfind-0.1.0-py3-none-any.whl
+  --tier small --label my-t1 --out ~/bench/out-t1 --wheel ~/bench/hayfind-0.1.1-py3-none-any.whl
 python3 scripts/bench_scifact.py table ~/bench/out-t1/result.json
 python3 scripts/bench_scifact.py combine --data ~/bench/scifact --out ~/bench/my-runs.json ~/bench/out-*/result.json
 ```

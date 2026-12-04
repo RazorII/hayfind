@@ -8,7 +8,7 @@ It finds things the way you remember them, not the way you saved them: "the butt
 
 - A Mac with Apple silicon (the model tiers are measured on it; `hayfind doctor` warns on any other Mac).
 - The Command Line Tools (`xcode-select --install`), which bring the system Python, `/usr/bin/python3`. The parts of hayfind that read your files run on it, with the standard library only.
-- [uv](https://docs.astral.sh/uv/), which installs hayfind and, for search by meaning, makes the separate Python environment the model runs in.
+- [uv](https://docs.astral.sh/uv/) 0.12.22 or later, which installs hayfind and, for search by meaning, makes the separate Python environment the model runs in. An older uv can't download the Python 3.14.8 that environment runs on, and `hayfind setup --venv` stops and says so: `uv self update` (or `brew upgrade uv`, when Homebrew installed it) brings it up to date. A uv set not to download Python on its own (`python-downloads`) needs `uv python install 3.14.8` first, and one set to `never` refuses that too: set it to `manual` first.
 - [Homebrew](https://brew.sh), with [gitleaks](https://github.com/gitleaks/gitleaks) and poppler installed and linked (`brew install gitleaks poppler` does both). gitleaks scans every document for secrets before it is stored, and `pdftotext` from poppler reads PDFs. hayfind looks for them on your PATH, then in Homebrew's folder.
 - Disk space: a few MB for hayfind itself, and about 80 MB more when uv downloads its own Python 3.14. Search by meaning takes about 2 to 34 GB more, by tier (see [Tiers](#tiers)), and runs on uv's own Python 3.14.8, which `--venv` downloads if uv doesn't have it yet, even when Homebrew's Python 3.14 is installed. The index comes on top and grows with what you index.
 
@@ -17,7 +17,7 @@ hayfind is tested with gitleaks 8.30.1, and `hayfind doctor` warns when yours is
 ## Install
 
 ```
-uv tool install --python 3.14 https://github.com/RazorII/hayfind/releases/download/v0.1.1/hayfind-0.1.1-py3-none-any.whl
+uv tool install --python 3.14 https://github.com/RazorII/hayfind/releases/download/v0.1.3/hayfind-0.1.3-py3-none-any.whl
 uv tool update-shell
 ```
 
@@ -67,10 +67,10 @@ Claude reads the results it uses, so what it reads goes to Anthropic like the re
 The index and every search stay on the Mac whichever way you ask. What differs is who reads the results: you, Claude, or a model that runs on the Mac.
 
 - **The terminal.** `hayfind search` and `hayfind show`, as above. Nothing leaves the Mac.
-- **Claude.** The plugin ([Use it with Claude](#use-it-with-claude)) lets Claude Code search for you, also from the iPhone through Remote Control. `hayfind mcp` (below) lets Claude Desktop's chat search too, on the Mac. Remote Control needs a Claude subscription, not an API key, and the Mac has to be awake. Either way, what Claude reads from your results goes to Anthropic.
+- **Claude.** The plugin ([Use it with Claude](#use-it-with-claude)) lets Claude Code search for you, also from the iPhone through Remote Control. `hayfind mcp` (below) lets Claude Desktop search too, in its chat and in Cowork, on the Mac. Remote Control needs a Claude subscription, not an API key, and the Mac has to be awake. Either way, what Claude reads from your results goes to Anthropic.
 - **A local model in Osaurus, also from the iPhone.** [Osaurus](https://osaurus.ai) is a Mac app that runs AI agents with the tools you give them, here with a model from [Ollama](https://ollama.com) on the same Mac. Its iPhone app (a free beta on TestFlight, iOS 26 or later) talks to those agents. The results go to that model and, when you ask from the phone, to your phone: directly on the same network or, with Osaurus's Anywhere (Beta) switched on, through Osaurus's servers, end-to-end encrypted, as [its docs](https://docs.osaurus.ai/devices) describe.
 
-`hayfind mcp` is the MCP server (Model Context Protocol, the standard way an app gives its model tools) behind Claude Desktop's chat and Osaurus. It has two tools, `search` and `read`, and nothing that changes or forgets anything. The app starts it as you. It asks hayfind's search server the way the `hayfind` command does, so it opens no network port, and hayfind's own model runs only in that server, never under the app. `hayfind mcp connect claude-desktop` and `hayfind mcp connect osaurus --model <id>` print the settings for this Mac; hayfind never edits another app's files. [docs/other-apps.md](docs/other-apps.md) has the steps, the checks and the traps, with the versions they were tested on.
+`hayfind mcp` is the MCP server (Model Context Protocol, the standard way an app gives its model tools) behind Claude Desktop and Osaurus. It has two tools, `search` and `read`, and nothing that changes or forgets anything. The app starts it as you. It asks hayfind's search server the way the `hayfind` command does, so it opens no network port, and hayfind's own model runs only in that server, never under the app. `hayfind mcp connect claude-desktop` and `hayfind mcp connect osaurus --model <id>` print the settings for this Mac; hayfind never edits another app's files. [docs/other-apps.md](docs/other-apps.md) has the steps, the checks and the traps, with the versions they were tested on.
 
 Know what that hands over: an app connected to `hayfind mcp` can search and read everything hayfind indexes. Connect only apps you trust with all of it, keep an Osaurus agent that has these tools on a model that runs on the Mac, and don't share that agent with anyone.
 
@@ -148,13 +148,25 @@ The model weights stay in the Hugging Face cache (`~/.cache/huggingface/hub`) un
 
 ## What's planned
 
+Smaller things you can run into today, with what to do meanwhile, are in SUPPORT.md's [Known and planned](SUPPORT.md#known-and-planned).
+
 Nothing here has a date yet.
 
 - hayfind on PyPI, so it installs by name. The upload is the same wheel the GitHub release ships.
-- Spreadsheets and presentations: `.xlsx`, `.pptx`, `.xls` and `.ppt`.
-- Text in images: screenshots and photos of documents or labels are read with OCR when they are indexed, so a search finds the words in them. Photos without text are skipped, and nothing is written beside your images.
-- Recordings: a reader for the transcripts [audiointake](https://github.com/RazorII/audiointake) makes on your Mac, so each hit points to the moment it was said and you can filter by speaker. It finds recordings in a folder you name and starts audiointake on them itself. Transcripts in a folder you index are already found today, as Markdown.
+- Spreadsheets and presentations: `.xlsx`, `.pptx`, `.xls`, `.ppt` and `.csv`. A sheet or CSV whose rows are records, such as orders or transactions, can also be read row by row, so a search lands on the one row. You choose which files, and `hayfind status` suggests ones that look like records.
+- Text in images and scans: screenshots, photos of documents or labels, and scanned PDFs without a text layer are read with OCR when they are indexed, so a search finds the words in them. The text goes into hayfind's index only: nothing is written beside your files and no copy is made. Photos without text are skipped.
+- Searchable PDFs, if you want them: in folders you name, hayfind runs [pdfintake](https://github.com/RazorII/pdfintake) on scanned PDFs, so each file gets its own text layer, in place. Files that must stay exactly as they are (signed or certified PDFs, PDF/A, password-protected files) are never changed: they get a searchable copy in hayfind's own folder that links back to the original.
+- Recordings: a reader for the transcripts [audiointake](https://github.com/RazorII/audiointake) makes on your Mac, so each hit points to the moment it was said and you can filter by speaker. It finds recordings in a folder you name and starts audiointake on them itself. The transcripts go in hayfind's own folder and link back to each recording, or beside the recordings if you prefer. Transcripts in a folder you index are already found today, as Markdown.
 - More sources: Apple Mail, Messages, Safari bookmarks and Reading List (only those two, never your browsing history), and the text of what was on screen if you run [screenpipe](https://github.com/screenpipe/screenpipe). Mail, Messages and Safari need Full Disk Access, as Notes and Reminders do.
+- Your chats in [Osaurus](https://osaurus.ai), indexed like your Claude Code conversations, so a search finds what was said in them.
+- YouTube videos linked in your conversations, in Claude Code or in Osaurus: their transcripts are indexed, so a search finds what was said in them. Only videos that come up in a conversation, never your watch history, and only with page fetching on (`pages.fetch`), which sends the links off the Mac.
+- A command to keep files and folders out of the index, by path or by name pattern, that shows what it would take out before it does. Today the profile's `exclude` settings and a `.hayfind-ignore` file do this by path and folder name.
+- Links you can tap on your iPhone, for every file a search finds: a file in iCloud Drive gets a link that opens it in the Files app, and one for its folder. A file that is only on your Mac gets a link too, marked [Mac only]: it opens on the Mac, and on the iPhone it shows where the file is. Today this takes a link plug-in you write yourself (link hooks, docs/contracts.md).
+- Files that belong together: when a note or document links to another file, such as a photo or a PDF filed beside it, its result links to that file too, and a transcript or a scan's text leads back to the recording or the image it came from, so you can ask for that file and get it.
+- Files hayfind can't read, such as photos and recordings, and files kept only in iCloud and not on your Mac, found by their name, folder, type and size, without downloading anything, each with its link.
+- Links that open a note in Notes or a reminder in Reminders, once a test shows that Apple's own links for them still work on the iPhone. Apple doesn't document them.
+- Your calendar as a source, with a link that opens the event's day in Apple Calendar or in Fantastical, whichever you use. Neither app has a link that opens a single event.
+- Later: smaller archive copies of recordings that are already transcribed, if you turn it on: spatial audio kept as stereo, a conversation as mono. The original is kept for a while before it goes.
 - Later: a local HTTP endpoint on `127.0.0.1`, with its own key for each app or agent, and pools that limit a key to some sources and folders.
 - Later: a small helper app that setup builds and signs on your Mac, so Full Disk Access goes to that one app instead of to `/bin/bash`.
 - Later: search for pictures by what they show, as a separate module, once an evaluation has picked the model.

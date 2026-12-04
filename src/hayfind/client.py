@@ -255,12 +255,16 @@ def spawn_direct():
     /usr/bin/python3 in isolated mode, marked STDLIB_SERVER, when there is no venv or the profile runs no
     embedder (server_python). A /bin/sh in a new session backgrounds it and exits at once, so the server is
     nobody's child: it outlives the command or agent turn that started it, and never lingers as a zombie of the
-    client. stdin is /dev/null; stdout and stderr are appended to logs/server.log."""
+    client. stdin is /dev/null; stdout and stderr are appended to logs/server.log. The state folder must be there:
+    only `hayfind setup` makes it (0700, with its Time Machine exclusion), so without it this refuses and makes
+    nothing; its run/ and logs/ are made 0700 when missing."""
+    if not C.HOME.is_dir():
+        raise ServerError("%s doesn't exist: `hayfind setup` creates it, with its Time Machine exclusion" % C.HOME)
     py, stdlib = server_python()
     if not py.exists():
         raise ServerError("no venv at %s and no %s: `hayfind setup --venv` makes the venv" % (venv_python(), py))
-    C.P.run.mkdir(mode=0o700, parents=True, exist_ok=True)
-    C.P.logs.mkdir(mode=0o700, parents=True, exist_ok=True)
+    C.P.run.mkdir(mode=0o700, exist_ok=True)
+    C.P.logs.mkdir(mode=0o700, exist_ok=True)
     log = C.P.logs / "server.log"
     os.close(os.open(str(log), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600))
     env = spawn_env()
@@ -487,8 +491,11 @@ def describe(r):
 
 
 def format_results(resp, as_json=False):
+    """The answer as the command line prints it, already filtered for a terminal, whoever prints it: the text
+    through cli.term_text, the JSON through cli.json_text (every character kept, DEL and C1 as escapes)."""
+    from hayfind.cli import json_text, term_text
     if as_json:
-        return json.dumps(resp, ensure_ascii=False, indent=1)
+        return json_text(json.dumps(resp, ensure_ascii=False, indent=1))
     res = resp.get("results") or []
     t = (resp.get("timings") or {}).get("total_ms")
     head = ["hayfind", '"%s"' % _one_line(resp.get("query") or "", 120), resp.get("mode_used") or "?",
@@ -515,4 +522,4 @@ def format_results(resp, as_json=False):
     if resp.get("search_id") is not None:
         lines.append("mark: hayfind mark %s used <n>   · or: reworded | kept-prompting | not-it [--found <doc>]"
                      % resp["search_id"])
-    return "\n".join(lines)
+    return term_text("\n".join(lines))

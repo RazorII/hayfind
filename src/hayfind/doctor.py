@@ -32,6 +32,12 @@ check is one line: its level (ok, info, warn or fail), an id, what it found and,
                   a tool.gitleaks.version row too: warn when `gitleaks version` isn't redact.BOUNDS_GITLEAKS, the
                   version the secret scan's slicing bounds come from (collect then withholds every item of
                   redact.FRAGMENT_MIN_BYTES or more, redact._pinned), naming both versions and that one's install
+  helper_python   only when the profile sets pages.helper_python: ok when Python, started by that path, runs as a
+                  venv's with only the venv's own site-packages (a pyvenv.cfg beside it or one folder up, links not
+                  followed, include-system-site-packages read as site.py reads it: helper_venv); warn when it isn't
+                  a venv's, or is one that also loads its base Python's site-packages (a route's helper runs there
+                  with -s and the user site off, but every .pth file in the site-packages that Python loads still
+                  runs), or isn't a program this account can run
   profile         the profile reads; its warnings
   reranker        whether a full search reranks (cmd_tier.reranker_check): on (ok, naming the reranker and the
                   memory it needs available), off (info: the tier has a reranker and the profile turns it off, so
@@ -76,7 +82,11 @@ check is one line: its level (ok, info, warn or fail), an id, what it found and,
                   The server job fails when its interpreter or its program (hayfind-run) doesn't exist (launchd
                   couldn't start it, and every search through it would fail), and warns when it runs on
                   /usr/bin/python3 without the stdlib server's flags, or there though a venv exists (setup now
-                  puts it on the venv)
+                  puts it on the venv). A job launchd lists in a state other than running or not running (SIGTERMed:
+                  its process still going away, as the old job after a bootout; or one a starting job passes
+                  through), or lists though setup's last --load recorded it as failed, warns; the server job listed
+                  while a direct server of this state folder holds run/server.lock fails (launchd's server leaves
+                  at once, so every search through it fails)
   launchd_proof   how to prove the /bin/bash Full Disk Access grant from launchd (never from a terminal)
   telemetry       onnxruntime's telemetry folder in ~/Library/Application Support: ok when there is none; info when
                   another app made it (hayfind's venv holds no onnxruntime, or nothing in the folder is newer than
@@ -214,6 +224,75 @@ def check_tools(rep, C):
                 check_gitleaks_version(rep, p)
         else:
             rep.add(level, "tool." + name, "%s is missing: %s" % (name, why), hint)
+
+
+VENV_CFG = "pyvenv.cfg"
+HELPER_OK = "pages.helper_python %s is a venv's Python"
+HELPER_PLAIN = ("pages.helper_python %s isn't a venv's Python: a route's helper runs on it with -s, but every .pth "
+                "file in that Python's own site-packages still runs first, and a Python shared with other programs "
+                "collects them from everything installed into it (Homebrew formulae, pip installs)")
+HELPER_PLAIN_FIX = ("make a venv just for the helper (/usr/bin/python3 -m venv <folder>), install only what the helper "
+                    "needs into it, and name the venv's bin/python3 in pages.helper_python: a link to it from another "
+                    "folder isn't one, since Python looks for pyvenv.cfg beside the path it is started by and one "
+                    "folder up")
+HELPER_SHARED = ("pages.helper_python %s is a venv's Python that also loads its base Python's site-packages (its "
+                 "pyvenv.cfg doesn't set include-system-site-packages = false): a route's helper runs on it with -s, "
+                 "but every .pth file there still runs first")
+HELPER_SHARED_FIX = ("set include-system-site-packages = false in the venv's pyvenv.cfg, or make the venv again "
+                     "without --system-site-packages, and install into it what the helper needs")
+HELPER_MISSING = ("pages.helper_python %s isn't a program this account can run: a route whose helper runs on it "
+                  "fails")
+HELPER_MISSING_FIX = "name a venv's bin/python3 in pages.helper_python, or take the key out of the profile"
+
+
+def helper_venv(python):
+    """Whether Python, started by the path `python`, runs as a venv's: ("venv", the pyvenv.cfg it reads) when that
+    venv loads only its own site-packages, ("shared", the pyvenv.cfg) when it loads its base Python's too, ("plain",
+    None), or ("missing", None) when `python` isn't a file this account can run (none there, a broken link, a
+    folder, no x) or Python would stop at start-up on its pyvenv.cfg (one it can't open, or not UTF-8 text). Python
+    looks for pyvenv.cfg in the folder of the path it was started by, as given (made absolute and its `..` folded, as
+    os.path.abspath does, but no link followed: a link from another folder to a venv's python3 isn't a venv's, a
+    link to the venv's folder is), and in the folder above that one. Only a file counts: a folder named pyvenv.cfg
+    is a venv to 3.14 and not to 3.9, so it is "plain" here, on the side that warns. The file is read as site.py
+    reads it: the value of the last line whose key is include-system-site-packages (key and value stripped, in any
+    letter case), "true" when no line sets it; only "true" loads the base's site-packages."""
+    p = os.path.abspath(python)
+    if not (os.path.isfile(p) and os.access(p, os.X_OK)):
+        return "missing", None
+    here = os.path.dirname(p)
+    for folder in (here, os.path.dirname(here)):
+        cfg = os.path.join(folder, VENV_CFG)
+        if os.path.isfile(cfg):
+            system_site = "true"
+            try:
+                with open(cfg, encoding="utf-8") as f:
+                    for line in f:
+                        if "=" in line:
+                            key, _, value = line.partition("=")
+                            if key.strip().lower() == "include-system-site-packages":
+                                system_site = value.strip().lower()
+            except (OSError, ValueError):
+                return "missing", None
+            return ("shared" if system_site == "true" else "venv"), cfg
+    return "plain", None
+
+
+def check_helper_python(rep, C):
+    """The helper_python row, only when the profile sets pages.helper_python: a route's helper runs there with -s
+    and the user site off (fetch.Runner), which leaves the site-packages that Python loads, so ok only for a venv's
+    that loads only its own."""
+    py = C.SETTINGS.get("pages.helper_python")
+    if not isinstance(py, str) or not py:
+        return
+    state, _ = helper_venv(py)
+    if state == "venv":
+        rep.add("ok", "helper_python", HELPER_OK % py)
+    elif state == "shared":
+        rep.add("warn", "helper_python", HELPER_SHARED % py, HELPER_SHARED_FIX)
+    elif state == "missing":
+        rep.add("warn", "helper_python", HELPER_MISSING % py, HELPER_MISSING_FIX)
+    else:
+        rep.add("warn", "helper_python", HELPER_PLAIN % py, HELPER_PLAIN_FIX)
 
 
 GITLEAKS_RELEASE = "https://github.com/gitleaks/gitleaks/releases/tag/v%s"
@@ -644,12 +723,20 @@ def check_readers(rep, C, probe=True, index_db=None):
 
 
 def check_jobs(rep, state, env, prefix):
-    """The three jobs as installed in ~/Library/LaunchAgents, and whether launchd has them loaded."""
+    """The three jobs as installed in ~/Library/LaunchAgents, and whether launchd has them loaded: ok when launchd
+    lists one as running or not running (setup.STEADY_STATES, or with no state line); warn when it lists one in
+    another state (SIGTERMed or SIGKILLed: its process still going away, after a bootout the old job still
+    exiting, which setup now waits for; any other state, such as one a starting server passes through, in neutral
+    words), or lists one whose last --load setup recorded as failed (setup.load_record), or doesn't list one; fail
+    when launchd lists the server job (in whatever state, named when it isn't a steady one) while a direct server
+    of this state folder holds run/server.lock (setup.direct_server), since every search through launchd then
+    fails. Each with the line to run."""
     try:
         launchctl = S.resolve_tool("launchctl", env)
     except S.SetupError as e:
         launchctl = None
         rep.add("warn", "jobs", "launchd not asked: %s" % e)
+    failed_loads = S.load_record(state)
     logs = os.path.realpath(config.log_dir(env))
     documents = os.path.realpath(os.path.join(S.home_dir(env), "Documents"))
     for kind in labels.KINDS:
@@ -696,11 +783,36 @@ def check_jobs(rep, state, env, prefix):
         if launchctl is None:
             rep.add("ok", cid, "%s installed" % label)
             continue
-        rc, _, _ = S._run([launchctl, "print", "gui/%d/%s" % (os.getuid(), label)], timeout=30)
-        if rc == 0:
+        listed, st, pid = S.job_listing(launchctl, label)
+        again = "hayfind setup --load %s" % ("server" if kind == "server" else "all")
+        failed = " ".join(failed_loads[label].split()) if failed_loads.get(label) else None
+        direct = S.direct_server(state) if kind == "server" and listed else None
+        as_listed = "%s%s" % (st, " (pid %d)" % pid if pid else "")
+        if direct:
+            rep.add("fail", cid, "%s, but a direct server (pid %d) a search started while it wasn't loaded holds "
+                    "run/server.lock: every server launchd starts finds the lock held and leaves at once (already "
+                    "running), so searches through it fail until that one has gone"
+                    % ("%s is loaded" % label if S._steady(st)
+                       else "%s is listed by launchd as %s" % (label, as_listed), direct["pid"]),
+                    "run `hayfind setup --load server`, which asks it to leave (or stop it with `kill %d`)"
+                    % direct["pid"])
+        elif listed and not S._steady(st) and st.startswith("SIG"):
+            rep.add("warn", cid, "%s is installed, but launchd lists it as %s: launchd has signalled its process, "
+                    "which is still going away (after a bootout, it isn't loaded again until that has ended)"
+                    % (label, as_listed),
+                    "wait a few seconds and run `hayfind doctor` again; if it is still listed so, run `%s`" % again)
+        elif listed and not S._steady(st):
+            rep.add("warn", cid, "%s is installed, and launchd lists it as %s, neither running nor not running: a "
+                    "state that usually passes in a moment" % (label, as_listed),
+                    "run `hayfind doctor` again in a few seconds; if it is still listed so, run `%s`" % again)
+        elif listed and failed:
+            rep.add("warn", cid, "%s is listed by launchd, but setup's last --load couldn't load it (%s), so what "
+                    "launchd holds may be the old job" % (label, failed), "run `%s`" % again)
+        elif listed:
             rep.add("ok", cid, "%s installed and loaded" % label)
         else:
-            rep.add("warn", cid, "%s is installed but not loaded" % label, "run `hayfind setup --load all`")
+            rep.add("warn", cid, "%s is installed but not loaded%s" % (
+                label, " (setup's last --load: %s)" % failed if failed else ""), "run `hayfind setup --load all`")
 
 
 def server_cannot_start(d):
@@ -842,6 +954,7 @@ def checks(env=None, rep=None):
     check_reranker(rep, C.PROFILE)
     check_gpu_lock(rep, C, env)
     check_tools(rep, C)
+    check_helper_python(rep, C)
     lag = False
     if exists:
         lag = check_zone(rep, C.PROFILE, str(C.P.index_db))
@@ -919,7 +1032,8 @@ WHOLE_NAMES = frozenset(STATE_WORDS + tuple(name for name, _, _, _ in TOOLS))
 # doctor's own row ids and the words of its fixed lines (a row id other than reader.<name> is never changed).
 CHECK_WORDS = ("platform", "python3", "state", "state_synced", "state_place", "socket_path", "time_machine", "profile",
                "gpu_lock", "zone", "log_initiator", "deny_lists", "reader", "readers", "index_read", "jobs", "job",
-               "launchd_proof", "telemetry", "tool", "version", "doctor", "alerts", "Contents", "Developer", "usr")
+               "launchd_proof", "telemetry", "tool", "version", "doctor", "alerts", "Contents", "Developer", "usr",
+               "helper_python")
 # Besides doctor's own words (Sharer.own_words) and numbers, the words a part of a path may be made of in a place whose
 # names are hayfind's own (HOME_TREES, the state folder) and still be kept: file name extensions, and the names of
 # uv's, the Hugging Face cache's and the Apple readers' folders (Sharer._kept).
@@ -1606,6 +1720,7 @@ class Sharer(object):
             extra += [str(p) for p in C.ROOT_PATHS]
             extra += [str(p) for p in C.SETTINGS.get("plugin_paths") or ()]
             extra += [C.tool(name) for name, _, _, _ in TOOLS]
+            extra.append(C.SETTINGS.get("pages.helper_python"))      # the helper_python row's, there or not
             for attr in ("PROJECTS", "NOTES_DB", "REM_DIR"):
                 if getattr(C, attr, None) is not None:
                     extra.append(str(getattr(C, attr)))

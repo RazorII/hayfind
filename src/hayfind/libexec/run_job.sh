@@ -51,15 +51,30 @@ log() { echo "[$(hf_date '+%Y-%m-%d %H:%M:%S')] run_job: $*" >&2; }
 
 alert() {   # kind subject body: through the deployed notify.py when there is one
   if [ -f "$H/code/hayfind/notify.py" ]; then
-    /usr/bin/python3 "$H/code/hayfind/libexec/hayfind-run" notify "$1" "$2" "$3" >&2 || true
+    /usr/bin/python3 -I -B "$H/code/hayfind/libexec/hayfind-run" notify "$1" "$2" "$3" >&2 || true
   else
     log "ALERT (no notify.py yet): $2 — $3"
   fi
 }
 
+# state_dir DIR...: each DIR, a folder inside the state folder ($H), made one level at a time (never with -p, so a
+# parent comes before its child) and set to 0700 outright, as `hayfind setup` leaves the state folder's own folders;
+# a link to a folder is used as it is, never chmod'ed (that would change the folder it points to). Never the state
+# folder itself: only `hayfind setup` makes it, with its Time Machine exclusion, so without it the mkdir fails and
+# nothing is made. Returns 1 at the first DIR it can't make, or that isn't inside $H.
+state_dir() {
+  local d
+  for d in "$@"; do
+    case "$d" in "$H"/?*) ;; *) return 1 ;; esac
+    [ -d "$H" ] || return 1
+    /bin/mkdir -m 700 "$d" 2>/dev/null || [ -d "$d" ] || return 1
+    [ -L "$d" ] || /bin/chmod 700 "$d" || return 1
+  done
+}
+
 if [ "${1:-}" != "__locked" ]; then
   [ -d "$H" ] || { log "$H doesn't exist (\`hayfind setup\` hasn't run): nothing to do"; exit 0; }
-  /bin/mkdir -p "$H/run" && /bin/chmod 700 "$H/run"
+  state_dir "$H/run"
   /usr/bin/lockf -s -t 0 "$H/run/job.lock" /bin/bash "$0" __locked
   rc=$?
   if [ "$rc" -eq 75 ]; then log "another run holds run/job.lock: nothing to do"; exit 0; fi

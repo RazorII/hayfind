@@ -15,7 +15,7 @@ Everything in an issue is public, and an edit doesn't take it back: the old text
 | Report a security or privacy problem, such as your own text turning up in a log, an alert or an error message | privately, as [SECURITY.md](SECURITY.md) says, never in an issue |
 | Change the code | [CONTRIBUTING.md](CONTRIBUTING.md) |
 
-Look through the open issues first. If yours is there, a comment with your Mac, your macOS version and your hayfind version helps as much as a new issue.
+Look through [Known and planned](#known-and-planned) and the open issues first. If yours is in an open issue, a comment with your Mac, your macOS version and your hayfind version helps as much as a new issue.
 
 ## What never goes in an issue
 
@@ -63,17 +63,22 @@ hayfind doctor --share
 
 It's the same checks, cleaned for a report:
 
-- `~` in place of your home folder, and `<path>` in place of any other path of yours;
+- `~` in place of your home folder, and `<path>` in place of any other path of yours, or of the part of one that isn't hayfind's own (`~/.config/hayfind/<path>` for a profile you named yourself);
 - `folder` for each folder doctor names;
-- `plugin-1`, `plugin-2` for your plug-in readers' and alert backends' names (a name that is also a word doctor uses, such as `state`, stays as it is, and the last line lists it);
-- `owner` for a search log owner name of your own, and `my.prefix` for a launchd label prefix of your own;
+- `plugin-1`, `plugin-2` for your plug-in readers' and alert backends' names, wherever they appear, file names included (a name that is also a word doctor uses, such as `state`, stays as it is, and the last line lists it), and `permission-1`, `permission-2` for the permissions your plug-ins name;
+- `owner` for a search log owner name of your own, and `owner-2`, `owner-3` for older ones an old search log still lists, and `my.prefix` for a launchd label prefix of your own;
 - `<address>`, `<host>` and `<service>` for the mail addresses, mail server and Keychain service your `notify.smtp` names;
 - `$(id -u)` for your user id, so the `launchctl` line under `launchd_proof` still runs as it is;
-- your time zone as its UTC offset, in the `zone` row.
+- your time zone as its UTC offset, in the `zone` row (`<zone>` if this Mac can't read it);
+- `<url>` for a web address, with or without `https://`, except the pages doctor's own fixes link to, and `<host>` for any other server name, wherever it appears;
+- `<value>` for a value of yours that a row quotes (the `profile` and `deny_lists` rows, and an error about one of your plug-ins), and `<key>` for a part of a profile key hayfind doesn't know;
+- `<text>` for what one of your plug-ins says in its own words, and for Python's error about one (a plug-in that can't be loaded, a check or an alert backend that fails): only the error's type stays, if it is one of Python's own, and an error from the system keeps its own words, with each file or program it names cleaned as above.
 
 Paths that say nothing about you stay readable: hayfind's own folders keep the rest of their path (`~/.hayfind/run`), the folders every Mac has keep their names (`~/Documents`), and the system's, Homebrew's and Xcode's paths stay as they are (`/bin/bash`).
 
-It ends with the alerts hayfind sent or tried to send: each subject, how often, and whether it went out, with paths removed, your plug-ins' names numbered as above and your `notify.subject_prefix` replaced. An alert whose subject starts with a prefix your profile no longer sets is left out and only counted, and so, when your profile has no prefix, is any alert hayfind doesn't send itself. `hayfind doctor --share --json` is the same, as JSON. Read it through before you paste it, as with anything you post.
+A path without quotes around it that's no longer on disk may take the words after it with it, up to the end of their clause, since doctor can't tell where its name ends. Anything one of your plug-ins prints while doctor checks it is left out, and only counted, on a `left out:` line.
+
+It ends with the alerts hayfind sent or tried to send: each subject, how often, and whether it went out, with paths removed, your plug-ins' names numbered as above, what a plug-in alert backend answered as `<text>`, and your `notify.subject_prefix` replaced. An alert whose subject starts with a prefix your profile no longer sets is left out and only counted, and so, when your profile has no prefix, is any alert hayfind doesn't send itself. `hayfind doctor --share --json` is the same, as JSON. Read it through before you paste it, as with anything you post.
 
 What `hayfind setup` prints isn't cleaned for you: it names in full each folder you pass it, so replace those by hand.
 
@@ -169,7 +174,7 @@ On any Mac:
 - **Cloud folders and other disks:** iCloud Drive with Optimize Mac Storage on, Dropbox, Google Drive and OneDrive files that are online only, external drives, network shares, exFAT and case-sensitive volumes, and file names that aren't plain ASCII.
 - **A gitleaks other than 8.30.1,** the version hayfind is tested with (`hayfind doctor` warns about any other). Homebrew installs the newest one. Tell us `gitleaks version`, whether the job log says `secret scan failed`, and the `ls-unsliceable` count on the redactions line (the one case where that line, or just that count, belongs in a report).
 - **Full Disk Access:** whether the grant survives a restart and a macOS update.
-- **Upgrades and uninstalling:** a newer release installed over an older one (`uv tool install --force` with the new wheel, then `hayfind doctor`), and anything an uninstall as the README says leaves behind.
+- **Upgrades and uninstalling:** a newer release installed over an older one (`uv tool install --force` with the new wheel, then `hayfind setup --load all` and `hayfind doctor`), and anything an uninstall as the README says leaves behind.
 - **The first `hayfind setup --venv` from an empty Hugging Face cache:** how long the download took, and whether it finished.
 - **The Claude Code plugin,** including with Claude Code's sandbox on.
 - **What macOS shows:** a notice about background items when setup loads the jobs, and whether hayfind's alerts show up as notifications, under which name.
@@ -188,3 +193,14 @@ Two tests need no files of yours at all. The SciFact benchmark ([docs/benchmarks
 - hayfind reads `.md`, `.markdown`, `.txt`, `.html`, `.htm`, `.docx`, `.doc`, `.rtf`, `.odt`, `.pdf` and `.eml` files. Other types, such as Pages, Numbers and Keynote files, spreadsheets, presentations and source code, aren't read; spreadsheets and presentations are planned. Hidden files and folders aren't read, nor are folders such as `node_modules`, `.git` and `venv`, nor text files over 2 MB.
 - `collect held N deletes` means more than 20 of a source's documents, and more than 5% of them, looked gone at once, as after moving or renaming a big folder. Check, then run `hayfind collect --source <the source it names> --allow-deletes` once.
 - After a macOS update, hayfind reads Word, RTF and ODT files again (macOS's own converter reads them), so the index job is busier for a while.
+
+## Known and planned
+
+We know about these already, so they need no new issue unless one behaves differently from what's written here. Each says what to do meanwhile and, once a release is set to hold the fix, which one. New file types, sources and the other bigger additions are in the README's [What's planned](README.md#whats-planned).
+
+- `hayfind setup` doesn't check for the Command Line Tools. The jobs run on `/usr/bin/python3`, which asks to install them when they're missing. Meanwhile, install them before setup, as [What you need](README.md#what-you-need) says (`xcode-select --install`); `hayfind doctor` warns when they're missing. Planned: setup checks for them first.
+- `hayfind search` by meaning, before the first embed has run, answers only `no-vectors`, without saying what to do next. Any search by meaning, from an app too, starts the search server, which keeps the GPU until 10 minutes after the last search, so a `hayfind embed run --full` started in that time waits and prints nothing. Meanwhile, search with `--exact` until the first embed is done, and run `hayfind server stop` before you start `hayfind embed run --full` by hand, with the Mac on power. Planned for 0.1.4: a search before the first embed leaves the GPU free, and its answer names the next step.
+- A folder in `roots` that has gone, such as one on a drive that isn't plugged in, gets two alerts from the index job's third run on: that collect couldn't reach it, and that collect can't list it. Nothing under it is updated or deleted while it's gone. Plug the drive back in, or take the folder out of `roots` in your profile, which drops its documents at the next run. If that's more than 20 of them and more than 5%, collect holds them until you run `hayfind collect --source file --allow-deletes` once, as *Expected, not a bug* says. Planned: one alert per folder.
+- The Osaurus route is set up by hand, in steps 5 to 8 of [docs/other-apps.md](docs/other-apps.md). Follow them in order. Planned: one command that sets up the model and hayfind's settings in Osaurus for you.
+- Nothing in hayfind tells you when the Osaurus agent with hayfind's tools runs on a cloud model or on Osaurus's Claude Code runtime, where what it reads leaves the Mac. One click in the chat's model picker can make that change, and picking a model on the phone changes the agent's model too. `hayfind history` still says `via osaurus`. Meanwhile, leave the agent's model as step 8 set it ([docs/other-apps.md](docs/other-apps.md) step 15). Planned: `hayfind doctor` warns about it where it can read Osaurus's settings.
+- A scanned PDF without a text layer has no words for hayfind to read, so a search by what it says doesn't find it. Meanwhile, give it a text layer with [pdfintake](https://github.com/RazorII/pdfintake) (`pdfintake run`) in a folder you index, and hayfind finds the searchable copy. Planned: hayfind reads scans itself.

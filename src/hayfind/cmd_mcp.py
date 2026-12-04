@@ -46,8 +46,9 @@ as the command line does); otherwise their initiator is `unknown`. `--no-log` lo
 
 What it writes besides its answers: one line per tool call on stderr (an app such as Claude Desktop keeps a
 server's stderr in its own log files), holding the tool, the mode, whether it worked, how many items it gave,
-the milliseconds and the kind of failure, never the question, an id or any text. Anything else that would print
-to stdout while it serves goes nowhere, so stdout carries only protocol messages.
+the milliseconds and the kind of failure, and with a link hook installed how many results got a link and a word
+for what went wrong with the links (links.PROBLEMS), never the question, an id, a link, a path or any text.
+Anything else that would print to stdout while it serves goes nowhere, so stdout carries only protocol messages.
 
 `hayfind mcp connect claude-desktop` prints the `mcpServers` block for Claude Desktop's configuration file, and
 `hayfind mcp connect osaurus --model ID` a document for `osaurus config plan` and `apply` with one stdio MCP
@@ -71,6 +72,7 @@ import threading
 import time
 
 from hayfind import common as C
+from hayfind import links as L
 from hayfind.cli import EXIT_OK, EXIT_USAGE, die
 
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")   # newest first
@@ -111,6 +113,11 @@ EMPTY_LISTS = {"resources/list": "resources", "resources/templates/list": "resou
                "prompts/list": "prompts"}
 
 ANNOTATIONS = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
+# What a result's path is and isn't, for the model: in both tools' descriptions' sense, and after the results of a
+# search or in a read's head whenever a path shows without an open link.
+PLAIN_PATH = "A path is not a link: give it as plain text, and never make a file:// link from it."
+WHERE_LABEL = "where: "
+LINK_LABEL = "open link (pass it on as a markdown link): "
 
 # ------------------------------------------------------------------ the tools
 
@@ -126,17 +133,17 @@ class ToolError(Exception):
 
 
 def source_names():
-    """This install's sources (sources.names(): the built-in readers and every installed plug-in reader), or None
-    when the readers can't be loaded."""
-    try:
-        from hayfind import sources as S
-        return list(S.names())
-    except Exception:                                    # noqa: BLE001  (a broken plug-in never stops tools/list)
-        return None
+    """This install's sources (sources.names(): the built-in readers and every installed plug-in reader), as the
+    process's one plug-in loader gives them from its own thread (links.Plugins), or None when the readers can't be
+    loaded or aren't loaded in time: by links.LOAD_WAIT_S after the load began (a broken or slow plug-in never
+    stops tools/list)."""
+    return L.shared().names()
 
 
 def tool_list():
-    """The two tools, with this install's sources in the search tool's description."""
+    """The two tools, with this install's sources in the search tool's description, or the words saying they
+    can't be listed right now when the loader has no names in time (initialize says the list never changes, so
+    a client keeps this one for its session)."""
     names = source_names()
     listed = (", ".join(names) if names else "they can't be listed right now")
     search = {
@@ -145,10 +152,11 @@ def tool_list():
         "description": (
             "Search what hayfind has indexed on this Mac, by meaning or by exact words. Returns ranked results, "
             "each with an id, a title, its source, a date, a path where it has one, and a short snippet; give an "
-            "id to read for the whole text. Mode fast (the default) answers quickest; full ranks more carefully "
-            "and takes longer; exact finds the exact words, for a name, a number or a phrase. A search by meaning "
-            "that can't run is answered by exact words, with a note saying so. Secrets are redacted from the "
-            "text. This Mac's sources: %s." % listed),
+            "id to read for the whole text. A result can also say where its document is and give an open link: "
+            "pass that link on as a markdown link, exactly as given. " + PLAIN_PATH + " Mode fast (the default) "
+            "answers quickest; full ranks more carefully and takes longer; exact finds the exact words, for a "
+            "name, a number or a phrase. A search by meaning that can't run is answered by exact words, with a "
+            "note saying so. Secrets are redacted from the text. This Mac's sources: %s." % (listed,)),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -173,8 +181,9 @@ def tool_list():
         "description": (
             "Read the text of one document hayfind has indexed, by the id search gave it, about %d characters "
             "at a time. When more is left, the answer ends with a line saying so: call read again with "
-            "from_chunk, and offset when the line names one, set to the numbers it gives. Secrets are redacted "
-            "from the text." % READ_BUDGET),
+            "from_chunk, and offset when the line names one, set to the numbers it gives. Its path and open link "
+            "follow search's rule: pass an open link on as given, and give a path as plain text, never as a "
+            "file:// link. Secrets are redacted from the text." % READ_BUDGET),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -280,6 +289,17 @@ def _no_server(e):
                                   "Run `%s` in Terminal, then ask again." % SETUP_HINT)
 
 
+# A search by meaning the server answered in exact mode because there are no vectors yet (before the first embed);
+# when those exact words find nothing, the tool names the next step, as `hayfind search` does (cmd_search
+# first_embed_next): the index job only under schedule.policy "idle".
+NO_VECTORS_NOTE = re.compile(r"(no-vectors|no vectors for \S+ yet); answered in exact mode")
+NO_VECTORS_NONE = ("hayfind has no vectors yet, so it searched by exact words, and nothing matched. Its first "
+                   "vectors are built by `hayfind embed run --full`, run in Terminal with the Mac on power%s. "
+                   "Until then, ask with other exact words: a name, a number or a phrase.")
+NO_VECTORS_JOB = (", or, once `hayfind setup --load all` has loaded the jobs, by its index job while the Mac is "
+                  "idle and on power")
+
+
 def _refused(resp, what):
     """The tool error for an answer with ok false (docs/contracts.md 3.5)."""
     why = resp.get("error") or "internal"
@@ -337,20 +357,43 @@ def _state_note(r):
             "missing": "the original is gone; its indexed text is kept"}.get(st, "state: %s" % _one_line(st, 40))
 
 
-def format_results(resp, mode):
-    """The search tool's text: a head line, then per result its rank and title, id, source and date, path, state
-    and snippet, then the server's notes."""
+def _link_lines(link, path, indent):
+    """The lines a result's OpenLink (links.check's) adds after its path: where, unless it is the path, and the
+    open link."""
+    if link is None:
+        return []
+    out = []
+    if link.where and link.where != path:
+        out.append(indent + WHERE_LABEL + link.where)
+    if link.url:
+        out.append(indent + LINK_LABEL + link.url)
+    return out
+
+
+def _plain(d, link):
+    """Whether the result shows a path without an open link, so the model needs PLAIN_PATH."""
+    return bool(d.get("path")) and not (link is not None and link.url)
+
+
+def format_results(resp, mode, links=None):
+    """The search tool's text: a head line, then per result its rank and title, id, source and date, path, where
+    and open link (`links`: {result index: OpenLink}), state and snippet, then the server's notes, and PLAIN_PATH
+    when a result shows a path without an open link."""
     res = resp.get("results") or []
     used = resp.get("mode_used") or mode
     how = "%s search" % used if used == mode else "%s search, asked as %s" % (used, mode)
     lines = ["%d result%s (%s):" % (len(res), "" if len(res) == 1 else "s", how)]
-    for r in res:
+    plain = False
+    for i, r in enumerate(res):
         lines.append("")
         lines.append("%s. %s" % (r.get("rank") or "?", _one_line(r.get("title") or "(untitled)", 160)))
         lines.append("   id: %s" % r.get("doc_id"))
         lines.append("   source: %s · date: %s" % (r.get("source") or "?", r.get("date") or "unknown"))
         if r.get("path"):
             lines.append("   path: %s" % _one_line(r["path"], 400))
+        link = (links or {}).get(i)
+        lines.extend(_link_lines(link, r.get("path"), "   "))
+        plain = plain or _plain(r, link)
         note = _state_note(r)
         if note:
             lines.append("   note: %s" % note)
@@ -360,6 +403,9 @@ def format_results(resp, mode):
         lines.append("")
         lines.append("note: %s" % _one_line(n, NOTE_WIDTH))
     if res:
+        if plain:
+            lines.append("")
+            lines.append(PLAIN_PATH)
         lines.append("")
         lines.append("Read one in full with read and its id.")
     return "\n".join(lines)
@@ -384,8 +430,17 @@ def _given_sources(value):
 _NAMES_GIVEN = re.compile(r"\([^()]+\)\s*\Z")
 
 
-def tool_search(srv, args, deadline):
-    """(text, items, mode). The arguments are checked here, the sources by the server."""
+def _keep_links(call, found, problem):
+    """The two call-log fields of the links an answer got, kept on its call for run_tool (calls are one at a
+    time)."""
+    if call is not None:
+        call.link_log = (found, problem)
+
+
+def tool_search(srv, args, deadline, call=None):
+    """(text, items, mode). The arguments are checked here, the sources by the server. The source words resolve
+    through the plug-in loader (links.Plugins): when it has no answer in time, they go to the server as given, which
+    checks them. The results' links come from links.for_answer, within its own budget."""
     q = args.get("query")
     if not isinstance(q, str):
         raise ToolError("bad-input", "query must be text, 1 to %d characters." % MAX_QUERY)
@@ -401,10 +456,12 @@ def tool_search(srv, args, deadline):
     from hayfind import cmd_search as CS
     from hayfind import registry as R
     try:
-        srcs = CS.parse_sources(words, known=lambda: words)      # an unknown word goes to the server, which checks it
+        srcs = L.shared().sources(words, deadline)       # an unknown word goes to the server, which checks it
     except (R.RegistryError, ValueError):
         raise ToolError("server", "hayfind's readers can't be loaded on this Mac right now; `hayfind doctor` in "
                                   "Terminal says why.")
+    if srcs is None:                                     # the readers aren't loaded in time: the words as given
+        srcs = list(dict.fromkeys(words))
     log = srv.log and CS.owner_initiator() is not None
     fields = {"query": q, "mode": mode, "scope": dataclasses.asdict(C.Scope(sources=srcs)), "k": limit,
               "asker": srv.asker, "initiator": CS.default_initiator(srv.asker), "session_id": None, "log": log}
@@ -416,21 +473,29 @@ def tool_search(srv, args, deadline):
         shown = _one_line(resp.get("detail") or "", NOTE_WIDTH)
         if err.kind == "bad-request" and words and not _NAMES_GIVEN.search(shown):
             names = source_names()
-            if names:
+            if names is None:
+                err.text += " This Mac's sources can't be listed right now."
+            elif names:
                 err.text += " This Mac's sources: %s." % ", ".join(names)
         raise err
     res = resp.get("results") or []
     if not res:
+        if mode != "exact" and any(NO_VECTORS_NOTE.fullmatch(str(n)) for n in resp.get("notes") or []):
+            job = NO_VECTORS_JOB if C.SETTINGS.get("schedule.policy", "idle") == "idle" else ""
+            raise ToolError("no-vectors", NO_VECTORS_NONE % job)
         raise ToolError("none", "No results for that search. Try other words, or mode exact for a name, a number "
                                 "or a phrase.")
-    return format_results(resp, mode), len(res), mode
+    found, n, problem = L.for_answer(res, deadline)
+    _keep_links(call, n, problem)
+    return format_results(resp, mode, found), len(res), mode
 
 
-def _doc_head(d):
+def _doc_head(d, link=None):
     lines = [_one_line(d.get("title") or "(untitled)", 300), "id: %s" % d.get("doc_id")]
     lines.append("source: %s · date: %s" % (d.get("source") or "?", d.get("date") or "unknown"))
     if d.get("path"):
         lines.append("path: %s" % _one_line(d["path"], 400))
+    lines.extend(_link_lines(link, d.get("path"), ""))
     note = _state_note(d)
     if note:
         lines.append("note: %s" % note)
@@ -457,11 +522,12 @@ def _plural(n, word):
     return "%d %s%s" % (n, word, "" if n == 1 else "s")
 
 
-def format_document(d, start, offset=0):
+def format_document(d, start, offset=0, link=None):
     """(text, parts given) for document `d` (a show answer's doc) from character `offset` of part `start` on:
     whole parts while they fit READ_BUDGET characters, then the line saying how to read on. A part longer than
     READ_BUDGET on its own is cut (_cut), and the line names the from_chunk and offset its next character has, so
-    every character of every part can be read."""
+    every character of every part can be read. The head shows the document's where and open link (`link`, an
+    OpenLink) after its path, and ends with PLAIN_PATH when the path shows without an open link."""
     chunks = sorted(d.get("chunks") or [], key=lambda c: (c.get("seq") is None, c.get("seq") or 0))
     total = len(chunks)
     if total and start >= total:
@@ -487,7 +553,7 @@ def format_document(d, start, offset=0):
             break
         body.append(text)
         used += len(text)
-    head = _doc_head(d)
+    head = _doc_head(d, link)
     if total > 1 or offset or resume:
         end = start + len(body)
         which = "part %d" % start if len(body) == 1 else "parts %d to %d" % (start, end - 1)
@@ -498,6 +564,8 @@ def format_document(d, start, offset=0):
         if total > 1:
             line += ", numbered from 0 as from_chunk is"
         head.append(line)
+    if _plain(d, link):
+        head.append(PLAIN_PATH)
     out = "\n".join(head) + "\n\n" + ("\n\n".join(body) if body else "(no text)")
     if resume:
         i, at = resume
@@ -511,9 +579,10 @@ def format_document(d, start, offset=0):
     return out, len(body)
 
 
-def tool_read(srv, args, deadline):
+def tool_read(srv, args, deadline, call=None):
     """(text, parts, "-"). The id as clean_id leaves it is asked first, and when no document has it and the id
-    was sent with more around it than white space, the id as sent (_as_sent) once more."""
+    was sent with more around it than white space, the id as sent (_as_sent) once more. The document's link comes
+    from links.for_answer once its from_chunk and offset are known to fit."""
     raw = args.get("id")
     doc = clean_id(raw)
     if not _good_doc_id(doc):
@@ -533,7 +602,10 @@ def tool_read(srv, args, deadline):
             break
     if not isinstance(d, dict):
         raise ToolError("none", "No document has that id. Search again and give an id exactly as search gave it.")
-    text, n = format_document(d, start, offset)
+    format_document(d, start, offset)                    # a from_chunk or offset past the end is refused first
+    found, links, problem = L.for_answer([d], deadline)
+    _keep_links(call, links, problem)
+    text, n = format_document(d, start, offset, found.get(0))
     return text, n, "-"
 
 
@@ -614,9 +686,13 @@ class Server(object):
             except (OSError, ValueError):            # the app closed our stdout: stop quietly
                 self.closed = True
 
-    def log_call(self, tool, mode, ok, items, ms, why=None):
-        line = "hayfind mcp: tool=%s mode=%s ok=%d items=%d ms=%d%s\n" % (tool, mode, 1 if ok else 0, items, ms,
-                                                                          " why=%s" % why if why else "")
+    def log_call(self, tool, mode, ok, items, ms, why=None, links=None, link_problem=None):
+        """One line on stderr: the tool, the mode, ok, the items, the milliseconds, the kind of failure, and with a
+        link hook installed the results that got a link or a place (links), and the word for what went wrong with
+        the links (links.PROBLEMS), never a url, a place, a path, an id or any text."""
+        line = "hayfind mcp: tool=%s mode=%s ok=%d items=%d ms=%d%s%s%s\n" % (
+            tool, mode, 1 if ok else 0, items, ms, " why=%s" % why if why else "",
+            " links=%d" % links if links is not None else "", " link_problem=%s" % link_problem if link_problem else "")
         with self.log_lock:
             try:
                 (self.err or sys.stderr).write(line)
@@ -783,7 +859,7 @@ class Server(object):
                 try:
                     if call.cancel.is_set():
                         raise ToolError("cancelled", BUSY_TEXT)
-                    box["out"] = HANDLERS[name](self, args, call.deadline)
+                    box["out"] = HANDLERS[name](self, args, call.deadline, call)
                 finally:
                     self.let_go(call, worker=True)
             except ToolError as e:
@@ -828,8 +904,13 @@ class Server(object):
         mode = _logged_mode(name, args)
         if "out" in got:
             text, items, mode = got["out"]
-            return ({"content": [{"type": "text", "text": text}], "isError": False},
-                    {"tool": name, "mode": mode, "ok": True, "items": items, "ms": ms})
+            fields = {"tool": name, "mode": mode, "ok": True, "items": items, "ms": ms}
+            found, problem = getattr(call, "link_log", None) or (None, None)
+            if found is not None:
+                fields["links"] = found
+            if problem:
+                fields["link_problem"] = problem
+            return {"content": [{"type": "text", "text": text}], "isError": False}, fields
         err = got.get("err") or ToolError("internal", "hayfind mcp failed on that call. Ask again.")
         return ({"content": [{"type": "text", "text": err.text}], "isError": True},
                 {"tool": name, "mode": mode, "ok": False, "items": 0, "ms": ms, "why": err.kind})
@@ -1122,11 +1203,14 @@ def cmd_mcp(a):
         pass
     saved = sys.stdout
     sys.stdout = io.TextIOWrapper(open(os.devnull, "wb"), encoding="utf-8")   # stdout carries only the protocol
+    marker = L.use_deploy()                    # the deploy's copies of the plug-ins when it made them, kept in use
+    L.shared().start()                         # the plug-ins load on their own thread while initialize is answered
     try:
         return srv.serve(inp, out)
     except KeyboardInterrupt:
         return EXIT_OK
     finally:
+        L.unmark(marker)
         try:
             sys.stdout.close()
         finally:

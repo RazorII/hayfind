@@ -9,6 +9,8 @@ body:
         Reports like this are how the ranking gets better, and they work without any of your text: describe the question and the document, and run the two checks in [When a search misses](https://github.com/RazorII/hayfind/blob/main/SUPPORT.md#when-a-search-misses). The best report reproduces the miss on public text (Wikipedia, Project Gutenberg), because then we can run it too.
 
         This issue is public. Never paste the real question, results, titles, snippets, file names or screenshots of any of them. The title is public too: name the kind of miss, never what you searched for.
+
+        Before you write, check SUPPORT.md's [Known and planned](https://github.com/RazorII/hayfind/blob/main/SUPPORT.md#known-and-planned) and the README's [What's planned](https://github.com/RazorII/hayfind/blob/main/README.md#whats-planned): what's there is already on our list, so it needs no new issue unless it behaves differently from what's written there.
   - type: input
     id: version
     attributes:

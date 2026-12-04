@@ -247,7 +247,10 @@ SCHEMA = {
     "exclude.paths": Field("list", check=_v_paths, default=[]),
     "exclude.marker_file": Field("str|null", check=_v_nonempty, default=".hayfind-ignore"),
     "exclude.dir_names": Field("list", check=_v_strings, default=[],
-                               doc="folder names never descended into, wherever they are"),
+                               doc="folder names never descended into, wherever they are; a name matches in any "
+                                   "letter case and Unicode form, as a case-insensitive volume compares names (a "
+                                   "sharp s matches \"ss\", a name in NFC matches it in NFD), and a symlinked file "
+                                   "whose target lies under one is not read"),
     "tags": Field("object", default=_d("tags")),
     "tags.marker_file": Field("str|null", check=_v_nonempty, default=None),
     "tags.depth": Field("int", check=_v_range(0, 8), default=1),
@@ -541,21 +544,38 @@ class Profile:
 
 
 _DEPLOYED = []
+_STATE_CODE = []           # use_state_deploy's code folder (None: the state folder holds no deploy)
+
+
+def use_state_deploy(state):
+    """From now on in this process, deployed_plugins() reads the deploy in the state folder `state` instead of the
+    one beside this package: its `code` link resolved now, once, to the code-<stamp>/ folder it points at, whose
+    DEPLOYED.json maps each plug-in folder deploy.sh copied to its copy; the map read before is dropped. `hayfind
+    mcp` sets it before it serves: it runs from the installed package, beside no deploy, and the app that starts it
+    then reads none of the profile's plug-in folders that the deploy copied. That code folder, or None when the
+    state folder holds no deploy (the profile's own folders are read then)."""
+    real = os.path.realpath(os.path.join(str(state), "code"))
+    found = os.path.basename(real).startswith("code-") and os.path.isfile(os.path.join(real, "DEPLOYED.json"))
+    _STATE_CODE[:] = [real if found else None]
+    del _DEPLOYED[:]
+    return real if found else None
 
 
 def deployed_plugins():
     """{plug-in folder: its copy} when this package runs from a deploy: code-<stamp>/hayfind beside a
     DEPLOYED.json whose "plugins" maps each folder deploy.sh copied to plugins/<id>/ in that code folder (a copy
-    that isn't there is left out). {} anywhere else. Read once per process, on first use: a deploy never
-    changes."""
+    that isn't there is left out), or, after use_state_deploy, the state folder's deploy it resolved. {} anywhere
+    else. Read once per process, on first use: a deploy never changes."""
     if not _DEPLOYED:
-        root = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+        root = _STATE_CODE[0] if _STATE_CODE else os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
         found = {}
-        try:
-            with open(os.path.join(root, "DEPLOYED.json"), encoding="utf-8") as f:
-                plugins = json.load(f).get("plugins")
-        except (OSError, ValueError, AttributeError):
-            plugins = None
+        plugins = None
+        if root is not None:
+            try:
+                with open(os.path.join(root, "DEPLOYED.json"), encoding="utf-8") as f:
+                    plugins = json.load(f).get("plugins")
+            except (OSError, ValueError, AttributeError):
+                plugins = None
         for folder, rel in (plugins.items() if isinstance(plugins, dict) else ()):
             if isinstance(folder, str) and isinstance(rel, str) and rel.startswith("plugins/") and ".." not in rel:
                 copy_dir = os.path.join(root, rel)

@@ -74,7 +74,7 @@ LABEL = "Alex"                                 # how the made-up transcripts bel
 
 ENG_FILES = ("run_job.sh", "deploy.sh", "job_steps.sh", "freshness_check.sh", "build_full.sh")
 PKG_FILES = ("__init__.py", "notify.py", "config.py", "registry.py",   # what notify needs
-             "scheduler.py", "hooks.py")                       # and the job, and the owner's mailer plug-in
+             "statefolder.py", "scheduler.py", "hooks.py")     # and the job, and the owner's mailer plug-in
 SESSION_A = "aaaaaaaa-1111-22ec-339e-cf215bb2cbbf"
 SESSION_B = "bbbbbbbb-1111-288e-3f5f-2f4f7e13e33d"
 HOBBY, SEWING = "Hobbies 🎨", "Hobbies 🎨/Sewing 🧵"
@@ -1069,6 +1069,7 @@ sys.exit(int(os.environ.get("STUB_%s_RC" % name, "0")))
 
 STUB_VENV = r'''#!/bin/bash
 echo "$*" >> "$HAYFIND_HOME/venv-calls.txt"
+while [ "${1#-}" != "${1:-}" ]; do shift; done      # the interpreter's own flags (-I -B) before the module
 case "$1 ${2:-}" in
   *hayfind-run" embed")
     seq="$HAYFIND_HOME/embed-seq.txt"

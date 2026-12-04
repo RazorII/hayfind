@@ -252,6 +252,30 @@ def _say(msg):
     print(msg, file=sys.stderr, flush=True)
 
 
+def _waiting_for(key):
+    """run's on_wait for GpuLock.acquire: while the run waits for the GPU, who holds it, by its role and pid from
+    the owner label (nothing else of it: never a path), when the wait starts and then as acquire calls it (every
+    gpu.WAIT_SAY_S seconds, or at once for another holder). A label that names no known role or no whole pid is
+    "another process"; the server's line names the command that lets it go now."""
+    heard = []
+
+    def say(holder, waited_s):
+        o = holder if isinstance(holder, dict) else {}
+        role, pid = o.get("role"), o.get("pid")
+        if role in gpu_lock.ROLES and isinstance(pid, int) and not isinstance(pid, bool):
+            who = "the %s (pid %d)" % ("benchmark" if role == "bench" else role, pid)
+        else:
+            role, who = None, "another process"
+        hint = "; `hayfind server stop` lets it go now" if role == "server" else ""
+        if not heard:
+            _say("%s: waiting for the GPU, held by %s%s" % (key, who, hint))
+        else:
+            spent = "%d min" % (waited_s // 60) if waited_s >= 60 else "%d s" % waited_s
+            _say("%s: still waiting for the GPU after %s, held by %s%s" % (key, spent, who, hint))
+        heard.append(waited_s)
+    return say
+
+
 def run(key, full=False, wait_gpu_min=20.0, max_minutes=None, deadline=None):
     """One embed run. Returns the exit code."""
     key = M.resolve_key(key)
@@ -267,7 +291,7 @@ def run(key, full=False, wait_gpu_min=20.0, max_minutes=None, deadline=None):
         return EXIT_OTHER
     gpu = gpu_lock.GpuLock(role, [M.model_tag(key)])
     wait_s = None if not wait_gpu_min else float(wait_gpu_min) * 60
-    if not gpu.acquire(wait_s, ask_yield=False, deadline=deadline):
+    if not gpu.acquire(wait_s, ask_yield=False, deadline=deadline, on_wait=_waiting_for(key)):
         if C.deadline_passed(deadline):
             _say("%s: deadline passed while waiting for the GPU" % key)
             return EXIT_OK

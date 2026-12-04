@@ -35,6 +35,7 @@ H="${HAYFIND_HOME:-$HOME/.hayfind}"
 # Each pass runs the CURRENT deployed copy (the symlink, not this file's own folder): a build takes hours, and
 # deploy.sh keeps only the two previous code-* folders.
 CODE="$H/code"
+# The system Python, always run as "$PY" -I -B: no PYTHON* variable, user site-packages or bytecode.
 PY=/usr/bin/python3
 VENV="${HAYFIND_VENV_PYTHON:-$H/venv/bin/python}"
 NAP=5; [ "${HAYFIND_FAKE_MODELS:-}" = 1 ] && NAP="${_HAYFIND_LOOP_SLEEP:-0}"
@@ -47,13 +48,13 @@ while :; do
   n=$((n+1))
   say "pass $n"
   (cd "$HOME" && HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 TOKENIZERS_PARALLELISM=false \
-     "$VENV" "$CODE/hayfind/libexec/hayfind-run" embed run --model "$KEY" --full --wait-gpu 0)
+     "$VENV" -I -B "$CODE/hayfind/libexec/hayfind-run" embed run --model "$KEY" --full --wait-gpu 0)
   rc=$?
   case "$rc" in
     0)  say "done after $n pass(es)"; exit 0 ;;
-    75) say "yielded to a search; waiting for the GPU"; "$PY" "$CODE/hayfind/libexec/hayfind" gpu wait-free ;;
-    5)  say "GPU busy; waiting for it"; "$PY" "$CODE/hayfind/libexec/hayfind" gpu wait-free ;;
-    76) say "on battery; waiting for AC (no lock, no model held)"; "$PY" "$CODE/hayfind/libexec/hayfind" wait-ac ;;
+    75) say "yielded to a search; waiting for the GPU"; "$PY" -I -B "$CODE/hayfind/libexec/hayfind" gpu wait-free ;;
+    5)  say "GPU busy; waiting for it"; "$PY" -I -B "$CODE/hayfind/libexec/hayfind" gpu wait-free ;;
+    76) say "on battery; waiting for AC (no lock, no model held)"; "$PY" -I -B "$CODE/hayfind/libexec/hayfind" wait-ac ;;
     *)  say "embed exited $rc; stopping"; exit "$rc" ;;
   esac
   /bin/sleep "$NAP"

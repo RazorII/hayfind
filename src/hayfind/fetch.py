@@ -33,7 +33,9 @@ How a page is fetched:
     profile's tools.curl; curl and not urllib, because /usr/bin/python3 links LibreSSL 2.8.3, whose TLS some
     sites refuse, while curl uses the system's), redirects followed by hand (at most 5, each target through the
     skip list and the routes), every address the host resolves to checked against the LAN ranges and the
-    connection pinned to it, text and HTML only, turned into markdown with the standard library.
+    connection pinned to it, text and HTML only, turned into markdown with the standard library within
+    HTML_SECONDS (a page past it is an error that timed out). Every curl here starts with -q (no .curlrc is
+    read, so none can change redirects, logins or the proxy behind these checks) and -g (no URL globbing).
     pages.fetcher names another one (a plug-in's PAGE_FETCHER = Fetcher(...)); unset, the first one installed is
     used (by order, then name), and `plain` always is.
   * Every fetcher and route writes into this run's folder under pages/.incoming/; each finished file is then
@@ -88,6 +90,7 @@ from typing import Callable, Optional
 from hayfind import common as C
 from hayfind import redact
 from hayfind import schema
+from hayfind.cli import json_text, term_text
 
 # ------------------------------------------------------------------ the tool it runs
 
@@ -105,6 +108,7 @@ WAYBACK_BACKOFF = (3600, 86400, 7 * 86400, 30 * 86400)
 UA = "hayfind/1 (personal archive lookup)"  # the default; the profile's pages.user_agent replaces it
 PLAIN_MAX_BYTES = 5 * 1024 * 1024           # the plain fetcher reads at most this much of a page
 PLAIN_REDIRECTS = 5
+HTML_SECONDS = 10                           # a page's HTML conversion stops here; a real 2 MB page takes about 0.1 s
 PLAIN_TYPES = ("text/html", "application/xhtml+xml", "text/plain")
 PLAIN_ACCEPT = "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.1"
 PROBE_URL = "https://www.apple.com/library/test/success.html"   # Apple's own captive-portal check
@@ -149,9 +153,11 @@ class Runner:
     def run(self, argv, timeout):
         """(returncode, stdout, stderr); returncode None on a timeout, with the output read so far.
         Its own process group, so a timeout reaches a helper's own children too (SIGTERM first, so a helper
-        can tear down what it started), a clean env, and cwd $HOME, never ~/Documents."""
+        can tear down what it started), a clean env, and cwd $HOME, never ~/Documents. The env's PYTHONNOUSERSITE
+        turns the user site-packages off for any Python it starts, with or without -s (a fetcher's helpers pass
+        their own flags), so a .pth file there never runs with the job's permissions."""
         env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin", "HOME": str(Path.home()),
-               "LANG": "en_US.UTF-8", "PYTHONDONTWRITEBYTECODE": "1"}
+               "LANG": "en_US.UTF-8", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONNOUSERSITE": "1"}
         if os.environ.get("TMPDIR"):
             env["TMPDIR"] = os.environ["TMPDIR"]
         try:
@@ -266,9 +272,11 @@ class Http:
 
 
 def curl_get(url, timeout=30):
-    """One GET through curl: no redirects, https only, headers kept for Retry-After."""
-    argv = [_curl(), "-sS", "-i", "--max-time", str(timeout), "--connect-timeout", "15", "--proto", "=https",
-            "-A", settings().user_agent, "-H", "Accept: application/json", "-w", _CODE_MARK + "%{http_code}", url]
+    """One GET through curl: no redirects, https only, headers kept for Retry-After; -q first (no .curlrc) and -g
+    (no URL globbing), as for the plain fetcher."""
+    argv = [_curl(), "-q", "-g", "-sS", "-i", "--max-time", str(timeout), "--connect-timeout", "15", "--proto",
+            "=https", "-A", settings().user_agent, "-H", "Accept: application/json", "-w", _CODE_MARK + "%{http_code}",
+            url]
     rc, out, err = RUNNER.run(argv, timeout + 15)
     return parse_curl(rc, out or b"", err or b"")
 
@@ -644,11 +652,15 @@ def route_python(route):
 def run_helper(run, route, script, args, timeout):
     """A route's helper `script` on the route's own interpreter, through RUNNER (so the tests' fakes answer), within
     the run's deadline: (rc, stdout, stderr, cut). rc is None on a timeout; cut says the deadline shortened it.
-    EngineError when the interpreter or the script is missing."""
+    EngineError when the interpreter or the script is missing. The interpreter runs with -s: one outside a venv (the
+    system's, Homebrew's) would otherwise read the user site-packages of $HOME at start-up, where a .pth file runs
+    code with the job's permissions. Not -I: the helper's own folder stays on sys.path, so a module beside it
+    imports, and RUNNER's clean environment (PYTHONDONTWRITEBYTECODE and PYTHONNOUSERSITE) still holds. Not -E
+    either: that environment holds no other PYTHON* variable, so -E would only drop those two."""
     py = route_python(route)
     _require(py, script)
     t, cut = run.budget(timeout)
-    rc, out, err = RUNNER.run([py, str(script)] + [str(a) for a in args], t)
+    rc, out, err = RUNNER.run([py, "-s", str(script)] + [str(a) for a in args], t)
     return rc, out, err, cut
 
 # ------------------------------------------------------------------ Wayback
@@ -784,11 +796,11 @@ def _yaml(v):
 
 
 def _mkdir_private(d):
-    """One level, 0700. Never parents: HOME itself is `hayfind setup`'s (with its Time Machine exclusion)."""
-    try:
-        os.mkdir(str(d), 0o700)
-    except FileExistsError:
-        pass
+    """`d` and any missing folder between the state folder and it, each 0700 (statefolder.make). Never the state
+    folder itself: that is `hayfind setup`'s (with its Time Machine exclusion), so without it this raises
+    statefolder.Missing."""
+    from hayfind import statefolder as SF
+    SF.make(d, C.HOME)
 
 
 def _append_manifest(line):
@@ -1002,7 +1014,7 @@ class Run:
         self.engine_errors += 1
         self.stats["errors"] += 1
         C.log_event("pages-engine-error", run=self.run_id, error=_one_line(what, 500))
-        print("pages: %s" % _one_line(what, 300), file=sys.stderr)
+        print("pages: %s" % term_text(_one_line(what, 300)), file=sys.stderr)    # it can name a page's URL
 
 
 def record(run, row, out):
@@ -1245,8 +1257,15 @@ class _HtmlText(HTMLParser):
         self.blocks, self.cur, self.prefix = [], [], ""
         self.skip, self.pre = 0, 0
         self.title, self.in_title, self.title_parts = None, False, []
+        self.deadline = _mono() + HTML_SECONDS
+
+    def _tick(self):
+        # The parser calls back at least once per step, so this bounds a page whatever its shape.
+        if _mono() > self.deadline:
+            raise TimeoutError("timed out after %d seconds" % HTML_SECONDS)
 
     def handle_starttag(self, tag, attrs):
+        self._tick()
         if tag == "title":
             self.in_title = True
             return
@@ -1268,10 +1287,12 @@ class _HtmlText(HTMLParser):
             self.pre += 1
 
     def handle_startendtag(self, tag, attrs):
+        self._tick()
         if tag in ("br", "hr") and not self.skip:
             self._flush()
 
     def handle_endtag(self, tag):
+        self._tick()
         if tag == "title":
             if self.in_title and self.title is None:
                 self.title = " ".join("".join(self.title_parts).split())
@@ -1288,10 +1309,23 @@ class _HtmlText(HTMLParser):
             self.pre = max(0, self.pre - 1)
 
     def handle_data(self, data):
+        self._tick()
         if self.in_title:
             self.title_parts.append(data)
         elif not self.skip:
             self.cur.append(data)
+
+    def handle_comment(self, data):
+        self._tick()
+
+    def handle_decl(self, decl):
+        self._tick()
+
+    def handle_pi(self, data):
+        self._tick()
+
+    def unknown_decl(self, data):
+        self._tick()
 
     def _flush(self):
         text = "".join(self.cur)
@@ -1309,13 +1343,17 @@ class _HtmlText(HTMLParser):
 
 
 def html_to_text(html):
-    """(title, markdown) of an HTML page."""
+    """(title, markdown) of an HTML page. Raises TimeoutError when the parse takes longer than HTML_SECONDS: the
+    standard parser takes time growing with the square of the length on some broken input on Python 3.9 (a crafted
+    page could take hours), so no page holds the run up longer."""
     p = _HtmlText()
     try:
         p.feed(html)
         p.close()
-    except (AssertionError, ValueError):       # a page too broken to parse to its end: keep what was read
-        pass
+    except TimeoutError:
+        raise
+    except Exception:                          # a page too broken to parse to its end (3.9's parser raises
+        pass                                   # NotImplementedError on some): keep what was read
     return p.result()
 
 
@@ -1365,7 +1403,7 @@ def plain_get(run, url):
             return {"status": "ERROR", "message": "refusing a private/local address (%s)" % local[0]}
         pin = "%s:%d:%s" % (host, port, "[%s]" % addrs[0] if ":" in addrs[0] else addrs[0])
         timeout, cut = run.budget(PF_TIMEOUT)
-        argv = [_curl(), "-sS", "-i", "--max-time", str(int(timeout)), "--connect-timeout", "15",
+        argv = [_curl(), "-q", "-g", "-sS", "-i", "--max-time", str(int(timeout)), "--connect-timeout", "15",
                 "--proto", "=http,https", "--max-filesize", str(PLAIN_MAX_BYTES), "--resolve", pin,
                 "-A", settings().user_agent, "-H", "Accept: " + PLAIN_ACCEPT, "-w", _CODE_MARK + "%{http_code}", cur]
         rc, out, err = RUNNER.run(argv, timeout + 15)
@@ -1405,7 +1443,10 @@ def plain_get(run, url):
         if ctype == "text/plain":
             title, body = "", text.strip()
         else:
-            title, body = html_to_text(text)
+            try:
+                title, body = html_to_text(text)
+            except TimeoutError:
+                return {"status": "ERROR", "message": "timed out"}
         if not body.strip():
             return {"status": "NO_TEXT", "message": "no text on the page", "http_status": 200}
         path, words = _plain_snapshot(run, url, cur, title, body)
@@ -1747,7 +1788,8 @@ def main(argv=None, profile=None):
         ap.print_usage(sys.stderr)
         return 2
     if not C.HOME.is_dir():
-        print("pages: %s doesn't exist (`hayfind setup` creates it)" % C.HOME, file=sys.stderr)
+        from hayfind import statefolder as SF
+        print(term_text("pages: %s" % SF.missing_text(C.HOME)), file=sys.stderr)
         return 3
     if a.cmd == "list":
         return _cmd_list(a)
@@ -1759,21 +1801,22 @@ def main(argv=None, profile=None):
         try:
             deadline = C.parse_deadline(a.deadline)
         except ValueError as e:
-            print("pages: %s" % e, file=sys.stderr)
+            print(term_text("pages: %s" % e), file=sys.stderr)
             return 2
     target = None
     if a.cmd == "refetch":
         target = C.normalize_url(a.url)
         if not target:
-            print("pages: not an http(s) URL: %s" % a.url, file=sys.stderr)
+            print(term_text("pages: not an http(s) URL: %s" % a.url), file=sys.stderr)
             return 2
     try:
         st = load_settings(profile)
     except SettingsError as e:
         if a.cmd != "sync":
-            print("pages: %s" % e, file=sys.stderr)
+            print(term_text("pages: %s" % e), file=sys.stderr)
             return 1
-        print("pages: %s; sync requests nothing, so it goes on without the profile's plug-ins" % e, file=sys.stderr)
+        print(term_text("pages: %s; sync requests nothing, so it goes on without the profile's plug-ins" % e),
+              file=sys.stderr)
         st = Settings()
     if a.cmd in ("fetch", "refetch") and not st.fetch:
         print("pages: fetching is off (the profile's pages.fetch is false: fetching sends each linked URL off this "
@@ -1781,7 +1824,7 @@ def main(argv=None, profile=None):
         return 5 if a.cmd == "refetch" else 0
     with activated(st) as pc:
         for why in pc.refused:
-            print("pages: plug-in refused: %s" % _one_line(why, 300), file=sys.stderr)
+            print(term_text("pages: plug-in refused: %s" % _one_line(why, 300)), file=sys.stderr)
             C.log_event("pages-plugin-refused", error=_one_line(why, 500))
         if pc.refused and a.cmd in ("fetch", "refetch"):
             # Fail closed: a module that didn't load, or a route that was refused, could be one that skips pages.
@@ -1791,8 +1834,8 @@ def main(argv=None, profile=None):
         if a.cmd == "refetch":
             kind, arg = classify(target)
             if kind in ("skip", "routed"):
-                print("pages: %s is %s (%s); never fetched" % (target, "skipped" if kind == "skip" else "routed", arg),
-                      file=sys.stderr)
+                print(term_text("pages: %s is %s (%s); never fetched"
+                                % (target, "skipped" if kind == "skip" else "routed", arg)), file=sys.stderr)
                 return 5
         fd = _lock()
         if fd is None:
@@ -1802,10 +1845,10 @@ def main(argv=None, profile=None):
             try:
                 db = C.open_index()
             except (FileNotFoundError, OSError) as e:
-                print("pages: %s" % e, file=sys.stderr)
+                print(term_text("pages: %s" % e), file=sys.stderr)
                 return 3
             except schema.SchemaError as e:              # an index this code can't write: one line, refused
-                print("pages: refused: %s" % " ".join(str(e).split()), file=sys.stderr)
+                print(term_text("pages: refused: %s" % " ".join(str(e).split())), file=sys.stderr)
                 return 5
             try:
                 return _cmd(a, db, deadline, target)
@@ -1829,13 +1872,13 @@ def _forgotten(db, url_norm):
 
 def _cmd(a, db, deadline, target):
     if a.cmd == "refetch" and _forgotten(db, target):
-        print("pages: %s was forgotten (forget), so it is never fetched again" % target, file=sys.stderr)
+        print(term_text("pages: %s was forgotten (forget), so it is never fetched again" % target), file=sys.stderr)
         return 5
     if a.cmd == "refetch" and _row(db, target) is None and not links_of(db, target)[0]:
         # Only a page a session linked qualifies. Fetching any URL handed to the CLI would let text that
         # came back in a search hit (a fetched page anyone can write) send private words to a host of its
         # choosing through a pre-approved command.
-        print("pages: no session linked %s, so it is never fetched (refetch is for linked pages)" % target,
+        print(term_text("pages: no session linked %s, so it is never fetched (refetch is for linked pages)" % target),
               file=sys.stderr)
         return 5
     if a.cmd == "sync":
@@ -1871,7 +1914,7 @@ def _cmd(a, db, deadline, target):
     print(_summary(stats))
     if a.cmd == "refetch":
         row = _row(db, target)
-        print("%s  %s  %s" % (row["status"], row["url"], row["snapshot"] or row["reason"] or ""))
+        print(term_text("%s  %s  %s" % (row["status"], row["url"], row["snapshot"] or row["reason"] or "")))
     return 0 if ok else 1
 
 
@@ -1879,7 +1922,7 @@ def _cmd_list(a):
     try:
         db = C.open_index(readonly=True)
     except (FileNotFoundError, OSError) as e:
-        print("pages: %s" % e, file=sys.stderr)
+        print(term_text("pages: %s" % e), file=sys.stderr)
         return 3
     try:
         q = "SELECT %s FROM pages" % ", ".join(COLS)
@@ -1893,9 +1936,9 @@ def _cmd_list(a):
         for r in db.execute(q, args):
             d = dict(zip(COLS, r))
             if a.json:
-                print(json.dumps(d, ensure_ascii=False))
+                print(json_text(json.dumps(d, ensure_ascii=False)))
             else:
-                print("%-8s %s  %s" % (d["status"], d["url"], d["snapshot"] or d["reason"] or ""))
+                print(term_text("%-8s %s  %s" % (d["status"], d["url"], d["snapshot"] or d["reason"] or "")))
     finally:
         db.close()
     return 0

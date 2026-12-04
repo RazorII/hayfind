@@ -94,7 +94,7 @@ materialise() {
 }
 for f in "$HERE/hayfind-run" "$PKG/__init__.py" "$PKG/notify.py" "$PKG/common.py" \
          "$PKG/sources.py" "$PKG/schema.py" "$PKG/records.py" "$PKG/results.py" "$PKG/config.py" "$PKG/registry.py" \
-         "$PKG/hooks.py" "$PKG/../vendor/"*.py; do
+         "$PKG/hooks.py" "$PKG/statefolder.py" "$PKG/../vendor/"*.py; do
   materialise "$f"
 done
 while IFS= read -r d; do
@@ -106,7 +106,7 @@ PROBLEMS=0
 alert() {   # signature-subject body
   PROBLEMS=$((PROBLEMS+1))
   echo "PROBLEM: $1 — $2"
-  /usr/bin/python3 "$HERE/hayfind-run" notify freshness "$1" "$2" || true
+  /usr/bin/python3 -I -B "$HERE/hayfind-run" notify freshness "$1" "$2" || true
 }
 
 dataless_target() {   # follows the snapshot's symlink to its blob
@@ -162,7 +162,7 @@ if [ "$MODE" = fresh ]; then
     if [ -z "$last" ]; then
       alert "index job never succeeded" "The runs table has no successful index job yet."
     else
-      age=$(/usr/bin/python3 -c 'import sys, datetime as d
+      age=$(/usr/bin/python3 -I -B -c 'import sys, datetime as d
 t = d.datetime.fromisoformat(sys.argv[1])
 if not t.tzinfo:                                     # no offset: a time in the profile zone
     import zoneinfo
