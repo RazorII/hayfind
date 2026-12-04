@@ -223,6 +223,39 @@ and index files and from that build's record, not from the script.
   Pro's runs took their turn with its own hayfind through hayfind's GPU lock, with light work in other apps beside
   them.
 
+## All runs
+
+These tables list every run whose file is in [`benchmarks/`](benchmarks/), ours and those sent in reports.
+[`scripts/benchmark_results.py`](../scripts/benchmark_results.py) writes them from the files, and a test fails when
+the two differ. Each file holds a run (for runner speed, a pair of runs) as its script wrote it, and says where it
+came from. Before we add a file, we run the same version of its script's `combine` on the runs in it, and the file
+must come out the same. A benchmark's version goes up when a change to its script measures or judges differently.
+Each version gets a table of its own. To add a run of yours, follow its benchmark's steps: *How to rerun*, below,
+for SciFact, and [docs/runner-speed.md](runner-speed.md) for runner speed.
+
+<!-- Written by scripts/benchmark_results.py page from the files in docs/benchmarks/. Edit those, not this part. -->
+
+### SciFact
+
+Each row is one search mode of one run. Index time is the first build's collect and embed.
+hayfind 0.0.0 is the pre-release of 0.1.0 that our runs of November installed, as [The runs](#the-runs) says.
+
+| Date | Mac | macOS | hayfind | Models | Mode | nDCG@10 | Recall@10 | Index time | First search (loads the model) | Later searches (median) | From |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| [2026-11-25](benchmarks/scifact/2026-11-25-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 27.2.1 | 0.0.0 | `nemotron3-8b` and `nemotron35-rerank-8b` | full | 0.835 | 0.944 | 29.5 min | 22.93 s | 7.92 s | ours |
+| [2026-11-25](benchmarks/scifact/2026-11-25-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 27.2.1 | 0.0.0 | `nemotron3-8b` | fast | 0.826 | 0.940 | 29.5 min | 7.42 s | 0.22 s | ours |
+| [2026-11-25](benchmarks/scifact/2026-11-25-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 27.2.1 | 0.0.0 | `f2llm-v2-0.6b` | fast | 0.699 | 0.833 | 5.0 min | 2.69 s | 0.11 s | ours |
+| [2026-11-26](benchmarks/scifact/2026-11-26-macbookair10-1-1.json) | Apple M1, 16 GB, MacBookAir10,1 | 26.6 | 0.0.0 | `f2llm-v2-0.6b` | fast | 0.699 | 0.833 | 50.5 min | 7.44 s | 0.22 s | ours |
+
+### Runner speed
+
+Each row is one pair. Prefill and Decode are its Overall rows: Osaurus's rate over Ollama's, then the verdict, as
+[docs/runner-speed.md](runner-speed.md#reading-the-table) says.
+
+No result yet.
+
+<!-- End of the part scripts/benchmark_results.py page writes. -->
+
 ## How to rerun
 
 You need hayfind's wheel, uv, gitleaks and a few GB free on the APFS volume that holds your home folder, where the
@@ -242,11 +275,15 @@ as clones and downloads nothing). Setup fetches only the models of the tier it p
 already runs on the Mac, let the run share its GPU lock, so the two never hold models at the same time: add
 `--gpu-lock-dir ~/.hayfind/run --share-gpu-lock`. `--tier large` needs 48 GB. `--builds 3` builds the index three
 times back to back. `score` recomputes the quality from a run's `answers-*.jsonl`. `combine` puts finished runs into
-one file, as the raw results here are published, with each run's start and end kept as their dates. It refuses a
-run with fake models, a failed or dry run, a home folder's path, this Mac's host or account name (and any name given
-with `--refuse`), a time of day, and any query's text (given `--data`, anywhere in a run). `table` reads that file
-too. `python3 scripts/bench_scifact.py run --help` lists every option, and the script's docstring says what it
-measures and what it refuses.
+one file, with each run's start and end kept as their dates. It refuses a run with fake models, a failed or dry run,
+a home folder's path, this Mac's host or account name (and any name given with `--refuse`), a time of day, and any
+query's text (given `--data`, anywhere in a run). `table` reads that file too.
+`python3 scripts/bench_scifact.py run --help` lists every option, and the script's docstring says what it measures
+and what it refuses.
+
+To add your runs to [All runs](#all-runs), drag the file `combine` wrote into a
+[SciFact report](https://github.com/RazorII/hayfind/issues/new?template=5-scifact.yml). If you say yes on the form
+and the file passes our check, we add it, with your GitHub username if you ask for it.
 
 Another script, [`scripts/bench_runner_speed.py`](../scripts/bench_runner_speed.py), times how fast Ollama and
 Osaurus run the same model: [docs/runner-speed.md](runner-speed.md) says how to run it and report the result.
