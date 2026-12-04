@@ -53,7 +53,8 @@ PLAIN_TEXT = ("pages.helper_python %s isn't a venv's Python: a route's helper ru
               "them from everything installed into it (Homebrew formulae, pip installs)")
 PLAIN_HINT = ("make a venv just for the helper (/usr/bin/python3 -m venv <folder>), install only what the helper needs "
               "into it, and name the venv's bin/python3 in pages.helper_python: a link to it from another folder "
-              "isn't one, since Python looks for pyvenv.cfg beside the path it is started by and one folder up")
+              "isn't a venv's Python, since Python looks for pyvenv.cfg beside the path it is started by and one "
+              "folder up")
 SHARED_TEXT = ("pages.helper_python %s is a venv's Python that also loads its base Python's site-packages (its "
                "pyvenv.cfg doesn't set include-system-site-packages = false): a route's helper runs on it with -s, but "
                "every .pth file there still runs first")
