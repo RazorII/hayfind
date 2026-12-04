@@ -948,5 +948,25 @@ class TestWhatNoOtherTestPins(Temp):
         self.assertNotEqual(got, elsewhere)
 
 
+@needs_script
+class TestTheTablesCellsArePlainText(unittest.TestCase):
+    def test_the_run_mac_and_model_cells_are_plain_text(self):
+        # a link and an HTML tag in each cell the run gives: its label, the chip, the memory and both models
+        r = run_result("x_t1 [a link](https://example.com) <b>r</b>", chip="[a link](https://example.com) <b>M4</b>")
+        r["machine"]["memory_gb"] = "16 <i>GB</i> [m](https://m.example)"
+        r["models"].update(embedder="<b>f2llm</b> [a link](https://example.com)",
+                           reranker="<u>rr</u> [r](https://r.example) www.example.com|x")
+        r["pairs"][0]["reranked"] = {"mrr": 0.95, "recall@1": 0.8333, "recall@5": 1.0}
+        run = r"| x\_t1 \[a link\](https\://example.com) \<b\>r\</b\> | "
+        mac = r"\[a link\](https\://example.com) \<b\>M4\</b\>, 16 \<i\>GB\</i\> \[m\](https\://m.example) GB | "
+        embedder = r"\<b\>f2llm\</b\> \[a link\](https\://example.com)"
+        reranker = r" + \<u\>rr\</u\> \[r\](https\://r.example) www\.example.com x"
+        self.assertEqual(B.table([r]).splitlines()[2:4], [
+            run + mac + embedder + " | en>en | 0.900 | 0.667 | 1.000 | - |",
+            run + mac + embedder + reranker + " | en>en | 0.950 | 0.833 | 1.000 | - |"])
+        self.assertEqual(B.table([run_result("x-t1")]).splitlines()[2],
+                         "| x-t1 | Apple M4, 16 GB | f2llm-v2-0.6b | en>en | 0.900 | 0.667 | 1.000 | - |")
+
+
 if __name__ == "__main__":
     unittest.main()
