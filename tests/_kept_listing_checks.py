@@ -27,24 +27,40 @@ What they hold the code to, each time on a user's folder 'Webkit' (read) renamed
     device, inode, mtime and ctime again: the store is refused;
   * on a FAT32 volume (an image as for exFAT), where the folder is deleted and made again holding the store, with its
     old times put back, and has its old identity again: the store is refused;
-  * a folder whose parent is swapped with another folder's parent between the folder's stat and its listing, and
-    swapped back after the read: the store is refused once it is back;
-  * reads under one folder on the home folder's volume list it once for each way it is spelled, and on an exFAT
-    volume every read lists it, also when HOME names that volume; and when the account's home folder is on a volume
-    other than the Mac's data volume (a share, by a stand-in for os.stat, as for a home folder on a network share;
-    and an exFAT volume), every read lists a folder on the home folder's volume, and one on the data volume too.
+  * a folder whose parent is swapped with another folder's parent right after the folder's first stat, and swapped
+    back after the read: the store is refused once it is back;
+  * the folder, its parent, its parent's parent, or its parent by a link to another folder, swapped right after the
+    folder's first stat and swapped back right after the folder is opened, or right after its listing (a stand-in
+    for os.stat, os.open and os.scandir that does each), so the path reaches the folder again, a parent's swap
+    leaving its identity as it was: the store is refused at once and later (skipped where no listing is kept, as
+    below);
+  * the folder or its parent swapped with another folder, or replaced by a link to one, right after any one call the
+    kept listing makes to os.stat, os.open or os.scandir, and swapped back right after any later one or once it
+    returns: the folder's next listing is its own names, and no descriptor is left open (skipped as above);
+  * a folder opened to be listed, when an error nothing there expects stops the listing right after the open (where
+    the home folder's volume is told again, from the open descriptor's stat, or where the open descriptor is
+    wrapped): the folder was opened, and the descriptor is closed again (the first skipped as above);
+  * reads under one folder on the home folder's volume list it once for each way it is spelled (skipped where the
+    account's home folder isn't on the Mac's data volume, since no listing is kept there), and on an exFAT volume
+    every read lists it, also when HOME names that volume; and when the account's home folder is on a volume other
+    than the Mac's data volume (a share, by a stand-in for os.stat, as for a home folder on a network share; and an
+    exFAT volume), every read lists a folder on the home folder's volume, and one on the data volume too.
+The stand-ins for os.stat and os.scandir take the folder a descriptor is open on by the path it names (os.fspath),
+since the kept listing stats and lists a folder through one.
 Every document and path here is invented.
 
 stdlib only; runs on /usr/bin/python3 3.9 and the venv.
 """
 from __future__ import annotations
 
+import errno
 import math
 import os
 import plistlib
 import pwd
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -58,6 +74,14 @@ from hayfind import guard as G               # noqa: E402
 HDIUTIL = "/usr/bin/hdiutil"
 STORE = "browser storage (WebKit)"
 SHARE_DEV = 0x2A000005                       # an invented device number: a share, not the home folder's volume
+
+
+def named(p):
+    """The path os.stat or os.scandir is given as `p`, or the path a folder's open descriptor names for itself
+    (os.fspath); None for a bare descriptor."""
+    if isinstance(p, (str, bytes, os.PathLike)):
+        return os.fsdecode(p)
+    return None
 
 
 class _Account(object):
@@ -88,7 +112,7 @@ def share_stat(folder, behind, step_ns, origin):
 
     def fake(p, *a, **kw):
         st = real_stat(p, *a, **kw)
-        if os.path.realpath(os.fsdecode(p)) != folder:
+        if named(p) is None or os.path.realpath(named(p)) != folder:
             return st
         o = origin[0]
         cut = [o + (t - o) // step_ns * step_ns - behind * 10 ** 9 for t in (st.st_mtime_ns, st.st_ctime_ns)]
@@ -104,7 +128,7 @@ def stand_in_stat(folder, behind, whole):
 
     def fake(p, *a, **kw):
         st = real_stat(p, *a, **kw)
-        if os.path.realpath(os.fsdecode(p)) != folder:
+        if named(p) is None or os.path.realpath(named(p)) != folder:
             return st
         if whole:
             cut = [(math.floor(t / 1e9) - behind) * 10 ** 9 for t in (st.st_mtime_ns, st.st_ctime_ns)]
@@ -140,7 +164,7 @@ def slow_scandir(folder, delay, listed):
     folder = os.path.realpath(folder)
 
     def fake(p=".", *a, **kw):
-        if isinstance(p, int) or os.path.realpath(os.fsdecode(p)) != folder:
+        if named(p) is None or os.path.realpath(named(p)) != folder:
             return real_scandir(p, *a, **kw)
         with real_scandir(p, *a, **kw) as it:
             entries = list(it)
@@ -148,6 +172,126 @@ def slow_scandir(folder, delay, listed):
         time.sleep(delay)
         return _Listed(entries)
     return mock.patch.object(os, "scandir", fake)
+
+
+class swapped_between_steps(object):
+    """In a `with`: right after _kept_listing's first stat of `folder`, `there()` runs once (the swap lands, so the
+    path reaches another folder); with `back_after` 'open', `back()` runs once right after _kept_listing opens what
+    the path then reaches, before anything else, and with 'listing', right after the listing of what the path then
+    reaches has been read (the swap is undone, so the path reaches `folder` again); with None, never. `fired` holds
+    'there' and 'back' as each runs."""
+
+    def __init__(self, folder, there, back, back_after):
+        self.folder, self.there, self.back, self.after = os.path.normpath(folder), there, back, back_after
+        self.fired = []
+        self._stat, self._open, self._scandir = os.stat, os.open, os.scandir
+        self._patches = [mock.patch.object(os, "stat", self.stat), mock.patch.object(os, "open", self.open),
+                         mock.patch.object(os, "scandir", self.scandir)]
+
+    def stat(self, p, *a, **kw):
+        st = self._stat(p, *a, **kw)
+        if (not self.fired and isinstance(p, str) and os.path.normpath(p) == self.folder
+                and sys._getframe(1).f_code.co_name == "_kept_listing"):
+            self.fired.append("there")
+            self.there()
+        return st
+
+    def open(self, p, *a, **kw):
+        fd = self._open(p, *a, **kw)
+        if (self.after == "open" and self.fired == ["there"] and isinstance(p, str)
+                and os.path.normpath(p) == self.folder and sys._getframe(1).f_code.co_name == "_kept_listing"):
+            self.fired.append("back")
+            self.back()
+        return fd
+
+    def scandir(self, p=".", *a, **kw):
+        q = named(p)
+        if self.after == "listing" and self.fired == ["there"] and q is not None and os.path.normpath(q) == self.folder:
+            with self._scandir(p, *a, **kw) as it:
+                entries = list(it)
+            self.fired.append("back")
+            self.back()
+            return _Listed(entries)
+        return self._scandir(p, *a, **kw)
+
+    def __enter__(self):
+        for x in self._patches:
+            x.start()
+        return self
+
+    def __exit__(self, *exc):
+        for x in reversed(self._patches):
+            x.stop()
+        return False
+
+
+class _EveryStep(object):
+    """In a `with`: stand-ins for os.stat, os.open and os.scandir that count every call made to them, running `there()`
+    right after call `i` (counted from 0) and `back()` right after call `j`, once `there()` has run (j None: never).
+    `calls` names each call in turn; `fired` holds 'there' and 'back' as each runs. os.scandir reads the names before
+    its call is counted and hands them over after."""
+
+    def __init__(self, there, back, i, j):
+        self.there, self.back, self.i, self.j = there, back, i, j
+        self.calls, self.fired = [], []
+        self._stat, self._open, self._scandir = os.stat, os.open, os.scandir
+        self._patches = [mock.patch.object(os, "stat", self.stat), mock.patch.object(os, "open", self.open),
+                         mock.patch.object(os, "scandir", self.scandir)]
+
+    def step(self, what):
+        n = len(self.calls)
+        self.calls.append(what)
+        if n == self.i:
+            self.fired.append("there")
+            self.there()
+        if n == self.j and self.fired == ["there"]:
+            self.fired.append("back")
+            self.back()
+
+    def stat(self, p, *a, **kw):
+        st = self._stat(p, *a, **kw)
+        self.step("stat")
+        return st
+
+    def open(self, p, *a, **kw):
+        fd = self._open(p, *a, **kw)
+        self.step("open")
+        return fd
+
+    def scandir(self, p=".", *a, **kw):
+        with self._scandir(p, *a, **kw) as it:
+            entries = list(it)
+        self.step("scandir")
+        return _Listed(entries)
+
+    def __enter__(self):
+        for x in self._patches:
+            x.start()
+        return self
+
+    def __exit__(self, *exc):
+        for x in reversed(self._patches):
+            x.stop()
+        return False
+
+
+def told_once_then(dev, error):
+    """A stand-in for _home_volume that gives `dev` the first time it is called and raises `error` after."""
+    told = []
+
+    def stand_in():
+        told.append(dev)
+        if len(told) > 1:
+            raise error()
+        return dev
+    return stand_in
+
+
+def swap(a, b):
+    """Swaps the folders `a` and `b` by name."""
+    os.rename(a, a + ".x")
+    os.rename(b, a)
+    os.rename(a + ".x", b)
 
 
 def detach_at(mnt):
@@ -453,8 +597,8 @@ class KeptListingChecks(object):
             for _ in range(2):
                 self.refused(path)
 
-    def test_a_folder_whose_parent_is_swapped_while_it_is_listed_and_swapped_back_is_listed_again(self):
-        # Between the folder's stat and its listing, its parent is swapped with another folder's parent, and it is
+    def test_a_folder_whose_parent_is_swapped_after_its_first_stat_and_swapped_back_is_listed_again(self):
+        # Right after the folder's first stat, its parent is swapped with another folder's parent, and it is
         # swapped back after the read. The folder's own identity is the same throughout, so the other folder's
         # listing must not be kept under it.
         base = K.mkdtemp("hf-kl-swap-")
@@ -466,34 +610,178 @@ class KeptListingChecks(object):
         K.write(mine, "WebKit/a.md")                           # a store's folder
         K.write(os.path.join(b, "user"), "Webkit/a.md")        # a user's own folder
         path = os.path.join(mine, "webkit", "a.md")
-        real_scandir, armed = os.scandir, []
-
-        def swap():
-            os.rename(a, a + ".x")
-            os.rename(b, a)
-            os.rename(a + ".x", b)
-
-        def scandir(p=".", *args, **kw):
-            if armed and not isinstance(p, int) and os.path.normpath(os.fsdecode(p)) == mine:
-                armed.pop()()                                  # the swap lands between the stat and the listing
-            return real_scandir(p, *args, **kw)
         with mock.patch.object(C, "ROOTS", {"file": [Path(base)]}), K.settled(), \
-                mock.patch.object(os, "scandir", scandir):
-            armed.append(swap)
+                swapped_between_steps(mine, lambda: swap(a, b), None, None) as hook:
             self.assertEqual(G.safe_read_bytes(path), K.TEXT.encode())        # the user's file, while it is there
-            self.assertEqual(armed, [], "the folder wasn't listed")
-            swap()                                             # swapped back
+            self.assertEqual(hook.fired, ["there"], "the folder wasn't looked up")
+            swap(a, b)                                         # swapped back
             for _ in range(2):
                 self.refused(path)
+
+    def skip_unless_kept_on(self, folder):
+        """Skips the test when no listing can be kept for a folder in `folder`: the account's home folder isn't on
+        the Mac's data volume, or `folder` isn't on the home folder's volume."""
+        G._home_volume.cache_clear()                           # found again, as the account's home folder is now
+        dev = G._home_volume()
+        if dev is None:
+            self.skipTest("the account's home folder isn't on the Mac's data volume, so no listing is kept here")
+        if os.stat(folder).st_dev != dev:
+            self.skipTest("the temp folder isn't on the home folder's volume, so no listing is kept there")
+
+    def test_a_folder_or_a_parent_swapped_after_its_stat_and_swapped_back_after_its_listing_keeps_no_other_listing(
+            self):
+        # Right after the folder's first stat, the folder or a parent of it is swapped with another, so the path
+        # reaches a user's own folder; right after that folder is opened, or right after its listing is read, the
+        # swap is undone, so the path reaches the store's folder again, whose own identity is what it was at the
+        # first stat (a parent's swap leaves the folder's device, inode, mtime and ctime as they were). The user's
+        # folder's listing must not be kept under the store folder's identity: once it is back, the store is
+        # refused, at once and later. The folder's own swap changes its ctime, so a stat of the path before and
+        # after the listing catches that one alone; a parent's swap changes nothing a stat of the path gives.
+        base = K.mkdtemp("hf-kl-swap-back-")
+        self.addCleanup(shutil.rmtree, base, True)
+        if not K.case_insensitive(base):
+            self.skipTest("the temp volume is case-sensitive")
+        self.skip_unless_kept_on(base)
+
+        def link_there(a, b):
+            os.rename(a, a + ".x")
+            os.symlink(b, a)
+
+        def link_back(a, b):
+            os.unlink(a)
+            os.rename(a + ".x", a)
+        cases = {                                              # where the store's folder is, and what is swapped
+            "its parent": ("A/user", "A", "B", swap, swap),
+            "its parent's parent": ("A/in/user", "A", "B", swap, swap),
+            "its parent, by a link to the other": ("A/user", "A", "B", link_there, link_back),
+            "the folder itself": ("A/user", "A/user", "A/other", swap, swap),
+        }
+        i = 0
+        for case, (rel, x, y, there, back) in sorted(cases.items()):
+            for after in ("open", "listing"):
+                i += 1
+                with self.subTest(swapped=case, back_after=after):
+                    top = os.path.join(base, "%d" % i)
+                    mine, a, b = (os.path.join(top, r) for r in (rel, x, y))
+                    K.write(mine, "WebKit/a.md")               # a store's folder
+                    K.write(os.path.join(top, rel.replace(x, y, 1)), "Webkit/a.md")   # a user's own folder
+                    path = os.path.join(mine, "webkit", "a.md")
+                    with mock.patch.object(C, "ROOTS", {"file": [Path(base)]}), K.settled(), \
+                            swapped_between_steps(mine, lambda: there(a, b), lambda: back(a, b), after) as hook:
+                        try:                                   # the one read the swap lands in: not what is held here
+                            G.safe_read_bytes(path)
+                        except G.Refused:
+                            pass
+                        self.assertEqual(hook.fired, ["there", "back"], "the swap didn't land between the steps")
+                        for _ in range(2):
+                            self.refused(path)
+
+    def test_a_folder_or_a_parent_swapped_and_swapped_back_around_any_step_of_its_listing_keeps_no_other_listing(
+            self):
+        # Right after any one call _kept_listing makes to os.stat, os.open or os.scandir, the folder or its parent is
+        # swapped with another, or replaced by a link to another, and the swap is undone right after any later call,
+        # or after _kept_listing returns. The folder's next listing must be its own names, and no descriptor is left
+        # open.
+        base = K.mkdtemp("hf-kl-every-step-")
+        self.addCleanup(shutil.rmtree, base, True)
+        self.skip_unless_kept_on(base)
+
+        def link_there(a, b):
+            os.rename(a, a + ".x")
+            os.symlink(b, a)
+
+        def link_back(a, b):
+            os.unlink(a)
+            os.rename(a + ".x", a)
+        cases = (("its parent", "P", "Q", swap, swap),
+                 ("its parent, by a link to the other", "P", "Q", link_there, link_back),
+                 ("the folder itself", "P/f", "P/g", swap, swap),
+                 ("the folder itself, by a link to the other", "P/f", "P/g", link_there, link_back))
+        ran, wrong = 0, []
+        with K.settled():
+            for k, (case, x, y, there, back) in enumerate(cases):
+                for i in range(6):
+                    for j in list(range(i + 1, 7)) + [None]:
+                        top = os.path.join(base, "%d-%d-%s" % (k, i, j))
+                        a, b = os.path.join(top, x), os.path.join(top, y)
+                        for d, names in ((os.path.join(top, "P", "f"), ("mine-1", "mine-2")),
+                                         (os.path.join(top, "Q", "f"), ("other-1",)),
+                                         (os.path.join(top, "P", "g"), ("other-1",))):
+                            os.makedirs(d)
+                            for n in names:
+                                open(os.path.join(d, n), "w").close()
+                        real = os.path.join(top, "P", "f")
+                        if i == 0 and j == 1:                  # with no swap, a listing is kept here at all
+                            G._KEPT.pop(real, None)
+                            self.assertIs(G._kept_listing(real), G._kept_listing(real), "no listing was kept")
+                        G._KEPT.pop(real, None)
+                        steps = _EveryStep(lambda: there(a, b), lambda: back(a, b), i, j)
+                        before = len(os.listdir("/dev/fd"))
+                        with steps:
+                            G._kept_listing(real)
+                        if steps.fired == ["there"]:
+                            back(a, b)                         # undone after _kept_listing returns
+                        if not steps.fired:
+                            continue                           # fewer calls than i: nothing was swapped
+                        ran += 1
+                        where = (case, i, j, steps.calls)
+                        if len(os.listdir("/dev/fd")) != before:
+                            wrong.append(("a descriptor left open",) + where)
+                        got = G._kept_listing(real)
+                        names = sorted(got.names) if isinstance(got, G._Names) else got
+                        if names != ["mine-1", "mine-2"]:
+                            wrong.append((names,) + where)
+        self.assertGreater(ran, 0, "nothing was swapped")
+        self.assertEqual(wrong, [])
+
+    def test_a_folder_opened_to_be_listed_is_closed_again_whatever_stops_its_listing(self):
+        # Right after the folder is opened to be listed, an error nothing there expects stops the listing: where the
+        # home folder's volume is told again, from the open descriptor's stat (as an error other than a missing
+        # account or an unreadable folder would, the first time it is told), or where the open descriptor is
+        # wrapped. The folder was opened, and every descriptor opened is closed again.
+        base = K.mkdtemp("hf-kl-closed-")
+        self.addCleanup(shutil.rmtree, base, True)
+        real = os.path.realpath(os.path.join(base, "user"))
+        os.mkdir(real)
+        real_open = os.open
+
+        class Stopped(Exception):
+            """The error nothing in the kept listing expects."""
+
+        def stop(*a, **kw):
+            raise Stopped()
+        for case, where in (("telling the home folder's volume", "_home_volume"),
+                            ("wrapping the open descriptor", "_OpenFolder")):
+            with self.subTest(stopped_by=case):
+                stand_in = stop
+                if where == "_home_volume":
+                    self.skip_unless_kept_on(base)             # else it is told only once, before the open
+                    stand_in = told_once_then(G._home_volume(), Stopped)
+                opened = []
+
+                def spy(path, flags, *a, **kw):
+                    fd = real_open(path, flags, *a, **kw)
+                    opened.append(fd)
+                    return fd
+                G._KEPT.pop(real, None)                        # nothing kept: the folder is opened to be listed
+                with K.settled(), mock.patch.object(os, "open", spy), mock.patch.object(G, where, stand_in):
+                    with self.assertRaises(Stopped):
+                        G._kept_listing(real)
+                self.assertTrue(opened, "the folder wasn't opened")
+                for fd in opened:
+                    with self.assertRaises(OSError, msg="descriptor %d left open" % fd) as cm:
+                        os.fstat(fd)
+                    self.assertEqual(cm.exception.errno, errno.EBADF)
 
     def test_a_folder_on_the_home_folder_s_volume_keeps_its_listing_and_one_on_another_volume_is_listed_each_time(
             self):
         # Every folder counts as settled. Each document is read through two spellings of its folder's parent.
-        mnt = self.exfat()
         home = K.mkdtemp("hf-kl-home-")
         self.addCleanup(shutil.rmtree, home, True)
         if not K.case_insensitive(home):
             self.skipTest("the temp volume is case-sensitive")
+        self.skip_unless_kept_on(home)
+        mnt = self.exfat()
         n = 4
 
         def listings(base):
