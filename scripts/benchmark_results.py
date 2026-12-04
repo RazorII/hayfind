@@ -24,7 +24,8 @@ SciFact: the folder fetch wrote, so no query's text goes in.
 
 One file is taken without a SHA-256: the SciFact set that was docs/benchmarks/scifact-2026-11.json until 0.1.4,
 known by its own SHA-256. check reruns it with the bench_scifact.py it was published with, and it needs no --data,
-since all it holds was public already.
+since all it holds was public already. Its runs come from two Macs, which check takes for this file only, since add
+writes each run to a file of its own.
 
 add runs check, then writes each run of a set, or the pair, to docs/benchmarks/<benchmark>/<date>-<mac>-<n>.json,
 never over a file, and runs page. <date> is the UTC day the run ended (for a pair, the later of its two). <mac> is
