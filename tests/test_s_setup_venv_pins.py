@@ -45,10 +45,13 @@ from test_s_setup import World, write_exec                     # noqa: E402
 from test_s_setup_models import HubWorld                        # noqa: E402
 from hayfind import setup as S                                  # noqa: E402
 
-# A uv stand-in: logs each call, and copies the file --constraints names (what uv would read) into the calls folder.
+# A uv stand-in: logs each call (UV_LOG), and copies the file --constraints names (what uv would read) into the calls
+# folder. The log holds one call a line, each argument ended by a NUL, so an argument holding a space (a path in a
+# folder whose name has one) is read back as one argument (VenvWorld.uv_calls).
+UV_LOG = r'''printf '%s\0' "$@" >> "$CALLS_DIR/uv.txt"; printf '\n' >> "$CALLS_DIR/uv.txt"
+'''
 UV = r'''#!/bin/bash
-echo "$*" >> "$CALLS_DIR/uv.txt"
-while [ $# -gt 0 ]; do
+''' + UV_LOG + r'''while [ $# -gt 0 ]; do
   if [ "$1" = --constraints ]; then /bin/cp "$2" "$CALLS_DIR/constraints-read.txt"; fi
   shift
 done
@@ -90,7 +93,22 @@ class VenvWorld(HubWorld):
         return HubWorld.env(self, **kw)
 
     def uv_calls(self):
-        return [ln.split() for ln in self.lines("uv.txt")]
+        """Each call the uv stand-in logged (UV_LOG), as its list of arguments: one call a line, each argument
+        ended by a NUL, so an argument holding a space stays one."""
+        path = os.path.join(self.calls, "uv.txt")
+        if not os.path.exists(path):
+            return []
+        with open(path, encoding="utf-8", newline="") as f:
+            records = f.read().split("\n")
+        if records[-1] != "":
+            raise AssertionError("the uv log doesn't end with a whole call: %r" % records[-1])
+        out = []
+        for rec in records[:-1]:
+            args = rec.split("\0")
+            if args[-1] != "":
+                raise AssertionError("a call in the uv log doesn't end with a NUL after its last argument: %r" % rec)
+            out.append(args[:-1])
+        return out
 
 
 class TestTheVenvIsExact(unittest.TestCase):
@@ -278,7 +296,7 @@ class TestAVenvThatIsThere(unittest.TestCase):
 
     def test_a_failed_remake_is_a_problem(self):
         w, venv = self.world_with_venv("#!/bin/sh\necho 'cpython 3.9.6'\n")
-        log = 'echo "$*" >> "$CALLS_DIR/uv.txt"\n'
+        log = UV_LOG
         self.assertIn(log, UV)
         write_exec(w.uv, UV.replace(log, log + 'if [ "$1" = venv ]; then echo "not a venv" >&2; exit 2; fi\n'))
         r = w.setup("--no-deploy", "--venv")
@@ -313,7 +331,7 @@ class TestAUvThatCantGetThePython(unittest.TestCase):
     def world(self, answer, rc=0):
         """A VenvWorld whose uv stand-in answers `python list` with `answer` and exit `rc`."""
         w = VenvWorld(self)
-        log = 'echo "$*" >> "$CALLS_DIR/uv.txt"\n'
+        log = UV_LOG
         self.assertIn(log, UV)
         write_exec(w.uv, UV.replace(log, log + 'if [ "$1 $2" = "python list" ]; then printf \'%%s\' \'%s\'; '
                                     'exit %d; fi\n' % (answer, rc)))
