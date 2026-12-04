@@ -52,14 +52,25 @@ WAIT_SAY_S = 60.0                              # how often acquire(on_wait=…) 
 def _gpu_dir():
     """The lock's folder, made 0700 on first use, but only when its parent exists: the default parent is the
     state folder, which only `hayfind setup` creates (with its Time Machine exclusion), and `hayfind setup` makes
-    the folder the profile's gpu.lock_dir names, with its parents."""
+    the folder the profile's gpu.lock_dir names, with its parents. A gpu.lock_dir with `..` after the state folder,
+    which setup takes and statefolder.make() refuses, is made here as setup makes it: mkdir, then chmod 0700."""
     d = C.GPU_DIR
     if not d.is_dir():
         if not d.parent.is_dir():
             raise FileNotFoundError("the GPU lock folder %s can't be made: %s doesn't exist; `hayfind setup` makes "
                                     "the folder the profile's gpu.lock_dir names (unset: the state folder's run/)"
                                     % (d, d.parent))
-        SF.make(d, C.HOME)                               # 0700 outright inside the state folder (its run/)
+        h = C.HOME.parts
+        if d.parts[:len(h)] == h and ".." in d.parts[len(h):]:
+            try:
+                os.mkdir(str(d), 0o700)
+            except FileExistsError:
+                if not d.is_dir():
+                    raise
+            else:
+                os.chmod(str(d), 0o700)
+        else:
+            SF.make(d, C.HOME)                           # 0700 outright inside the state folder (its run/)
     return d
 
 

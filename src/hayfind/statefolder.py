@@ -62,8 +62,12 @@ def make(path, home, exclusive=False):
     never `home` itself (Missing without it). Outside `home`, made with its parents (mkdir 0700). With `exclusive`,
     `path` itself must not be there yet (FileExistsError when anything is, a folder or a link included, the state
     folder too). Returns `path` as a Path. Raises Missing, or OSError (FileExistsError when something there isn't a
-    folder)."""
+    folder), or ValueError for a path that climbs out of the state folder with `..` after it, before anything is
+    made."""
     path = Path(path)
+    h = Path(home).parts
+    if path.parts[:len(h)] == h and ".." in path.parts[len(h):]:
+        raise ValueError("%s climbs out of the state folder %s with .." % (path, home))
     parts = _below(path, home)
     if parts is None:
         path.mkdir(mode=0o700, parents=True, exist_ok=not exclusive)

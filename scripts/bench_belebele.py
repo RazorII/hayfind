@@ -7,6 +7,7 @@ across them, on the Belebele benchmark; rerunnable on any Mac hayfind runs on.
                                               --hayfind-src DIR --venv-python FILE --label NAME --out DIR
                                               [--pairs 'en>en,es>es,...'] [--hub DIR] [--fake-models]
                                               [--gpu-lock-dir DIR --share-gpu-lock] [--no-sandbox]
+                                              [--accept-other-data]
     python3 scripts/bench_belebele.py combine --out FILE [--refuse NAME ...] RESULT.json ...
     python3 scripts/bench_belebele.py table   RESULT.json|SET.json ...
 

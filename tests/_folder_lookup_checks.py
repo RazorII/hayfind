@@ -14,7 +14,8 @@ What they hold the code to:
     link too; a folder a link's lookup needs before the walk reaches it is listed at most once more for each
     spelling of it the links use, a walk, so a walk stays linear; one safe_open lists a folder once at most;
     reads under one folder list its parent once while the parent is unchanged (and settled: not changed in the
-    last few seconds), and again once it changes;
+    last few seconds), and again once it changes (these two skipped where no listing is kept: the account's
+    home folder isn't on the Mac's data volume);
   * a folder name the walk skips (the built-in ones and exclude.dir_names) matches the folder in any letter case
     and either Unicode form, directly, through a link and when rederive makes a document again;
   * an exclude.paths entry naming a folder whose name holds a credential file's word matches the folder in another
@@ -93,6 +94,17 @@ def walk(root, **kw):
     ctx = C.ScanCtx(full=True, known={}, stats=collections.Counter(), staging=Path(root))
     with mock.patch.object(C, "log_event", lambda kind, **f: None):
         return sorted(os.path.relpath(p, root) for p, _ in G.walk(root, ctx, **kw))
+
+
+def skip_unless_kept_on(case, folder):
+    """Skips the test `case` when no listing can be kept for a folder in `folder`: the account's home folder isn't
+    on the Mac's data volume, or `folder` isn't on the home folder's volume."""
+    G._home_volume.cache_clear()                           # found again, as the account's home folder is now
+    dev = G._home_volume()
+    if dev is None:
+        case.skipTest("the account's home folder isn't on the Mac's data volume, so no listing is kept here")
+    if os.stat(folder).st_dev != dev:
+        case.skipTest("the temp folder isn't on the home folder's volume, so no listing is kept there")
 
 
 class _Listings(object):
@@ -350,6 +362,7 @@ class ListingCountChecks(object):
     def test_one_safe_open_lists_a_folder_once(self):
         root = mkdtemp("hf-fl-open-")
         self.addCleanup(shutil.rmtree, root, True)
+        skip_unless_kept_on(self, root)
         write(root, "a/webkit/n.md")
         os.symlink("webkit", os.path.join(root, "a", "Databases"))   # two names in a/ a rule looks at
         with mock.patch.object(C, "ROOTS", {"file": [Path(root)]}), settled():
@@ -372,6 +385,7 @@ class ListingCountChecks(object):
 
     def test_reads_under_one_folder_list_its_parent_once(self):
         root, docs = self.reads(60, 60)
+        skip_unless_kept_on(self, root)
         with mock.patch.object(C, "ROOTS", {"file": [Path(root)]}), settled():
             with _Listings() as seen:
                 for p in docs:                                         # as collect reads what the walk yields

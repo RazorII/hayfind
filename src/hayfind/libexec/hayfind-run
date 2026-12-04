@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """hayfind-run NAME [ARG …]: run one of the package's modules as its own program.
 
-    "$VENV" <code>/hayfind/libexec/hayfind-run embed run --model main --incremental
-    /usr/bin/python3 <code>/hayfind/libexec/hayfind-run notify job "subject" "body"
+    "$VENV" -I -B <code>/hayfind/libexec/hayfind-run embed run --model main --incremental
+    /usr/bin/python3 -I -B <code>/hayfind/libexec/hayfind-run notify job "subject" "body"
 
 NAME is one of the names below, nothing else. The module runs as __main__ (runpy, alter_sys), so its own
 `if __name__ == "__main__":` block runs as it would for the file itself. The package is imported from the
