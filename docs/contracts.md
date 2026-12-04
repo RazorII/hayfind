@@ -146,7 +146,7 @@ It yields, in any order:
 
 | Yield | Means |
 |---|---|
-| `Doc(doc_id, source, title, date, date_last, path, content_hash, source_key, chunks, extra, born, …)` | new or changed; `chunks` are `ChunkIn(seq, text, date)` and each chunk's text starts with its header line |
+| `Doc(doc_id, source, title, date, date_last, path, content_hash, source_key, chunks, extra, born, …)` | new or changed; `chunks` are `ChunkIn(seq, text, date)` and each chunk's text starts with its header line; `gaps`, optional, are `(seq, text)` pairs of text the reader read and put in no chunk, which the secret scan reads before the chunk with that `seq` and nothing stores |
 | `Seen(doc_id)` | unchanged and still there |
 | `KeyOnly(doc_id, source_key, date, date_last)` | the file's size or time changed but its bytes did not |
 | `EvictedDoc(doc_id, path)` | a cloud placeholder that was not downloaded; counted as seen, never deleted |
