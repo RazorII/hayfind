@@ -593,10 +593,40 @@ class TestCheck(Repo):
                 self.failed(q, msg % os.path.basename(str(q)), code=3, **(kw or {"ours": True}))
                 self.assertEqual(self.run_br("add", q, **(kw or {"ours": True}))[0], 3)
                 self.assertEqual(self.files("runner-speed"), [])
-        for value in ({"first": 0, "second": 0}, {"first": 7, "second": 120}):    # any whole count passes
+        for value in ({"first": 0, "second": 0}, {"first": 7, "second": 12}):    # within its run's values: passes
             q = self.edited(p, lambda d, value=value: d.update(left_out=value))
             code, _out, err = self.run_br("check", q, ours=True)
             self.assertEqual(code, 0, (value, err))
+
+    def test_a_third_key_holding_a_whole_number_is_refused(self):
+        p = self.pair()
+        q = self.edited(p, lambda d: d.update(left_out={"first": 0, "second": 0, "third": 1}))
+        self.failed(q, "refused: %s holds something in left_out other than a count for each of its two runs; send the "
+                       "file combine wrote, unchanged" % os.path.basename(str(q)), code=3)
+        self.assertEqual(self.run_br("add", q, ours=True)[0], 3)
+        self.assertEqual(self.files("runner-speed"), [])
+
+    def test_a_count_larger_than_the_values_its_run_holds_is_refused(self):
+        def values(v):          # each value of a mapping and each item of a list, at any depth
+            inner = list(v.values()) if isinstance(v, dict) else v if isinstance(v, list) else []
+            return len(inner) + sum(values(x) for x in inner)
+        p = self.pair()
+        doc = json.loads(p.read_text(encoding="utf-8"))
+        first, second = values(doc["first"]), values(doc["second"])
+        # nine fields, and the four of machine, the two of runner, model's id and the two rates; notes is empty
+        self.assertEqual((first, second), (18, 18))
+        msg = ("refused: %s holds something in left_out other than a count for each of its two runs; send the file "
+               "combine wrote, unchanged")
+        for value in ({"first": first + 1, "second": 0}, {"first": 0, "second": second + 1},
+                      {"first": 10 ** 30, "second": 0}):
+            with self.subTest(left_out=value):
+                q = self.edited(p, lambda d, value=value: d.update(left_out=value))
+                self.failed(q, msg % os.path.basename(str(q)), code=3)
+                self.assertEqual(self.run_br("add", q, ours=True)[0], 3)
+                self.assertEqual(self.files("runner-speed"), [])
+        q = self.edited(p, lambda d: d.update(left_out={"first": first, "second": second}))
+        code, _out, err = self.run_br("check", q, ours=True)
+        self.assertEqual(code, 0, err)
 
     def test_a_version_ref_never_held_is_refused(self):
         self.git("checkout", "-q", "-b", "side")

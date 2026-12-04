@@ -107,6 +107,7 @@ body:
         - uninstalling
         - the Claude Code plugin
         - the SciFact benchmark
+        - the Belebele benchmark
         - the test suites, from a checkout
     validations:
       required: true
