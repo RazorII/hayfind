@@ -189,8 +189,8 @@ It checks that the pair is fair, and records each check, held or not:
   10. same prompt tokens: at each size the two prompts' token counts (their medians) within PROMPT_TOKENS_MARGIN of
      each other, so a prompt a runner cut to its context size shows;
   11. runner idle: no run's runner busy with anything else when the run began (Osaurus's /health says it);
-  12. cool: the Mac's thermal state nominal or fair at the start and the end of both runs (macOS slows a Mac down
-     from serious);
+  12. cool: the Mac's thermal state neither serious nor critical at the start and the end of both runs (macOS
+     slows a Mac down from serious; a state that isn't known passes, and a warning says so);
   13. long answers: at every size of both runs, no more than half of the first (uncached) answers ended before
      SHORT_ANSWER_SHARE of --max-tokens, since decode over a handful of tokens is noisy, and decode by two answers
      needs the first to run longer than the repeat.
@@ -227,11 +227,13 @@ over the first's (the ratio), and "faster", "about as fast" or "slower". About a
 least ABOUT_AS_FAST (0.90, a proposal kept in this one constant) of the other's rate. Overall is the median of the
 sizes' ratios. The time to the first token and the repeated (cached) prompt are reported, not judged.
 
-`table` prints a pair file as a Markdown table to paste into the issue, with the notes that decide how to read it
-(first the matched pair's caveat, as "same weights: a matched pair", then a prefill-only outcome as planned, each
-run's notes, the DFlash 2 drafter Osaurus's settings named, the short answers, the draft warm-up, what was left out)
-and the warnings (a run's note that the warnings say too, a spread or decode rising run after run, once, among
-them). Each row is labelled by
+`table` prints a pair file as a Markdown table to paste into the issue: what ran (the short answers and the draft
+warm-up among its rows), how many fairness checks hold, the notes that decide how to read it (first how check 5
+found the same weights, as "same weights: ...", then a prefill-only outcome as planned, a --same-weights that the
+script's own rules contradicted, the sizes whose decode is from the first delta to the last, and each run's notes,
+the DFlash 2 drafter Osaurus's settings named and what was left out) and the warnings (a run's note that the
+warnings say too, a spread or decode rising run after run, once, among them), then a row per prompt size and
+measure. Each row is labelled by
 the size asked for, with each run's own count of the prompt's tokens, or by those counts alone ("797 / 793 (asked for
 1024)") where one is more than PROMPT_SIZE_MARGIN off the size. It holds no path and no time of day, and a file
 holding private text is refused, as combine refuses it.
@@ -1268,18 +1270,20 @@ def network_address(text):
     return IPV6.search(text) is not None
 
 
-def private_kinds(text, home, names, secrets=(), name_text=None, address_text=None):
+def private_kinds(text, home, names, secrets=(), name_text=None, address_text=None, with_refuse=True):
     """What kinds of private string `text` holds: "a path" (the account's home folder or any /Users/<name>), "a
     name" (one of `names`, looked for in `name_text` when given: the values a file holds, never its field names or
-    this script's own words), "a time of day" (TIME_OF_DAY), "a time zone" (TIME_ZONE), "an email address", "a
-    network address" (network_address, in `address_text` when given: the text without a version in it), "an
-    access key" (one of `secrets`). Never the strings."""
+    this script's own words; the words name --refuse only when `with_refuse`, for combine, the one command that
+    takes it), "a time of day" (TIME_OF_DAY), "a time zone" (TIME_ZONE), "an email address", "a network address"
+    (network_address, in `address_text` when given: the text without a version in it), "an access key" (one of
+    `secrets`). Never the strings."""
     kinds = []
     homes = [h for h in {home, os.path.realpath(home)} if h and h != "/"]
     if any(h in text for h in homes) or user_folders(text):
         kinds.append("a path")
     if private_names(text if name_text is None else name_text, names):
-        kinds.append("a name (the account's, this Mac's or one given with --refuse)")
+        kinds.append("a name (the account's, this Mac's or one given with --refuse)" if with_refuse else
+                     "a name (the account's or this Mac's)")
     if TIME_OF_DAY.search(text):
         kinds.append("a time of day")
     if TIME_ZONE.search(text):
@@ -1340,11 +1344,11 @@ def strip_versions(value):
     return out
 
 
-def private_in(doc, home, names, secrets=(), composed=()):
+def private_in(doc, home, names, secrets=(), composed=(), with_refuse=True):
     """private_kinds of a run or pair document as its file holds it: a name among its values (name_text), a
     network address anywhere but in a version (strip_versions), every other kind anywhere in its text."""
     return private_kinds(dump(doc), home, names, secrets, name_text=name_text(doc, composed),
-                         address_text=dump(strip_versions(doc)))
+                         address_text=dump(strip_versions(doc)), with_refuse=with_refuse)
 
 
 def path_like(text, slashes):
@@ -1638,7 +1642,8 @@ class SpeedRun(object):
 
     def check_written(self, report, then):
         """Refuse (exit 3) a run file that would hold private text (private_in), as `report` cleans to it."""
-        kinds = private_in(clean_run(report)[0], account_home(), own_names(), [self.secret] if self.secret else [])
+        kinds = private_in(clean_run(report)[0], account_home(), own_names(), [self.secret] if self.secret else [],
+                           with_refuse=False)
         if kinds:
             raise Refused("the run file would hold %s; %s" % (" and ".join(kinds), then))
 
@@ -1770,7 +1775,7 @@ class SpeedRun(object):
         if any(busy.values()):
             self.notes.append(NOTE_BUSY)
             self.tag("note: Osaurus is busy with something else (%s); the samples may be slower"
-                     % ", ".join(k for k, v in sorted(busy.items()) if v))
+                     % ", ".join(k.replace("_", " ") for k, v in sorted(busy.items()) if v))
         version = _version(read_app_version(OSAURUS_APP_PLISTS))
         source = "the app bundle" if version else None
         if not version and self.a.runner_version:
@@ -2003,6 +2008,9 @@ class SpeedRun(object):
         try:
             warm = sample(self.addr, chat_request(self.model, WARMUP_PROMPT, WARMUP_TOKENS, self.thinking), self.auth)
         except KeyNeeded as e:
+            if self.runner != "osaurus":            # OSAURUS_API_KEY goes to Osaurus only
+                raise CheckFailed("%s asks for an access key (%s), and this script sends a key only to Osaurus "
+                                  "(OSAURUS_API_KEY)" % (self.runner_name(), e))
             raise CheckFailed("%s asks for an access key (%s). Osaurus does once it is exposed to the network, as "
                               "pairing a phone does: set OSAURUS_API_KEY to a key made in Osaurus and run this again"
                               % (self.runner_name(), e))
@@ -3129,8 +3137,12 @@ def table(pair):
         c = overall.get(key) or {}
         lines.append("| %s | %s | | | %s | %s |" % ("Overall" if i == 0 else "", label, _x(c.get("ratio")),
                                                     _cell(c.get("verdict"))))
+    verdict = pair.get("verdict")
+    if planned in MATCHED_PAIRS and verdict == "not comparable":
+        # a pair as its matched pair plans: its file keeps "not comparable", and the line says prefill was judged
+        verdict = "not comparable on decode; prefill judged, as the matched pair %s plans" % planned
     lines += ["", "Verdict: %s. \"About as fast\" means each runner reaches at least %s of the other's rate; "
-              "overall is the median of the sizes' ratios." % (pair.get("verdict"), _share(pair.get("tolerance")))]
+              "overall is the median of the sizes' ratios." % (verdict, _share(pair.get("tolerance")))]
     return "\n".join(lines) + "\n"
 
 
@@ -3145,7 +3157,7 @@ def show_table(path, home=None, names=None):
     name, doc = load_run(path)
     home = home or account_home()
     names = own_names() if names is None else names
-    kinds = private_in(doc, home, names, composed=pair_composed(doc))
+    kinds = private_in(doc, home, names, composed=pair_composed(doc), with_refuse=False)
     if kinds:
         raise Refused("%s holds %s; no table printed" % (name, " and ".join(kinds)))
     if not isinstance(doc, dict) or doc.get("contract") != PAIR_CONTRACT or _int(doc.get("version")) != \
@@ -3154,7 +3166,7 @@ def show_table(path, home=None, names=None):
     pair = clean_pair(doc)[0]
     text = table(pair)
     kinds = private_kinds(text, home, names, name_text=name_text(pair, pair_composed(pair)),
-                          address_text=table(strip_versions(pair)))
+                          address_text=table(strip_versions(pair)), with_refuse=False)
     if kinds:
         raise Refused("the table would hold %s; not printed" % " and ".join(kinds))
     return text
@@ -3203,7 +3215,7 @@ def build_parser():
                    help="the model id as the runner names it: an Ollama tag (name it fully, such as "
                         "qwen3.5:4b-nvfp4) or, for Osaurus, the model's full Hugging Face id, org/repo")
     p.add_argument("--out", required=True, metavar="FILE",
-                   help="the run file to write; refused if it is there already, and its folder must be")
+                   help="the run file to write; refused if it is there already, and its folder must already be there")
     p.add_argument("--base", metavar="URL",
                    help="the address of the runner under test, http://HOST:PORT with HOST 127.0.0.1, ::1 or "
                         "localhost: required for other; for ollama and osaurus it defaults to --ollama-base and "
@@ -3240,8 +3252,8 @@ def build_parser():
                         "another address), and otherwise checked for loaded models before the run (default "
                         "%(default)s)")
     p.add_argument("--unload-other", action="store_true",
-                   help="unload the models another runner's Ollama has loaded (keep_alive 0) instead of refusing; "
-                        "never the runner under test, and Osaurus has no unload request")
+                   help="unload the models an Ollama that isn't the runner under test has loaded (keep_alive 0) "
+                        "instead of refusing; never the runner under test, and Osaurus has no unload request")
     p = sub.add_parser("combine", help="check two run files for fairness and write the pair file to attach",
                        description="Check two run files for fairness and write the pair file to attach to an issue.")
     p.add_argument("--out", required=True, metavar="FILE",
@@ -3299,7 +3311,7 @@ def check_given_text(a):
     given = "\n".join(x for x in (a.model, a.runner_name, a.runner_version) if x)
     kinds = private_kinds(given, account_home(), own_names(),
                           name_text="\n".join(x for x in (a.model, name, a.runner_version) if x),
-                          address_text="\n".join(x for x in (a.model, a.runner_name) if x))
+                          address_text="\n".join(x for x in (a.model, a.runner_name) if x), with_refuse=False)
     if given_paths(a.model, a.runner_name, a.runner_version) and "a path" not in kinds:
         kinds.insert(0, "a path")
     if kinds:

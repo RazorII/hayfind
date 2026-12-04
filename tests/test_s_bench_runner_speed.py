@@ -3504,6 +3504,9 @@ MEASURING = (
 VERSION_PINS = (
     (1, "1bdc5ad28c926b52e125af452e13a48c449ae37776908835b85c1010582632bd",
      "the measuring code as the script first shipped"),
+    (1, "6514f0b2e36ca55a3fabe2c66878de6ef61eeae7e6b0bc5952b1a98f6f7046a6",
+     "SpeedRun._go says the access-key message of a runner other than Osaurus in its own words; runs measure and "
+     "judge as before"),
 )
 
 
@@ -3710,6 +3713,160 @@ class TestTheDecodeVerdictByTwoAnswers(unittest.TestCase):
         self.assertEqual(rows[0]["decode_by"], B.FIRST_TO_LAST)
         self.assertEqual(rows[0]["decode"], {"first": 50.0, "second": 80.0, "ratio": 1.6, "verdict": "faster"})
         self.assertEqual((overall["decode"]["ratio"], overall["decode"]["verdict"]), (1.6, "faster"))
+
+# ------------------------------------------------------------------ what the help, the notes and the refusals say
+
+
+class KeyedRunner(StandIn):
+    """A runner other than Osaurus that answers a chat request without its access key with 401, as a server behind
+    a key does."""
+
+    def chat(self, h, body):
+        if not self.authorised(h):
+            return h.send_json(401, {"error": {"message": "Invalid access key", "type": "authentication_error"}})
+        return StandIn.chat(self, h, body)
+
+
+class BusierOsaurus(StandIn):
+    """Osaurus with requests in flight besides its active chats, as /health says them."""
+
+    def answer(self, h, method, path, body):
+        if path == "/health":
+            send = h.send_json
+            h.send_json = lambda status, obj: send(status, dict(obj, http_inflight=2))
+        return StandIn.answer(self, h, method, path, body)
+
+
+@needs_script
+class TestWhatTheTextsSay(CombineCase):
+    """The help of run's --out and --unload-other, the busy note, the name a refusal names, the access-key message
+    for a runner other than Osaurus and the verdict line of a pair planned for prefill only, word for word."""
+
+    NAME_RUN = "a name (the account's or this Mac's)"
+    NAME_COMBINE = "a name (the account's, this Mac's or one given with --refuse)"
+
+    @staticmethod
+    def said(before, after):
+        """A line that reads `before`, the server's answer to the key's absence in parentheses, then `after`."""
+        return "(?m)%s\\(HTTP 401[^\n]*\\)%s$" % (re.escape(before), re.escape(after))
+
+    def help_of(self, command, dest):
+        subs = [a for a in B.build_parser()._actions if isinstance(a, argparse._SubParsersAction)][0].choices
+        return [a.help for a in subs[command]._actions if a.dest == dest][0]
+
+    def test_run_out_says_its_folder_must_already_be_there(self):
+        self.assertEqual(self.help_of("run", "out"), ("the run file to write; refused if it is there already, and its "
+                                                      "folder must already be there"))
+
+    def test_unload_other_names_an_ollama_that_isnt_the_runner_under_test(self):
+        self.assertEqual(self.help_of("run", "unload_other"), ("unload the models an Ollama that isn't the runner "
+                                                               "under test has loaded (keep_alive 0) instead of "
+                                                               "refusing; never the runner under test, and Osaurus has "
+                                                               "no unload request"))
+
+    def test_the_busy_note_writes_osauruss_fields_with_spaces(self):
+        st = BusierOsaurus("osaurus", model=OSA_MODEL, busy=1,
+                           root=self.osaurus_folder(org="mlx-community", repo="Qwen3.5-4B-nvfp4"))
+        code, doc, err = self.run_speed("osaurus", OSA_MODEL, osaurus=self.net.add(st))
+        self.assertEqual(code, 0, err)
+        self.assertEqual((doc["runner_busy_at_start"]["chat_active"], doc["runner_busy_at_start"]["http_inflight"]),
+                         (1, 2))
+        self.assertIn(("note: Osaurus is busy with something else (chat active, http inflight); the samples may be "
+                       "slower") + "\n", err)
+        self.assertNotIn("_", [line for line in err.splitlines() if "busy with something else" in line][0])
+
+    def test_run_names_the_accounts_and_this_macs_names_only(self):
+        st = StandIn("plain")
+        out = self.tmp / "given.json"
+        code, _o, err = main_of(["run", "--runner", "other", "--base", self.net.add(st), "--speculative", "off",
+                                 "--model", "for standinacct", "--out", str(out), "--ollama-base", self.net.closed(),
+                                 "--osaurus-base", self.net.closed()])
+        self.assertEqual(code, 3, err)
+        self.assertIn("--model, --runner-name or --runner-version holds %s; nothing was sent" % self.NAME_RUN, err)
+        self.assertNotIn("--refuse", err)
+        self.assertEqual(st.requests, [])
+        self.mac["chip"] = "Apple M0 by Standinacct"
+        code, doc, err = self.run_speed("ollama", "tiny-model:1b", ollama=self.net.add(StandIn("ollama")))
+        self.assertEqual((code, doc), (3, None), err)
+        self.assertIn("the run file would hold %s;" % self.NAME_RUN, err)
+        self.assertNotIn("--refuse", err)
+
+    def test_table_names_the_accounts_and_this_macs_names_only(self):
+        doc = self.pair()
+        named = self.tmp / "named-pair.json"
+        setp(doc, "second.model.quantization", "nvfp4 by standinacct")
+        named.write_text(json.dumps(doc), encoding="utf-8")
+        code, out, err = main_of(["table", str(named)])
+        self.assertEqual((code, out), (3, ""), err)
+        self.assertIn("named-pair.json holds %s; no table printed" % self.NAME_RUN, err)
+        real_clean = B.clean_pair
+
+        def planted(doc):
+            pair, left = real_clean(doc)
+            pair["second"]["model"]["quantization"] = "nvfp4 by standinacct"
+            return pair, left
+        self.patch("clean_pair", planted)
+        code, out, err = main_of(["table", str(self.last_pair)])
+        self.assertEqual((code, out), (3, ""), err)
+        self.assertIn("the table would hold %s; not printed" % self.NAME_RUN, err)
+        self.assertNotIn("--refuse", err)
+
+    def test_combine_keeps_its_words_with_refuse_in_them(self):
+        for opts in ([], ["--refuse", "spare-name"]):
+            runs = [self.put(run_doc(notes=["by standinacct"])), self.put(run_doc("osaurus", OSA_MODEL))]
+            code, _o, err = main_of(["combine", "--out", str(self.tmp / ("c%d.json" % len(opts)))] + opts + runs)
+            self.assertEqual(code, 3, (opts, err))
+            self.assertIn("holds %s; not combined" % self.NAME_COMBINE, err)
+
+    def test_a_runner_other_than_osaurus_that_asks_for_a_key(self):
+        other = "%s asks for an access key (%s), and this script sends a key only to Osaurus (OSAURUS_API_KEY)"
+        before, after = other.split("(%s)")
+        os.environ["OSAURUS_API_KEY"] = "sk-standin-key-123"             # sent to Osaurus only, never to these
+        self.addCleanup(os.environ.pop, "OSAURUS_API_KEY", None)
+        for runner, name in (("ollama", "ollama"), ("other", "lmtest")):
+            st = KeyedRunner("ollama" if runner == "ollama" else "plain", key="sk-standin-key-123")
+            addr = self.net.add(st)
+            extra = ["--prompt-tokens", "64", "--runs", "1"]
+            if runner == "other":
+                extra += ["--speculative", "off", "--runner-name", "lmtest"]
+            code, doc, err = self.run_speed(runner, "tiny-model:1b", ollama=addr if runner == "ollama" else None,
+                                            base=addr if runner == "other" else None, extra=extra,
+                                            out=self.tmp / ("%s.json" % name))
+            self.assertEqual(code, 1, err)
+            self.assertRegex(err, self.said(before % name, after))
+            self.assertNotIn("Osaurus does once", err)
+            self.assertEqual([h.get("Authorization") for m, p, h, b in st.requests if h.get("Authorization")], [])
+        # Osaurus keeps its own words
+        os.environ.pop("OSAURUS_API_KEY", None)
+        osa = StandIn("osaurus", model=OSA_MODEL, key="sk-standin-key-123",
+                      root=self.osaurus_folder(org="mlx-community", repo="Qwen3.5-4B-nvfp4"))
+        code, doc, err = self.run_speed("osaurus", OSA_MODEL, osaurus=self.net.add(osa), out=self.tmp / "osa.json")
+        self.assertEqual(code, 1, err)
+        osaurus_text = ("%s asks for an access key (%s). Osaurus does once it is exposed to the network, as pairing a "
+                        "phone does: set OSAURUS_API_KEY to a key made in Osaurus and run this again")
+        before, after = osaurus_text.split("(%s)")
+        self.assertRegex(err, self.said(before % "osaurus", after))
+
+    def test_the_verdict_line_of_a_pair_planned_for_prefill_only(self):
+        ollama = run_doc(model=NVFP4_27B[0], draft_head=dict(MTP_HEAD), speculative__value="on")
+        doc = self.pair(a=ollama, b=run_doc("osaurus", NVFP4_27B[1]))
+        self.assertEqual((doc["planned_prefill_only"], doc["verdict"]), ("qwen3.8-27b-nvfp4", "not comparable"))
+        planned = ("Verdict: not comparable on decode; prefill judged, as the matched pair qwen3.8-27b-nvfp4 plans. "
+                   "\"About as fast\" means each runner reaches at least 90% of the other's rate; overall is the "
+                   "median of the sizes' ratios.")
+        self.assertEqual(B.table(doc).splitlines()[-1], planned)
+        code, out, err = main_of(["table", str(self.last_pair)])
+        self.assertEqual((code, out.splitlines()[-1]), (0, planned), err)
+        self.assertEqual(json.loads(self.last_pair.read_text(encoding="utf-8"))["verdict"], "not comparable")
+        # every other pair: the line as it was
+        self.assertEqual(B.table(self.pair()).splitlines()[-1], ("Verdict: comparable. \"About as fast\" means each "
+                                                                 "runner reaches at least 90% of the other's rate; "
+                                                                 "overall is the median of the sizes' ratios."))
+        thought = self.pair(b=run_doc("osaurus", OSA_MODEL, thinking__seen=True))
+        self.assertEqual((thought["planned_prefill_only"], thought["verdict"]), (None, "not comparable"))
+        self.assertEqual(B.table(thought).splitlines()[-1], ("Verdict: not comparable. \"About as fast\" means each "
+                                                             "runner reaches at least 90% of the other's rate; overall "
+                                                             "is the median of the sizes' ratios."))
 
 
 if __name__ == "__main__":
