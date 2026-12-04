@@ -511,8 +511,9 @@ class TestResult(Temp):
              "builds": [{"collect": {"wall_s": 30}, "embed": {"run_s": 90, "docs_per_s": 57.6}}],
              "search": {"full": {"quality": {"ndcg@10": 0.7123, "recall@10": 0.8}}}}
         row = B.table([r]).splitlines()[2]
-        self.assertEqual(row, r"| x\_t1 \[a link\](https\://example.com) | \[a link\](https\://example.com) \<b\>M1\</b\>, "
-                              r"16 \<i\>GB\</i\> GB | \<b\>f2llm\</b\> \[a link\](https\://example.com) + www\.example.com x "
+        self.assertEqual(row, r"| x\_t1 \[a link\](https\://example.com) | "
+                              r"\[a link\](https\://example.com) \<b\>M1\</b\>, 16 \<i\>GB\</i\> GB | "
+                              r"\<b\>f2llm\</b\> \[a link\](https\://example.com) + www\.example.com x "
                               "| 0.712 | 0.800 | 2.0 min | 57.6 | - | - | - | - |")
         plain = {"run": "x-t1", "machine": {"chip": "Apple M5 Pro", "memory_gib": 64},
                  "profile": {"embedder": "nemotron3-8b", "reranker": "nemotron35-rerank-8b"}}
