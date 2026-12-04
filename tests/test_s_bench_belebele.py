@@ -20,6 +20,7 @@ import errno
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -157,6 +158,24 @@ class TestPairs(unittest.TestCase):
         for bad in ("", ",", "en-es", "en>xx", "EN>ES", "en>es>de", "fr>en"):
             with self.assertRaises(ValueError):
                 B.parse_pairs(bad)
+
+    def test_a_pair_a_shell_cut_short_says_to_quote_the_pairs(self):
+        # unquoted, `--pairs es>es,en>es` reaches the script as `--pairs es`: the shell took the rest as a redirect
+        with self.assertRaises(ValueError) as cm:
+            B.parse_pairs("es")
+        self.assertIn("in quotes", str(cm.exception))
+        with self.assertRaises(ValueError) as cm:
+            B.parse_pairs("en>fr")
+        self.assertNotIn("in quotes", str(cm.exception))
+
+    def test_every_example_quotes_its_pairs(self):
+        run = B.build_parser()._subparsers._group_actions[0].choices["run"]
+        (pairs_help,) = [x.help for x in run._actions if x.dest == "pairs"]
+        self.assertTrue(re.search(r"--pairs '[a-z]{2}>", B.__doc__))
+        for text in (B.__doc__, pairs_help):
+            self.assertEqual(re.findall(r"--pairs [a-z]{2}>", text), [])
+        self.assertIn("in quotes in a shell", pairs_help)
+        self.assertIn("'%s'" % B.DEFAULT_PAIRS, pairs_help)
 
     def test_the_default_pairs(self):
         pairs = B.parse_pairs(B.DEFAULT_PAIRS)

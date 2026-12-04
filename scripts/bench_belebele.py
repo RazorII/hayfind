@@ -5,7 +5,7 @@ across them, on the Belebele benchmark; rerunnable on any Mac hayfind runs on.
     python3 scripts/bench_belebele.py fetch   --data DIR [--langs en,es,th,hu,de,nb]
     python3 scripts/bench_belebele.py run     --data DIR --test-home DIR --tier small|medium|large [--embedder KEY]
                                               --hayfind-src DIR --venv-python FILE --label NAME --out DIR
-                                              [--pairs en>en,es>es,...] [--hub DIR] [--fake-models]
+                                              [--pairs 'en>en,es>es,...'] [--hub DIR] [--fake-models]
                                               [--gpu-lock-dir DIR --share-gpu-lock] [--no-sandbox]
     python3 scripts/bench_belebele.py combine --out FILE [--refuse NAME ...] RESULT.json ...
     python3 scripts/bench_belebele.py table   RESULT.json|SET.json ...
@@ -406,6 +406,9 @@ def parse_pairs(text):
             continue
         m = re.fullmatch(r"([a-z]{2})>([a-z]{2})", part)
         if not m or m.group(1) not in FILES or m.group(2) not in FILES:
+            if ">" not in part:         # unquoted, `--pairs es>es,en>es` reaches the script as `es`: > is a redirect
+                raise ValueError("%r isn't a pair such as en>es: in a shell, put the pairs in quotes, as in "
+                                 "--pairs 'en>es', since a shell reads > as a redirect" % part)
             raise ValueError("%r isn't a pair of %s, such as en>es" % (part, ", ".join(LANGS)))
         if (m.group(1), m.group(2)) not in out:
             out.append((m.group(1), m.group(2)))
@@ -1085,7 +1088,8 @@ def build_parser():
     s.add_argument("--tier", required=True, help="the tier whose models run: small, medium or large")
     s.add_argument("--embedder", help="another embedder the tier offers (small: voyage-4-nano)")
     s.add_argument("--pairs", default=DEFAULT_PAIRS,
-                   help="the pairs of languages, questions then passages (default: %s)" % DEFAULT_PAIRS)
+                   help="the pairs of languages, questions then passages, in quotes in a shell, which reads > as a "
+                        "redirect (default: '%s')" % DEFAULT_PAIRS)
     s.add_argument("--label", required=True, help="the run's name in the result and the set")
     s.add_argument("--out", required=True, help="the folder result.json and the logs go into")
     s.add_argument("--hayfind-src", required=True,
