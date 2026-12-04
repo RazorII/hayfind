@@ -1,8 +1,10 @@
 """test_v_bench_belebele.py - scripts/bench_belebele.py's whole run, end to end through hayfind's own loaders with fake
 models (HAYFIND_FAKE_MODELS=1), on a tiny invented dataset in two languages in a temp test home: the model process on
-this interpreter, the GPU lock taken and let go, the vectors' order and the reranker's on the tier that has one, the
-measures and the drops from English over English, the result file and its privacy check, the texts given to the
-model process removed afterwards, and combine and table on the runs.
+this interpreter, the GPU lock taken and let go, both orders on the tier that has a reranker, the measures and the
+drops from English over English, the result file and its privacy check, the texts given to the model process removed
+afterwards, and combine and table on the runs. Then the ranking rules, through a stand-in hayfind package whose
+scores are set by hand: the vectors' order and its tie-break by passage id, and the reranker's order of the first
+DEPTH passages only, each cut to RR_CHARS.
 
     scripts/run-tests.sh test_v_bench_belebele
 
@@ -136,14 +138,6 @@ class TestTheWholeRun(unittest.TestCase):
             for mode in ("vectors", "reranked"):
                 self.assertEqual(e["drop"][mode], B.drop(en["ranks"][mode], e["ranks"][mode]))
 
-    def test_the_reranker_only_reorders_the_first_twenty(self):
-        r = self.read("large")
-        for e in r["pairs"]:
-            for v, rr in zip(e["ranks"]["vectors"], e["ranks"]["reranked"]):
-                self.assertLessEqual(rr, 4)
-                if v > 20:
-                    self.assertEqual(rr, v)
-
     def test_the_tier_without_a_reranker(self):
         r = self.read("small")
         self.assertEqual((r["models"]["embedder"], r["models"]["reranker"]), ("f2llm-v2-0.6b", None))
@@ -175,6 +169,126 @@ class TestTheWholeRun(unittest.TestCase):
         self.assertIn("| fake-large |", text)
         self.assertIn("nemotron3-8b + nemotron35-rerank-8b", text)
         self.assertIn("Fake models", text)
+
+
+# A stand-in hayfind package for the ranking rules: its embedder gives each text the vector a table names, so every
+# score is set by hand (one passage per axis, so a question's vector is its scores), and its reranker scores a
+# passage only by its text cut to RR_CHARS, writing down what each call was given. The depth is 3, not 20.
+STANDIN = {
+    "__init__.py": '__version__ = "0.0.0"\n',
+    "tiers.json": json.dumps({"tiers": [{"name": "large", "embedder": "standin-embed",
+                                         "reranker": "standin-rerank"}], "models": {}}) + "\n",
+    "common.py": "DEPTH = 3\nRR_CHARS = 16\n",
+    "gpu.py": ("class GpuLock(object):\n"
+               "    def __init__(self, holder, tags):\n"
+               "        self.holder, self.tags = holder, tags\n\n"
+               "    def acquire(self, wait_s=0):\n"
+               "        return True\n\n"
+               "    def release(self):\n"
+               "        pass\n"),
+    "models.py": ("import json\nimport os\n\nimport numpy as np\n\n"
+                  "MAIN, RERANK = 'standin-embed', 'standin-rerank'\n"
+                  "with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'table.json'),"
+                  " encoding='utf-8') as f:\n"
+                  "    TABLE = json.load(f)\n\n\n"
+                  "def model_tag(key):\n"
+                  "    return key + '@standin'\n\n\n"
+                  "class Embedder(object):\n"
+                  "    dim, load_s = 6, 0.0\n\n"
+                  "    def lock_row(self):\n"
+                  "        return {'dtype': 'float64'}\n\n"
+                  "    def encode_docs(self, texts):\n"
+                  "        return np.array([TABLE['vectors'][t] for t in texts], dtype=np.float64)\n\n"
+                  "    encode_queries = encode_docs\n\n"
+                  "    def unload(self):\n"
+                  "        pass\n\n\n"
+                  "class Reranker(object):\n"
+                  "    load_s = 0.0\n\n"
+                  "    def score(self, query, docs):\n"
+                  "        with open(os.path.join(os.environ['TMPDIR'], 'reranker-calls.jsonl'), 'a',"
+                  " encoding='utf-8') as f:\n"
+                  "            f.write(json.dumps([query, [len(d) for d in docs]]) + '\\n')\n"
+                  "        return [TABLE['reranker'][query].get(d, 0.0) for d in docs]\n\n"
+                  "    def unload(self):\n"
+                  "        pass\n\n\n"
+                  "def load_embedder(key):\n"
+                  "    return Embedder()\n\n\n"
+                  "def sanity(emb):\n"
+                  "    return True, {}\n\n\n"
+                  "def load_reranker(key):\n"
+                  "    return Reranker()\n\n\n"
+                  "def rsanity(rr):\n"
+                  "    return True, []\n\n\n"
+                  "def footprint_mb():\n"
+                  "    return None, 1.0\n"),
+}
+LETTERS = "ABCDEF"
+ABOUT = {"A": "kites over the dunes", "B": "a lighthouse keeper", "C": "moss on old stones",
+         "D": "a ferry in the fog", "E": "bees in a lime tree", "F": "a clock that runs slow"}
+
+
+@unittest.skipUnless(B is not None, "scripts/ is only in a work tree")
+@unittest.skipUnless(numpy_there(), "the model process needs numpy")
+class TestTheRankingRules(unittest.TestCase):
+    """Each question's own passage, its vector scores over the six passages and the reranker's scores of the first
+    three; the rank each order must give it."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp(prefix="bbr-", dir="/tmp"))
+        texts = {x: "Passage %s tells of %s." % (x, ABOUT[x]) for x in LETTERS}     # each longer than RR_CHARS
+        pids = sorted(B.pid_of(t) for t in texts.values())
+        y, x = sorted("EF", key=lambda c: pids.index(B.pid_of(texts[c])))   # y's passage id sorts before x's
+        scenes = {  # the question's passage: (vector scores, reranker scores, the ranks: vectors, reranked)
+            "A": ({"A": .9, "B": .8, "C": .7, "D": .1}, {"A": .1, "B": .9, "C": .5}, (1, 3)),   # moved down
+            "B": ({"A": .9, "B": .8, "C": .7, "D": .1}, {"A": .2, "B": .9, "C": .1}, (2, 1)),   # moved up
+            "C": ({"A": .9, "B": .8, "C": .7, "D": .6}, {"A": .2, "B": .1, "C": .9}, (3, 1)),   # last of the depth
+            "D": ({"A": .9, "B": .8, "C": .7, "D": .6, "E": .5, "F": .4},                      # first past it:
+                  {"A": .3, "B": .2, "C": .1, "D": .99}, (4, 4)),                              # never reranked
+            x: ({x: .95, y: .95, "A": .5}, {x: .6, y: .6, "A": .1}, (2, 2)),                  # ties, both orders
+            y: ({y: .9, "A": .5, "B": .4}, {y: .9, "A": .1, "B": .1}, (1, 1)),
+        }
+        cls.expect = {mode: [scenes[c][2][k] for c in LETTERS] for k, mode in enumerate(("vectors", "reranked"))}
+        cls.questions = ["What does passage %s tell of?" % c for c in LETTERS]
+        table = {"vectors": {}, "reranker": {}}
+        for k, c in enumerate(LETTERS):
+            table["vectors"][texts[c]] = [1.0 if i == k else 0.0 for i in range(len(LETTERS))]
+            table["vectors"][cls.questions[k]] = [scenes[c][0].get(o, 0.0) for o in LETTERS]
+            table["reranker"][cls.questions[k]] = {texts[o][:16]: s for o, s in scenes[c][1].items()}
+        src = cls.tmp / "src"
+        (src / "hayfind").mkdir(parents=True)
+        for name, body in STANDIN.items():
+            (src / "hayfind" / name).write_text(body, encoding="utf-8")
+        (src / "hayfind" / "table.json").write_text(json.dumps(table), encoding="utf-8")
+        (cls.tmp / "data").mkdir()
+        rows = [{"link": "passage-%s" % c, "question_number": 1, "question": cls.questions[k],
+                 "flores_passage": texts[c]} for k, c in enumerate(LETTERS)]
+        (cls.tmp / "data" / ("%s.jsonl" % B.FILES["en"][0])).write_text(
+            "".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+        a = SimpleNamespace(data=str(cls.tmp / "data"), test_home=str(cls.tmp / "th"), tier="large", embedder=None,
+                            pairs="en>en", label="standin", out=str(cls.tmp / "out"), hayfind_src=str(src),
+                            venv_python=sys.executable, hub=None, fake_models=True, gpu_lock_dir=None,
+                            share_gpu_lock=False, sandbox=False, accept_other_data=True)
+        cls.result = B.Run(a).run()
+        cls.calls = [json.loads(line) for line in
+                     (cls.tmp / "th" / "tmp" / "reranker-calls.jsonl").read_text(encoding="utf-8").splitlines()]
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(str(cls.tmp), ignore_errors=True)
+
+    def test_the_vectors_order_breaks_a_tie_by_the_passages_id(self):
+        (pair,) = self.result["pairs"]
+        self.assertEqual(pair["pair"], "en>en")
+        self.assertEqual(pair["ranks"]["vectors"], self.expect["vectors"])
+
+    def test_the_reranker_orders_the_first_depth_only(self):
+        (pair,) = self.result["pairs"]
+        self.assertEqual(self.result["models"]["depth"], 3)
+        self.assertEqual(pair["ranks"]["reranked"], self.expect["reranked"])
+        self.assertEqual(pair["reranked"], B.measures(self.expect["reranked"]))
+        self.assertEqual([c[0] for c in self.calls], self.questions)     # each question once, its own text
+        self.assertEqual([c[1] for c in self.calls], [[16, 16, 16]] * 6)  # the depth's passages, cut to RR_CHARS
 
 
 if __name__ == "__main__":
