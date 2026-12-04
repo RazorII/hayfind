@@ -34,7 +34,8 @@ part 2: plug-ins), and that command's one plug-in loader.
               -._~:/?#@!$&*+,;= and %, so never a format character; the place in one line (white space folded
               to one space), without other control characters, without format characters (a direction mark or
               override, a zero-width space, a tag) but the two joiners an emoji's parts and some scripts' letters
-              need (_JOINERS), without half of a UTF-16 pair, NFC, cut to 2,048 characters with an ellipsis; a
+              need (_JOINERS), without half of a UTF-16 pair, NFC, cut to 2,048 characters with an ellipsis and
+              checked again as cut; a
               url past its 2,048 characters, or a place past READ_MOST times its 2,048, is refused before
               anything reads it; and in neither field a file: link (_FILE_LINK: file: and two slashes, or file:
               starting a word and then a slash, a backslash or a drive letter; in the place also file: starting a

@@ -92,8 +92,10 @@ def term_text(s):
     sequence in a document's text, a title, a URL or a stored query can't retitle, relink or drive the terminal;
     and the characters that turn text around or break it unseen (the direction overrides and embeddings
     U+202A to U+202E, the isolates U+2066 to U+2069, the separators U+2028 and U+2029, the byte-order mark
-    U+FEFF) written as escapes, a backslash, "u" and four hex digits, so a name reads as it is stored. The
-    zero-width characters and direction marks (U+200B to U+200F) stay. Filtering twice changes nothing more.
+    U+FEFF) written as escapes, a backslash, "u" and four hex digits, so a name that turns its text around is
+    shown in the order it is stored. A backslash itself isn't escaped, so a text that holds such an escape's six
+    characters prints the same as one that holds the character; --json tells them apart. The zero-width
+    characters and direction marks (U+200B to U+200F) stay. Filtering twice changes nothing more.
     --json output goes through json_text instead; the MCP server keeps its own rules."""
     return str(s).translate(_TERM)
 
@@ -250,7 +252,9 @@ def maybe_autodeploy(cmd):
 
 
 def exec_venv(name, args):
-    """os.execv the venv Python on a deployed module (hayfind-run NAME), from $HOME, offline."""
+    """os.execv the venv Python on a deployed module (hayfind-run NAME), from $HOME, offline, isolated (-I -B: no
+    PYTHON* variable, user site-packages or script folder reaches it, and it writes no bytecode, in a work tree or
+    anywhere else)."""
     py = venv_python()
     if not py.exists():
         return die(EXIT_USAGE, "no venv at %s: `hayfind setup --venv` makes it" % py)
@@ -258,10 +262,8 @@ def exec_venv(name, args):
     env = dict(os.environ)
     env.update({"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "TOKENIZERS_PARALLELISM": "false",
                 "HF_HUB_DISABLE_TELEMETRY": "1", "DO_NOT_TRACK": "1", "ORT_DISABLE_TELEMETRY": "1"})
-    if not str(target).startswith(str(C.P.code)):
-        env["PYTHONDONTWRITEBYTECODE"] = "1"             # never a __pycache__ inside a work tree
     os.chdir(str(Path.home()))
-    os.execve(str(py), [str(py), str(target), name] + list(args), env)
+    os.execve(str(py), [str(py), "-I", "-B", str(target), name] + list(args), env)
 
 
 def passthrough(modname, rest):

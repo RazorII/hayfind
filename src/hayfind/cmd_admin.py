@@ -291,7 +291,8 @@ def cmd_gc(a):
     py = venv_python()
     if py.exists():
         env = dict(os.environ, HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
-        rc = subprocess.call([str(py), str(code_file("hayfind-run")), "embed", "gc"], cwd=str(Path.home()), env=env)
+        rc = subprocess.call([str(py), "-I", "-B", str(code_file("hayfind-run")), "embed", "gc"], cwd=str(Path.home()),
+                             env=env)
     st = prune(C.P.staging, 6 * 3600)                 # a run deletes its own; a leftover means a crash
     lg = prune(C.P.logs, 60 * 86400, "*.log") + prune(C.P.logs, 60 * 86400, "*.jsonl")
     print("gc: embed gc exit %d · %d staging leftovers · %d old logs removed" % (rc, st, lg))
