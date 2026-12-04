@@ -618,16 +618,6 @@ class KeptListingChecks(object):
             for _ in range(2):
                 self.refused(path)
 
-    def skip_unless_kept_on(self, folder):
-        """Skips the test when no listing can be kept for a folder in `folder`: the account's home folder isn't on
-        the Mac's data volume, or `folder` isn't on the home folder's volume."""
-        G._home_volume.cache_clear()                           # found again, as the account's home folder is now
-        dev = G._home_volume()
-        if dev is None:
-            self.skipTest("the account's home folder isn't on the Mac's data volume, so no listing is kept here")
-        if os.stat(folder).st_dev != dev:
-            self.skipTest("the temp folder isn't on the home folder's volume, so no listing is kept there")
-
     def test_a_folder_or_a_parent_swapped_after_its_stat_and_swapped_back_after_its_listing_keeps_no_other_listing(
             self):
         # Right after the folder's first stat, the folder or a parent of it is swapped with another, so the path
@@ -641,7 +631,7 @@ class KeptListingChecks(object):
         self.addCleanup(shutil.rmtree, base, True)
         if not K.case_insensitive(base):
             self.skipTest("the temp volume is case-sensitive")
-        self.skip_unless_kept_on(base)
+        K.skip_unless_kept_on(self, base)
 
         def link_there(a, b):
             os.rename(a, a + ".x")
@@ -684,7 +674,7 @@ class KeptListingChecks(object):
         # open.
         base = K.mkdtemp("hf-kl-every-step-")
         self.addCleanup(shutil.rmtree, base, True)
-        self.skip_unless_kept_on(base)
+        K.skip_unless_kept_on(self, base)
 
         def link_there(a, b):
             os.rename(a, a + ".x")
@@ -755,7 +745,7 @@ class KeptListingChecks(object):
             with self.subTest(stopped_by=case):
                 stand_in = stop
                 if where == "_home_volume":
-                    self.skip_unless_kept_on(base)             # else it is told only once, before the open
+                    K.skip_unless_kept_on(self, base)          # else it is told only once, before the open
                     stand_in = told_once_then(G._home_volume(), Stopped)
                 opened = []
 
@@ -780,7 +770,7 @@ class KeptListingChecks(object):
         self.addCleanup(shutil.rmtree, home, True)
         if not K.case_insensitive(home):
             self.skipTest("the temp volume is case-sensitive")
-        self.skip_unless_kept_on(home)
+        K.skip_unless_kept_on(self, home)
         mnt = self.exfat()
         n = 4
 
