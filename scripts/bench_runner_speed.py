@@ -1270,18 +1270,20 @@ def network_address(text):
     return IPV6.search(text) is not None
 
 
-def private_kinds(text, home, names, secrets=(), name_text=None, address_text=None):
+def private_kinds(text, home, names, secrets=(), name_text=None, address_text=None, with_refuse=True):
     """What kinds of private string `text` holds: "a path" (the account's home folder or any /Users/<name>), "a
     name" (one of `names`, looked for in `name_text` when given: the values a file holds, never its field names or
-    this script's own words), "a time of day" (TIME_OF_DAY), "a time zone" (TIME_ZONE), "an email address", "a
-    network address" (network_address, in `address_text` when given: the text without a version in it), "an
-    access key" (one of `secrets`). Never the strings."""
+    this script's own words; the words name --refuse only when `with_refuse`, for combine, the one command that
+    takes it), "a time of day" (TIME_OF_DAY), "a time zone" (TIME_ZONE), "an email address", "a network address"
+    (network_address, in `address_text` when given: the text without a version in it), "an access key" (one of
+    `secrets`). Never the strings."""
     kinds = []
     homes = [h for h in {home, os.path.realpath(home)} if h and h != "/"]
     if any(h in text for h in homes) or user_folders(text):
         kinds.append("a path")
     if private_names(text if name_text is None else name_text, names):
-        kinds.append("a name (the account's, this Mac's or one given with --refuse)")
+        kinds.append("a name (the account's, this Mac's or one given with --refuse)" if with_refuse else
+                     "a name (the account's or this Mac's)")
     if TIME_OF_DAY.search(text):
         kinds.append("a time of day")
     if TIME_ZONE.search(text):
@@ -1342,11 +1344,11 @@ def strip_versions(value):
     return out
 
 
-def private_in(doc, home, names, secrets=(), composed=()):
+def private_in(doc, home, names, secrets=(), composed=(), with_refuse=True):
     """private_kinds of a run or pair document as its file holds it: a name among its values (name_text), a
     network address anywhere but in a version (strip_versions), every other kind anywhere in its text."""
     return private_kinds(dump(doc), home, names, secrets, name_text=name_text(doc, composed),
-                         address_text=dump(strip_versions(doc)))
+                         address_text=dump(strip_versions(doc)), with_refuse=with_refuse)
 
 
 def path_like(text, slashes):
@@ -1640,7 +1642,8 @@ class SpeedRun(object):
 
     def check_written(self, report, then):
         """Refuse (exit 3) a run file that would hold private text (private_in), as `report` cleans to it."""
-        kinds = private_in(clean_run(report)[0], account_home(), own_names(), [self.secret] if self.secret else [])
+        kinds = private_in(clean_run(report)[0], account_home(), own_names(), [self.secret] if self.secret else [],
+                           with_refuse=False)
         if kinds:
             raise Refused("the run file would hold %s; %s" % (" and ".join(kinds), then))
 
@@ -3147,7 +3150,7 @@ def show_table(path, home=None, names=None):
     name, doc = load_run(path)
     home = home or account_home()
     names = own_names() if names is None else names
-    kinds = private_in(doc, home, names, composed=pair_composed(doc))
+    kinds = private_in(doc, home, names, composed=pair_composed(doc), with_refuse=False)
     if kinds:
         raise Refused("%s holds %s; no table printed" % (name, " and ".join(kinds)))
     if not isinstance(doc, dict) or doc.get("contract") != PAIR_CONTRACT or _int(doc.get("version")) != \
@@ -3156,7 +3159,7 @@ def show_table(path, home=None, names=None):
     pair = clean_pair(doc)[0]
     text = table(pair)
     kinds = private_kinds(text, home, names, name_text=name_text(pair, pair_composed(pair)),
-                          address_text=table(strip_versions(pair)))
+                          address_text=table(strip_versions(pair)), with_refuse=False)
     if kinds:
         raise Refused("the table would hold %s; not printed" % " and ".join(kinds))
     return text
@@ -3301,7 +3304,7 @@ def check_given_text(a):
     given = "\n".join(x for x in (a.model, a.runner_name, a.runner_version) if x)
     kinds = private_kinds(given, account_home(), own_names(),
                           name_text="\n".join(x for x in (a.model, name, a.runner_version) if x),
-                          address_text="\n".join(x for x in (a.model, a.runner_name) if x))
+                          address_text="\n".join(x for x in (a.model, a.runner_name) if x), with_refuse=False)
     if given_paths(a.model, a.runner_name, a.runner_version) and "a path" not in kinds:
         kinds.insert(0, "a path")
     if kinds:

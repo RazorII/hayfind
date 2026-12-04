@@ -3729,6 +3729,9 @@ class TestWhatTheTextsSay(CombineCase):
     """The help of run's --out and --unload-other, the busy note, the name a refusal names, the access-key message
     for a runner other than Osaurus and the verdict line of a pair planned for prefill only, word for word."""
 
+    NAME_RUN = "a name (the account's or this Mac's)"
+    NAME_COMBINE = "a name (the account's, this Mac's or one given with --refuse)"
+
     def help_of(self, command, dest):
         subs = [a for a in B.build_parser()._actions if isinstance(a, argparse._SubParsersAction)][0].choices
         return [a.help for a in subs[command]._actions if a.dest == dest][0]
@@ -3753,6 +3756,49 @@ class TestWhatTheTextsSay(CombineCase):
         self.assertIn(("note: Osaurus is busy with something else (chat active, http inflight); the samples may be "
                        "slower") + "\n", err)
         self.assertNotIn("_", [line for line in err.splitlines() if "busy with something else" in line][0])
+
+    def test_run_names_the_accounts_and_this_macs_names_only(self):
+        st = StandIn("plain")
+        out = self.tmp / "given.json"
+        code, _o, err = main_of(["run", "--runner", "other", "--base", self.net.add(st), "--speculative", "off",
+                                 "--model", "for standinacct", "--out", str(out), "--ollama-base", self.net.closed(),
+                                 "--osaurus-base", self.net.closed()])
+        self.assertEqual(code, 3, err)
+        self.assertIn("--model, --runner-name or --runner-version holds %s; nothing was sent" % self.NAME_RUN, err)
+        self.assertNotIn("--refuse", err)
+        self.assertEqual(st.requests, [])
+        self.mac["chip"] = "Apple M0 by Standinacct"
+        code, doc, err = self.run_speed("ollama", "tiny-model:1b", ollama=self.net.add(StandIn("ollama")))
+        self.assertEqual((code, doc), (3, None), err)
+        self.assertIn("the run file would hold %s;" % self.NAME_RUN, err)
+        self.assertNotIn("--refuse", err)
+
+    def test_table_names_the_accounts_and_this_macs_names_only(self):
+        doc = self.pair()
+        named = self.tmp / "named-pair.json"
+        setp(doc, "second.model.quantization", "nvfp4 by standinacct")
+        named.write_text(json.dumps(doc), encoding="utf-8")
+        code, out, err = main_of(["table", str(named)])
+        self.assertEqual((code, out), (3, ""), err)
+        self.assertIn("named-pair.json holds %s; no table printed" % self.NAME_RUN, err)
+        real_clean = B.clean_pair
+
+        def planted(doc):
+            pair, left = real_clean(doc)
+            pair["second"]["model"]["quantization"] = "nvfp4 by standinacct"
+            return pair, left
+        self.patch("clean_pair", planted)
+        code, out, err = main_of(["table", str(self.last_pair)])
+        self.assertEqual((code, out), (3, ""), err)
+        self.assertIn("the table would hold %s; not printed" % self.NAME_RUN, err)
+        self.assertNotIn("--refuse", err)
+
+    def test_combine_keeps_its_words_with_refuse_in_them(self):
+        for opts in ([], ["--refuse", "spare-name"]):
+            runs = [self.put(run_doc(notes=["by standinacct"])), self.put(run_doc("osaurus", OSA_MODEL))]
+            code, _o, err = main_of(["combine", "--out", str(self.tmp / ("c%d.json" % len(opts)))] + opts + runs)
+            self.assertEqual(code, 3, (opts, err))
+            self.assertIn("holds %s; not combined" % self.NAME_COMBINE, err)
 
 
 if __name__ == "__main__":
