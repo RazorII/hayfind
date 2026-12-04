@@ -904,5 +904,49 @@ class TestTheDocstring(unittest.TestCase):
         self.assertIn("hayfind{wheel_sha256", self.paragraph("result.json (contract"))
 
 
+class CannedAnswers(object):
+    """An opener that answers each request with the next of `answers`: a body, or (an HTTP code, its headers)."""
+
+    def __init__(self, answers):
+        self.answers = list(answers)
+
+    def open(self, req, timeout=None):
+        a = self.answers.pop(0)
+        if isinstance(a, bytes):
+            return FakeResponse(a)
+        raise urllib.error.HTTPError(req.full_url, a[0], "canned", a[1], None)
+
+
+@needs_script
+class TestWhatNoOtherTestPins(Temp):
+    def test_a_retry_waits_as_long_as_retry_after_says_up_to_two_minutes(self):
+        waits = []
+        hub = CannedAnswers([(429, {"Retry-After": "7"}), (503, {"Retry-After": "300"}),
+                             (429, {"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"}), (503, {}), b"the body"])
+        self.assertEqual(B.http_get("https://example.com/data/x.jsonl", opener=hub, sleep=waits.append), b"the body")
+        self.assertEqual(waits, [7.0, 120.0, 8.0, 16.0])     # its seconds, capped; a date or none: the backoff
+
+    def test_an_out_that_holds_a_result_is_refused_before_anything_is_made(self):
+        write_data(self.tmp / "data")
+        out = self.tmp / "out"
+        out.mkdir()
+        (out / "result.json").write_text('{"run": "earlier"}', encoding="utf-8")
+        run = B.Run(run_args(self.tmp))
+        with self.assertRaises(B.Refused) as cm:
+            run.run()
+        self.assertEqual(str(cm.exception), "%s holds a result already: give each run its own --out" % out)
+        self.assertEqual(sorted(p.name for p in out.iterdir()), ["result.json"])    # no logs, no result-failed.json
+        self.assertEqual((out / "result.json").read_text(encoding="utf-8"), '{"run": "earlier"}')
+        self.assertFalse((self.tmp / "th").exists())                                 # no test home made
+
+    def test_the_accounts_home_comes_from_the_password_database_never_from_home(self):
+        import pwd
+        elsewhere = str(self.tmp / "elsewhere")
+        with mock.patch.dict(os.environ, {"HOME": elsewhere}):
+            got = B.account_home()
+        self.assertEqual(got, pwd.getpwuid(os.getuid()).pw_dir)
+        self.assertNotEqual(got, elsewhere)
+
+
 if __name__ == "__main__":
     unittest.main()
