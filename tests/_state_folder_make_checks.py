@@ -9,8 +9,10 @@ inside it with hayfind.statefolder.make(), the job's shell programs with their s
 - HelperChecks: make() never makes the state folder (without one it raises Missing, a FileNotFoundError whose text is
   the one wording), makes each missing folder below it 0700 whatever the umask, closes one it finds open to other
   accounts and leaves the state folder itself and a link as they are; a folder outside the state folder is made with
-  its parents, as before, and so is a path that climbs out of the state folder with `..` after it: no folder outside
-  the state folder is set to 0700 through it.
+  its parents, as before. A known gap, not a contract: make() doesn't refuse a path with `..` after the state folder
+  (no caller passes one). It takes one as a folder outside and makes it with its parents, the state folder among
+  them when it is missing; the test of it holds only that, with the state folder there, no folder already there is
+  set to 0700 through it.
 - MakerChecks: each place that makes a folder inside the state folder, called in a child on this interpreter: with
   the state folder missing under a missing folder it makes nothing (the ones that would make a folder in it refuse
   with the one wording; notify falls back to the logs folder outside it, the plug-in deploy switch to none); with the
@@ -165,11 +167,13 @@ class HelperChecks(object):
         self.assertTrue(os.path.isfile(os.path.join(self.home, "run")))
 
     def test_a_path_that_climbs_out_with_dotdot_is_not_inside_it(self):
-        """A path with `..` after the state folder is never taken as a folder inside it (_below gives None), so
-        make() sets no folder outside the state folder to 0700 through it: not the folder holding the state folder,
-        not a folder beside it, and not the state folder itself. Only the folder asked for, when it is new, is made
-        (0700, with its parents), as for any folder outside. make() doesn't refuse such a path, and this test pins
-        that on purpose."""
+        """A path with `..` after the state folder is never taken as a folder inside it (_below gives None), so with
+        the state folder there make() sets no folder already there to 0700 through it: not the folder holding the
+        state folder, not a folder beside it, and not the state folder itself. Only the folder asked for, when it is
+        new, is made (0700, with its parents), as for any folder outside. That make() doesn't refuse such a path is
+        a known gap, not a contract: without the state folder it makes the state folder too, and any folder on the
+        way, at the umask's mode. No caller passes one; this test holds only the guard, and changes if make() comes
+        to refuse one."""
         self.make_home(0o750)
         above = os.path.dirname(self.home)
         os.chmod(above, 0o755)
