@@ -1,7 +1,7 @@
 {
   "name": "hayfind",
   "displayName": "hayfind",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Search what is on your Mac, by meaning or by exact words: the folders you choose, your Claude Code conversations, and Apple Notes and Reminders when you turn them on. Everything is indexed and searched on the Mac, and searching never goes online. Claude runs the hayfind command, reads the results, opens the documents that answer, and can show your earlier searches. What Claude reads from the results goes to Anthropic with the conversation; to keep everything on the Mac, ask through a local model instead (README, Ways to use it).",
   "author": {
     "name": "RazorII",
