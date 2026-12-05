@@ -102,6 +102,7 @@ import pwd
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -516,6 +517,57 @@ def links_leaving(folder):
     return bad
 
 
+# The link huggingface_hub 2.x makes from a model folder's blobs/<etag> into the cache-wide store it keeps at
+# <hub>/blobs/<2 hex>/<hash> (huggingface_hub/utils/_shared_blobs.py): exactly this relative text, the 2 hex digits
+# the hash's first two.
+STORE_LINK = re.compile(r"\.\./\.\./(blobs/([0-9a-f]{2})/([0-9a-f]{64}))")
+
+
+def store_entry_of(folder, rel):
+    """The store entry ("blobs/<2 hex>/<hash>", relative to the hub) the link at `rel` in the model folder `folder`
+    ends at: its hops followed by their text inside the folder until one is the library's own link into the store
+    (a blobs/<etag> of the folder whose text is STORE_LINK's). None when a hop is absolute, leaves the folder or
+    goes through a link on the way, or the chain ends anywhere else."""
+    for _ in range(40):
+        parts = rel.split(os.sep)
+        if any(os.path.islink(os.path.join(folder, *parts[:i])) for i in range(1, len(parts))):
+            return None
+        p = os.path.join(folder, rel)
+        if not os.path.islink(p):
+            return None
+        text = os.readlink(p)
+        m = STORE_LINK.fullmatch(text)
+        if len(parts) == 2 and parts[0] == "blobs" and m and m.group(3).startswith(m.group(2)):
+            return m.group(1)
+        if os.path.isabs(text):
+            return None
+        rel = os.path.normpath(os.path.join(os.path.dirname(rel), text))
+        if rel == os.pardir or rel.startswith(os.pardir + os.sep):
+            return None
+    return None
+
+
+def clone_store_entry(hub, dst_hub, entry):
+    """Clone the store's file at `entry` ("blobs/<2 hex>/<hash>") of the hub `hub` to the same place in `dst_hub`
+    (clone_tree: an APFS clone, nothing written to the hub). True when it is cloned, was already, or isn't in the
+    hub at all (the links to it then stay as the hub has them, leading to nothing); False, with nothing cloned,
+    when a folder on the way is a link or the entry isn't a plain file, so no link in the hub is ever followed."""
+    p = hub
+    parts = entry.split("/")
+    for i, part in enumerate(parts):
+        p = os.path.join(p, part)
+        try:
+            st = os.lstat(p)
+        except FileNotFoundError:
+            return True
+        if not (stat.S_ISREG(st.st_mode) if i == len(parts) - 1 else stat.S_ISDIR(st.st_mode)):
+            return False
+    dst = os.path.join(dst_hub, entry)
+    if not os.path.lexists(dst):
+        clone_tree(p, dst)
+    return True
+
+
 def default_hub():
     """The Hugging Face hub cache by the library's own rules (as hayfind's models.hub_cache reads it), with the
     account's home from the password database."""
@@ -647,8 +699,14 @@ class Run(object):
         write_json(self.profile_path, make_profile(self.a.tier, self.embedder, self.reranker, self.lock_dir))
 
     def clone_weights(self):
-        """The models' folders of the hub cache, cloned into the test home's own (real models only)."""
+        """The models' folders of the hub cache, cloned into the test home's own (real models only). Where
+        huggingface_hub 2.x keeps the weights in its cache-wide store, each file a model folder's links end at
+        there (store_entry_of) is cloned to the same place in the test home's hub, the links left as the cache has
+        them. Refused: any other link out of a model folder, a store reached through a link, and any link in the
+        test home's hub that is absolute or leads out of it."""
         hub = self.a.hub or default_hub()
+        real_hub = os.path.realpath(hub)
+        dst_hub = os.path.join(self.th, ".cache", "huggingface", "hub")
         for key, r in sorted(self.repos.items()):
             if not r.get("repo"):
                 raise CheckFailed("hayfind's tiers.json names no download for %s" % key)
@@ -657,10 +715,15 @@ class Run(object):
             if not os.path.isdir(os.path.join(src, "snapshots", r["revision"] or "")):
                 raise CheckFailed("%s's pinned weights aren't in %s: `hayfind setup --models` downloads them"
                                   % (key, hub))
-            dst = os.path.join(self.th, ".cache", "huggingface", "hub", name)
+            dst = os.path.join(dst_hub, name)
             clone_tree(src, dst)
-            if links_leaving(dst):
-                raise Refused("%d links in the clone of %s lead out of it" % (len(links_leaving(dst)), key))
+            ends = {rel: store_entry_of(dst, rel) for rel in links_leaving(dst)}
+            if None not in ends.values():
+                placed = {e: clone_store_entry(real_hub, dst_hub, e) for e in sorted(set(ends.values()))}
+                ends = {rel: (e if placed[e] else None) for rel, e in ends.items()}
+            bad = sum(1 for e in ends.values() if e is None) or len(links_leaving(dst_hub))
+            if bad:
+                raise Refused("%d links in the clone of %s lead out of it" % (bad, key))
 
     def model_process(self, spec_path, ranks_path):
         """Run the model process: this script's _worker on hayfind's model Python, under the offline sandbox unless

@@ -1,0 +1,222 @@
+"""test_s_bench_belebele_weights.py - scripts/bench_belebele.py's weights clone on the Hugging Face cache layouts it
+meets: a cache whose weight files sit in the cache-wide store huggingface_hub 2.x keeps (<hub>/blobs/<2 hex>/<hash>,
+each model's blobs/<etag> a relative link into it), cloned into the test home's own hub with every link left as
+the cache has it and nothing leading out of it; and the store's refusals (a link that isn't the library's kind, a
+store reached through a link, an entry that isn't a plain file).
+
+    scripts/run-tests.sh test_s_bench_belebele_weights
+
+Standard library only. Nothing reaches the network; every cache, hub and test home is an invented one in a temp
+folder, and nothing reads the account's own cache.
+"""
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+from _harness import PKG             # noqa: E402  (puts the package on sys.path; work tree or deploy)
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts" / "bench_belebele.py"
+
+
+def load_script():
+    spec = importlib.util.spec_from_file_location("bench_belebele_weights", str(SCRIPT))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+B = load_script() if SCRIPT.is_file() else None
+needs_script = unittest.skipUnless(B is not None, "scripts/ is only in a work tree")
+needs_clonefile = unittest.skipUnless(sys.platform == "darwin", "the weights are cloned with APFS's clonefile")
+
+
+def run_args(tmp, **kw):
+    a = dict(data=str(tmp / "data"), test_home=str(tmp / "th"), tier="small", embedder=None, pairs="en>en",
+             label="weights-check", out=str(tmp / "out"), hayfind_src=str(PKG.parent), venv_python="/usr/bin/false",
+             hub=str(tmp / "hub"), fake_models=False, gpu_lock_dir=None, share_gpu_lock=False, sandbox=False,
+             accept_other_data=True)
+    a.update(kw)
+    return SimpleNamespace(**a)
+
+
+def tree_state(folder):
+    """Every entry under `folder` by its kind and, for a link its text, for a file its bytes' SHA-256 and mode."""
+    out = {}
+    for dp, dns, fns in os.walk(str(folder)):
+        for n in dns + fns:
+            p = os.path.join(dp, n)
+            rel = os.path.relpath(p, str(folder))
+            if os.path.islink(p):
+                out[rel] = ("link", os.readlink(p))
+            elif os.path.isdir(p):
+                out[rel] = ("folder",)
+            else:
+                with open(p, "rb") as f:
+                    out[rel] = ("file", hashlib.sha256(f.read()).hexdigest(), os.stat(p).st_mode)
+    return out
+
+
+class Temp(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="bbw-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, str(self.tmp), True)
+
+    def run_in(self, name, **kw):
+        r = B.Run(run_args(self.tmp, test_home=str(self.tmp / name), out=str(self.tmp / ("out-" + name)), **kw))
+        r.make_home()
+        return r
+
+    @staticmethod
+    def hub_of(r):
+        return Path(r.th) / ".cache" / "huggingface" / "hub"
+
+
+class InventedHub(Temp):
+    """An invented hub cache in huggingface_hub 2.x's layout: a model folder whose weights file is a link into the
+    cache-wide store, its config a plain file of the folder's own blobs, as the library lays them out."""
+
+    WEIGHTS = "invented weights\n"
+    CONFIG = '{"invented": true}\n'
+
+    def setUp(self):
+        super().setUp()
+        emb, _rr, repos = B.tier_models(str(PKG.parent), "small")
+        self.key, self.rev = emb, repos[emb]["revision"]
+        self.hub = self.tmp / "hub"
+        self.model = self.hub / ("models--" + repos[emb]["repo"].replace("/", "--"))
+        self.digest = hashlib.sha256(self.WEIGHTS.encode("utf-8")).hexdigest()
+        self.entry = Path("blobs") / self.digest[:2] / self.digest
+        self.store_file(self.entry, self.WEIGHTS)
+        (self.hub / "blobs" / ".huggingface-shared-blobs").write_text("1\n", encoding="utf-8")
+        self.snap = self.model / "snapshots" / self.rev
+        self.add_store_link("e1", self.entry, "model.safetensors")
+        (self.model / "blobs" / "c1").write_text(self.CONFIG, encoding="utf-8")
+        os.symlink("../../blobs/c1", str(self.snap / "config.json"))
+        (self.snap / "1_Pooling").mkdir()
+        os.symlink("../../../blobs/c1", str(self.snap / "1_Pooling" / "config.json"))
+
+    def store_file(self, entry, text):
+        p = self.hub / entry
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+
+    def add_store_link(self, etag, entry, name=None, text=None):
+        """A blobs/<etag> link of the model folder into the store, as the library makes one, and a snapshot file
+        linked to it when `name` is given."""
+        (self.model / "blobs").mkdir(parents=True, exist_ok=True)
+        os.symlink(text or os.path.join("..", "..", str(entry)), str(self.model / "blobs" / etag))
+        if name:
+            self.snap.mkdir(parents=True, exist_ok=True)
+            os.symlink("../../blobs/" + etag, str(self.snap / name))
+
+
+@needs_script
+@needs_clonefile
+class TestTheSharedStore(InventedHub):
+    def test_the_store_file_is_cloned_into_the_test_homes_hub(self):
+        before = tree_state(self.hub)
+        r = self.run_in("th")
+        r.clone_weights()
+        hub = self.hub_of(r)
+        snap = hub / self.model.name / "snapshots" / self.rev
+        self.assertEqual((snap / "model.safetensors").read_text(encoding="utf-8"), self.WEIGHTS)
+        self.assertEqual((snap / "config.json").read_text(encoding="utf-8"), self.CONFIG)
+        self.assertEqual((snap / "1_Pooling" / "config.json").read_text(encoding="utf-8"), self.CONFIG)
+        cloned = hub / self.entry
+        self.assertTrue(cloned.is_file() and not cloned.is_symlink())
+        self.assertEqual(os.readlink(str(hub / self.model.name / "blobs" / "e1")), "../../" + str(self.entry))
+        self.assertEqual(os.readlink(str(snap / "model.safetensors")), "../../blobs/e1")
+        self.assertEqual(B.links_leaving(str(hub)), [])
+        self.assertEqual(os.path.realpath(str(snap / "model.safetensors")), os.path.realpath(str(cloned)))
+        cloned.write_text("changed in the clone\n", encoding="utf-8")         # a clone, never the same file
+        self.assertEqual(tree_state(self.hub), before)                       # nothing written to the cache
+
+    def test_two_links_to_one_store_file_and_a_missing_one(self):
+        self.add_store_link("e2", self.entry, "model-copy.safetensors")
+        gone = hashlib.sha256(b"swept from the store").hexdigest()
+        self.add_store_link("e3", Path("blobs") / gone[:2] / gone)           # the library swept its file away
+        r = self.run_in("th")
+        r.clone_weights()
+        hub = self.hub_of(r)
+        snap = hub / self.model.name / "snapshots" / self.rev
+        self.assertEqual((snap / "model-copy.safetensors").read_text(encoding="utf-8"), self.WEIGHTS)
+        self.assertFalse(os.path.lexists(str(hub / "blobs" / gone[:2])))     # nothing made up for it
+        self.assertEqual(os.readlink(str(hub / self.model.name / "blobs" / "e3")),
+                         "../../blobs/%s/%s" % (gone[:2], gone))
+        self.assertEqual(B.links_leaving(str(hub)), [])
+
+    def test_refuses_a_link_out_of_the_folder_that_isnt_the_librarys_kind(self):
+        outside = self.tmp / "outside"
+        (outside / self.digest[:2]).mkdir(parents=True)
+        (outside / self.digest[:2] / self.digest).write_text("not the model's\n", encoding="utf-8")
+        cases = {"absolute": str(self.hub / self.entry),
+                 "out-of-hub": "../../../outside/%s/%s" % (self.digest[:2], self.digest),
+                 "not-a-hash": "../../blobs/%s/x%s" % (self.digest[:2], self.digest[1:]),
+                 "prefix-not-its-own": "../../blobs/00/%s" % self.digest,
+                 "upper-case": "../../blobs/%s/%s" % (self.digest[:2].upper(), self.digest.upper()),
+                 "a-detour": "../../blobs/../blobs/%s/%s" % (self.digest[:2], self.digest)}
+        for name, text in sorted(cases.items()):
+            with self.subTest(name):
+                link = self.model / "blobs" / ("x-" + name)
+                os.symlink(text, str(link))
+                r = self.run_in("th-" + name)
+                with self.assertRaises(B.Refused) as cm:
+                    r.clone_weights()
+                self.assertEqual(str(cm.exception), "1 links in the clone of %s lead out of it" % self.key)
+                self.assertFalse(os.path.lexists(str(self.hub_of(r) / "blobs")))     # nothing cloned
+                link.unlink()
+
+    def test_refuses_a_store_link_outside_the_folders_own_blobs(self):
+        os.symlink("../../../blobs/%s/%s" % (self.digest[:2], self.digest), str(self.snap / "direct.safetensors"))
+        r = self.run_in("th")
+        with self.assertRaises(B.Refused) as cm:
+            r.clone_weights()
+        self.assertIn("lead out of it", str(cm.exception))
+
+    def test_refuses_a_store_reached_through_a_link_or_not_a_plain_file(self):
+        outside = self.tmp / "outside" / self.digest[:2]
+        outside.mkdir(parents=True)
+        (outside / self.digest).write_text("not the model's\n", encoding="utf-8")
+        prefix = self.hub / "blobs" / self.digest[:2]
+        shutil.rmtree(str(prefix))
+        os.symlink(str(outside), str(prefix))                                 # the store's folder a link out
+        r = self.run_in("th-folder")
+        with self.assertRaises(B.Refused) as cm:
+            r.clone_weights()
+        # both links whose chain ends there: the folder's blobs/e1 and the snapshot's weights file linked to it
+        self.assertEqual(str(cm.exception), "2 links in the clone of %s lead out of it" % self.key)
+        self.assertFalse(os.path.lexists(str(self.hub_of(r) / self.entry)))
+        prefix.unlink()
+        prefix.mkdir()
+        os.symlink(str(outside / self.digest), str(self.hub / self.entry))   # the store's entry a link out
+        r = self.run_in("th-entry")
+        with self.assertRaises(B.Refused):
+            r.clone_weights()
+        self.assertFalse(os.path.lexists(str(self.hub_of(r) / self.entry)))
+        (self.hub / self.entry).unlink()
+        (self.hub / self.entry).mkdir()                                       # a folder where a file should be
+        r = self.run_in("th-dir")
+        with self.assertRaises(B.Refused):
+            r.clone_weights()
+
+    def test_refuses_a_model_folder_that_is_a_link_out_of_the_hub(self):
+        elsewhere = self.tmp / "elsewhere"
+        self.model.rename(elsewhere)
+        os.symlink(str(elsewhere), str(self.model))
+        r = self.run_in("th")
+        with self.assertRaises(B.Refused) as cm:
+            r.clone_weights()
+        self.assertIn("lead out of it", str(cm.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()
