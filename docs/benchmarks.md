@@ -259,7 +259,10 @@ No result yet.
 Each row is one pair. Prefill and Decode are its Overall rows: Osaurus's rate over Ollama's, then the verdict, as
 [docs/runner-speed.md](runner-speed.md#reading-the-table) says.
 
-No result yet.
+| Date | Mac | macOS | Pair | Ollama | Osaurus | Checks held | Prefill | Decode | From |
+|---|---|---|---|---|---|---|---|---|---|
+| [2026-12-05](benchmarks/runner-speed/2026-12-05-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 27.2.1 | 27B DFlash 2 | 0.40.21 | 1.0.17 | 13 of 13 | 0.93, about as fast | 0.87, slower | ours |
+| [2026-12-05](benchmarks/runner-speed/2026-12-05-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 27.2.1 | 4B | 0.40.21 | 1.0.17 | 13 of 13 | 0.83, slower | 1.22, faster | ours |
 
 <!-- End of the part scripts/benchmark_results.py page writes. -->
 

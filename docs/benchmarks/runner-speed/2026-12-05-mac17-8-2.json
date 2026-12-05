@@ -1,0 +1,1378 @@
+{
+ "attachment_sha256": "5274930967c55b67039eb007b468b978acb08be279f1c9ce0f1ded4c54773981",
+ "benchmark": "runner-speed",
+ "contract": "hayfind-bench-result",
+ "credit": null,
+ "date": "2026-12-05",
+ "hayfind": null,
+ "issue": null,
+ "mac": {
+  "chip": "Apple M5 Pro",
+  "macos": "27.2.1",
+  "memory_gb": 64,
+  "model": "Mac17,8"
+ },
+ "result": {
+  "checks": [
+   {
+    "affects": [
+     "decode",
+     "prefill"
+    ],
+    "check": "same_mac",
+    "detail": "the same Mac model, chip and memory",
+    "held": true
+   },
+   {
+    "affects": [
+     "decode",
+     "prefill"
+    ],
+    "check": "same_settings",
+    "detail": "the same prompt, prompt sizes, runs and max tokens",
+    "held": true
+   },
+   {
+    "affects": [
+     "decode",
+     "prefill"
+    ],
+    "check": "on_power",
+    "detail": "both on AC power with Low Power Mode off",
+    "held": true
+   },
+   {
+    "affects": [
+     "decode",
+     "prefill"
+    ],
+    "check": "thinking_off",
+    "detail": "no reasoning seen in either run",
+    "held": true
+   },
+   {
+    "affects": [
+     "decode",
+     "prefill"
+    ],
+    "check": "same_weights",
+    "detail": "a matched pair, qwen3.5-4b-nvfp4: the same model and quantisation, not the same bytes (Ollama keeps the tied embedding and output head in BF16, the MLX copy quantises it: prefill is the fairer number)",
+    "held": true
+   },
+   {
+    "affects": [
+     "decode"
+    ],
+    "check": "same_draft_head",
+    "detail": "none on both",
+    "held": true
+   },
+   {
+    "affects": [
+     "decode"
+    ],
+    "check": "same_speculative",
+    "detail": "off on both",
+    "held": true
+   },
+   {
+    "affects": [
+     "decode",
+     "prefill"
+    ],
+    "check": "complete",
+    "detail": "every run of every size measured in both",
+    "held": true
+   },
+   {
+    "affects": [
+     "decode"
+    ],
+    "check": "every_delta",
+    "detail": "decode by two answers at every size, which a stream that holds back or groups tokens can't move",
+    "held": true
+   },
+   {
+    "affects": [
+     "decode",
+     "prefill"
+    ],
+    "check": "same_prompt_tokens",
+    "detail": "the two runs' prompts within 10% of each other's size at every size",
+    "held": true
+   },
+   {
+    "affects": [
+     "decode",
+     "prefill"
+    ],
+    "check": "runner_idle",
+    "detail": "no run's runner reports being busy when the run began",
+    "held": true
+   },
+   {
+    "affects": [
+     "decode",
+     "prefill"
+    ],
+    "check": "cool",
+    "detail": "both Macs nominal or fair (or not known) at the start and the end",
+    "held": true
+   },
+   {
+    "affects": [
+     "decode"
+    ],
+    "check": "long_answers",
+    "detail": "at every size of both runs at least half the first answers reached 50% of --max-tokens",
+    "held": true
+   }
+  ],
+  "comparable": {
+   "decode": true,
+   "prefill": true
+  },
+  "contract": "hayfind-bench-runner-speed-pair",
+  "first": {
+   "contract": "hayfind-bench-runner-speed",
+   "date": "2026-12-05",
+   "disk_free_gb": {
+    "end": 154,
+    "start": 154
+   },
+   "draft_head": {
+    "count": 0,
+    "kind": "none",
+    "source": "no mtp or draft tensors in Ollama's /api/show"
+   },
+   "draft_warmup": {
+    "decode_tps": [],
+    "drafting": false,
+    "requests": 0,
+    "settled": null
+   },
+   "machine": {
+    "chip": "Apple M5 Pro",
+    "low_power_mode": false,
+    "macos": "27.2.1",
+    "memory_gb": 64,
+    "model": "Mac17,8",
+    "pmset_powermode": 2,
+    "power_source": "ac",
+    "thermal_state": "nominal",
+    "thermal_state_end": "nominal"
+   },
+   "model": {
+    "architecture": "qwen3_5",
+    "context_length": 262144,
+    "digest": "61aa3858e9d3",
+    "engine": "mlx",
+    "format": "safetensors",
+    "id": "qwen3.5:4b-nvfp4",
+    "parameter_size": "4.5B",
+    "quantization": "nvfp4",
+    "size_bytes": 3973305013,
+    "source": "Ollama's /api/show and /api/tags",
+    "thinking_values": [
+     false,
+     true
+    ]
+   },
+   "notes": [],
+   "other_runners": {
+    "osaurus": {
+     "answered": true,
+     "unloaded": 0
+    }
+   },
+   "prompt_sizing": {
+    "calibrated": true,
+    "chars": [
+     2047,
+     8189
+    ],
+    "tokens": [
+     430,
+     1554
+    ]
+   },
+   "request": {
+    "endpoint": "/v1/chat/completions",
+    "frequency_penalty": 0,
+    "presence_penalty": 0,
+    "stream_usage": true,
+    "temperature": 0,
+    "thinking_fields": {
+     "reasoning_effort": "none"
+    },
+    "thinking_off": "reasoning_effort"
+   },
+   "results": [
+    {
+     "actual_prompt_tokens": [
+      1028,
+      1026,
+      1023
+     ],
+     "cached_tokens": {
+      "cached": [
+       1024,
+       1022,
+       1019
+      ],
+      "uncached": [
+       3,
+       3,
+       5
+      ]
+     },
+     "cached_ttft_ms": {
+      "median": 38.764,
+      "samples": [
+       41.24,
+       38.152,
+       38.764
+      ]
+     },
+     "completion_tokens": {
+      "cached": [
+       64,
+       64,
+       64
+      ],
+      "uncached": [
+       256,
+       256,
+       256
+      ]
+     },
+     "content_deltas": 957,
+     "decode_diff_tps": {
+      "median": 72.795,
+      "samples": [
+       73.1,
+       72.795,
+       72.581
+      ]
+     },
+     "deltas": {
+      "cached": [
+       64,
+       64,
+       64
+      ],
+      "uncached": [
+       255,
+       255,
+       255
+      ]
+     },
+     "early_deltas_ms": {
+      "cached": [
+       [
+        13.671,
+        27.449,
+        40.921,
+        54.855,
+        68.176,
+        82.152,
+        96.143,
+        110.119,
+        123.519,
+        136.842,
+        150.791,
+        164.069,
+        177.47,
+        190.943,
+        204.222,
+        217.413
+       ],
+       [
+        13.008,
+        26.381,
+        39.927,
+        53.346,
+        67.747,
+        81.041,
+        94.34,
+        108.126,
+        121.569,
+        135.302,
+        148.577,
+        161.939,
+        176.209,
+        190.324,
+        204.849,
+        218.975
+       ],
+       [
+        13.303,
+        26.576,
+        40.009,
+        53.542,
+        67.662,
+        81.709,
+        95.04,
+        108.704,
+        122.882,
+        136.109,
+        149.652,
+        163.365,
+        176.708,
+        190.382,
+        203.741,
+        217.888
+       ]
+      ],
+      "uncached": [
+       [
+        12.982,
+        26.914,
+        40.21,
+        54.266,
+        67.496,
+        80.734,
+        94.756,
+        108.738,
+        121.951,
+        135.419,
+        148.683,
+        162.562,
+        176.564,
+        191.038,
+        204.284,
+        218.416
+       ],
+       [
+        13.818,
+        27.308,
+        41.3,
+        54.686,
+        68.977,
+        83.252,
+        96.998,
+        111.129,
+        124.473,
+        138.422,
+        151.821,
+        166.042,
+        179.278,
+        193.382,
+        207.271,
+        221.484
+       ],
+       [
+        14.13,
+        27.916,
+        41.865,
+        55.332,
+        69.333,
+        82.949,
+        96.223,
+        110.206,
+        124.226,
+        137.64,
+        151.002,
+        165.247,
+        179.212,
+        193.205,
+        206.783,
+        220.863
+       ]
+      ]
+     },
+     "reasoning_deltas": 0,
+     "reasoning_tokens": null,
+     "repeat_in_hold": 0,
+     "runner_tps": {
+      "median": null,
+      "samples": [
+       null,
+       null,
+       null
+      ]
+     },
+     "runs_done": 3,
+     "runs_failed": 0,
+     "short_answers": 0,
+     "span_ms": {
+      "cached": [
+       881.498,
+       880.226,
+       873.554
+      ],
+      "uncached": [
+       3508.037,
+       3517.772,
+       3518.869
+      ]
+     },
+     "target_prompt_tokens": 1024,
+     "uncached": {
+      "decode_tps": {
+       "median": 72.489,
+       "samples": [
+        72.69,
+        72.489,
+        72.466
+       ]
+      },
+      "prefill_tps": {
+       "median": 2889.118,
+       "samples": [
+        3039.984,
+        2889.118,
+        2873.465
+       ]
+      },
+      "ttft_ms": {
+       "median": 355.126,
+       "samples": [
+        338.16,
+        355.126,
+        356.016
+       ]
+      }
+     }
+    },
+    {
+     "actual_prompt_tokens": [
+      8225,
+      8221,
+      8219
+     ],
+     "cached_tokens": {
+      "cached": [
+       8221,
+       8217,
+       8215
+      ],
+      "uncached": [
+       5,
+       5,
+       5
+      ]
+     },
+     "cached_ttft_ms": {
+      "median": 43.98,
+      "samples": [
+       46.241,
+       43.98,
+       42.981
+      ]
+     },
+     "completion_tokens": {
+      "cached": [
+       64,
+       64,
+       64
+      ],
+      "uncached": [
+       256,
+       256,
+       256
+      ]
+     },
+     "content_deltas": 957,
+     "decode_diff_tps": {
+      "median": 67.128,
+      "samples": [
+       67.79,
+       67.128,
+       65.269
+      ]
+     },
+     "deltas": {
+      "cached": [
+       64,
+       64,
+       64
+      ],
+      "uncached": [
+       255,
+       255,
+       255
+      ]
+     },
+     "early_deltas_ms": {
+      "cached": [
+       [
+        14.161,
+        29.153,
+        43.433,
+        57.83,
+        72.112,
+        87.502,
+        101.657,
+        115.984,
+        130.197,
+        144.634,
+        159.862,
+        174.693,
+        189.778,
+        204.195,
+        218.585,
+        232.884
+       ],
+       [
+        13.988,
+        28.701,
+        42.853,
+        56.982,
+        71.39,
+        85.894,
+        100.701,
+        115.45,
+        130.003,
+        144.998,
+        159.969,
+        175.134,
+        189.8,
+        205.181,
+        219.271,
+        233.482
+       ],
+       [
+        15.035,
+        29.904,
+        45.057,
+        59.925,
+        74.851,
+        89.948,
+        105.18,
+        120.325,
+        134.628,
+        148.938,
+        163.196,
+        178.115,
+        193.06,
+        207.17,
+        222.007,
+        236.504
+       ]
+      ],
+      "uncached": [
+       [
+        13.945,
+        28.211,
+        42.664,
+        57.803,
+        72.053,
+        86.368,
+        100.669,
+        115.075,
+        130.061,
+        144.242,
+        159.023,
+        173.522,
+        188.147,
+        202.401,
+        217.431,
+        231.548
+       ],
+       [
+        16.695,
+        33.336,
+        50.06,
+        66.743,
+        83.79,
+        100.443,
+        117.401,
+        133.933,
+        150.879,
+        165.761,
+        181.102,
+        195.237,
+        210.27,
+        225.036,
+        239.919,
+        254.137
+       ],
+       [
+        13.773,
+        27.943,
+        42.74,
+        57.676,
+        71.824,
+        87.09,
+        102.157,
+        116.906,
+        131.73,
+        146.742,
+        161.712,
+        176.773,
+        190.966,
+        205.676,
+        220.835,
+        235.7
+       ]
+      ]
+     },
+     "reasoning_deltas": 0,
+     "reasoning_tokens": null,
+     "repeat_in_hold": 0,
+     "runner_tps": {
+      "median": null,
+      "samples": [
+       null,
+       null,
+       null
+      ]
+     },
+     "runs_done": 3,
+     "runs_failed": 0,
+     "short_answers": 0,
+     "span_ms": {
+      "cached": [
+       934.666,
+       931.617,
+       945.938
+      ],
+      "uncached": [
+       3766.955,
+       3791.831,
+       3887.618
+      ]
+     },
+     "target_prompt_tokens": 8192,
+     "uncached": {
+      "decode_tps": {
+       "median": 67.25,
+       "samples": [
+        67.694,
+        67.25,
+        65.593
+       ]
+      },
+      "prefill_tps": {
+       "median": 3020.606,
+       "samples": [
+        2773.93,
+        3035.588,
+        3020.606
+       ]
+      },
+      "ttft_ms": {
+       "median": 2720.977,
+       "samples": [
+        2965.107,
+        2708.206,
+        2720.977
+       ]
+      }
+     }
+    }
+   ],
+   "runner": {
+    "name": "ollama",
+    "version": "0.40.21",
+    "version_source": "api"
+   },
+   "runner_settings": null,
+   "script_sha256": "59f425c95020dc7f8193a2d7b4f60e3dfacc05ebbad592fd39fbbe1336215750",
+   "settings": {
+    "max_tokens": 256,
+    "prompt": "story",
+    "prompt_tokens": [
+     1024,
+     8192
+    ],
+    "prompt_tokens_from": "--prompt-tokens",
+    "repeat_max_tokens": 64,
+    "runs": 3
+   },
+   "speculative": {
+    "declared": null,
+    "depth": null,
+    "source": "the draft head: Ollama uses any draft a model ships, on every request, with no setting",
+    "strategy": null,
+    "value": "off"
+   },
+   "thinking": {
+    "reasoning_deltas": 0,
+    "reasoning_tokens": null,
+    "seen": false,
+    "warmup_reasoning_deltas": 0
+   },
+   "version": 1,
+   "warmup_seconds": 0.878
+  },
+  "left_out": {
+   "first": 0,
+   "second": 0
+  },
+  "planned_prefill_only": null,
+  "results": {
+   "by_size": [
+    {
+     "actual_prompt_tokens": {
+      "first": 1026,
+      "second": 1025
+     },
+     "cached_ttft_ms": {
+      "first": 38.764,
+      "ratio": 1.196,
+      "second": 46.361,
+      "verdict": "reported, not judged"
+     },
+     "decode": {
+      "first": 72.795,
+      "ratio": 1.22,
+      "second": 88.819,
+      "verdict": "faster"
+     },
+     "decode_by": "two answers",
+     "prefill": {
+      "first": 2889.118,
+      "ratio": 0.842,
+      "second": 2431.776,
+      "verdict": "slower"
+     },
+     "target_prompt_tokens": 1024,
+     "ttft_ms": {
+      "first": 355.126,
+      "ratio": 1.184,
+      "second": 420.307,
+      "verdict": "reported, not judged"
+     }
+    },
+    {
+     "actual_prompt_tokens": {
+      "first": 8221,
+      "second": 8210
+     },
+     "cached_ttft_ms": {
+      "first": 43.98,
+      "ratio": 1.507,
+      "second": 66.296,
+      "verdict": "reported, not judged"
+     },
+     "decode": {
+      "first": 67.128,
+      "ratio": 1.22,
+      "second": 81.905,
+      "verdict": "faster"
+     },
+     "decode_by": "two answers",
+     "prefill": {
+      "first": 3020.606,
+      "ratio": 0.827,
+      "second": 2498.49,
+      "verdict": "slower"
+     },
+     "target_prompt_tokens": 8192,
+     "ttft_ms": {
+      "first": 2720.977,
+      "ratio": 1.208,
+      "second": 3285.985,
+      "verdict": "reported, not judged"
+     }
+    }
+   ],
+   "overall": {
+    "decode": {
+     "not_comparable_because": [],
+     "ratio": 1.22,
+     "sizes": 2,
+     "verdict": "faster"
+    },
+    "prefill": {
+     "not_comparable_because": [],
+     "ratio": 0.834,
+     "sizes": 2,
+     "verdict": "slower"
+    }
+   }
+  },
+  "same_weights_declared": null,
+  "second": {
+   "contract": "hayfind-bench-runner-speed",
+   "date": "2026-12-05",
+   "disk_free_gb": {
+    "end": 118,
+    "start": 120
+   },
+   "draft_head": {
+    "count": 0,
+    "kind": "none",
+    "source": "no mtp entries in the model's weight index"
+   },
+   "draft_warmup": {
+    "decode_tps": [],
+    "drafting": false,
+    "requests": 0,
+    "settled": null
+   },
+   "machine": {
+    "chip": "Apple M5 Pro",
+    "low_power_mode": false,
+    "macos": "27.2.1",
+    "memory_gb": 64,
+    "model": "Mac17,8",
+    "pmset_powermode": 2,
+    "power_source": "ac",
+    "thermal_state": "fair",
+    "thermal_state_end": "fair"
+   },
+   "model": {
+    "id": "mlx-community/Qwen3.5-4B-nvfp4",
+    "mtp_tuning_file": false,
+    "quantization": "nvfp4 gs16",
+    "size_bytes": 3034147328,
+    "source": "the model's folder"
+   },
+   "notes": [
+    "free disk fell by 2 GB during the run; Osaurus's SSD cache keeps what it cached of each prompt on disk"
+   ],
+   "other_runners": {
+    "ollama": {
+     "answered": true,
+     "unloaded": 0
+    }
+   },
+   "prompt_sizing": {
+    "calibrated": true,
+    "chars": [
+     2047,
+     8189
+    ],
+    "tokens": [
+     432,
+     1557
+    ]
+   },
+   "request": {
+    "endpoint": "/v1/chat/completions",
+    "frequency_penalty": 0,
+    "presence_penalty": 0,
+    "stream_usage": true,
+    "temperature": 0,
+    "thinking_fields": {
+     "enable_thinking": false
+    },
+    "thinking_off": "enable_thinking"
+   },
+   "results": [
+    {
+     "actual_prompt_tokens": [
+      1025,
+      1025,
+      1020
+     ],
+     "cached_tokens": {
+      "cached": [
+       1021,
+       1021,
+       1016
+      ],
+      "uncached": [
+       null,
+       null,
+       null
+      ]
+     },
+     "cached_ttft_ms": {
+      "median": 46.361,
+      "samples": [
+       46.361,
+       45.973,
+       46.957
+      ]
+     },
+     "completion_tokens": {
+      "cached": [
+       64,
+       64,
+       64
+      ],
+      "uncached": [
+       256,
+       256,
+       256
+      ]
+     },
+     "content_deltas": 966,
+     "decode_diff_tps": {
+      "median": 88.819,
+      "samples": [
+       89.873,
+       88.819,
+       86.407
+      ]
+     },
+     "deltas": {
+      "cached": [
+       65,
+       65,
+       65
+      ],
+      "uncached": [
+       257,
+       257,
+       257
+      ]
+     },
+     "early_deltas_ms": {
+      "cached": [
+       [
+        11.243,
+        22.548,
+        33.928,
+        45.087,
+        56.238,
+        67.524,
+        78.767,
+        89.97,
+        101.274,
+        112.407,
+        123.615,
+        135.316,
+        147.588,
+        159.124,
+        170.468,
+        181.804
+       ],
+       [
+        11.111,
+        22.424,
+        33.673,
+        44.874,
+        56.487,
+        68.89,
+        80.755,
+        92.214,
+        103.752,
+        115.33,
+        126.946,
+        138.26,
+        149.923,
+        161.566,
+        172.93,
+        184.443
+       ],
+       [
+        11.952,
+        23.701,
+        35.401,
+        47.36,
+        59.229,
+        71.136,
+        83.059,
+        95.022,
+        107.353,
+        119.317,
+        136.156,
+        152.4,
+        167.772,
+        182.847,
+        197.912,
+        212.86
+       ]
+      ],
+      "uncached": [
+       [
+        12.097,
+        23.212,
+        34.555,
+        46.735,
+        59.516,
+        71.655,
+        82.974,
+        94.155,
+        105.234,
+        116.799,
+        128.054,
+        139.092,
+        150.127,
+        161.174,
+        172.203,
+        183.212
+       ],
+       [
+        13.258,
+        24.658,
+        36.14,
+        48.313,
+        60.31,
+        71.677,
+        82.983,
+        94.269,
+        105.425,
+        116.523,
+        127.597,
+        138.763,
+        149.827,
+        161.061,
+        172.102,
+        183.244
+       ],
+       [
+        12.826,
+        24.573,
+        36.428,
+        49.447,
+        62.545,
+        74.43,
+        86.043,
+        97.535,
+        109.028,
+        120.432,
+        131.991,
+        143.334,
+        154.666,
+        166.207,
+        177.76,
+        188.948
+       ]
+      ]
+     },
+     "reasoning_deltas": 0,
+     "reasoning_tokens": null,
+     "repeat_in_hold": 0,
+     "runner_tps": {
+      "median": 88.494,
+      "samples": [
+       90.02,
+       88.494,
+       84.744
+      ]
+     },
+     "runs_done": 3,
+     "runs_failed": 0,
+     "short_answers": 0,
+     "span_ms": {
+      "cached": [
+       707.301,
+       730.93,
+       798.631
+      ],
+      "uncached": [
+       2843.654,
+       2892.632,
+       3020.661
+      ]
+     },
+     "target_prompt_tokens": 1024,
+     "uncached": {
+      "decode_tps": {
+       "median": 88.155,
+       "samples": [
+        89.673,
+        88.155,
+        84.419
+       ]
+      },
+      "prefill_tps": {
+       "median": 2431.776,
+       "samples": [
+        2438.691,
+        2320.291,
+        2431.776
+       ]
+      },
+      "ttft_ms": {
+       "median": 420.307,
+       "samples": [
+        420.307,
+        441.755,
+        419.446
+       ]
+      }
+     }
+    },
+    {
+     "actual_prompt_tokens": [
+      8212,
+      8207,
+      8210
+     ],
+     "cached_tokens": {
+      "cached": [
+       8208,
+       8203,
+       8206
+      ],
+      "uncached": [
+       null,
+       null,
+       null
+      ]
+     },
+     "cached_ttft_ms": {
+      "median": 66.296,
+      "samples": [
+       64.852,
+       66.296,
+       68.267
+      ]
+     },
+     "completion_tokens": {
+      "cached": [
+       64,
+       64,
+       64
+      ],
+      "uncached": [
+       256,
+       256,
+       256
+      ]
+     },
+     "content_deltas": 966,
+     "decode_diff_tps": {
+      "median": 81.905,
+      "samples": [
+       82.517,
+       78.606,
+       81.905
+      ]
+     },
+     "deltas": {
+      "cached": [
+       65,
+       65,
+       65
+      ],
+      "uncached": [
+       257,
+       257,
+       257
+      ]
+     },
+     "early_deltas_ms": {
+      "cached": [
+       [
+        12.49,
+        24.936,
+        37.267,
+        49.729,
+        62.316,
+        74.647,
+        86.964,
+        99.263,
+        111.673,
+        123.945,
+        136.257,
+        148.548,
+        160.809,
+        173.148,
+        185.537,
+        198.091
+       ],
+       [
+        13.036,
+        25.892,
+        38.796,
+        51.802,
+        64.766,
+        77.537,
+        90.643,
+        103.457,
+        116.449,
+        129.307,
+        142.034,
+        155.03,
+        168.004,
+        180.831,
+        193.622,
+        206.523
+       ],
+       [
+        12.951,
+        25.878,
+        38.853,
+        51.694,
+        64.653,
+        77.484,
+        90.48,
+        103.41,
+        116.278,
+        129.204,
+        142.2,
+        155.058,
+        167.884,
+        180.868,
+        193.785,
+        206.639
+       ]
+      ],
+      "uncached": [
+       [
+        15.521,
+        30.627,
+        44.179,
+        57.345,
+        70.292,
+        83.162,
+        96.263,
+        109.177,
+        121.838,
+        134.994,
+        147.895,
+        160.889,
+        173.574,
+        186.314,
+        199.275,
+        212.186
+       ],
+       [
+        15.429,
+        30.144,
+        43.303,
+        56.33,
+        68.759,
+        81.321,
+        93.761,
+        106.264,
+        118.779,
+        131.295,
+        143.831,
+        156.178,
+        168.547,
+        180.895,
+        193.262,
+        205.712
+       ],
+       [
+        15.87,
+        30.394,
+        43.391,
+        56.497,
+        69.433,
+        82.378,
+        95.468,
+        108.755,
+        122.006,
+        135.345,
+        148.188,
+        161.502,
+        174.497,
+        187.464,
+        200.466,
+        213.374
+       ]
+      ]
+     },
+     "reasoning_deltas": 0,
+     "reasoning_tokens": null,
+     "repeat_in_hold": 0,
+     "runner_tps": {
+      "median": 80.097,
+      "samples": [
+       81.3,
+       78.447,
+       80.097
+      ]
+     },
+     "runs_done": 3,
+     "runs_failed": 0,
+     "short_answers": 0,
+     "span_ms": {
+      "cached": [
+       821.784,
+       820.589,
+       851.667
+      ],
+      "uncached": [
+       3148.578,
+       3263.141,
+       3195.847
+      ]
+     },
+     "target_prompt_tokens": 8192,
+     "uncached": {
+      "decode_tps": {
+       "median": 79.791,
+       "samples": [
+        80.989,
+        78.146,
+        79.791
+       ]
+      },
+      "prefill_tps": {
+       "median": 2498.49,
+       "samples": [
+        2399.701,
+        2531.178,
+        2498.49
+       ]
+      },
+      "ttft_ms": {
+       "median": 3285.985,
+       "samples": [
+        3422.093,
+        3242.364,
+        3285.985
+       ]
+      }
+     }
+    }
+   ],
+   "runner": {
+    "name": "osaurus",
+    "version": "1.0.17",
+    "version_source": "the app bundle"
+   },
+   "runner_busy_at_start": {
+    "chat_active": 0,
+    "distillation": false,
+    "http_inflight": 0,
+    "inflight": 0
+   },
+   "runner_settings": {
+    "drafter": {
+     "architecture": "DFlash2DraftModel",
+     "config_name": null,
+     "dtype": "bfloat16",
+     "found": true,
+     "repo": null,
+     "revision": null,
+     "size_bytes": 3848817896,
+     "weights_sha256": null
+    },
+    "drafter_folder_set": true,
+    "mtp_mode": "family_default",
+    "readable": true,
+    "ssd_cache": true,
+    "stream_interval": 1
+   },
+   "script_sha256": "59f425c95020dc7f8193a2d7b4f60e3dfacc05ebbad592fd39fbbe1336215750",
+   "settings": {
+    "max_tokens": 256,
+    "prompt": "story",
+    "prompt_tokens": [
+     1024,
+     8192
+    ],
+    "prompt_tokens_from": "--prompt-tokens",
+    "repeat_max_tokens": 64,
+    "runs": 3
+   },
+   "speculative": {
+    "declared": null,
+    "depth": null,
+    "source": "Osaurus's /health (the loaded model's draft strategy)",
+    "strategy": "none",
+    "value": "off"
+   },
+   "thinking": {
+    "reasoning_deltas": 0,
+    "reasoning_tokens": null,
+    "seen": false,
+    "warmup_reasoning_deltas": 0
+   },
+   "version": 1,
+   "warmup_seconds": 1.204
+  },
+  "tolerance": 0.9,
+  "verdict": "comparable",
+  "version": 1,
+  "warnings": []
+ },
+ "result_contract": "hayfind-bench-runner-speed-pair",
+ "result_version": 1,
+ "script_commit": "79c7d87b09a924f9c4dde6085238d3bb3d8722a5",
+ "script_sha256": "59f425c95020dc7f8193a2d7b4f60e3dfacc05ebbad592fd39fbbe1336215750",
+ "source": "ours",
+ "version": 1
+}
