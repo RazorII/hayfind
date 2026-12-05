@@ -133,8 +133,8 @@ What it refuses, and why (exit 3):
     model loaded in the Ollama under test: two models share the Mac's memory and the measurement. The refusal
     names the command that frees it. --unload-other unloads the other Ollama's models itself (keep_alive 0) and
     nothing else: it never unloads the runner under test (an address on this Mac with the runner's own port is
-    that runner, whichever of the three names it uses), and Osaurus has no unload request (it unloads a model after
-    it has been idle for its Unload After time, 30 s by default).
+    that runner, whichever of the three names it uses), and Osaurus has no unload request (it unloads a model by
+    itself only after the idle time in its server settings).
   - Less free disk than DISK_FREE_FLOOR_GB (Free disk, above), before anything is sent.
   - An Ollama cloud model (it runs off the Mac), an --out file that is there already, and a --model,
     --runner-name or --runner-version holding a path (a model id may hold one slash, as org/repo, or two in
@@ -509,6 +509,11 @@ NOTES = (NOTE_DECLARED_HEAD, NOTE_NO_THINKING_OFF, NOTE_BUSY, NOTE_GROUPED, NOTE
 CLEAR_SSD_CACHE = ("Osaurus keeps what it caches of each prompt on disk, in its SSD cache: free disk went from %s to "
                    "%s GB during this run. To give that space back, open Osaurus's Settings, then Server, Server "
                    "Settings, and under Cache click Clear SSD Cache (chats and models stay)")
+# The same line when free disk rose during the run (closing_disk_note picks it).
+CLEAR_SSD_CACHE_ROSE = ("Osaurus keeps what it caches of each prompt on disk, in its SSD cache: free disk went from %s "
+                        "to %s GB during this run, so something else freed space while it ran. To clear that cache, "
+                        "open Osaurus's Settings, then Server, Server Settings, and under Cache click Clear SSD Cache "
+                        "(chats and models stay)")
 _WORD = "(?:%s)" % "|".join(sorted(set(HEAD_KINDS + SPECULATIVE)))
 
 
@@ -1670,8 +1675,8 @@ class SpeedRun(object):
                               "Unload them first: %s (or run this again with --unload-other)"
                               % (len(names), ", ".join(names), ollama_stop_commands(names)))
             raise Refused("Osaurus has %s loaded, which would share the Mac's memory with the run. Osaurus has no "
-                          "unload request%s: wait until it unloads the model by itself (after its Unload After time, "
-                          "30 s by default, in Osaurus's server settings) or quit Osaurus, then run this again"
+                          "unload request%s: wait until it unloads the model by itself (after the idle time in "
+                          "Osaurus's server settings) or quit Osaurus, then run this again"
                           % (", ".join(names), " (so --unload-other can't do it)" if self.a.unload_other else ""))
         return out
 
@@ -1950,13 +1955,15 @@ class SpeedRun(object):
 
     def closing_disk_note(self, disk, settings):
         """For an Osaurus run whose SSD cache isn't off: the note to record when free disk fell by DISK_FELL_GB or
-        more (None otherwise), and the line printed last, saying how to clear that cache."""
+        more (None otherwise), and the line printed last, saying how to clear that cache: CLEAR_SSD_CACHE_ROSE when
+        free disk rose during the run, CLEAR_SSD_CACHE otherwise (fell, stayed the same, or wasn't read)."""
         if self.runner != "osaurus" or (settings or {}).get("ssd_cache") is False:
             return None, None
         start, end = disk.get("start"), disk.get("end")
         fell = start - end if _int(start) is not None and _int(end) is not None else None
         note = NOTE_DISK_FELL % fell if fell is not None and fell >= DISK_FELL_GB else None
-        return note, CLEAR_SSD_CACHE % ("-" if start is None else start, "-" if end is None else end)
+        line = CLEAR_SSD_CACHE_ROSE if fell is not None and fell < 0 else CLEAR_SSD_CACHE
+        return note, line % ("-" if start is None else start, "-" if end is None else end)
 
     def go(self):
         """The run (_go). One that fails after the runner answered its warm-up still ends with the line on Osaurus's

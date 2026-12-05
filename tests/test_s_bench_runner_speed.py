@@ -1188,7 +1188,7 @@ class TestLoadedElsewhere(Case):
         code, doc, err = self.run_speed("ollama", "tiny-model:1b", ollama=self.net.add(oll), osaurus=self.net.add(osa))
         self.assertEqual(code, 3)
         self.assertIn("Osaurus has org/big-model loaded", err)
-        self.assertIn("Unload After", err)
+        self.assertIn("after the idle time in Osaurus's server settings", err)
         self.assertEqual(oll.requests, [])                        # nothing reached the runner under test
         self.assertEqual(osa.paths(), [("GET", "/health")])
         self.assertIsNone(doc)
@@ -3867,6 +3867,73 @@ class TestWhatTheTextsSay(CombineCase):
         self.assertEqual(B.table(thought).splitlines()[-1], ("Verdict: not comparable. \"About as fast\" means each "
                                                              "runner reaches at least 90% of the other's rate; overall "
                                                              "is the median of the sizes' ratios."))
+
+
+@needs_script
+class TestWhatTheOsaurusTextsSay(CombineCase):
+    """The refusal when Osaurus holds a model, the docstring's words on how Osaurus unloads one, and the line an
+    Osaurus run prints last in its two forms (the second only when free disk rose during the run), word for word."""
+
+    HELD = ("Osaurus has %s loaded, which would share the Mac's memory with the run. Osaurus has no unload request%s: "
+            "wait until it unloads the model by itself (after the idle time in Osaurus's server settings) or quit "
+            "Osaurus, then run this again")
+    UNLOADS = ("and Osaurus has no unload request (it unloads a model by itself only after the idle time in its "
+               "server settings).")
+    CLOSING = ("Osaurus keeps what it caches of each prompt on disk, in its SSD cache: free disk went from %s to %s "
+               "GB during this run. To give that space back, open Osaurus's Settings, then Server, Server Settings, "
+               "and under Cache click Clear SSD Cache (chats and models stay)")
+    CLOSING_ROSE = ("Osaurus keeps what it caches of each prompt on disk, in its SSD cache: free disk went from %s to "
+                    "%s GB during this run, so something else freed space while it ran. To clear that cache, open "
+                    "Osaurus's Settings, then Server, Server Settings, and under Cache click Clear SSD Cache (chats "
+                    "and models stay)")
+
+    def osaurus(self, **kw):
+        return StandIn("osaurus", model=OSA_MODEL,
+                       root=self.osaurus_folder(org="mlx-community", repo="Qwen3.5-4B-nvfp4"), **kw)
+
+    def closing_lines(self, err):
+        return [line for line in err.splitlines() if "Clear SSD Cache" in line]
+
+    def test_a_model_loaded_in_osaurus_is_refused_in_these_words(self):
+        for extra, flag in (([], ""), (["--unload-other"], " (so --unload-other can't do it)")):
+            osa, oll = StandIn("osaurus", loaded=["org/big-model"]), StandIn("ollama")
+            code, doc, err = self.run_speed("ollama", "tiny-model:1b", ollama=self.net.add(oll),
+                                            osaurus=self.net.add(osa),
+                                            extra=["--prompt-tokens", "64", "--runs", "1"] + extra)
+            self.assertEqual((code, doc), (3, None), err)
+            self.assertIn("refused: " + self.HELD % ("org/big-model", flag), err.splitlines(), err)
+
+    def test_the_docstring_says_osaurus_unloads_a_model_after_its_own_idle_time(self):
+        self.assertIn(self.UNLOADS, " ".join(B.__doc__.split()))
+        src = SCRIPT.read_text(encoding="utf-8")
+        for stale in ("Unload After", "30 s by default"):
+            self.assertNotIn(stale, src)
+
+    def test_the_closing_line_takes_its_second_form_only_when_free_disk_rose(self):
+        for start, end, rose in ((70, 72, True), (71, 72, True), (72, 72, False), (72, 71, False), (72, 50, False),
+                                 (None, 72, False), (72, None, False)):
+            self.free_gb[:] = [start, end]
+            code, doc, err = self.run_speed("osaurus", OSA_MODEL, osaurus=self.net.add(self.osaurus()),
+                                            out=self.tmp / ("r-%s-%s.json" % (start, end)))
+            self.assertEqual(code, 0, err)
+            self.assertEqual(doc["disk_free_gb"], {"start": start, "end": end})
+            shown = ("-" if start is None else start, "-" if end is None else end)
+            want = "[osaurus] note: " + (self.CLOSING_ROSE if rose else self.CLOSING) % shown
+            self.assertEqual(err.strip().splitlines()[-1], want, (start, end))
+            self.assertEqual(self.closing_lines(err), [want], (start, end))
+            if rose:
+                self.assertNotIn("To give that space back", err)
+            else:
+                self.assertNotIn("something else freed space", err)
+
+    def test_a_run_that_fails_after_it_sent_takes_the_same_form(self):
+        for start, end, rose in ((70, 72, True), (72, 70, False)):
+            self.free_gb[:] = [start, end]
+            code, doc, err = self.run_speed("osaurus", OSA_MODEL, osaurus=self.net.add(self.osaurus(fail_after=1)),
+                                            out=self.tmp / ("f-%s-%s.json" % (start, end)))
+            self.assertEqual((code, doc), (1, None), err)
+            want = "[osaurus] note: " + (self.CLOSING_ROSE if rose else self.CLOSING) % (start, end)
+            self.assertEqual(self.closing_lines(err), [want], (start, end))
 
 
 if __name__ == "__main__":
