@@ -1,6 +1,6 @@
 # hayfind contracts, version 1
 
-The four contracts every hayfind module meets at: the **text record** an intake tool hands the index, the **source reader** a plug-in implements, the **query API** every front end calls, and the **profile** that says how one Mac runs it. Version 1 carries eleven amendments, nine made before the first release and two since; they are folded into the text below and listed at the end.
+The four contracts every hayfind module meets at: the **text record** an intake tool hands the index, the **source reader** a plug-in implements, the **query API** every front end calls, and the **profile** that says how one Mac runs it. Version 1 carries twelve amendments, nine made before the first release and three since; they are folded into the text below and listed at the end.
 
 Words used here: **must** is a rule the code enforces or a test checks; **should** is the default a module may depart from with a reason in its docs; *(planned)* marks a part that is specified now so that front ends don't need changing later, but is not built yet.
 
