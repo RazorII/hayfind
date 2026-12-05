@@ -312,6 +312,21 @@ class TestAMovedRepository(Temp):
                                                     "downloads them" % (self.key, self.hub))
                 self.assertFalse(os.path.lexists(str(self.hub_of(r))))
 
+    def test_a_snapshot_that_is_a_link_to_another_revision_isnt_the_revision(self):
+        other = ("0" if self.rev[0] != "0" else "1") + self.rev[1:]
+        for name, folder in (("old-name", self.old_folder), ("pinned-name", self.new_folder)):
+            with self.subTest(name):
+                shutil.rmtree(str(self.hub), True)
+                self.snapshot(folder, other, "another revision\n")
+                os.symlink(other, str(folder / "snapshots" / self.rev))      # the pinned name, another's folder
+                r = self.run_moved("th-" + name)
+                with self.assertRaises(B.CheckFailed) as cm:
+                    r.clone_weights()
+                self.assertEqual(str(cm.exception), "%s's pinned weights aren't in %s: `hayfind setup --models` "
+                                                    "downloads them" % (self.key, self.hub))
+                self.assertFalse(os.path.lexists(str(self.hub_of(r))))
+                self.assertFalse(B.has_revision(str(folder), self.rev))
+
     def test_neither_name_holds_it(self):
         self.hub.mkdir()
         r = self.run_moved()
