@@ -91,6 +91,7 @@ later (the Mac's /usr/bin/python3 runs it).
 from __future__ import annotations
 
 import argparse
+import ast
 import ctypes
 import datetime as dt
 import hashlib
@@ -568,6 +569,16 @@ def clone_store_entry(hub, dst_hub, entry):
     return True
 
 
+def has_revision(folder, rev):
+    """Whether the model folder `folder` holds a snapshot of exactly the revision `rev`: a folder of that name as
+    written, in its letter case, so a volume that ignores case never takes another spelling for it."""
+    snaps = os.path.join(folder, "snapshots")
+    try:
+        return bool(rev) and rev in os.listdir(snaps) and os.path.isdir(os.path.join(snaps, rev))
+    except OSError:
+        return False
+
+
 def default_hub():
     """The Hugging Face hub cache by the library's own rules (as hayfind's models.hub_cache reads it), with the
     account's home from the password database."""
@@ -637,6 +648,27 @@ def tier_models(src, tier, embedder=None):
     return emb, rr, repos
 
 
+def moved_from_of(src, key, repo):
+    """The repository id `key`'s weights were cached under before the hub renamed it `repo`: the moved_from of its
+    row in the package's hayfind/models.py (MODELS or RERANKERS, read as text with ast, never imported), only when
+    that row's id is `repo`; else None."""
+    try:
+        tree = ast.parse((Path(src) / "hayfind" / "models.py").read_text(encoding="utf-8"))
+    except (OSError, ValueError, SyntaxError):
+        return None
+    for node in tree.body:
+        if not (isinstance(node, ast.Assign) and isinstance(node.value, ast.Dict)
+                and any(isinstance(t, ast.Name) and t.id in ("MODELS", "RERANKERS") for t in node.targets)):
+            continue
+        for k, v in zip(node.value.keys, node.value.values):
+            if isinstance(k, ast.Constant) and k.value == key and isinstance(v, ast.Call):
+                kw = {x.arg: x.value.value for x in v.keywords
+                      if x.arg and isinstance(x.value, ast.Constant) and isinstance(x.value.value, str)}
+                if kw.get("id") == repo and kw.get("moved_from"):
+                    return kw["moved_from"]
+    return None
+
+
 def make_profile(tier, embedder, reranker, lock_dir=None):
     """The model process's profile: the tier and its models, no root, every other source off, alerts to the
     built-in log, no job ever loaded, the zone UTC."""
@@ -699,11 +731,13 @@ class Run(object):
         write_json(self.profile_path, make_profile(self.a.tier, self.embedder, self.reranker, self.lock_dir))
 
     def clone_weights(self):
-        """The models' folders of the hub cache, cloned into the test home's own (real models only). Where
-        huggingface_hub 2.x keeps the weights in its cache-wide store, each file a model folder's links end at
-        there (store_entry_of) is cloned to the same place in the test home's hub, the links left as the cache has
-        them. Refused: any other link out of a model folder, a store reached through a link, and any link in the
-        test home's hub that is absolute or leads out of it."""
+        """The models' folders of the hub cache, cloned into the test home's own (real models only). A model whose
+        pinned revision is only in the folder of the name its repository moved from (moved_from_of) is cloned
+        from there under the pinned name, that revision and no other. Where huggingface_hub 2.x keeps the weights
+        in its cache-wide store, each file a model folder's links end at there (store_entry_of) is cloned to the
+        same place in the test home's hub, the links left as the cache has them. Refused: any other link out of a
+        model folder, a store reached through a link, and any link in the test home's hub that is absolute or
+        leads out of it."""
         hub = self.a.hub or default_hub()
         real_hub = os.path.realpath(hub)
         dst_hub = os.path.join(self.th, ".cache", "huggingface", "hub")
@@ -713,8 +747,12 @@ class Run(object):
             name = "models--" + r["repo"].replace("/", "--")
             src = os.path.join(hub, name)
             if not os.path.isdir(os.path.join(src, "snapshots", r["revision"] or "")):
-                raise CheckFailed("%s's pinned weights aren't in %s: `hayfind setup --models` downloads them"
-                                  % (key, hub))
+                old = moved_from_of(self.src, key, r["repo"])
+                old_src = os.path.join(hub, "models--" + old.replace("/", "--")) if old else None
+                if not (old_src and has_revision(old_src, r["revision"])):
+                    raise CheckFailed("%s's pinned weights aren't in %s: `hayfind setup --models` downloads them"
+                                      % (key, hub))
+                src = old_src
             dst = os.path.join(dst_hub, name)
             clone_tree(src, dst)
             ends = {rel: store_entry_of(dst, rel) for rel in links_leaving(dst)}

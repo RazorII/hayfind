@@ -1,8 +1,9 @@
 """test_s_bench_belebele_weights.py - scripts/bench_belebele.py's weights clone on the Hugging Face cache layouts it
 meets: a cache whose weight files sit in the cache-wide store huggingface_hub 2.x keeps (<hub>/blobs/<2 hex>/<hash>,
 each model's blobs/<etag> a relative link into it), cloned into the test home's own hub with every link left as
-the cache has it and nothing leading out of it; and the store's refusals (a link that isn't the library's kind, a
-store reached through a link, an entry that isn't a plain file).
+the cache has it and nothing leading out of it; the store's refusals (a link that isn't the library's kind, a store
+reached through a link, an entry that isn't a plain file); and a cache made before a model's repository was
+renamed, cloned from the old name's folder under the pinned name, at the pinned revision and no other.
 
     scripts/run-tests.sh test_s_bench_belebele_weights
 
@@ -216,6 +217,103 @@ class TestTheSharedStore(InventedHub):
         with self.assertRaises(B.Refused) as cm:
             r.clone_weights()
         self.assertIn("lead out of it", str(cm.exception))
+
+
+@needs_script
+@needs_clonefile
+class TestAMovedRepository(Temp):
+    """A cache made before the model's repository was renamed holds the pinned revision only under the old name."""
+
+    def setUp(self):
+        super().setUp()
+        from hayfind import models as M
+        self.key = next(k for k, row in sorted(M.MODELS.items()) if row.get("moved_from"))
+        _emb, _rr, repos = B.tier_models(str(PKG.parent), "small", self.key)
+        self.repo, self.rev = repos[self.key]["repo"], repos[self.key]["revision"]
+        self.old = M.MODELS[self.key]["moved_from"]
+        self.hub = self.tmp / "hub"
+        self.new_folder = self.hub / ("models--" + self.repo.replace("/", "--"))
+        self.old_folder = self.hub / ("models--" + self.old.replace("/", "--"))
+
+    def snapshot(self, folder, rev, text):
+        (folder / "blobs").mkdir(parents=True, exist_ok=True)
+        (folder / "blobs" / "c1").write_text(text, encoding="utf-8")
+        (folder / "snapshots" / rev).mkdir(parents=True)
+        os.symlink("../../blobs/c1", str(folder / "snapshots" / rev / "config.json"))
+
+    def run_moved(self, name="th"):
+        return self.run_in(name, embedder=self.key)
+
+    def test_the_old_name_is_read_from_the_package(self):
+        from hayfind import models as M
+        for key, row in sorted(M.MODELS.items()):
+            self.assertEqual(B.moved_from_of(str(PKG.parent), key, row["id"]), row.get("moved_from"), key)
+        self.assertIsNone(B.moved_from_of(str(PKG.parent), self.key, "someone/another-model"))
+        self.assertIsNone(B.moved_from_of(str(self.tmp / "no-package"), self.key, self.repo))
+
+    def test_the_old_names_folder_is_cloned_under_the_pinned_name(self):
+        self.snapshot(self.old_folder, self.rev, "cached under the old name\n")
+        (self.new_folder / "snapshots").mkdir(parents=True)                  # the new name's, without the revision
+        r = self.run_moved()
+        r.clone_weights()
+        hub = self.hub_of(r)
+        c = hub / self.new_folder.name / "snapshots" / self.rev / "config.json"
+        self.assertEqual(c.read_text(encoding="utf-8"), "cached under the old name\n")
+        self.assertEqual(sorted(p.name for p in hub.iterdir()), [self.new_folder.name])
+        self.assertEqual(B.links_leaving(str(hub)), [])
+
+    def test_the_old_names_folder_in_the_shared_store_layout(self):
+        digest = hashlib.sha256(b"old name, shared store").hexdigest()
+        entry = "blobs/%s/%s" % (digest[:2], digest)
+        (self.hub / entry).parent.mkdir(parents=True)
+        (self.hub / entry).write_text("old name, shared store\n", encoding="utf-8")
+        snap = self.old_folder / "snapshots" / self.rev
+        snap.mkdir(parents=True)
+        (self.old_folder / "blobs").mkdir()
+        os.symlink("../../" + entry, str(self.old_folder / "blobs" / "e1"))
+        os.symlink("../../blobs/e1", str(snap / "model.safetensors"))
+        r = self.run_moved()
+        r.clone_weights()
+        hub = self.hub_of(r)
+        w = hub / self.new_folder.name / "snapshots" / self.rev / "model.safetensors"
+        self.assertEqual(w.read_text(encoding="utf-8"), "old name, shared store\n")
+        self.assertEqual(B.links_leaving(str(hub)), [])
+
+    def test_the_pinned_name_comes_first(self):
+        self.snapshot(self.old_folder, self.rev, "cached under the old name\n")
+        self.snapshot(self.new_folder, self.rev, "cached under the pinned name\n")
+        r = self.run_moved()
+        r.clone_weights()
+        c = self.hub_of(r) / self.new_folder.name / "snapshots" / self.rev / "config.json"
+        self.assertEqual(c.read_text(encoding="utf-8"), "cached under the pinned name\n")
+
+    def test_only_the_pinned_revision_under_the_old_name(self):
+        other = ("0" if self.rev[0] != "0" else "1") + self.rev[1:]
+        for name, rev in (("other", other), ("upper", self.rev.upper()), ("short", self.rev[:12])):
+            with self.subTest(name):
+                shutil.rmtree(str(self.hub), True)
+                self.snapshot(self.old_folder, rev, "another revision\n")
+                r = self.run_moved("th-" + name)
+                with self.assertRaises(B.CheckFailed) as cm:
+                    r.clone_weights()
+                self.assertEqual(str(cm.exception), "%s's pinned weights aren't in %s: `hayfind setup --models` "
+                                                    "downloads them" % (self.key, self.hub))
+                self.assertFalse(os.path.lexists(str(self.hub_of(r))))
+
+    def test_neither_name_holds_it(self):
+        self.hub.mkdir()
+        r = self.run_moved()
+        with self.assertRaises(B.CheckFailed) as cm:
+            r.clone_weights()
+        self.assertIn("pinned weights aren't in %s" % self.hub, str(cm.exception))
+
+    def test_a_model_without_an_old_name_never_looks_elsewhere(self):
+        emb, _rr, repos = B.tier_models(str(PKG.parent), "small")
+        self.assertIsNone(B.moved_from_of(str(PKG.parent), emb, repos[emb]["repo"]))
+        self.snapshot(self.old_folder, repos[emb]["revision"], "another model's\n")
+        r = self.run_in("th")
+        with self.assertRaises(B.CheckFailed):
+            r.clone_weights()
 
 
 if __name__ == "__main__":
