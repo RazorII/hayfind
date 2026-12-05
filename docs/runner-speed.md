@@ -131,7 +131,7 @@ Second / first is Osaurus's rate over Ollama's: 1.00 is the same speed, and 1.25
 
 The table rounds a ratio to two decimals, so a 1.11 there can be either of the first two: the Verdict column decides.
 
-The last line says "comparable" when all 13 checks held. On the 27B NVFP4 pair it says "not comparable" by design: the two drafting checks fail, and on Osaurus's stream the checks on how an app sends its tokens and on the answers' length can fail too. All of these touch decode only, so decode is not comparable and prefill is judged. The Notes then also say "prefill only, as planned", and `combine` exits 4 rather than 1, so a script can tell this planned result from a failure. It exits 1 instead if a check that touches prefill fails as well, such as thinking left on, or if a warning says an app's prefill can't be read. That pair is worth sending all the same, and so is a pair that failed other checks, since it shows what went wrong.
+The last line says "comparable" when all 13 checks held. On the 27B NVFP4 pair it says "not comparable on decode; prefill judged" by design: the two drafting checks fail, and on Osaurus's stream the checks on how an app sends its tokens and on the answers' length can fail too. All of these touch decode only, so decode is not comparable and prefill is judged. The Notes then also say "prefill only, as planned", and `combine` exits 4 rather than 1, so a script can tell this planned result from a failure. It exits 1 instead, and the last line says "not comparable", if a check that touches prefill fails as well, such as thinking left on, or if a warning says an app's prefill can't be read. That pair is worth sending all the same, and so is a pair that failed other checks, since it shows what went wrong.
 
 ## Report it
 
