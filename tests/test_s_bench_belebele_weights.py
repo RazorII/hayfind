@@ -2,10 +2,12 @@
 meets, and the record a run that fails leaves: a cache whose weight files sit in the cache-wide store huggingface_hub
 2.x keeps (<hub>/blobs/<2 hex>/<hash>, each model's blobs/<etag> a relative link into it), cloned into the test
 home's own hub with every link left as the cache has it and nothing leading out of it; the store's refusals (a link
-that isn't the library's kind, a store reached through a link, an entry that isn't a plain file); a cache made
-before a model's repository was renamed, cloned from the old name's folder under the pinned name, at the pinned
-revision and no other; and the failure record, written even when the failure's message names a path, with the
-path cut out and the refusal check left in place.
+that isn't the library's kind, the library's link text anywhere but a folder's own blobs, a chain through a folder
+link, a store reached through a link, an entry that isn't a plain file), and a walk along the links that never looks
+outside the model folder; a cache made before a model's repository was renamed, the old name's folder cloned under
+the pinned name, taken only when it holds the pinned revision as a folder of its own, never a link to another; and
+the failure record, written even when the failure's message names a path, with the path cut out and the refusal
+check left in place.
 
     scripts/run-tests.sh test_s_bench_belebele_weights
 
@@ -76,6 +78,43 @@ def tree_state(folder):
                 with open(p, "rb") as f:
                     out[rel] = ("file", hashlib.sha256(f.read()).hexdigest(), os.stat(p).st_mode)
     return out
+
+
+class Looked(object):
+    """Every path given to os.lstat, os.stat, os.readlink and os.listdir while it is on (os.path's islink and isdir
+    go through them), so a test can say where the script looked."""
+
+    NAMES = ("lstat", "stat", "readlink", "listdir")
+
+    def __init__(self):
+        self.paths = []
+
+    def __enter__(self):
+        self.saved = {n: getattr(os, n) for n in self.NAMES}
+        for n, f in self.saved.items():
+            setattr(os, n, self.wrap(f))
+        return self
+
+    def __exit__(self, *exc):
+        for n, f in self.saved.items():
+            setattr(os, n, f)
+        return False
+
+    def wrap(self, f):
+        def looked(path=".", *a, **kw):
+            if isinstance(path, (str, os.PathLike)):
+                self.paths.append(os.path.normpath(os.fspath(path)))
+            return f(path, *a, **kw)
+        return looked
+
+    def under(self, folder):
+        """The paths looked at that are `folder` or inside it, as written."""
+        folder = os.path.normpath(str(folder))
+        return [p for p in self.paths if p == folder or p.startswith(folder + os.sep)]
+
+    def outside(self, folder):
+        folder = os.path.normpath(str(folder))
+        return [p for p in self.paths if not (p == folder or p.startswith(folder + os.sep))]
 
 
 class Temp(unittest.TestCase):
@@ -221,6 +260,48 @@ class TestTheSharedStore(InventedHub):
         with self.assertRaises(B.Refused):
             r.clone_weights()
 
+    def test_refuses_the_store_form_anywhere_but_the_folders_own_blobs(self):
+        text = "../../blobs/%s/%s" % (self.digest[:2], self.digest)      # the library's text, in another place
+        for place in ("refs", "snapshots"):
+            with self.subTest(place):
+                (self.model / place).mkdir(exist_ok=True)
+                link = self.model / place / "x"
+                os.symlink(text, str(link))
+                r = self.run_in("th-" + place)
+                with self.assertRaises(B.Refused) as cm:
+                    r.clone_weights()
+                self.assertEqual(str(cm.exception), "1 links in the clone of %s lead out of it" % self.key)
+                self.assertFalse(os.path.lexists(str(self.hub_of(r) / "blobs")))     # nothing cloned
+                link.unlink()
+
+    def test_refuses_a_chain_through_a_folder_link(self):
+        (self.model / "q").mkdir()
+        os.symlink("../blobs/e1", str(self.model / "q" / "e1"))              # q/e1, then blobs/e1, then the store
+        os.symlink("q", str(self.model / "x"))                               # a folder link inside the model folder
+        os.symlink("../../x/e1", str(self.snap / "through.safetensors"))     # reaches q/e1 through it
+        r = self.run_in("th")
+        with self.assertRaises(B.Refused) as cm:
+            r.clone_weights()
+        self.assertEqual(str(cm.exception), "1 links in the clone of %s lead out of it" % self.key)
+        self.assertFalse(os.path.lexists(str(self.hub_of(r) / "blobs")))
+
+    def test_the_walk_never_looks_outside_the_model_folder(self):
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        os.symlink("../../blobs/%s/%s" % (self.digest[:2], self.digest), str(outside / "l"))
+        cases = {"absolute": str(outside / "l"),
+                 "climbing-out": os.path.relpath(str(outside / "l"), str(self.snap))}
+        for name, text in sorted(cases.items()):
+            with self.subTest(name):
+                link = self.snap / ("x-" + name)
+                os.symlink(text, str(link))
+                with Looked() as looked:
+                    got = B.store_entry_of(str(self.model), os.path.relpath(str(link), str(self.model)))
+                self.assertIsNone(got)
+                self.assertNotEqual(looked.paths, [])
+                self.assertEqual(looked.outside(self.model), [])
+                link.unlink()
+
     def test_refuses_a_model_folder_that_is_a_link_out_of_the_hub(self):
         elsewhere = self.tmp / "elsewhere"
         self.model.rename(elsewhere)
@@ -339,8 +420,11 @@ class TestAMovedRepository(Temp):
         self.assertIsNone(B.moved_from_of(str(PKG.parent), emb, repos[emb]["repo"]))
         self.snapshot(self.old_folder, repos[emb]["revision"], "another model's\n")
         r = self.run_in("th")
-        with self.assertRaises(B.CheckFailed):
-            r.clone_weights()
+        with Looked() as looked:
+            with self.assertRaises(B.CheckFailed):
+                r.clone_weights()
+        self.assertNotEqual(looked.under(self.hub), [])
+        self.assertEqual(looked.under(self.old_folder), [])                  # the other name's folder never read
 
 
 @needs_script
@@ -413,6 +497,14 @@ class TestTheFailureRecord(Temp):
                 got = B.path_free(text, places)
                 self.assertEqual(got, want)
                 self.assertEqual(B.private_strings(json.dumps({"failed": got}), places), [])
+
+    def test_path_free_cuts_a_place_its_own_cut_makes(self):
+        th = str(self.tmp / "th-ab")
+        text = "x%s/th-%sn/ab" % (self.tmp, USERS)       # the home folder path's cut leaves "ab" right after "th-"
+        self.assertNotIn(th, text)
+        got = B.path_free(text, [th])
+        self.assertEqual(got, "xth-ab")
+        self.assertEqual(B.private_strings(json.dumps({"failed": got}), [th]), [])
 
 
 if __name__ == "__main__":
