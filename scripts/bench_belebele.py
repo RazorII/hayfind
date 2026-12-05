@@ -91,6 +91,7 @@ later (the Mac's /usr/bin/python3 runs it).
 from __future__ import annotations
 
 import argparse
+import ast
 import ctypes
 import datetime as dt
 import hashlib
@@ -102,6 +103,7 @@ import pwd
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -516,6 +518,69 @@ def links_leaving(folder):
     return bad
 
 
+# The link huggingface_hub 2.x makes from a model folder's blobs/<etag> into the cache-wide store it keeps at
+# <hub>/blobs/<2 hex>/<hash> (huggingface_hub/utils/_shared_blobs.py): exactly this relative text, the 2 hex digits
+# the hash's first two.
+STORE_LINK = re.compile(r"\.\./\.\./(blobs/([0-9a-f]{2})/([0-9a-f]{64}))")
+
+
+def store_entry_of(folder, rel):
+    """The store entry ("blobs/<2 hex>/<hash>", relative to the hub) the link at `rel` in the model folder `folder`
+    ends at: its hops followed by their text inside the folder until one is the library's own link into the store
+    (a blobs/<etag> of the folder whose text is STORE_LINK's). None when a hop is absolute, leaves the folder or
+    goes through a link on the way, or the chain ends anywhere else."""
+    for _ in range(40):
+        parts = rel.split(os.sep)
+        if any(os.path.islink(os.path.join(folder, *parts[:i])) for i in range(1, len(parts))):
+            return None
+        p = os.path.join(folder, rel)
+        if not os.path.islink(p):
+            return None
+        text = os.readlink(p)
+        m = STORE_LINK.fullmatch(text)
+        if len(parts) == 2 and parts[0] == "blobs" and m and m.group(3).startswith(m.group(2)):
+            return m.group(1)
+        if os.path.isabs(text):
+            return None
+        rel = os.path.normpath(os.path.join(os.path.dirname(rel), text))
+        if rel == os.pardir or rel.startswith(os.pardir + os.sep):
+            return None
+    return None
+
+
+def clone_store_entry(hub, dst_hub, entry):
+    """Clone the store's file at `entry` ("blobs/<2 hex>/<hash>") of the hub `hub` to the same place in `dst_hub`
+    (clone_tree: an APFS clone, nothing written to the hub). True when it is cloned, was already, or isn't in the
+    hub at all (the links to it then stay as the hub has them, leading to nothing); False, with nothing cloned,
+    when a folder on the way is a link or the entry isn't a plain file, so no link in the hub is ever followed."""
+    p = hub
+    parts = entry.split("/")
+    for i, part in enumerate(parts):
+        p = os.path.join(p, part)
+        try:
+            st = os.lstat(p)
+        except FileNotFoundError:
+            return True
+        if not (stat.S_ISREG(st.st_mode) if i == len(parts) - 1 else stat.S_ISDIR(st.st_mode)):
+            return False
+    dst = os.path.join(dst_hub, entry)
+    if not os.path.lexists(dst):
+        clone_tree(p, dst)
+    return True
+
+
+def has_revision(folder, rev):
+    """Whether the model folder `folder` holds a snapshot of exactly the revision `rev`: a folder of that name as
+    written, in its letter case, so a volume that ignores case never takes another spelling for it, and a folder of
+    its own, never a link to another revision's."""
+    snaps = os.path.join(folder, "snapshots")
+    try:
+        return (bool(rev) and rev in os.listdir(snaps)
+                and stat.S_ISDIR(os.lstat(os.path.join(snaps, rev)).st_mode))
+    except OSError:
+        return False
+
+
 def default_hub():
     """The Hugging Face hub cache by the library's own rules (as hayfind's models.hub_cache reads it), with the
     account's home from the password database."""
@@ -585,6 +650,27 @@ def tier_models(src, tier, embedder=None):
     return emb, rr, repos
 
 
+def moved_from_of(src, key, repo):
+    """The repository id `key`'s weights were cached under before the hub renamed it `repo`: the moved_from of its
+    row in the package's hayfind/models.py (MODELS or RERANKERS, read as text with ast, never imported), only when
+    that row's id is `repo`; else None."""
+    try:
+        tree = ast.parse((Path(src) / "hayfind" / "models.py").read_text(encoding="utf-8"))
+    except (OSError, ValueError, SyntaxError):
+        return None
+    for node in tree.body:
+        if not (isinstance(node, ast.Assign) and isinstance(node.value, ast.Dict)
+                and any(isinstance(t, ast.Name) and t.id in ("MODELS", "RERANKERS") for t in node.targets)):
+            continue
+        for k, v in zip(node.value.keys, node.value.values):
+            if isinstance(k, ast.Constant) and k.value == key and isinstance(v, ast.Call):
+                kw = {x.arg: x.value.value for x in v.keywords
+                      if x.arg and isinstance(x.value, ast.Constant) and isinstance(x.value.value, str)}
+                if kw.get("id") == repo and kw.get("moved_from"):
+                    return kw["moved_from"]
+    return None
+
+
 def make_profile(tier, embedder, reranker, lock_dir=None):
     """The model process's profile: the tier and its models, no root, every other source off, alerts to the
     built-in log, no job ever loaded, the zone UTC."""
@@ -647,20 +733,37 @@ class Run(object):
         write_json(self.profile_path, make_profile(self.a.tier, self.embedder, self.reranker, self.lock_dir))
 
     def clone_weights(self):
-        """The models' folders of the hub cache, cloned into the test home's own (real models only)."""
+        """The models' folders of the hub cache, cloned into the test home's own (real models only). A model whose
+        pinned revision is only in the folder of the name its repository moved from (moved_from_of) is cloned
+        from there under the pinned name, that folder taken only when it holds that exact revision (has_revision,
+        as for the pinned name's own folder). Where huggingface_hub 2.x keeps the weights in its cache-wide store,
+        each file a model folder's links end at there (store_entry_of) is cloned to the same place in the test
+        home's hub, the links left as the cache has them. Refused: any other link out of a model folder, a store
+        reached through a link, and any link in the test home's hub that is absolute or leads out of it."""
         hub = self.a.hub or default_hub()
+        real_hub = os.path.realpath(hub)
+        dst_hub = os.path.join(self.th, ".cache", "huggingface", "hub")
         for key, r in sorted(self.repos.items()):
             if not r.get("repo"):
                 raise CheckFailed("hayfind's tiers.json names no download for %s" % key)
             name = "models--" + r["repo"].replace("/", "--")
             src = os.path.join(hub, name)
-            if not os.path.isdir(os.path.join(src, "snapshots", r["revision"] or "")):
-                raise CheckFailed("%s's pinned weights aren't in %s: `hayfind setup --models` downloads them"
-                                  % (key, hub))
-            dst = os.path.join(self.th, ".cache", "huggingface", "hub", name)
+            if not has_revision(src, r["revision"]):
+                old = moved_from_of(self.src, key, r["repo"])
+                old_src = os.path.join(hub, "models--" + old.replace("/", "--")) if old else None
+                if not (old_src and has_revision(old_src, r["revision"])):
+                    raise CheckFailed("%s's pinned weights aren't in %s: `hayfind setup --models` downloads them"
+                                      % (key, hub))
+                src = old_src
+            dst = os.path.join(dst_hub, name)
             clone_tree(src, dst)
-            if links_leaving(dst):
-                raise Refused("%d links in the clone of %s lead out of it" % (len(links_leaving(dst)), key))
+            ends = {rel: store_entry_of(dst, rel) for rel in links_leaving(dst)}
+            if None not in ends.values():
+                placed = {e: clone_store_entry(real_hub, dst_hub, e) for e in sorted(set(ends.values()))}
+                ends = {rel: (e if placed[e] else None) for rel, e in ends.items()}
+            bad = sum(1 for e in ends.values() if e is None) or len(links_leaving(dst_hub))
+            if bad:
+                raise Refused("%d links in the clone of %s lead out of it" % (bad, key))
 
     def model_process(self, spec_path, ranks_path):
         """Run the model process: this script's _worker on hayfind's model Python, under the offline sandbox unless
@@ -718,8 +821,8 @@ class Run(object):
             self.fill(result, got_ranks, len(items["qids"]), len(items["pids"]))
         except BaseException as e:                  # what was known before the failure, for the record
             result["failed"] = "%s: %s" % (type(e).__name__, e)
-            try:
-                self.finish(result, "result-failed.json")
+            try:                                    # path-free, so finish's check takes it whatever the failure named
+                self.finish(path_free_all(result, self.places()), "result-failed.json")
             except (OSError, CheckFailed):
                 pass
             raise
@@ -761,6 +864,13 @@ class Run(object):
                          "reranked": drop(base["ranks"]["reranked"], e["ranks"]["reranked"])
                          if e["ranks"]["reranked"] is not None else None}
         result["pairs"] = pairs
+
+    def places(self):
+        """Every folder and file this run was given or made, as given and resolved: what path_free cuts first."""
+        a = self.a
+        given = [p for p in (self.home, self.th, a.test_home, str(self.out), a.hub or default_hub(), self.src,
+                             a.venv_python, a.data, self.lock_dir) if p]
+        return [os.path.abspath(str(p)) for p in given] + [os.path.realpath(str(p)) for p in given]
 
     def finish(self, result, name="result.json"):
         result["date"] = utc_day()
@@ -872,6 +982,49 @@ def private_strings(text, forbidden):
     if re.search(r"/Users/[^/\s\"]+/", text):
         found.append("a /Users/<name>/ path")
     return found
+
+
+# An absolute path where a message names one: a slash after no letter, digit, dot, dash, tilde or slash, and all that
+# follows it up to a space or a quote.
+ABS_PATH = re.compile(r"(?<![\w.~/-])/[^\s'\"`]*")
+PATH_END = ":,;.)]}"            # what a message may put right after a path, kept after its last part
+
+
+def path_free(text, places=()):
+    """`text` with each path in it cut to its last part, the way this script names a file in what it writes (by its
+    name, never where it is), and the account's home folder itself to ~: first each of `places` with what follows it
+    (so one whose name holds a space is cut whole), then any other absolute path and any /Users/<name> path. Again
+    until nothing changes, since each cut makes the text shorter; so no place and no /Users/<name>/ path is left."""
+    homes = {os.path.normpath(account_home()), os.path.realpath(account_home())}
+
+    def last(m):
+        whole = m.group(0)
+        path = whole.rstrip(PATH_END)
+        p = path.rstrip("/")
+        return ("~" if p in homes else (os.path.basename(p) or path)) + whole[len(path):]
+
+    roots = sorted({os.path.normpath(str(x)) for x in places if x and os.path.isabs(str(x))} - {os.sep},
+                   key=len, reverse=True)
+    for _ in range(1000):
+        before = text
+        for root in roots:
+            text = re.sub(re.escape(root) + r"[^\s'\"`]*", last, text)
+        text = ABS_PATH.sub(last, text)
+        text = re.sub(r"/Users/[^\s'\"`]*", last, text)
+        if text == before:
+            break
+    return text
+
+
+def path_free_all(obj, places=()):
+    """A copy of `obj` (a run's record) with path_free applied to every string in it."""
+    if isinstance(obj, str):
+        return path_free(obj, places)
+    if isinstance(obj, dict):
+        return {k: path_free_all(v, places) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [path_free_all(v, places) for v in obj]
+    return obj
 
 
 def write_result(path, result, forbidden):
