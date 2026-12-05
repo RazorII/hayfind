@@ -1,9 +1,11 @@
 """test_s_bench_belebele_weights.py - scripts/bench_belebele.py's weights clone on the Hugging Face cache layouts it
-meets: a cache whose weight files sit in the cache-wide store huggingface_hub 2.x keeps (<hub>/blobs/<2 hex>/<hash>,
-each model's blobs/<etag> a relative link into it), cloned into the test home's own hub with every link left as
-the cache has it and nothing leading out of it; the store's refusals (a link that isn't the library's kind, a store
-reached through a link, an entry that isn't a plain file); and a cache made before a model's repository was
-renamed, cloned from the old name's folder under the pinned name, at the pinned revision and no other.
+meets, and the record a run that fails leaves: a cache whose weight files sit in the cache-wide store huggingface_hub
+2.x keeps (<hub>/blobs/<2 hex>/<hash>, each model's blobs/<etag> a relative link into it), cloned into the test
+home's own hub with every link left as the cache has it and nothing leading out of it; the store's refusals (a link
+that isn't the library's kind, a store reached through a link, an entry that isn't a plain file); a cache made
+before a model's repository was renamed, cloned from the old name's folder under the pinned name, at the pinned
+revision and no other; and the failure record, written even when the failure's message names a path, with the
+path cut out and the refusal check left in place.
 
     scripts/run-tests.sh test_s_bench_belebele_weights
 
@@ -14,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import json
 import os
 import shutil
 import sys
@@ -38,6 +41,7 @@ def load_script():
 B = load_script() if SCRIPT.is_file() else None
 needs_script = unittest.skipUnless(B is not None, "scripts/ is only in a work tree")
 needs_clonefile = unittest.skipUnless(sys.platform == "darwin", "the weights are cloned with APFS's clonefile")
+USERS = "/" + "Users/"                  # written apart, so this file holds no home folder path itself
 
 
 def run_args(tmp, **kw):
@@ -47,6 +51,14 @@ def run_args(tmp, **kw):
              accept_other_data=True)
     a.update(kw)
     return SimpleNamespace(**a)
+
+
+def write_data(d):
+    """A data folder holding one invented English question over one passage, in Belebele's row shape."""
+    d.mkdir(parents=True, exist_ok=True)
+    row = {"link": "passage-0", "question_number": 1, "question": "Where does the night tram go?",
+           "flores_passage": "The night tram to the observatory leaves every twelve minutes."}
+    (d / ("%s.jsonl" % B.FILES["en"][0])).write_text(json.dumps(row) + "\n", encoding="utf-8")
 
 
 def tree_state(folder):
@@ -314,6 +326,78 @@ class TestAMovedRepository(Temp):
         r = self.run_in("th")
         with self.assertRaises(B.CheckFailed):
             r.clone_weights()
+
+
+@needs_script
+class TestTheFailureRecord(Temp):
+    """A run that fails leaves OUT/result-failed.json, whatever its message names."""
+
+    def run_failing(self, hub, **kw):
+        write_data(self.tmp / "data")
+        r = B.Run(run_args(self.tmp, hub=hub, **kw))
+        with self.assertRaises(B.CheckFailed) as cm:
+            r.run()
+        failed = self.tmp / "out" / "result-failed.json"
+        self.assertTrue(failed.is_file(), "no failure record")
+        return r, str(cm.exception), json.loads(failed.read_text(encoding="utf-8")), failed.read_text("utf-8")
+
+    def test_a_message_naming_a_home_folder_path(self):
+        hub = USERS + "example/.cache/huggingface/hub"
+        r, said, rec, text = self.run_failing(hub)
+        self.assertEqual(said, "%s's pinned weights aren't in %s: `hayfind setup --models` downloads them"
+                         % (r.embedder, hub))                                 # what it says is as before
+        self.assertEqual(rec["failed"], "CheckFailed: %s's pinned weights aren't in hub: `hayfind setup --models` "
+                                        "downloads them" % r.embedder)
+        self.assertNotIn(USERS, text)
+        self.assertEqual((rec["run"], rec["models"]["tier"], rec["script_sha256"]),
+                         ("weights-check", "small", B.SCRIPT_SHA256))
+
+    def test_a_message_naming_the_test_home(self):
+        th = self.tmp / "th"
+        r, said, rec, text = self.run_failing(str(th / "no-hub-here"))
+        self.assertIn(str(th), said)
+        self.assertEqual(rec["failed"], "CheckFailed: %s's pinned weights aren't in no-hub-here: `hayfind setup "
+                                        "--models` downloads them" % r.embedder)
+        for s in (str(th), os.path.realpath(str(th)), r.home):
+            self.assertNotIn(s, text)
+
+    def test_a_label_naming_a_path_still_leaves_a_record(self):
+        r, said, rec, text = self.run_failing(str(self.tmp / "th" / "no-hub-here"),
+                                              label=USERS + "example/runs/first")
+        self.assertEqual(rec["run"], "first")
+        self.assertNotIn(USERS, text)
+
+    def test_the_refusal_check_stays(self):
+        r = B.Run(run_args(self.tmp))
+        result = {"run": "x", "failed": "CheckFailed: aren't in %sexample/hub" % USERS}
+        with self.assertRaises(B.CheckFailed):
+            r.finish(dict(result), "result-failed.json")                      # finish itself still refuses
+        self.assertFalse((self.tmp / "out" / "result-failed.json").exists())
+
+    def test_path_free(self):
+        home = B.account_home()
+        th = str(self.tmp / "a test home")
+        places = [home, th, os.path.realpath(th)]
+        cases = [
+            ("[Errno 2] No such file or directory: '%s/work/ranks.json'" % th,
+             "[Errno 2] No such file or directory: 'ranks.json'"),
+            ("can't clone %s/.cache/huggingface/hub/models--a--b (Operation not supported): a test home must be "
+             "on the same APFS volume" % home,
+             "can't clone models--a--b (Operation not supported): a test home must be on the same APFS volume"),
+            ("aren't in %s: run it" % home, "aren't in ~: run it"),
+            ("aren't in %s/: run it" % home, "aren't in ~: run it"),
+            ("at %sexample/x/y.txt and %sexample/" % (USERS, USERS), "at y.txt and example"),
+            ("a/Users/example/z", "az"),
+            ("in /opt/somewhere/hub, (/var/x/y)", "in hub, (y)"),
+            ("the model process exited 1 (logs/model-process.log says why)",
+             "the model process exited 1 (logs/model-process.log says why)"),
+            ("en>es and es>en, 3/4 of them, ~/x, /", "en>es and es>en, 3/4 of them, ~/x, /"),
+        ]
+        for text, want in cases:
+            with self.subTest(text=text[:40]):
+                got = B.path_free(text, places)
+                self.assertEqual(got, want)
+                self.assertEqual(B.private_strings(json.dumps({"failed": got}), places), [])
 
 
 if __name__ == "__main__":

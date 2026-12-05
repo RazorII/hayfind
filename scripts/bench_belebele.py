@@ -819,8 +819,8 @@ class Run(object):
             self.fill(result, got_ranks, len(items["qids"]), len(items["pids"]))
         except BaseException as e:                  # what was known before the failure, for the record
             result["failed"] = "%s: %s" % (type(e).__name__, e)
-            try:
-                self.finish(result, "result-failed.json")
+            try:                                    # path-free, so finish's check takes it whatever the failure named
+                self.finish(path_free_all(result, self.places()), "result-failed.json")
             except (OSError, CheckFailed):
                 pass
             raise
@@ -862,6 +862,13 @@ class Run(object):
                          "reranked": drop(base["ranks"]["reranked"], e["ranks"]["reranked"])
                          if e["ranks"]["reranked"] is not None else None}
         result["pairs"] = pairs
+
+    def places(self):
+        """Every folder and file this run was given or made, as given and resolved: what path_free cuts first."""
+        a = self.a
+        given = [p for p in (self.home, self.th, a.test_home, str(self.out), a.hub or default_hub(), self.src,
+                             a.venv_python, a.data, self.lock_dir) if p]
+        return [os.path.abspath(str(p)) for p in given] + [os.path.realpath(str(p)) for p in given]
 
     def finish(self, result, name="result.json"):
         result["date"] = utc_day()
@@ -973,6 +980,49 @@ def private_strings(text, forbidden):
     if re.search(r"/Users/[^/\s\"]+/", text):
         found.append("a /Users/<name>/ path")
     return found
+
+
+# An absolute path where a message names one: a slash after no letter, digit, dot, dash, tilde or slash, and all that
+# follows it up to a space or a quote.
+ABS_PATH = re.compile(r"(?<![\w.~/-])/[^\s'\"`]*")
+PATH_END = ":,;.)]}"            # what a message may put right after a path, kept after its last part
+
+
+def path_free(text, places=()):
+    """`text` with each path in it cut to its last part, the way this script names a file in what it writes (by its
+    name, never where it is), and the account's home folder itself to ~: first each of `places` with what follows it
+    (so one whose name holds a space is cut whole), then any other absolute path and any /Users/<name> path. Again
+    until nothing changes, since each cut makes the text shorter; so no place and no /Users/<name>/ path is left."""
+    homes = {os.path.normpath(account_home()), os.path.realpath(account_home())}
+
+    def last(m):
+        whole = m.group(0)
+        path = whole.rstrip(PATH_END)
+        p = path.rstrip("/")
+        return ("~" if p in homes else (os.path.basename(p) or path)) + whole[len(path):]
+
+    roots = sorted({os.path.normpath(str(x)) for x in places if x and os.path.isabs(str(x))} - {os.sep},
+                   key=len, reverse=True)
+    for _ in range(1000):
+        before = text
+        for root in roots:
+            text = re.sub(re.escape(root) + r"[^\s'\"`]*", last, text)
+        text = ABS_PATH.sub(last, text)
+        text = re.sub(r"/Users/[^\s'\"`]*", last, text)
+        if text == before:
+            break
+    return text
+
+
+def path_free_all(obj, places=()):
+    """A copy of `obj` (a run's record) with path_free applied to every string in it."""
+    if isinstance(obj, str):
+        return path_free(obj, places)
+    if isinstance(obj, dict):
+        return {k: path_free_all(v, places) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [path_free_all(v, places) for v in obj]
+    return obj
 
 
 def write_result(path, result, forbidden):
