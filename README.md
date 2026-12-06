@@ -148,6 +148,8 @@ The model weights stay in the Hugging Face cache (`~/.cache/huggingface/hub`) un
 
 ## What's planned
 
+What the next release will hold is in [What's next](https://github.com/RazorII/hayfind/issues/3), updated whenever the plan changes. What each release changed is in its notes, under [Releases](https://github.com/RazorII/hayfind/releases).
+
 Smaller things you can run into today, with what to do meanwhile, are in SUPPORT.md's [Known and planned](SUPPORT.md#known-and-planned).
 
 Nothing here has a date yet.
