@@ -16,14 +16,17 @@ grammar.
 
 Standard library only. The runners are this file's stand-ins: HTTP servers on 127.0.0.1 at a free port or, where a
 sandbox denies TCP even on loopback, the same servers over socket pairs behind the script's one connection
-function. Ollama and Osaurus themselves are never reached: every run names stand-in or closed addresses for both,
-and an audit hook stops (and fails the test for) any connection to their usual ports. Every file it writes is in a
-temp folder.
+function. The tests that read the times of an answer's deltas run their stand-ins on a virtual clock instead: the
+same handler answers in the test's own thread behind that connection function, and the script's clock reads the time
+each line was written, so what they measure doesn't depend on how fast the machine runs. Ollama and Osaurus
+themselves are never reached: every run names stand-in or closed addresses for both, and an audit hook stops (and
+fails the test for) any connection to their usual ports. Every file it writes is in a temp folder.
 """
 from __future__ import annotations
 
 import argparse
 import ast
+import bisect
 import contextlib
 import copy
 import hashlib
@@ -163,7 +166,17 @@ class StandIn(object):
         self.root = None                # /health's local_model_scan.root
         self.settings = None            # /admin/runtime-settings' settings; None answers 401
         self.busy = 0
+        self.vclock = None              # a VirtualClock: the delays are kept on it, never slept (Net sets it)
         self.__dict__.update(kw)
+
+    def time_now(self):
+        return self.vclock.writer if self.vclock else time.monotonic()
+
+    def pause(self, seconds):
+        if self.vclock:
+            self.vclock.writer += max(0.0, seconds)
+        else:
+            time.sleep(seconds)
 
     def paths(self, method=None):
         return [(m, p) for m, p, _h, _b in self.requests if method is None or m == method]
@@ -263,7 +276,7 @@ class StandIn(object):
             if self.slow and place == self.slow[0]:
                 step *= self.slow[1]
         if self.late_headers:
-            time.sleep(delay)
+            self.pause(delay)
         h.send_response(200)
         h.send_header("Content-Type", "text/event-stream")
         h.end_headers()
@@ -275,7 +288,7 @@ class StandIn(object):
             chunk({"choices": [], "osaurus_prefill": {"done": 0, "total": ptoks}})
         chunk({"choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}}]})
         if not self.late_headers:
-            time.sleep(delay)
+            self.pause(delay)
         key = "reasoning_content" if self.kind == "osaurus" else "reasoning"
         group = max(1, int(self.group))
         # a delta goes out as its last token is written, a token every `step` from the first (by the clock, so a
@@ -295,11 +308,11 @@ class StandIn(object):
         ends = (list(range(bg, held, bg)) + [held]) if burst else [min(n, held or group)] if n > 0 else []
         while ends and ends[-1] < n:
             ends.append(min(n, ends[-1] + group))
-        t0 = time.monotonic() - (0 if held else written(ends[0]) if ends else 0)
+        t0 = self.time_now() - (0 if held else written(ends[0]) if ends else 0)
         for i, end in enumerate(ends):
             due = written(held) + i * self.burst_s if burst and end <= held else written(end)
             if not warm:
-                time.sleep(max(0.0, t0 + due - time.monotonic()))
+                self.pause(max(0.0, t0 + due - self.time_now()))
             chunk({"choices": [{"index": 0, "delta": {key: "hmm "} if i < self.reasoning else {"content": "w "}}]})
         chunk({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
         if self.kind == "osaurus":
@@ -374,15 +387,128 @@ class PairConnection(http.client.HTTPConnection):
         threading.Thread(target=serve, daemon=True).start()
 
 
-class Net(object):
-    """Stand-ins on 127.0.0.1 at free ports, or (no TCP here) on made-up ports served over socket pairs."""
+class VirtualClock(object):
+    """The clock a timed test runs on. The script's clock (its `monotonic`) reads `now`; a stand-in answering keeps
+    its delays on `writer` and never sleeps; and `now` moves only as the script reads what the stand-in wrote, to the
+    time it was written. So every time the script measures is the one the stand-in was given, however fast the
+    machine runs and however its threads are scheduled."""
 
-    def __init__(self, case):
+    LINK_S = 0.001                  # a request reaches the stand-in this long after the script sends it
+
+    def __init__(self):
+        self.now = 1000.0           # the time the script reads
+        self.writer = self.now      # the time the stand-in writes at, while it answers
+
+    def __call__(self):
+        return self.now
+
+
+class _StandInEnd(object):
+    """The stand-in's end of a clocked connection: the request to read, and each write kept with its clock time."""
+
+    def __init__(self, request, clock):
+        self.request, self.clock, self.writes = request, clock, []
+
+    def makefile(self, mode, *args):
+        return io.BytesIO(self.request)
+
+    def sendall(self, data):
+        self.writes.append((bytes(data), self.clock.writer))
+
+    def settimeout(self, timeout):
+        pass
+
+    def close(self):
+        pass
+
+
+class TimedAnswer(io.BytesIO):
+    """The script's end of a clocked connection: the stand-in's whole answer, each read of which moves the clock to
+    the time the last byte it read was written, the time that byte would have come in."""
+
+    def __init__(self, writes, clock):
+        io.BytesIO.__init__(self, b"".join(data for data, _t in writes))
+        self.clock, self.ends, self.times, end = clock, [], [], 0
+        for data, t in writes:
+            end += len(data)
+            self.ends.append(end)
+            self.times.append(t)
+
+    def came_in(self, n):
+        if n:
+            t = self.times[bisect.bisect_left(self.ends, self.tell())]
+            self.clock.now = max(self.clock.now, t)
+
+    def read(self, size=-1):
+        data = io.BytesIO.read(self, size)
+        self.came_in(len(data))
+        return data
+
+    def read1(self, size=-1):
+        data = io.BytesIO.read1(self, size)
+        self.came_in(len(data))
+        return data
+
+    def readline(self, size=-1):
+        data = io.BytesIO.readline(self, size)
+        self.came_in(len(data))
+        return data
+
+    def readinto(self, b):
+        n = io.BytesIO.readinto(self, b)
+        self.came_in(n)
+        return n
+
+
+class ClockedSocket(object):
+    """The script's socket to a stand-in on a VirtualClock: what it sends is the request; the answer is made when the
+    script first reads it, by the stand-in's handler in the test's own thread, writing from LINK_S after `now`."""
+
+    def __init__(self, st, clock):
+        self.standin, self.clock, self.sent = st, clock, []
+
+    def sendall(self, data):
+        self.sent.append(bytes(data))
+
+    def makefile(self, mode, *args):
+        end = _StandInEnd(b"".join(self.sent), self.clock)
+        self.clock.writer = self.clock.now + VirtualClock.LINK_S
+        try:
+            make_handler(self.standin)(end, ("127.0.0.1", 0), SimpleNamespace())
+        except Exception:
+            pass                    # as a server would: the answer ends where the handler stopped
+        return TimedAnswer(end.writes, self.clock)
+
+    def settimeout(self, timeout):
+        pass
+
+    def close(self):
+        pass
+
+
+class ClockedConnection(http.client.HTTPConnection):
+    """An HTTP connection to a stand-in on a VirtualClock (ClockedSocket), made by the script's connection function."""
+
+    def __init__(self, st, clock, host, port, timeout):
+        http.client.HTTPConnection.__init__(self, host, port, timeout=timeout)
+        self.standin, self.clock = st, clock
+
+    def connect(self):
+        self.sock = ClockedSocket(self.standin, self.clock)
+
+
+class Net(object):
+    """Stand-ins on 127.0.0.1 at free ports, or (no TCP here) on made-up ports served over socket pairs, or (with a
+    VirtualClock, which the script's clock then reads) on made-up ports answered on that clock."""
+
+    def __init__(self, case, clock=None):
         self.case = case
+        self.clock = clock
         self.routes = {}
         self.port = 40000
         self.calls = []
-        if not TCP:
+        self.routed = clock is not None or not TCP
+        if self.routed:
             def fake(host, port, timeout):
                 self.calls.append((host, port))
                 if port in REAL_PORTS:
@@ -391,23 +517,28 @@ class Net(object):
                 st = self.routes.get((host, port))
                 if st is None:
                     raise ConnectionRefusedError(61, "nothing listens there (stand-in net)")
+                if clock is not None:
+                    return ClockedConnection(st, clock, host, port, timeout)
                 return PairConnection(st, host, port, timeout)
             case.patch("open_connection", fake)
+        if clock is not None:
+            case.patch("monotonic", clock)
 
     def add(self, st):
-        if TCP:
+        if not self.routed:
             srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), make_handler(st))
             srv.daemon_threads = True
             threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
             self.case.addCleanup(srv.server_close)
             self.case.addCleanup(srv.shutdown)
             return "http://127.0.0.1:%d" % srv.server_address[1]
+        st.vclock = self.clock
         self.port += 1
         self.routes[("127.0.0.1", self.port)] = st
         return "http://127.0.0.1:%d" % self.port
 
     def closed(self):
-        if TCP:
+        if not self.routed:
             s = socket.socket()
             s.bind(("127.0.0.1", 0))
             port = s.getsockname()[1]
@@ -429,7 +560,9 @@ def main_of(args):
 
 
 class Case(unittest.TestCase):
-    """A temp folder, a fixed Mac, invented names, a stand-in Osaurus app bundle, and no real runner reached."""
+    """A temp folder, a fixed Mac, invented names, a stand-in Osaurus app bundle, and no real runner reached; with
+    CLOCKED, the stand-ins and the script's clock on a VirtualClock."""
+    CLOCKED = False
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="brs-", dir="/tmp"))
@@ -449,7 +582,7 @@ class Case(unittest.TestCase):
             self.addCleanup(os.environ.__setitem__, "OSAURUS_API_KEY", key)
         del REAL_REACHED[:]
         self.addCleanup(self.no_real_runner)
-        self.net = Net(self)
+        self.net = Net(self, VirtualClock() if self.CLOCKED else None)
 
     def no_real_runner(self):
         self.assertEqual(REAL_REACHED, [], "a test reached for a real runner's port")
@@ -458,6 +591,10 @@ class Case(unittest.TestCase):
         old = getattr(B, name)
         setattr(B, name, value)
         self.addCleanup(setattr, B, name, old)
+
+    def clocked(self):
+        """This test's stand-ins, added from here on, and the script's clock on a VirtualClock, as CLOCKED does."""
+        self.net = Net(self, VirtualClock())
 
     def run_speed(self, runner, model, ollama=None, osaurus=None, base=None, extra=(), out=None):
         out = str(out or self.tmp / "run.json")
@@ -809,6 +946,7 @@ class TestThisMacOnly(Case):
 @needs_script
 class TestOllamaRun(Case):
     def test_rates_and_medians_against_known_delays(self):
+        self.clocked()
         st = StandIn("ollama", first_s=0.25, cached_first_s=0.05, step_s=0.025, completion=21, prompt_tokens=1000)
         code, doc, err = self.run_speed("ollama", "tiny-model:1b", ollama=self.net.add(st),
                                         extra=["--prompt-tokens", "64", "--runs", "3"])
@@ -820,7 +958,7 @@ class TestOllamaRun(Case):
             self.assertEqual(len(got["samples"]), 3)
             self.assertEqual(got["median"], round(statistics.median(got["samples"]), 3), name)
         # the stand-in's delays give 250 ms to the first token (prefill 1000 / 0.25 s = 4000 tok/s) and 20 deltas
-        # 25 ms apart (decode 20 / 0.5 s = 40 tok/s); the bounds leave room for a loaded Mac
+        # 25 ms apart (decode 20 / 0.5 s = 40 tok/s), on the virtual clock (LINK_S adds 1 ms to the first token)
         for v in r["uncached"]["ttft_ms"]["samples"]:
             self.assertTrue(250 <= v <= 500, v)
         for v in r["uncached"]["prefill_tps"]["samples"]:
@@ -1904,6 +2042,8 @@ class TestTable(CombineCase):
 
 @needs_script
 class TestEndToEnd(Case):
+    CLOCKED = True
+
     def test_two_stand_in_runners_measured_combined_and_tabled(self):
         oll = StandIn("ollama", model="qwen3.5:4b-nvfp4", first_s=0.2, step_s=0.02, completion=11)
         osa = StandIn("osaurus", model=OSA_MODEL, first_s=0.08, step_s=0.008, completion=11,
@@ -1993,6 +2133,8 @@ class TestEndToEnd(Case):
 
 @needs_script
 class TestTheMethodsClock(Case):
+    CLOCKED = True
+
     def test_the_clock_starts_before_the_request_is_sent(self):
         # on a fake clock: sending takes 10 ms, the headers come 290 ms later with the first delta, then a delta
         # every 50 ms; the time to the first token is from before the request, so 300 ms, never 0 (a clock started
@@ -2438,7 +2580,8 @@ class TestStreamsDraftsSpreadAndSizes(CombineCase):
     """The shapes the 2026-12-03 rerun met, each by a stand-in: Osaurus 1.0.16's stream with thinking off (its first
     delta held back, then a delta a token or one per two, while its settings say every delta), Ollama's delta a
     token, short answers, a draft whose rate climbs over requests, an outlier sample, and prompts that undershoot the
-    size asked for."""
+    size asked for. The stand-ins run on a VirtualClock, so each delta comes at the time it was given."""
+    CLOCKED = True
     EXTRA = ["--prompt-tokens", "64", "--runs", "2", "--max-tokens", "80"]      # answers of 80 and 20 tokens
 
     def standins(self, **osa):
@@ -2496,9 +2639,9 @@ class TestStreamsDraftsSpreadAndSizes(CombineCase):
         flags = [w for w in doc["warnings"] if "first delta came about" in w]
         self.assertEqual(len(flags), 1, doc["warnings"])
         held = re.match(r"at 64 tokens the second run's first delta came about (\d+) tokens into its answer", flags[0])
-        self.assertTrue(held and 7 <= int(held.group(1)) <= 9, flags[0])         # 8, give or take the clock
+        self.assertTrue(held and int(held.group(1)) == 8, flags[0])              # the 8 it held back
         share = int(re.search(r"about (\d+)% higher than it reads", flags[0]).group(1))
-        self.assertTrue(25 <= share <= 50, flags[0])                            # 0.27 / 0.20 - 1, give or take
+        self.assertEqual(share, 35, flags[0])                                   # 0.27 / 0.20 - 1
         # the same prompt again holds the same start: its time to the first token holds the same 0.07 s or so
         secs = re.search(r"includes about (\d+\.\d\d) s of writing", flags[0]).group(1)
         self.assertTrue(flags[0].endswith(", and the same prompt again's time to the first token includes about the "
@@ -2676,7 +2819,7 @@ class TestStreamsDraftsSpreadAndSizes(CombineCase):
         self.assertEqual(code, 0, err)
         dw = doc["draft_warmup"]
         self.assertEqual((dw["drafting"], dw["settled"]), (True, True), dw)
-        self.assertIn(dw["requests"], (7, 8), dw)                     # 7, or one more if the clock hiccuped
+        self.assertEqual(dw["requests"], 7, dw)                       # the four at 125 tok/s agree at the 7th
         for got, want in zip(dw["decode_tps"], (25.0, 40.0, 62.5, 125.0, 125.0, 125.0, 125.0)):
             self.assertTrue(want * 0.75 <= got <= want * 1.2, dw)
         r = doc["results"][0]
@@ -2824,7 +2967,9 @@ def notes_of(text):
 class TestHeldStartsAndDraftRises(CombineCase):
     """A held-back start told by each answer's early deltas (a burst split over a few deltas, or sent a delta a token,
     against a start only written faster), the same prompt again's time it holds, the draft warm-up's rule, decode
-    that rose in request order after it, and the figure decode's spread is judged on."""
+    that rose in request order after it, and the figure decode's spread is judged on. The stand-ins run on a
+    VirtualClock, so each delta comes at the time it was given."""
+    CLOCKED = True
     EXTRA = ["--prompt-tokens", "64", "--runs", "2", "--max-tokens", "128"]      # answers of 128 and 32 tokens
 
     def check_of(self, doc, name):
@@ -2863,8 +3008,8 @@ class TestHeldStartsAndDraftRises(CombineCase):
         self.assertEqual(r["deltas"]["uncached"], [128, 128])
         for rate, early in zip(r["decode_diff_tps"]["samples"], r["early_deltas_ms"]["uncached"]):
             self.assertEqual(len(early), B.EARLY_DELTAS)
-            # the first delta and 9 more, or a token more where the loopback socket held the burst back with it
-            self.assertTrue(9 <= B.burst_len(early, rate) <= 11, early)
+            # the first delta and the 9 sent with it
+            self.assertEqual(B.burst_len(early, rate), 9, early)
         self.assert_held_ten(r)
 
     def test_a_start_only_written_faster_isnt_held_back(self):
@@ -3246,6 +3391,7 @@ class TestKitRecords(CombineCase):
         # a review's replay, by stand-ins: Ollama's 27B drafts with its MTP head, the plain Osaurus holds back the
         # first 30 tokens of its answers, past the repeat's whole answer of 20, then sends them a millisecond apart.
         # Every failed check touches decode only, but Osaurus's prefill can't be read: exit 1, not 4
+        self.clocked()
         extra = ["--prompt-tokens", "64", "--runs", "1", "--max-tokens", "80"]
         mtp = [{"name": "mtp.layers.0.mlp.down_proj.weight", "type": "nvfp4", "shape": [8, 8]},
                {"name": "model.layers.0.mlp.down_proj.weight", "type": "nvfp4", "shape": [8, 8]}]
