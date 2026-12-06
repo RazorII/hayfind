@@ -71,7 +71,7 @@ def load(path, name):
 
 BR = load(SCRIPT, "benchmark_results") if SCRIPT.is_file() else None
 needs_script = unittest.skipUnless(BR is not None, "scripts/ is only in a work tree")
-SET_CONTRACT, PAIR_CONTRACT = "hayfind-bench-scifact-set", "hayfind-bench-runner-speed-pair"
+PAIR_CONTRACT = "hayfind-bench-runner-speed-pair"
 
 
 def dump(doc):
@@ -167,13 +167,14 @@ class TestTheRepositorysFiles(unittest.TestCase):
                 if b == "runner-speed":
                     self.assertEqual(env["attachment_sha256"], BR.sha256_of(dump(env["result"]).encode("utf-8")), name)
                 else:
-                    sets.setdefault(env["attachment_sha256"], []).append(env["result"])
-        for sha, runs in sets.items():
-            doc = {"contract": SET_CONTRACT, "version": 1, "runs": sorted(runs, key=lambda r: r["run"])}
-            self.assertEqual(BR.sha256_of(dump(doc).encode("utf-8")), sha)
+                    sets.setdefault((b, env["attachment_sha256"]), []).append(env["result"])
+        for (b, sha), runs in sets.items():
+            contract = BR.BENCHMARKS[b]["attachment"][0]
+            doc = {"contract": contract, "version": 1, "runs": sorted(runs, key=lambda r: r["run"])}
+            self.assertEqual(BR.sha256_of(dump(doc).encode("utf-8")), sha, b)
         if sets:
-            self.assertIn(BR.NOVEMBER_SET_SHA256, sets)
-            self.assertEqual(len(sets[BR.NOVEMBER_SET_SHA256]), 3)
+            self.assertIn(("scifact", BR.NOVEMBER_SET_SHA256), sets)
+            self.assertEqual(len(sets[("scifact", BR.NOVEMBER_SET_SHA256)]), 3)
 
 # ------------------------------------------------------------------ stand-in benchmark scripts
 
