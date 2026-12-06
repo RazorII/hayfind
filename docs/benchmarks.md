@@ -5,7 +5,8 @@ on one public retrieval benchmark, SciFact. Every number in the SciFact tables c
 [`scripts/bench_scifact.py`](../scripts/bench_scifact.py) (the MacBook Air's cold install was measured just before
 its run and handed to the script), and our runs' raw results are in [`benchmarks/scifact/`](benchmarks/scifact/),
 a file per run. The script reruns on any Mac hayfind runs on (*How to rerun*, below). [All runs](#all-runs) lists
-every run of each benchmark, ours and those sent in reports.
+every run of each benchmark, ours and those sent in reports. [Languages](#languages) measures the models in six
+languages on a second benchmark, Belebele.
 
 ## The runs
 
@@ -223,6 +224,118 @@ and index files and from that build's record, not from the script.
   Pro's runs took their turn with its own hayfind through hayfind's GPU lock, with light work in other apps beside
   them.
 
+## Languages
+
+How well each tier's models find the right document when the questions and the documents aren't in English,
+measured on a second public benchmark, [Belebele](https://huggingface.co/datasets/facebook/belebele): 900 questions
+about 488 short passages from FLORES-200, the same questions about the same passages in each language. A question is
+the search, the passages in one language are the documents, and the right document is the passage the question is
+about. English questions over English passages are the line every other pair is measured from, on the same 900
+questions, so a pair's drop is what its languages cost the model. English questions over passages in another
+language, and the reverse, measure search across languages. Every number here comes from
+[`scripts/bench_belebele.py`](../scripts/bench_belebele.py), which loads the models the way hayfind does (their
+pinned revisions, prompts, data type and token cap) and ranks the passages by their vectors; on tier 3 the reranker
+then reorders each question's top 20, as a full search does. Our runs' raw results are listed under
+[All runs](#all-runs), a file per run. Belebele is released under CC BY-SA 4.0; the script fetches it from Hugging
+Face at a pinned commit, and none of it is in this repository.
+
+MRR is the mean of one over the right passage's rank: 1.000 means every question's passage came first. Our runs of
+2026-12-05, on an Apple M5 Pro with 64 GB (Mac17,8), macOS 27.2.1:
+
+| Questions, passages | `f2llm-v2-0.6b` | `voyage-4-nano` | `f2llm-v2-4b` | `nemotron3-8b` | `nemotron3-8b` and `nemotron35-rerank-8b` |
+|---|---|---|---|---|---|
+| English, English | 0.943 | 0.956 | 0.954 | 0.978 | 0.986 |
+| Spanish, Spanish | 0.907 | 0.940 | 0.927 | 0.968 | 0.982 |
+| Thai, Thai | 0.882 | 0.918 | 0.912 | 0.954 | 0.967 |
+| Hungarian, Hungarian | 0.860 | 0.914 | 0.908 | 0.965 | 0.982 |
+| German, German | 0.895 | 0.945 | 0.918 | 0.974 | 0.986 |
+| Norwegian Bokmal, Norwegian Bokmal | 0.876 | 0.922 | 0.914 | 0.972 | 0.984 |
+| English, Spanish | 0.914 | 0.945 | 0.941 | 0.970 | 0.984 |
+| Spanish, English | 0.912 | 0.928 | 0.937 | 0.971 | 0.981 |
+| English, Thai | 0.914 | 0.935 | 0.939 | 0.965 | 0.980 |
+| Thai, English | 0.865 | 0.903 | 0.903 | 0.939 | 0.966 |
+| English, Hungarian | 0.886 | 0.930 | 0.940 | 0.967 | 0.982 |
+| Hungarian, English | 0.825 | 0.897 | 0.918 | 0.957 | 0.978 |
+| English, German | 0.914 | 0.948 | 0.933 | 0.974 | 0.984 |
+| German, English | 0.910 | 0.927 | 0.941 | 0.967 | 0.984 |
+| English, Norwegian Bokmal | 0.903 | 0.936 | 0.934 | 0.972 | 0.985 |
+| Norwegian Bokmal, English | 0.882 | 0.910 | 0.921 | 0.963 | 0.974 |
+
+Each pair's drop from English over English, on the same 900 questions: English's MRR minus the pair's, so the larger
+the number, the more the languages cost the model.
+
+| Questions, passages | `f2llm-v2-0.6b` | `voyage-4-nano` | `f2llm-v2-4b` | `nemotron3-8b` | `nemotron3-8b` and `nemotron35-rerank-8b` |
+|---|---|---|---|---|---|
+| Spanish, Spanish | 0.036 | 0.016 | 0.026 | 0.010 | 0.003 |
+| Thai, Thai | 0.061 | 0.038 | 0.041 | 0.024 | 0.018 |
+| Hungarian, Hungarian | 0.083 | 0.042 | 0.045 | 0.013 | 0.004 |
+| German, German | 0.048 | 0.011 | 0.035 | 0.004 | 0.000 |
+| Norwegian Bokmal, Norwegian Bokmal | 0.067 | 0.033 | 0.039 | 0.006 | 0.002 |
+| English, Spanish | 0.029 | 0.011 | 0.013 | 0.008 | 0.002 |
+| Spanish, English | 0.030 | 0.027 | 0.017 | 0.007 | 0.005 |
+| English, Thai | 0.028 | 0.021 | 0.015 | 0.013 | 0.006 |
+| Thai, English | 0.078 | 0.053 | 0.051 | 0.039 | 0.020 |
+| English, Hungarian | 0.057 | 0.026 | 0.014 | 0.011 | 0.004 |
+| Hungarian, English | 0.118 | 0.059 | 0.035 | 0.021 | 0.008 |
+| English, German | 0.029 | 0.008 | 0.021 | 0.004 | 0.001 |
+| German, English | 0.033 | 0.029 | 0.012 | 0.011 | 0.002 |
+| English, Norwegian Bokmal | 0.040 | 0.019 | 0.019 | 0.007 | 0.001 |
+| Norwegian Bokmal, English | 0.061 | 0.046 | 0.032 | 0.015 | 0.012 |
+
+Within one language, Hungarian costs the three smaller models the most (0.083 for `f2llm-v2-0.6b`, 0.042 for
+`voyage-4-nano`, 0.045 for `f2llm-v2-4b`) and Thai costs `nemotron3-8b` the most (0.024). Across languages, the
+direction matters. An English question finds a passage in another language about as well as a question in that
+language does, or better: `f2llm-v2-0.6b` loses 0.057 with English questions over Hungarian passages and 0.083 with
+Hungarian ones. The hardest pair for every model is Thai or Hungarian questions over English passages: 0.118 for
+`f2llm-v2-0.6b` with Hungarian questions, 0.039 for `nemotron3-8b` with Thai ones. For text mostly not in English,
+tier 1's `voyage-4-nano` is the better choice: its MRR is higher than `f2llm-v2-0.6b`'s in all 16 pairs, English
+over English included, its largest drop is half the default's (0.059 against 0.118), and within one language it
+scores as high as tier 2's `f2llm-v2-4b` or higher. It runs its model repository's own Python code when it loads;
+the default doesn't. The reranker raises `nemotron3-8b`'s MRR in every pair, least for English over English (0.978
+to 0.986) and most for Thai questions over English passages (0.939 to 0.966), and narrows every drop: those Thai
+questions cost 0.020 with it, not 0.039. It costs time. On this Mac it took 40,073 s to reorder the top 20 for 16
+pairs of 900 questions, about 2.8 s a search on passages this short; *Search speed*, above, has a search's time on
+SciFact's longer abstracts.
+
+**Exact search splits words at spaces and punctuation.** hayfind's exact search uses SQLite's full-text index with
+its `unicode61` tokenizer, which takes a word to end at a space or a punctuation mark. Thai is written without spaces
+between words, so hayfind also splits Thai text into overlapping pairs of characters (`common.thai_bigrams`), in the
+index and in the search, and an exact search finds a Thai word inside a run of text. Chinese, Japanese and Korean get
+no such step, so exact search is weak for them: it finds a word only where a space or a punctuation mark sets it
+apart. Search by meaning doesn't split text into words this way, so this limit isn't its own; Chinese, Japanese and
+Korean aren't among the languages measured above.
+
+### How to run it
+
+You need hayfind installed and set up (`hayfind setup`), with the models of the tier you measure in its Hugging Face
+cache, and a clone of this repository. The run reads the weights where setup put them, as APFS clones in a test home
+on the same volume, and downloads nothing.
+
+```bash
+python3 scripts/bench_belebele.py fetch --data ~/bench/belebele            # about 8 MB, checked by hash
+python3 scripts/bench_belebele.py run --data ~/bench/belebele --test-home ~/bench/th-belebele \
+  --tier small --label my-small --out ~/bench/out-belebele \
+  --hayfind-src ~/.hayfind/code --venv-python ~/.hayfind/venv/bin/python \
+  --gpu-lock-dir ~/.hayfind/run --share-gpu-lock
+python3 scripts/bench_belebele.py table ~/bench/out-belebele/result.json
+python3 scripts/bench_belebele.py combine --out ~/bench/my-belebele.json ~/bench/out-*/result.json
+```
+
+`--tier small --embedder voyage-4-nano` measures tier 1's other model, `--tier medium` tier 2's, and `--tier large`
+tier 3's with its reranker (it needs 48 GB). On our Mac a run took 1 to 8 minutes on tiers 1 and 2 and 11 h 20 min on
+tier 3, 98% of it reranking. Each run needs its own `--test-home` and `--out`. `--pairs 'es>es,en>es'` (in quotes,
+since a shell reads `>` as a redirect) measures only those pairs; English over English is always added, since every
+drop is measured from it. The two GPU lock options let the run take turns with the hayfind on the Mac, so the two
+never hold models at the same time. `combine` puts finished runs of one Mac into one file. It refuses a run with fake
+models, a failed run, a run on other data than Belebele's published files, a home folder's path, this Mac's host or
+account name (and any name given with `--refuse`) and a time of day. `table` reads that file too. `python3
+scripts/bench_belebele.py run --help` lists every option, and the script's docstring says what it measures and what
+it refuses.
+
+To add your runs to [All runs](#all-runs), drag the file `combine` wrote into a
+[Belebele report](https://github.com/RazorII/hayfind/issues/new?template=6-belebele.yml). If you say yes on the form
+and the file passes our check, we add it, with your GitHub username if you ask for it.
+
 ## All runs
 
 These tables list every run whose file is in [`benchmarks/`](benchmarks/), ours and those sent in reports.
@@ -252,7 +365,88 @@ hayfind 0.0.0 is the pre-release of 0.1.0 that our runs of November installed, a
 
 Each row is one model, or a model and its reranker, on one pair of languages: the questions in the first, the passages in the second.
 
-No result yet.
+| Date | Mac | hayfind | Models | Questions, passages | MRR | Recall@1 | Recall@5 | From |
+|---|---|---|---|---|---|---|---|---|
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `nemotron3-8b` | English, English | 0.978 | 0.966 | 0.992 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `nemotron3-8b` and `nemotron35-rerank-8b` | English, English | 0.986 | 0.979 | 0.993 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `nemotron3-8b` | Spanish, Spanish | 0.968 | 0.949 | 0.991 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `nemotron3-8b` and `nemotron35-rerank-8b` | Spanish, Spanish | 0.982 | 0.972 | 0.993 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `nemotron3-8b` | Thai, Thai | 0.954 | 0.931 | 0.984 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `nemotron3-8b` and `nemotron35-rerank-8b` | Thai, Thai | 0.967 | 0.950 | 0.989 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `nemotron3-8b` | Hungarian, Hungarian | 0.965 | 0.947 | 0.988 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `nemotron3-8b` and `nemotron35-rerank-8b` | Hungarian, Hungarian | 0.982 | 0.972 | 0.994 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `nemotron3-8b` | German, German | 0.974 | 0.959 | 0.991 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `nemotron3-8b` and `nemotron35-rerank-8b` | German, German | 0.986 | 0.979 | 0.994 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `nemotron3-8b` | Norwegian Bokmal, Norwegian Bokmal | 0.972 | 0.958 | 0.991 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `nemotron3-8b` and `nemotron35-rerank-8b` | Norwegian Bokmal, Norwegian Bokmal | 0.984 | 0.977 | 0.991 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `nemotron3-8b` | English, Spanish | 0.970 | 0.952 | 0.991 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `nemotron3-8b` and `nemotron35-rerank-8b` | English, Spanish | 0.984 | 0.977 | 0.992 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `nemotron3-8b` | Spanish, English | 0.971 | 0.957 | 0.990 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `nemotron3-8b` and `nemotron35-rerank-8b` | Spanish, English | 0.981 | 0.971 | 0.993 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `nemotron3-8b` | English, Thai | 0.965 | 0.944 | 0.989 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `nemotron3-8b` and `nemotron35-rerank-8b` | English, Thai | 0.980 | 0.969 | 0.993 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `nemotron3-8b` | Thai, English | 0.939 | 0.911 | 0.978 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `nemotron3-8b` and `nemotron35-rerank-8b` | Thai, English | 0.966 | 0.951 | 0.987 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `nemotron3-8b` | English, Hungarian | 0.967 | 0.947 | 0.990 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `nemotron3-8b` and `nemotron35-rerank-8b` | English, Hungarian | 0.982 | 0.972 | 0.994 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `nemotron3-8b` | Hungarian, English | 0.957 | 0.930 | 0.988 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `nemotron3-8b` and `nemotron35-rerank-8b` | Hungarian, English | 0.978 | 0.964 | 0.993 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `nemotron3-8b` | English, German | 0.974 | 0.961 | 0.990 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `nemotron3-8b` and `nemotron35-rerank-8b` | English, German | 0.984 | 0.977 | 0.993 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `nemotron3-8b` | German, English | 0.967 | 0.947 | 0.992 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `nemotron3-8b` and `nemotron35-rerank-8b` | German, English | 0.984 | 0.974 | 0.994 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `nemotron3-8b` | English, Norwegian Bokmal | 0.972 | 0.954 | 0.993 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `nemotron3-8b` and `nemotron35-rerank-8b` | English, Norwegian Bokmal | 0.985 | 0.976 | 0.996 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `nemotron3-8b` | Norwegian Bokmal, English | 0.963 | 0.946 | 0.982 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `nemotron3-8b` and `nemotron35-rerank-8b` | Norwegian Bokmal, English | 0.974 | 0.961 | 0.991 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `f2llm-v2-4b` | English, English | 0.954 | 0.929 | 0.983 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `f2llm-v2-4b` | Spanish, Spanish | 0.927 | 0.896 | 0.963 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `f2llm-v2-4b` | Thai, Thai | 0.912 | 0.870 | 0.968 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `f2llm-v2-4b` | Hungarian, Hungarian | 0.908 | 0.863 | 0.959 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `f2llm-v2-4b` | German, German | 0.918 | 0.884 | 0.959 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `f2llm-v2-4b` | Norwegian Bokmal, Norwegian Bokmal | 0.914 | 0.878 | 0.967 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `f2llm-v2-4b` | English, Spanish | 0.941 | 0.910 | 0.976 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `f2llm-v2-4b` | Spanish, English | 0.937 | 0.908 | 0.976 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `f2llm-v2-4b` | English, Thai | 0.939 | 0.903 | 0.980 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `f2llm-v2-4b` | Thai, English | 0.903 | 0.861 | 0.950 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `f2llm-v2-4b` | English, Hungarian | 0.940 | 0.909 | 0.976 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `f2llm-v2-4b` | Hungarian, English | 0.918 | 0.878 | 0.966 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `f2llm-v2-4b` | English, German | 0.933 | 0.902 | 0.968 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `f2llm-v2-4b` | German, English | 0.941 | 0.916 | 0.972 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `f2llm-v2-4b` | English, Norwegian Bokmal | 0.934 | 0.897 | 0.979 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `f2llm-v2-4b` | Norwegian Bokmal, English | 0.921 | 0.886 | 0.971 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-3.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `f2llm-v2-0.6b` | English, English | 0.943 | 0.916 | 0.978 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-3.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `f2llm-v2-0.6b` | Spanish, Spanish | 0.907 | 0.871 | 0.954 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-3.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `f2llm-v2-0.6b` | Thai, Thai | 0.882 | 0.831 | 0.947 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-3.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `f2llm-v2-0.6b` | Hungarian, Hungarian | 0.860 | 0.811 | 0.922 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-3.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `f2llm-v2-0.6b` | German, German | 0.895 | 0.854 | 0.937 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-3.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `f2llm-v2-0.6b` | Norwegian Bokmal, Norwegian Bokmal | 0.876 | 0.831 | 0.931 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-3.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `f2llm-v2-0.6b` | English, Spanish | 0.914 | 0.876 | 0.954 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-3.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `f2llm-v2-0.6b` | Spanish, English | 0.912 | 0.876 | 0.958 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-3.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `f2llm-v2-0.6b` | English, Thai | 0.914 | 0.873 | 0.962 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-3.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `f2llm-v2-0.6b` | Thai, English | 0.865 | 0.816 | 0.922 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-3.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `f2llm-v2-0.6b` | English, Hungarian | 0.886 | 0.840 | 0.944 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-3.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `f2llm-v2-0.6b` | Hungarian, English | 0.825 | 0.769 | 0.886 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-3.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `f2llm-v2-0.6b` | English, German | 0.914 | 0.873 | 0.963 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-3.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `f2llm-v2-0.6b` | German, English | 0.910 | 0.873 | 0.954 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-3.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `f2llm-v2-0.6b` | English, Norwegian Bokmal | 0.903 | 0.861 | 0.954 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-3.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `f2llm-v2-0.6b` | Norwegian Bokmal, English | 0.882 | 0.840 | 0.932 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-4.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `voyage-4-nano` | English, English | 0.956 | 0.932 | 0.986 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-4.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `voyage-4-nano` | Spanish, Spanish | 0.940 | 0.912 | 0.974 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-4.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `voyage-4-nano` | Thai, Thai | 0.918 | 0.880 | 0.968 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-4.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `voyage-4-nano` | Hungarian, Hungarian | 0.914 | 0.877 | 0.959 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-4.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `voyage-4-nano` | German, German | 0.945 | 0.917 | 0.977 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-4.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `voyage-4-nano` | Norwegian Bokmal, Norwegian Bokmal | 0.922 | 0.889 | 0.967 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-4.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `voyage-4-nano` | English, Spanish | 0.945 | 0.917 | 0.982 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-4.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `voyage-4-nano` | Spanish, English | 0.928 | 0.894 | 0.969 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-4.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `voyage-4-nano` | English, Thai | 0.935 | 0.900 | 0.979 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-4.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `voyage-4-nano` | Thai, English | 0.903 | 0.859 | 0.961 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-4.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `voyage-4-nano` | English, Hungarian | 0.930 | 0.892 | 0.971 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-4.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `voyage-4-nano` | Hungarian, English | 0.897 | 0.853 | 0.952 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-4.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `voyage-4-nano` | English, German | 0.948 | 0.918 | 0.987 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-4.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `voyage-4-nano` | German, English | 0.927 | 0.893 | 0.970 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-4.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `voyage-4-nano` | English, Norwegian Bokmal | 0.936 | 0.901 | 0.979 | ours |
+| [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-4.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `voyage-4-nano` | Norwegian Bokmal, English | 0.910 | 0.872 | 0.957 | ours |
 
 ### Runner speed
 

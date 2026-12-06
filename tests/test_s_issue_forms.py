@@ -31,8 +31,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATES = ROOT / ".github" / "ISSUE_TEMPLATE"
-FORMS = ("1-bug.yml", "2-search-result.yml", "3-test-report.yml", "4-runner-speed.yml", "5-scifact.yml")
-RESULT_FORMS = ("4-runner-speed.yml", "5-scifact.yml")      # the forms that take a benchmark's result file
+FORMS = ("1-bug.yml", "2-search-result.yml", "3-test-report.yml", "4-runner-speed.yml", "5-scifact.yml",
+         "6-belebele.yml")
+RESULT_FORMS = ("4-runner-speed.yml", "5-scifact.yml",
+                "6-belebele.yml")      # the forms that take a benchmark's result file
 ADD_ANSWERS = ("Add it, with my GitHub username", "Add it, without my username", "Don't add it")
 BENCHMARK_CHOICES = ("the SciFact benchmark", "the Belebele benchmark")    # the test report's benchmarks, in order
 CONFIG = TEMPLATES / "config.yml"
