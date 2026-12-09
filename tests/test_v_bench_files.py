@@ -229,6 +229,13 @@ class TestASmallSet(WholeRun, unittest.TestCase):
             B.Runner(self.args(str(self.out), accept_other_data=True)).run()
         self.assertEqual(str(cm.exception), "%s holds a result already: give each run its own --out" % self.out)
 
+    def test_a_second_run_in_the_same_test_home(self):
+        out = self.tmp / "out-again"
+        with self.assertRaises(B.Refused) as cm:
+            B.Runner(self.args(str(out), accept_other_data=True)).run()
+        self.assertEqual(str(cm.exception), "%s has a profile already" % self.th)
+        self.assertFalse(out.exists())
+
 
 PUBLISHED = ((ROOT / "scripts" / "bench_files_text.json").is_file()
              and (ROOT / "scripts" / "bench_files_questions.json").is_file())

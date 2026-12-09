@@ -720,17 +720,25 @@ class Doc(object):
         self.pages = None
 
 
+def _bounds(spec, where):
+    """A slot's lo and hi: whole numbers with 0 <= lo <= hi (the formats write no minus sign)."""
+    lo, hi = _need(spec, "lo", "int", where), _need(spec, "hi", "int", where)
+    if lo < 0 or hi < lo:
+        raise DataError(where + ".lo")
+    return lo, hi
+
+
 def draw(spec, key, doc, where):
     """The value of slot `spec`, chosen by `key`, for `doc`."""
     t = spec.get("type")
     lang = doc.lang
     if t == "amount":
-        lo, hi = _need(spec, "lo", "int", where), _need(spec, "hi", "int", where)
+        lo, hi = _bounds(spec, where)
         cur = _need(spec, "currency", "str", where)
         h = num(key, lo, hi)
         return Value(t, fmt_amount(h, lang), "%d.%02d %s" % (h // 100, h % 100, cur), amount_forms(h))
     if t == "number":
-        n = num(key, _need(spec, "lo", "int", where), _need(spec, "hi", "int", where))
+        n = num(key, *_bounds(spec, where))
         unit = spec.get("unit")
         return Value(t, fmt_number(n, lang), "%d %s" % (n, unit) if unit else str(n), number_forms(n))
     if t == "choice":
@@ -754,7 +762,7 @@ def draw(spec, key, doc, where):
         unit = _need(spec, "unit", "str", where)
         if unit not in DURATION_WORDS:
             raise DataError(where + ".unit")
-        n = num(key, _need(spec, "lo", "int", where), _need(spec, "hi", "int", where))
+        n = num(key, *_bounds(spec, where))
         return Value(t, fmt_duration(n, unit, lang), "%d %s" % (n, unit), duration_forms(n, unit))
     if t == "id":
         pattern = _need(spec, "pattern", "str", where)
@@ -1152,7 +1160,7 @@ def render(d, values, banks):
 
 def make_path(d, values):
     path = fill(_need(d.entry, "path", "str", d.where), values, d, d.where + ".path")
-    if (not PATH_OK.match(path) or path.startswith("/") or "//" in path or ".." in path.split("/")
+    if (not PATH_OK.match(path) or path.startswith("/") or "//" in path or {".", ".."} & set(path.split("/"))
             or not path.endswith("." + d.format)):
         raise DataError(d.where + ".path")
     return path
@@ -1160,8 +1168,9 @@ def make_path(d, values):
 
 def build_docs(docs, banks):
     """Draw, render and check every document, a family's after the ones before it: each fact's forms once in its
-    document (at its own line) and in no sibling, each text distinct, each path once."""
-    paths, texts = {}, {}
+    document (at its own line) and in no sibling, each text distinct, each path once and each folder named one way,
+    in any letter case (a Mac's disk doesn't tell "a/x.md" from "A/X.md")."""
+    paths, texts, folders = {}, {}, {}
     for d in docs:
         done = [s for s in d.siblings if s.text is not None]
         for salt in range(REDRAWS):
@@ -1172,9 +1181,14 @@ def build_docs(docs, banks):
         else:
             raise DataError(d.where + ".facts")
         d.path = make_path(d, values)
-        if d.path in paths:
+        parts = d.path.split("/")
+        for i in range(1, len(parts)):
+            folder = "/".join(parts[:i])
+            if folders.setdefault(folder.casefold(), folder) != folder or folder.casefold() in paths:
+                raise DataError(d.where + ".path")
+        if d.path.casefold() in paths or d.path.casefold() in folders:
             raise DataError(d.where + ".path")
-        paths[d.path] = d
+        paths[d.path.casefold()] = d
         h = hashlib.sha256(d.text.encode("utf-8")).hexdigest()
         if h in texts:
             raise DataError(d.where + ".lines")
@@ -1482,22 +1496,49 @@ def data_hashes(s):
     return "match", None
 
 
-def write_set(s, corpus):
-    """The documents under `corpus` (folders 0700, files 0600), each file's time its document's date at 12:00 UTC."""
+def _holds(path, data):
+    """Whether `path` is a plain file (not a link) holding exactly `data`."""
+    try:
+        fd = os.open(str(path), os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return False
+    with os.fdopen(fd, "rb") as f:
+        return stat.S_ISREG(os.fstat(f.fileno()).st_mode) and f.read(len(data) + 1) == data
+
+
+def write_set(s, corpus, keep=False):
+    """The documents under `corpus` (folders 0700, files 0600), each file's time its document's date at 12:00 UTC.
+    Nothing is written over or through what is there already (FileExistsError); with `keep` (a run in a test home
+    this script made before), a document there already as a plain file with the same bytes is kept, and anything
+    else in its place or its folder's fails the run (OTHER_BYTES)."""
+    def taken(p):
+        if keep:
+            raise CheckFailed(OTHER_BYTES)
+        raise FileExistsError(17, "File exists", str(p))
     corpus = Path(corpus)
     corpus.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not stat.S_ISDIR(os.lstat(str(corpus)).st_mode):
+        taken(corpus)
     os.chmod(str(corpus), 0o700)
     for d in sorted(s.docs, key=lambda d: d.path):
         p = corpus / d.path
         folder = corpus
         for part in d.path.split("/")[:-1]:
             folder = folder / part
-            if not folder.is_dir():
+            try:
                 folder.mkdir(mode=0o700)
-                os.chmod(str(folder), 0o700)
-        fd = os.open(str(p), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "wb") as f:
-            f.write(d.data)
+            except FileExistsError:
+                if not stat.S_ISDIR(os.lstat(str(folder)).st_mode):
+                    taken(folder)
+            os.chmod(str(folder), 0o700)
+        try:
+            fd = os.open(str(p), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            if not (keep and _holds(p, d.data)):
+                taken(p)
+        else:
+            with os.fdopen(fd, "wb") as f:
+                f.write(d.data)
         os.chmod(str(p), 0o600)
         t = file_time(d.date)
         os.utime(str(p), (t, t))
@@ -1511,8 +1552,9 @@ def generate(out_dir, data_dir=None, plan=None):
     """Write the set into `out_dir`, a new or empty folder: corpus/, key.json, cards.json, MANIFEST.json. Returns
     generate's last line."""
     out = Path(out_dir)
+    not_empty = "%s isn't empty: generate writes only into a new or empty folder" % out_dir
     if os.path.lexists(str(out)) and (not out.is_dir() or os.listdir(str(out))):
-        raise Refused("%s isn't empty: generate writes only into a new or empty folder" % out_dir)
+        raise Refused(not_empty)
     s = load_set(data_dir, plan)
     status, msg = data_hashes(s)
     if status == "differ":
@@ -1522,11 +1564,14 @@ def generate(out_dir, data_dir=None, plan=None):
         raise CheckFailed(OTHER_BYTES)
     out.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(str(out), 0o700)
-    write_set(s, out / "corpus")
-    for name, doc in (("key.json", s.key()), ("cards.json", s.cards()), ("MANIFEST.json", s.manifest())):
-        fd = os.open(str(out / name), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "wb") as f:
-            f.write(json_bytes(doc))
+    try:                            # another writer in the same folder meanwhile: its files are left as they are
+        write_set(s, out / "corpus")
+        for name, doc in (("key.json", s.key()), ("cards.json", s.cards()), ("MANIFEST.json", s.manifest())):
+            fd = os.open(str(out / name), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as f:
+                f.write(json_bytes(doc))
+    except FileExistsError:
+        raise Refused(not_empty)
     line = {"corpus_sha256": sha, "matches": sha == CORPUS_SHA256}
     line.update(s.counts())
     return line
@@ -1690,11 +1735,12 @@ def grade(set_dir, answers_path):
         raise CheckFailed("%s holds no key.json: give grade the folder generate wrote" % set_dir)
     name = os.path.basename(str(answers_path))
     try:
-        text = Path(answers_path).read_text(encoding="utf-8")
+        text = Path(answers_path).read_text(encoding="utf-8-sig")      # a byte order mark first is dropped
     except (OSError, ValueError) as e:
         raise CheckFailed("%s can't be read as JSON (%s)" % (name, type(e).__name__))
     answers = {}
-    for n, ln in enumerate(text.splitlines(), 1):
+    for n, ln in enumerate(text.split("\n"), 1):       # a newline ends a line; U+2028 or U+0085 in an answer doesn't
+        ln = ln[:-1] if ln.endswith("\r") else ln
         if not ln.strip():
             continue
         try:
@@ -2410,6 +2456,8 @@ class Runner(object):
         hashes = self.check_set(s)
         if (self.out / "result.json").exists():
             raise Refused("%s holds a result already: give each run its own --out" % self.out)
+        if os.path.lexists(os.path.join(self.th, ".config", "hayfind", "profile.json")):
+            raise Refused("%s has a profile already" % self.th)     # an earlier run's: its index is there too
         self.make_home()
         ids = s.ids
         groups = {"kind": [c.kind for c in s.slots], "pair": [c.pair for c in s.slots],
@@ -2426,7 +2474,7 @@ class Runner(object):
                   "install": {"measured": None, "sizes_kib": None}, "groups": groups}
         try:
             corpus = os.path.join(self.th, "corpus")
-            write_set(s, corpus)
+            write_set(s, corpus, keep=True)
             exe = find_tool("pdftotext")
             if not exe:
                 raise CheckFailed("pdftotext isn't there: hayfind reads PDFs with poppler's pdftotext "
@@ -2461,10 +2509,15 @@ class Runner(object):
             result["quality"] = {ph: quality_of(result["ranks"][ph], groups) for ph in PHASES if ph in ranked}
         except BaseException as e:                  # what was measured before the failure, for the record
             result["failed"] = "%s: %s" % (type(e).__name__, e)
-            try:
-                self.finish(result, "result-failed.json")
-            except (OSError, CheckFailed):
-                pass
+            for failed in (result["failed"], type(e).__name__):     # its text may name the test home: then its kind
+                result["failed"] = failed
+                try:
+                    self.finish(result, "result-failed.json")
+                    break
+                except CheckFailed:
+                    continue
+                except OSError:
+                    break
             raise
         finally:
             if os.path.isdir(self.state):           # a run that failed mid-search lets go of the GPU at once
@@ -2722,17 +2775,27 @@ def combine(paths, out, refuse=(), home=None, names=None):
 
 
 def load_results(paths):
-    """The runs in `paths`, in the order given: a result.json file is one run, a set file its runs in its order."""
+    """The runs in `paths`, in the order given: a result.json file is one run, a set file its runs in its order.
+    A file that can't be read as JSON, or is neither, fails (CheckFailed)."""
     out = []
     for p in paths:
-        doc = json.loads(Path(p).read_text(encoding="utf-8"))
-        if isinstance(doc, dict) and doc.get("contract") == SET_CONTRACT:
+        name = os.path.basename(str(p))
+        try:
+            doc = json.loads(Path(p).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            raise CheckFailed("%s can't be read as JSON (%s)" % (name, type(e).__name__))
+        if not isinstance(doc, dict):
+            raise CheckFailed("%s isn't a run's result (not a JSON object)" % name)
+        if doc.get("contract") == SET_CONTRACT:
             v = doc.get("version")
             if (not isinstance(v, int) or isinstance(v, bool) or v != SET_VERSION
                     or not isinstance(doc.get("runs"), list)):
                 raise CheckFailed("%s is a set of another version (%s), or holds no runs"
-                                  % (os.path.basename(str(p)), json.dumps(doc.get("version"))))
+                                  % (name, json.dumps(doc.get("version"))))
             out.extend(doc["runs"])
+        elif doc.get("contract") != CONTRACT:
+            raise CheckFailed("%s isn't a run's result: its contract is %s, not %s"
+                              % (name, json.dumps(doc.get("contract")), CONTRACT))
         else:
             out.append(doc)
     return out

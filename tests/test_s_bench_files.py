@@ -32,10 +32,15 @@ import importlib.util
 import io
 import json
 import os
+import pwd
+import random
 import re
 import shutil
+import socket
 import stat
+import statistics
 import subprocess
+import sys
 import tempfile
 import unicodedata
 import unittest
@@ -1096,6 +1101,41 @@ class TestTheGenerator(SetChecks, Script):
             B.build_set(fixture_bank(full=False), plan=plan)
         self.assertIn("(plan: deep", str(cm.exception))
 
+    def test_bounds_below_zero_or_the_wrong_way_round(self):
+        doc = argparse.Namespace(lang="no")
+        for spec in ({"type": "amount", "lo": 500, "hi": 100, "currency": "NOK"},
+                     {"type": "amount", "lo": -231840, "hi": 100, "currency": "NOK"},
+                     {"type": "number", "lo": 9, "hi": 1}, {"type": "number", "lo": -123, "hi": 5},
+                     {"type": "duration", "lo": 9, "hi": 2, "unit": "hours"},
+                     {"type": "duration", "lo": -1, "hi": 2, "unit": "hours"}):
+            with self.assertRaises(B.DataError, msg=repr(spec)) as cm:
+                B.draw(spec, "k", doc, "w")
+            self.assertEqual(cm.exception.where, "w.lo", repr(spec))
+        self.assertEqual(B.draw({"type": "amount", "lo": 0, "hi": 0, "currency": "NOK"}, "k", doc, "w").text, "0,00")
+        bank = fixture_bank(full=False)
+        bank["oneoffs"][0]["slots"]["paid"]["lo"] = -100
+        with self.assertRaises(B.CheckFailed) as cm:
+            B.build_set(bank, plan=SMALL_PLAN)
+        self.assertEqual(str(cm.exception),
+                         "bench_files_text.json can't be read as the set's data (oneoffs[0].slots.paid.lo)")
+
+    def test_paths_one_letter_case_apart_and_dot_folders(self):
+        for first, second in (("n-no/note-01.md", "N-NO/NOTE-01.md"),       # one file, on a Mac's disk
+                              ("n-no/note-01.md", "N-NO/note-02.md")):      # one folder, named two ways
+            bank = fixture_bank(full=False)
+            bank["files"][0]["path"], bank["files"][1]["path"] = first, second
+            with self.assertRaises(B.CheckFailed) as cm:
+                B.build_set(bank, plan=SMALL_PLAN)
+            self.assertRegex(str(cm.exception), r"^bench_files_text\.json can't be read as the set's data "
+                                                r"\(files\[[01]\]\.path\)$")
+        for path in ("n-no/./note-01.md", "./n-no/note-01.md"):
+            bank = fixture_bank(full=False)
+            bank["files"][0]["path"] = path
+            with self.assertRaises(B.CheckFailed) as cm:
+                B.build_set(bank, plan=SMALL_PLAN)
+            self.assertEqual(str(cm.exception), "bench_files_text.json can't be read as the set's data "
+                                                "(files[0].path)")
+
 
 @unittest.skipUnless((ROOT / "scripts" / "bench_files_text.json").is_file(), "the set's text file isn't written yet")
 class TestThePublishedSet(SetChecks, Script):
@@ -1161,6 +1201,34 @@ class TestGenerate(Script):
             B.generate(out, write_data(self.tmpdir()), SMALL_PLAN)
         self.assertEqual(str(cm.exception), "%s isn't empty: generate writes only into a new or empty folder" % out)
         self.assertEqual(os.listdir(str(out)), ["x"])
+
+    def test_two_at_once_into_one_folder(self):
+        """Another generate writing into the same new folder meanwhile: refused, and its files left as they are."""
+        data = write_data(self.tmpdir())
+        real = B.write_set
+        planted = []
+
+        def other_writes(name):
+            def write_set(s, corpus, *args, **kw):
+                p = Path(corpus) / sorted(d.path for d in s.docs)[0]
+                if name == "key.json":
+                    p = Path(corpus).parent / "key.json"
+                else:                                            # the other got to the first document first
+                    p.parent.mkdir(parents=True)
+                    p.write_text("other", encoding="utf-8")
+                planted.append(p)
+                real(s, corpus, *args, **kw)
+                if name == "key.json":                           # the other wrote its key while this one wrote
+                    p.write_text("other", encoding="utf-8")
+            return write_set
+        for name in ("corpus", "key.json"):
+            out = self.tmpdir() / "set"
+            with mock.patch.object(B, "write_set", other_writes(name)):
+                with self.assertRaises(B.Refused, msg=name) as cm:
+                    B.generate(out, data, SMALL_PLAN)
+            self.assertEqual(str(cm.exception), "%s isn't empty: generate writes only into a new or empty folder"
+                             % out)
+            self.assertEqual(planted[-1].read_text(encoding="utf-8"), "other", name)
 
     def test_the_command_line_on_the_whole_stand_in(self):
         data = write_data(self.tmpdir(), fixture_bank())
@@ -1279,6 +1347,20 @@ class TestCompare(Script):
         self.assertEqual(B.compare(*self.LISTS["B better"])["verdict"], "B better")
         self.assertEqual(B.compare(*self.LISTS["all ties"])["verdict"], "no measurable difference")
         self.assertEqual(B.compare(*self.LISTS["an empty group"])["verdict"], "no data")
+
+    def test_an_interval_from_many_distinct_differences(self):
+        """Lists fine enough that the bootstrap means beside the interval's two ends differ from them, so an
+        interval read one place off would show."""
+        a = [1.0 / ((i * 7) % 11 + 1) for i in range(40)]
+        b = [1.0 / ((i * 5) % 13 + 1) for i in range(40)]
+        rnd = random.Random(64)
+        d = [x - y for x, y in zip(a, b)]
+        boots = sorted(statistics.fmean(rnd.choices(d, k=len(d))) for _ in range(5000))
+        self.assertTrue(boots[123] < boots[124] < boots[125] and boots[4873] < boots[4874] < boots[4875])
+        c = report.compare(a, b)
+        self.assertEqual((c["lo"], c["hi"]), (boots[124], boots[4874]))
+        self.assertEqual(B.compare(a, b), c)
+        self.assertEqual(B.compare(b, a), report.compare(b, a))
 
     def test_two_runs(self):
         a = run_result("run-a")
@@ -1401,6 +1483,25 @@ class TestGrade(Script):
         self.assertEqual(str(cm.exception), "%s holds no key.json: give grade the folder generate wrote" % empty)
         self.assertEqual(sorted(os.listdir(str(self.out))), ["MANIFEST.json", "cards.json", "corpus", "key.json"])
 
+    def test_answers_holding_line_and_paragraph_separators(self):
+        """json.dumps(ensure_ascii=False) writes U+2028, U+2029 and U+0085 as they are; only a newline (or CR LF)
+        ends a line."""
+        ids = sorted(self.key)
+        fact = [self.key[i]["fact"]["accept"][-1] for i in ids[:3]]
+        rows = [{"id": ids[0], "answer": "First" + chr(0x2028) + "it says %s." % fact[0]},
+                {"id": ids[1], "answer": "Next" + chr(0x85) + "it says %s." % fact[1]},
+                {"id": ids[2], "answer": "Then" + chr(0x2029) + "it says %s." % fact[2]}]
+        raw = "".join(json.dumps(r, ensure_ascii=False) + end for r, end in zip(rows, ("\n", "\r\n", "\n")))
+        lines = B.grade(self.out, self.answers(None, raw=raw)).split("\n")
+        self.assertEqual(lines[4], "| All | 20 | 3 | 0.150 |")
+
+    def test_answers_after_a_byte_order_mark(self):
+        ids = sorted(self.key)
+        p = self.tmpdir() / "answers.jsonl"
+        row = {"id": ids[0], "answer": "It says %s." % self.key[ids[0]]["fact"]["accept"][-1]}
+        p.write_bytes(b"\xef\xbb\xbf" + (json.dumps(row) + "\n").encode("utf-8"))
+        self.assertEqual(B.grade(self.out, p).split("\n")[4], "| All | 20 | 1 | 0.050 |")
+
 
 class TestCombine(Script):
     """combine: the one published file of several runs (refusals as test_s_bench_scifact's), and table reading it."""
@@ -1467,6 +1568,148 @@ class TestCombine(Script):
         with self.assertRaises(B.Refused):
             self.combine([self.put("ok", run_result("ok"))])
 
+    def test_refuses_a_planted_path(self):
+        planted = os.path.join(self.home, "bench", "out-t1")
+        msg = self.refused(run_result("x", notes=["the logs are in %s" % planted]), says="names a path")
+        self.assertNotIn(planted, msg)
+        users = "/" + "Users/"                         # written apart, so this file holds no such path itself
+        self.refused(run_result("x", install={"measured": None, "reported": {"from": users + "example/th"},
+                                              "sizes_kib": None}), says="names a path")
+        self.refused(run_result("x", notes=[os.path.realpath(self.home) + "/x"]), says="names a path")
+        # another account's home folder with no slash after it, and in another letter case
+        self.refused(run_result("x", notes=["home %sotheracct" % users]), says="names a path")
+        self.refused(run_result("x", install={"measured": None, "reported": {"from": users.upper() + "otheracct"},
+                                              "sizes_kib": None}), says="names a path")
+        # the Shared folder there, and the folder itself, are no one's home
+        shared = run_result("x", notes=["in %sShared" % users, "in %sShared, then." % users, users[:-1]])
+        self.assertEqual(self.combine([self.put("shared", shared)]), ["x"])
+
+    def test_names_of_an_account_and_a_mac(self):
+        apos = chr(0x2019)                                     # the apostrophe macOS puts in a computer name
+        names = B.names_of("standinacct", " Maxi Max Example-Person ",
+                           ["bench-host-77.local", "Stand-In%ss Mac Mini\n" % apos, "Bench-Host-77", "", None])
+        for n in ("standinacct", "Maxi Max Example-Person", "Maxi", "Example", "Person", "bench-host-77.local",
+                  "bench-host-77", "Stand-In%ss Mac Mini" % apos, "Bench-Host-77"):
+            self.assertIn(n, names)
+        for n in ("Max", "Mac", "Mini", "Stand", ""):        # too short alone, or a word of a computer name
+            self.assertNotIn(n, names)
+        self.assertEqual(len(names), len(set(names)))
+        # a word of the full name alone is refused; a chip that holds a short word of it is not
+        self.refused(run_result("maxi-pro-t1"), names, says="names a name")
+        self.refused(run_result("x", notes=["by PERSON"]), names, says="names a name")
+        self.refused(run_result("x", notes=["on stand-in%ss mac mini" % apos]), names, says="names a name")
+        self.assertEqual(self.combine([self.put("max", run_result("x", chip="Apple M4 Max"))], names), ["x"])
+
+    def test_refuses_a_planted_host_or_account(self):
+        names = ["Bench-Host-77", "bench-host-77.local", "standinacct", "Stand In Person"]
+        msg = self.refused(run_result("x", machine={"model": "Mac15,3", "chip": "Apple M1", "host": "bench-host-77"}),
+                           names, says="names a name")
+        self.assertNotIn("bench-host-77", msg.lower())
+        self.refused(run_result("x", notes=["run by STANDINACCT"]), names, says="names a name")
+        self.refused(run_result("x", notes=["by stand in person"]), names, says="names a name")
+        # private strings are looked for first: no later message (here, two runs with one label) repeats one
+        with self.assertRaises(B.CheckFailed) as cm:
+            self.combine([self.put("dup-a", run_result("by-standinacct")),
+                          self.put("dup-b", run_result("by-standinacct"))], names)
+        self.assertIn("names a name", str(cm.exception))
+        self.assertNotIn("standinacct", str(cm.exception).lower())
+        self.refused(run_result("x", contract="by-standinacct"), names, says="names a name")
+        # whole words only: a longer word holding a name is no hit, and short names are never looked for
+        self.assertEqual(self.combine([self.put("ok", run_result("x", notes=["standinaccts", "an M1 run"]))],
+                                      names + ["M1", "an"]), ["x"])
+
+    def test_refuses_the_accounts_own_names_and_this_macs_host(self):
+        own = B.own_names()
+        pw = pwd.getpwuid(os.getuid())
+        full = (pw.pw_gecos or "").split(",")[0].strip()
+        host = socket.gethostname()
+        macs = [host, host.split(".")[0]]
+        for key in ("ComputerName", "LocalHostName"):          # the names under Sharing, when this Mac gives them
+            try:
+                got = subprocess.run(["/usr/sbin/scutil", "--get", key], capture_output=True, text=True, timeout=5,
+                                     stdin=subprocess.DEVNULL)
+            except (OSError, subprocess.SubprocessError):
+                continue
+            n = got.stdout.strip() if got.returncode == 0 else ""
+            macs += [n, n.split(".")[0]]
+        words = [w for w in re.findall(r"[^\W\d_]+", full) if len(w) >= B.NAME_PART_MIN]
+        planted = [n for n in dict.fromkeys([pw.pw_name, full] + words + macs)
+                   if len(n) >= B.NAME_MIN and n != "localhost"]
+        if not planted:
+            self.skipTest("no name of 3 characters or more to plant")
+        for i, n in enumerate(planted):
+            self.assertTrue(n in own, "planted name %d isn't one of own_names()" % i)   # never print a name
+            shout = n.upper() if len(n.upper()) == len(n) else n
+            with self.assertRaises(B.CheckFailed, msg="planted name %d" % i) as cm:
+                B.combine([self.put("own-%d" % i, run_result("x", notes=["by " + shout]))], self.tmp / "set.json")
+            self.assertFalse(n.lower() in str(cm.exception).lower(), "planted name %d is in the message" % i)
+            self.assertFalse((self.tmp / "set.json").exists())
+        with self.assertRaises(B.CheckFailed):                 # the account's real home folder, by default
+            B.combine([self.put("own-home", run_result("x", notes=[B.account_home() + "/x"]))], self.tmp / "set.json")
+
+    def test_table_refuses_a_set_of_another_version(self):
+        for v in (2, 0, True, "1", None):                    # True == 1 in Python, and is still no version
+            (self.tmp / "s2.json").write_text(json.dumps({"contract": "hayfind-bench-files-set", "version": v,
+                                                          "runs": []}), encoding="utf-8")
+            with self.assertRaises(B.CheckFailed, msg=repr(v)) as cm:
+                B.load_results([str(self.tmp / "s2.json")])
+            self.assertEqual(str(cm.exception), "s2.json is a set of another version (%s), or holds no runs"
+                             % json.dumps(v))
+        (self.tmp / "s2.json").write_text(json.dumps({"contract": "hayfind-bench-files-set", "version": 1,
+                                                      "runs": {}}), encoding="utf-8")
+        with self.assertRaises(B.CheckFailed):
+            B.load_results([str(self.tmp / "s2.json")])
+
+    def test_compare_and_table_refuse_what_isnt_a_run(self):
+        (self.tmp / "bad.json").write_text("{not json", encoding="utf-8")
+        (self.tmp / "list.json").write_text("[1, 2]", encoding="utf-8")
+        (self.tmp / "other.json").write_text(json.dumps(run_result("x", contract="hayfind-bench-other")),
+                                             encoding="utf-8")
+        (self.tmp / "key.json").write_text(json.dumps({"questions": {}}), encoding="utf-8")
+        cases = {"missing.json": "missing.json can't be read as JSON (FileNotFoundError)",
+                 "bad.json": "bad.json can't be read as JSON (JSONDecodeError)",
+                 "list.json": "list.json isn't a run's result (not a JSON object)",
+                 "other.json": "other.json isn't a run's result: its contract is \"hayfind-bench-other\", not "
+                               "hayfind-bench-files",
+                 "key.json": "key.json isn't a run's result: its contract is null, not hayfind-bench-files"}
+        for name, says in sorted(cases.items()):
+            with self.assertRaises(B.CheckFailed, msg=name) as cm:
+                B.load_results([str(self.tmp / name)])
+            self.assertEqual(str(cm.exception), says)
+            for cmd in ("compare", "table"):
+                err = io.StringIO()
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                    self.assertEqual(B.main([cmd, str(self.tmp / name), str(self.tmp / name)]), 1, (cmd, name))
+                self.assertEqual(err.getvalue(), "bench: failed: %s\n" % says, (cmd, name))
+        self.assertEqual(len(B.load_results([self.put("run", run_result("x"))])), 1)
+
+    def test_the_command_line(self):
+        paths = [self.put("o1", run_result("pro-t1")), self.put("o2", run_result("air-t1")),
+                 self.put("o3", run_result("pro-full"))]
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = B.main(["combine", "--out", str(self.tmp / "set.json")] + paths)
+        self.assertEqual(code, 0, err.getvalue())
+        self.assertEqual(out.getvalue(), '{"runs": ["air-t1", "pro-full", "pro-t1"], "set": "set.json"}\n')
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(B.main(["combine", "--out", str(self.tmp / "set.json")] + paths), 3)   # there already
+        fake = self.put("out-fake", run_result("fake-t1", fake_models=True))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(B.main(["combine", "--out", str(self.tmp / "set2.json"), fake] + paths), 1)
+        self.assertTrue(err.getvalue().startswith("bench: failed: "), err.getvalue())
+        self.assertFalse((self.tmp / "set2.json").exists())
+        for argv, says in ((["combine", "--refuse", "ab", "--out", str(self.tmp / "set3.json")] + paths,
+                            "--refuse takes names of 3 characters or more"),
+                           (["combine", "--out", str(self.tmp / "set3.json")], "RESULT.json")):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                with self.assertRaises(SystemExit) as cm:
+                    B.main(argv)
+            self.assertEqual(cm.exception.code, 2)
+            self.assertIn(says, err.getvalue())
+        self.assertFalse((self.tmp / "set3.json").exists())
+
     def test_table(self):
         lines = B.table([run_result("pro-small", notes=["the set or its data files aren't the published ones "
                                                          "(--accept-other-data)"])]).split("\n")
@@ -1490,6 +1733,109 @@ class TestCombine(Script):
         self.assertIn("| Questions | n | fast | exact | fused | full |", text)
         self.assertIn("nemotron3-8b + nemotron35-rerank-8b", text)
         self.assertIn("pro\\_x", B.table([run_result("pro_x")]))
+
+
+class TestATestHomeUsedBefore(Script):
+    """run in a test home an earlier run of this script left (its marker there): a profile there is refused before
+    anything is written; a corpus there is kept when it holds the set's bytes and fails the run when it doesn't; and
+    a failure whose text names the test home is still recorded, by its kind alone."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.root = Path(os.path.realpath(tempfile.mkdtemp(prefix="hf-bf-", dir="/tmp")))
+        if B is None:
+            return
+        data = write_data(cls.root / "data", fixture_bank(full=False))
+        ids = B.load_set(str(data), SMALL_PLAN).ids
+        cls.data = write_data(data, fixture_bank(full=False),
+                              [{"id": i, "question": "Which document holds case %s?" % i} for i in ids])
+        cls.set = B.load_set(str(cls.data), SMALL_PLAN, need_questions=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(str(cls.root), ignore_errors=True)
+
+    def args(self, th, out):
+        return argparse.Namespace(test_home=str(th), tier="small", embedder=None, label="again", out=str(out),
+                                  wheel=None, fake_models=True, hayfind_src=str(PKG.parent),
+                                  venv_python=sys.executable, gpu_lock_dir=None, share_gpu_lock=False,
+                                  python_from=None, uv_cache_from=None, hub_from=None, uv=None, sandbox=False,
+                                  accept_other_data=True, data_dir=str(self.data), plan=SMALL_PLAN)
+
+    def used_home(self, profile=False):
+        """A test home as an earlier run left it once it had written the corpus (and with `profile`, the profile)."""
+        d = self.tmpdir()
+        th = d / "th"
+        B.Runner(self.args(th, d / "out-1")).make_home()
+        B.write_set(self.set, th / "corpus")
+        if profile:
+            B.write_profile(str(th), B.make_profile(str(th), "small", "stand-in", None))
+        return th
+
+    def corpus_is_the_sets(self, th):
+        for d in self.set.docs:
+            p = th / "corpus" / d.path
+            self.assertEqual((p.read_bytes(), os.lstat(str(p)).st_mtime), (d.data, B.file_time(d.date)), d.path)
+
+    def test_a_profile_there_is_refused_before_anything_is_written(self):
+        th = self.used_home(profile=True)
+        before = sorted(str(p) for p in th.rglob("*"))
+        out = th.parent / "out-2"
+        with self.assertRaises(B.Refused) as cm:
+            B.Runner(self.args(th, out)).run()
+        self.assertEqual(str(cm.exception), "%s has a profile already" % th)
+        self.assertFalse(out.exists())
+        self.assertEqual(sorted(str(p) for p in th.rglob("*")), before)
+
+    def test_the_sets_corpus_there_is_kept(self):
+        th = self.used_home()
+        out = th.parent / "out-2"
+        with mock.patch.object(B, "find_tool", return_value=None):
+            with self.assertRaises(B.CheckFailed) as cm:
+                B.Runner(self.args(th, out)).run()
+        says = "pdftotext isn't there: hayfind reads PDFs with poppler's pdftotext (brew install poppler)"
+        self.assertEqual(str(cm.exception), says)
+        self.assertEqual(json.loads((out / "result-failed.json").read_text(encoding="utf-8"))["failed"],
+                         "CheckFailed: " + says)
+        self.corpus_is_the_sets(th)
+
+    def test_other_bytes_there_fail_the_run_and_stay_as_they_are(self):
+        outside = self.tmpdir() / "outside.txt"
+        outside.write_text("not the set's", encoding="utf-8")
+        first = sorted(d.path for d in self.set.docs)[0]
+        for how in ("bytes", "link", "folder link", "corpus link"):
+            th = self.used_home()
+            p = th / "corpus" / first
+            if how == "bytes":
+                p.write_bytes(p.read_bytes() + b"\n")
+            elif how == "link":
+                p.unlink()
+                os.symlink(str(outside), str(p))
+            else:
+                link = p.parent if how == "folder link" else th / "corpus"
+                shutil.rmtree(str(link))
+                os.symlink(str(outside.parent), str(link))
+            out = th.parent / "out-2"
+            with self.assertRaises(B.CheckFailed, msg=how) as cm:
+                B.Runner(self.args(th, out)).run()
+            self.assertEqual(str(cm.exception), B.OTHER_BYTES, how)
+            self.assertEqual(json.loads((out / "result-failed.json").read_text(encoding="utf-8"))["failed"],
+                             "CheckFailed: " + B.OTHER_BYTES, how)
+            self.assertEqual(sorted(os.listdir(str(outside.parent))), ["outside.txt"], how)
+            self.assertEqual(outside.read_text(encoding="utf-8"), "not the set's", how)
+
+    def test_a_failure_naming_the_test_home_is_recorded_by_its_kind(self):
+        d = self.tmpdir()
+        th, out = d / "th", d / "out"
+
+        def write_set(s, corpus, *args, **kw):
+            raise FileExistsError(17, "File exists", os.path.join(str(corpus), "x.pdf"))
+        with mock.patch.object(B, "write_set", write_set):
+            with self.assertRaises(FileExistsError):
+                B.Runner(self.args(th, out)).run()
+        rec = json.loads((out / "result-failed.json").read_text(encoding="utf-8"))
+        self.assertEqual(rec["failed"], "FileExistsError")
+        self.assertNotIn(str(d), json.dumps(rec))
 
 
 @unittest.skipUnless(have("pdftotext"), "needs poppler's pdftotext")
