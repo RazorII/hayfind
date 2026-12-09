@@ -238,6 +238,27 @@ class TestSkippedBesideAFault(unittest.TestCase):
             self.assertEqual((rc, res["ok"], res.get("failed")), (1, False, "reader"))
             self.assertEqual(len(res["readers_refused"]), 1)
 
+# ====================================================================== collect's private folder helper
+
+
+class TestPrivateDir(unittest.TestCase):
+    """_private_dir closes a folder that lets others in and never makes one: the stores folder is made by
+    statefolder.make, before or after."""
+
+    def test_it_closes_a_wide_folder_and_never_makes_one(self):
+        base = RS.tmpdir("hf-pd-")
+        self.addCleanup(shutil.rmtree, str(base), True)
+        wide = base / "wide"
+        wide.mkdir(mode=0o755)
+        os.chmod(str(wide), 0o755)
+        L._private_dir(wide)
+        self.assertEqual(oct(wide.stat().st_mode & 0o777), oct(0o700))
+        missing = base / "missing"
+        self.assertIsNone(L._private_dir(missing))
+        self.assertFalse(os.path.lexists(str(missing)))
+        with self.assertRaises(TypeError):
+            L._private_dir(missing, make=True)       # no branch that makes it
+
 
 if __name__ == "__main__":
     unittest.main()

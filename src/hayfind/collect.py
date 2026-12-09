@@ -507,19 +507,13 @@ def _stores_for(name, builtin):
     return d
 
 
-def _private_dir(path, make=True):
-    """`path` as a folder only its owner can enter: made 0700 when missing (make), chmod'ed to 0700 when it
-    lets anyone else in. A link is left as it is (chmod would follow it). Raises OSError."""
+def _private_dir(path):
+    """`path` chmod'ed to 0700 when it is a folder that lets anyone else in; a missing one is left missing
+    (statefolder.make makes them). A link is left as it is (chmod would follow it). Raises OSError."""
     try:
         st = os.lstat(str(path))
     except FileNotFoundError:
-        if not make:
-            return
-        try:
-            os.mkdir(str(path), 0o700)
-        except FileExistsError:
-            pass
-        st = os.lstat(str(path))
+        return
     if stat.S_ISDIR(st.st_mode) and stat.S_IMODE(st.st_mode) & 0o077:
         os.chmod(str(path), 0o700)
 
@@ -805,7 +799,7 @@ def _run(sources, full, limit, verify_access, deadline, allow_deletes):
                 G.check_root(str(r))
         _sweep_staging()
         SF.make(staging, C.HOME, exclusive=True)         # staging/ and this run's own folder (new), each 0700
-        _private_dir(C.P.stores, make=False)            # whatever made it first, it is 0700 before a reader runs
+        _private_dir(C.P.stores)                        # whatever made it first, it is 0700 before a reader runs
         db = C.open_index()
         access = access_probe(sources, verify_access, stats)
         bad = sorted(s for s, v in access.items() if v in BAD_ACCESS and _required(db, s, v))
