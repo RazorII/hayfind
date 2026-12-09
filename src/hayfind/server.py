@@ -11,7 +11,8 @@ connection has --read-timeout seconds to send its request line, so a stuck clien
     {"v":1,"op":"ping"} · {"v":1,"op":"status"} · {"v":1,"op":"shutdown"}
     {"v":1,"op":"search","query":"…","mode":"full|fast|exact","scope":{…Scope…},"k":8,
      "asker":"claude-session","initiator":"owner","session_id":"…","log":true,"fallback_exact":false}
-    {"v":1,"op":"show","doc_id":"…","chunk":null} · {"v":1,"op":"forget","doc_id":"…"}
+    {"v":1,"op":"show","doc_id":"…","chunk":null,"asker":"cli","session_id":"…","log":true}
+    {"v":1,"op":"forget","doc_id":"…"}
     {"v":1,"op":"mark","search_id":12|"last","outcome":"used","docs":["1"],"found":null,"note":null,
      "asker":"cli","session_id":"…"} · {"v":1,"op":"history","limit":20}
 
@@ -985,7 +986,9 @@ class Server(object):
         """One document: the documents row (extra parsed), its tags, its chunks (one, with `chunk`), its quality
         flags and its reader's source object. `doc_id` takes anything resolve_doc does (a doc id, a path, a URL, a
         session or its prefix). A document that doesn't match, or that the asker may not see, is {"ok": true,
-        "doc": null} alike."""
+        "doc": null} alike. For the owner, unless `log` is false, the read is kept with the search of the same
+        `asker` and `session_id` that showed the document (searchlog.record_open); a show that names no asker keeps
+        none, and a log that can't take it never fails the read."""
         ref = req.get("doc_id")
         if not isinstance(ref, str) or not ref.strip():
             return {"ok": False, "error": "bad-request", "detail": "show takes a doc_id"}
@@ -1019,6 +1022,13 @@ class Server(object):
                 d[field] = obj
         finally:
             db.close()
+        if owner and "asker" in req and req.get("log", True):
+            try:                                                  # a log failure never fails the read
+                from hayfind import searchlog
+                searchlog.record_open(doc, str(req.get("asker") or "cli"), req.get("session_id") or None)
+            except Exception as e:                                # noqa: BLE001
+                traceback.print_exc()
+                C.log_event("server_log_failed", error="%s: %s" % (type(e).__name__, e))
         return {"ok": True, "doc": d}
 
     def op_mark(self, req, owner=True):

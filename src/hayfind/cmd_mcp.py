@@ -592,9 +592,11 @@ def tool_read(srv, args, deadline, call=None):
     tries = [doc]
     if _as_sent(raw) != doc and _good_doc_id(_as_sent(raw)):
         tries.append(_as_sent(raw))
+    from hayfind import cmd_search as CS
+    log = srv.log and CS.owner_initiator() is not None
     d = None
     for doc_id in tries:
-        resp = ask("show", deadline, doc_id=doc_id, chunk=None)
+        resp = ask("show", deadline, doc_id=doc_id, chunk=None, asker=srv.asker, session_id=None, log=log)
         if not resp.get("ok"):
             raise _refused(resp, "read")
         d = resp.get("doc")

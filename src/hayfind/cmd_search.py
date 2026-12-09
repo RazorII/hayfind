@@ -283,7 +283,8 @@ def cmd_show(a):
         return die(EXIT_NO_INDEX, "no index at %s (run collect first)" % C.P.index_db)
     from hayfind import client
     try:
-        resp = client.request("show", doc_id=a.doc, chunk=a.chunk)
+        resp = client.request("show", doc_id=a.doc, chunk=a.chunk, asker=asker_now(),
+                              session_id=os.environ.get("CLAUDE_CODE_SESSION_ID") or None)
     except client.ServerError as e:
         return die(EXIT_SERVER, str(e))
     if not resp.get("ok"):

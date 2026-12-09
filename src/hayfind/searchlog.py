@@ -1,9 +1,9 @@
 """searchlog.py: the real-use log.
 
 Every search is a row in ~/.hayfind/log.db: the question, who asked and why, the scope, the vector
-order, the reranked order, what was shown. Outcomes come from `mark`. A re-ask from the same session within
-15 minutes that means nearly the same thing is marked `reworded` automatically, as a count only: an
-inferred mark never carries an answer, so only explicit marks enter the scored set replay and report use.
+order, the reranked order, what was shown. Outcomes come from `mark`, reads from `show`. A re-ask from the
+same session within 15 minutes that means nearly the same thing is marked `reworded` automatically, as a count
+only: an inferred mark never carries an answer, so only explicit marks enter the scored set replay and report use.
 
 stdlib only (the server, the client and replay all call it); runs on /usr/bin/python3 3.9.6 and the venv.
 The log is private: nothing here prints a query except to the person who asked, and only the owner reads it
@@ -25,7 +25,7 @@ from pathlib import Path
 
 from hayfind import common as C
 
-SCHEMA_VERSION = "1"
+SCHEMA_VERSION = "2"
 
 # Who asked for a search: the owner, a session on its own, or nobody said. The owner's name is the profile's
 # log.owner_initiator, "owner" when it names none (or names one of the other two). A log.db this code makes has
@@ -100,6 +100,12 @@ CREATE TABLE IF NOT EXISTS outcomes(
   by        TEXT, note TEXT);
 CREATE INDEX IF NOT EXISTS outcomes_search ON outcomes(search_id);
 
+CREATE TABLE IF NOT EXISTS opens(
+  search_id INTEGER NOT NULL REFERENCES searches(search_id),
+  doc_id    TEXT NOT NULL,
+  ts        TEXT NOT NULL,
+  PRIMARY KEY(search_id, doc_id));
+
 CREATE TABLE IF NOT EXISTS replays(
   search_id INTEGER NOT NULL, method TEXT NOT NULL,
   answer    TEXT NOT NULL,
@@ -153,11 +159,11 @@ def open_log(readonly=False):
         have = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").fetchone()
         v = db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone() if have else None
         if not v or v[0] != SCHEMA_VERSION:
-            if v and v[0] > SCHEMA_VERSION:
+            if v and (int(v[0]) > int(SCHEMA_VERSION) if str(v[0]).isdecimal() else v[0] > SCHEMA_VERSION):
                 raise RuntimeError("log.db schema %s is newer than this code (%s): run deploy" % (v[0], SCHEMA_VERSION))
             db.commit()
             db.executescript("BEGIN IMMEDIATE;" + SCHEMA +
-                             "INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', '%s');COMMIT;"
+                             "INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', '%s');COMMIT;"
                              % SCHEMA_VERSION)
     return db
 
@@ -393,6 +399,38 @@ def last_search(session_id=None, asker=None, db=None):
             r = db.execute("SELECT search_id FROM searches WHERE asker=? ORDER BY search_id DESC LIMIT 1",
                            (asker,)).fetchone()
         return _row(db, r[0]) if r else None
+    finally:
+        if own:
+            db.close()
+
+
+def record_open(doc_id, asker, session_id, db=None):
+    """A read of `doc_id` (a show: the command line's, or an app's read) kept with the search that showed it: the
+    newest search with the same asker and session (both may be None), asked full or fast, at most REWORD_WINDOW_S
+    before now, whose shown holds the document gets one opens row (the document's id and the time; a second read
+    adds nothing). Returns that search's id, or None when no search matches, and then writes nothing. Makes no
+    log.db where there is none, and waits at most a second for a busy log (then sqlite3.OperationalError). The
+    server keeps a failure here from the read."""
+    own = db is None
+    if own and not C.P.log_db.exists():
+        return None
+    ts = C.now_iso()
+    db = db or open_log()
+    try:
+        if own:
+            db.execute("PRAGMA busy_timeout=1000")                # a busy log drops the read: never hold the server
+        hit = None
+        for sid, shown in db.execute(                          # seconds between the two times, offsets read
+                "SELECT search_id, shown FROM searches WHERE asker=? AND session_id IS ? AND mode IN ('full','fast') "
+                "AND CAST(strftime('%s', ?) AS INTEGER) - CAST(strftime('%s', ts) AS INTEGER) BETWEEN 0 AND ? "
+                "ORDER BY search_id DESC", (asker, session_id, ts, C.REWORD_WINDOW_S)).fetchall():
+            if doc_id in _loads(shown, []):
+                hit = sid
+                break
+        if hit is not None:
+            with db:
+                db.execute("INSERT OR IGNORE INTO opens(search_id, doc_id, ts) VALUES (?, ?, ?)", (hit, doc_id, ts))
+        return hit
     finally:
         if own:
             db.close()
