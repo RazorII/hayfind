@@ -221,8 +221,20 @@ def from_cell(env):
     return link + (", %s" % env["credit"] if env.get("credit") else "")
 
 
-def scifact_rows(rel, env):
-    """A row per search mode of the run: full first, then fast."""
+def _row(cells):
+    return "| %s |" % " | ".join(cells)
+
+
+def scifact_fused(r):
+    """A SciFact run's fused list (version 2): `fused` beside `search`, where the script's schema puts it, and only
+    there; None when the run has none."""
+    f = r.get("fused")
+    return f if isinstance(f, dict) else None
+
+
+def scifact_rows(rel, env, version=1):
+    """A row per search mode of the run: full first, then fast. From version 2 also exact, then the fast and exact
+    lists fused, with no times (hayfind's searches don't fuse), and MRR@10 after Recall@10."""
     r, mac = env["result"], env["mac"]
     b0 = (r.get("builds") or [{}])[0] if isinstance(r.get("builds"), list) else {}
     b0 = b0 if isinstance(b0, dict) else {}
@@ -230,8 +242,16 @@ def scifact_rows(rel, env):
     index = "%.1f min" % ((collect + embed) / 60.0) if _num(collect) and _num(embed) else "-"
     profile = r.get("profile") if isinstance(r.get("profile"), dict) else {}
     search = r.get("search") if isinstance(r.get("search"), dict) else {}
+
+    def row(models, mode, quality, times):
+        cells = ["[%s](%s)" % (env["date"], rel), mac_cell(mac), plain(mac.get("macos")), plain(env.get("hayfind")),
+                 models, plain(mode), _three(_get(quality, "ndcg@10")), _three(_get(quality, "recall@10"))]
+        if version > 1:
+            cells.append(_three(_get(quality, "mrr@10")))
+        return _row(cells + list(times) + [from_cell(env)])
+
     rows = []
-    for phase in ("full", "fast"):
+    for phase in ("full", "fast") if version == 1 else ("full", "fast", "exact"):
         p = search.get(phase)
         if not isinstance(p, dict):
             continue
@@ -240,11 +260,17 @@ def scifact_rows(rel, env):
         models = code(profile.get("embedder"))
         if mode == "full" and profile.get("reranker"):
             models += " and %s" % code(profile.get("reranker"))
-        rows.append("| [%s](%s) | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |" % (
-            env["date"], rel, mac_cell(mac), plain(mac.get("macos")), plain(env.get("hayfind")), models, plain(mode),
-            _three(_get(p, "quality", "ndcg@10")), _three(_get(p, "quality", "recall@10")), index,
-            _secs(_get(p, "cold", "client_ms")), _secs(_get(p, "warm", "client_ms", "p50")), from_cell(env)))
+        times = ((index, _secs(_get(p, "cold", "client_ms")), _secs(_get(p, "warm", "client_ms", "p50")))
+                 if phase != "exact" else ("-", "-", "-"))
+        rows.append(row(models, mode, p.get("quality"), times))
+    fused = scifact_fused(r) if version > 1 else None
+    if fused is not None:
+        rows.append(row(code(profile.get("embedder")), "fused", fused.get("quality"), ("-", "-", "-")))
     return rows
+
+
+def scifact_rows_2(rel, env):
+    return scifact_rows(rel, env, 2)
 
 
 # Belebele's languages, by the codes bench_belebele.py's pairs use.
@@ -252,9 +278,10 @@ LANGUAGES = {"en": "English", "es": "Spanish", "th": "Thai", "hu": "Hungarian", 
              "nb": "Norwegian Bokmal"}
 
 
-def belebele_rows(rel, env):
+def belebele_rows(rel, env, version=1):
     """A row per pair of languages of the run, in its order: the vectors' order, then the reranker's where the run
-    has one."""
+    has one. From version 2 the vectors' row also has the pair's fused list (the vectors' and the exact search's,
+    fused); the reranker's row has none."""
     r, mac = env["result"], env["mac"]
     models = r.get("models") if isinstance(r.get("models"), dict) else {}
     rows = []
@@ -270,10 +297,17 @@ def belebele_rows(rel, env):
             names = code(models.get("embedder"))
             if mode == "reranked":
                 names += " and %s" % code(models.get("reranker"))
-            rows.append("| [%s](%s) | %s | %s | %s | %s | %s | %s | %s | %s |" % (
-                env["date"], rel, mac_cell(mac), plain(env.get("hayfind")), names, langs, _three(q.get("mrr")),
-                _three(q.get("recall@1")), _three(q.get("recall@5")), from_cell(env)))
+            cells = ["[%s](%s)" % (env["date"], rel), mac_cell(mac), plain(env.get("hayfind")), names, langs,
+                     _three(q.get("mrr")), _three(q.get("recall@1")), _three(q.get("recall@5"))]
+            if version > 1:
+                f = e.get("fused") if mode == "vectors" and isinstance(e.get("fused"), dict) else {}
+                cells += [_three(f.get("mrr")), _three(f.get("recall@1")), _three(f.get("recall@5"))]
+            rows.append(_row(cells + [from_cell(env)]))
     return rows
+
+
+def belebele_rows_2(rel, env):
+    return belebele_rows(rel, env, 2)
 
 
 def pair_name(pair):
@@ -310,35 +344,54 @@ def runner_speed_rows(rel, env):
 SCIFACT_HEAD = ["| Date | Mac | macOS | hayfind | Models | Mode | nDCG@10 | Recall@10 | Index time | "
                 "First search (loads the model) | Later searches (median) | From |",
                 "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+SCIFACT_HEAD_2 = ["| Date | Mac | macOS | hayfind | Models | Mode | nDCG@10 | Recall@10 | MRR@10 | Index time | "
+                  "First search (loads the model) | Later searches (median) | From |",
+                  "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
 BELEBELE_HEAD = ["| Date | Mac | hayfind | Models | Questions, passages | MRR | Recall@1 | Recall@5 | From |",
                  "|---|---|---|---|---|---|---|---|---|"]
+BELEBELE_HEAD_2 = ["| Date | Mac | hayfind | Models | Questions, passages | MRR | Recall@1 | Recall@5 | Fused MRR | "
+                   "Fused Recall@1 | Fused Recall@5 | From |",
+                   "|---|---|---|---|---|---|---|---|---|---|---|---|"]
 RUNNER_SPEED_HEAD = ["| Date | Mac | macOS | Pair | Ollama | Osaurus | Checks held | Prefill | Decode | From |",
                      "|---|---|---|---|---|---|---|---|---|---|"]
 PRE_RELEASE = ("hayfind 0.0.0 is the pre-release of 0.1.0 that our runs of November installed, as "
                "[The runs](#the-runs) says.")
 
-# Each benchmark: its folder, its title in messages, its heading on the page and the line under it, its script, the
-# file its combine writes (contract, the versions this copy takes, and the run files' contract), and a reader per
-# result contract and version ever read: (the run's facts, its table's rows).
+# Each benchmark: its folder, its title in messages, its heading on the page, its script, the file its combine writes
+# (contract, the versions this copy takes, and the run files' contract), a reader per result contract and version
+# ever read: (the run's facts, its table's rows), and a table per result version: (the lines under its heading, its
+# head).
 BENCHMARKS = {
     "scifact": {
         "title": "SciFact", "heading": "SciFact", "script": "scripts/bench_scifact.py",
-        "intro": ["Each row is one search mode of one run. Index time is the first build's collect and embed."],
-        "head": SCIFACT_HEAD, "attachment": ("hayfind-bench-scifact-set", (1,)), "run": "hayfind-bench-scifact",
-        "readers": {("hayfind-bench-scifact", 1): (scifact_facts, scifact_rows)}},
+        "attachment": ("hayfind-bench-scifact-set", (1,)), "run": "hayfind-bench-scifact",
+        "readers": {("hayfind-bench-scifact", 1): (scifact_facts, scifact_rows),
+                    ("hayfind-bench-scifact", 2): (scifact_facts, scifact_rows_2)},
+        "tables": {
+            1: (["Each row is one search mode of one run. Index time is the first build's collect and embed."],
+                SCIFACT_HEAD),
+            2: (["Each row is one search mode of one run. Index time is the first build's collect and embed. The "
+                 "fused rows fuse the fast and exact lists, as Fused with exact search says; hayfind's searches don't "
+                 "fuse."], SCIFACT_HEAD_2)}},
     "belebele": {
         "title": "Belebele", "heading": "Belebele", "script": "scripts/bench_belebele.py",
-        "intro": ["Each row is one model, or a model and its reranker, on one pair of languages: the questions in the "
-                  "first, the passages in the second."],
-        "head": BELEBELE_HEAD, "attachment": ("hayfind-bench-belebele-set", (1,)), "run": "hayfind-bench-belebele",
-        "readers": {("hayfind-bench-belebele", 1): (belebele_facts, belebele_rows)}},
+        "attachment": ("hayfind-bench-belebele-set", (1,)), "run": "hayfind-bench-belebele",
+        "readers": {("hayfind-bench-belebele", 1): (belebele_facts, belebele_rows),
+                    ("hayfind-bench-belebele", 2): (belebele_facts, belebele_rows_2)},
+        "tables": {
+            1: (["Each row is one model, or a model and its reranker, on one pair of languages: the questions in the "
+                 "first, the passages in the second."], BELEBELE_HEAD),
+            2: (["Each row is one model, or a model and its reranker, on one pair of languages: the questions in the "
+                 "first, the passages in the second. The fused columns are measured, not shipped (Fused with exact "
+                 "search)."], BELEBELE_HEAD_2)}},
     "runner-speed": {
         "title": "runner speed", "heading": "Runner speed", "script": "scripts/bench_runner_speed.py",
-        "intro": ["Each row is one pair. Prefill and Decode are its Overall rows: Osaurus's rate over Ollama's, then "
-                  "the verdict, as", "[docs/runner-speed.md](runner-speed.md#reading-the-table) says."],
-        "head": RUNNER_SPEED_HEAD, "attachment": ("hayfind-bench-runner-speed-pair", (1,)),
-        "run": "hayfind-bench-runner-speed",
-        "readers": {("hayfind-bench-runner-speed-pair", 1): (runner_speed_facts, runner_speed_rows)}},
+        "attachment": ("hayfind-bench-runner-speed-pair", (1,)), "run": "hayfind-bench-runner-speed",
+        "readers": {("hayfind-bench-runner-speed-pair", 1): (runner_speed_facts, runner_speed_rows)},
+        "tables": {
+            1: (["Each row is one pair. Prefill and Decode are its Overall rows: Osaurus's rate over Ollama's, then "
+                 "the verdict, as", "[docs/runner-speed.md](runner-speed.md#reading-the-table) says."],
+                RUNNER_SPEED_HEAD)}},
 }
 ORDER = ("scifact", "belebele", "runner-speed")
 NO_RESULT = "No result yet."
@@ -430,12 +483,20 @@ def name_key(name):
     return (m.group(1), m.group(2), int(m.group(3))) if m else (name, "", 0)
 
 
+def reader_of(benchmark, contract, version):
+    """`benchmark`'s reader of the result `contract` at `version`, or None; a version is a whole number, never 2.0 or
+    true, which would read as 2 and 1."""
+    if not isinstance(version, int) or isinstance(version, bool):
+        return None
+    return BENCHMARKS[benchmark]["readers"].get((contract, version))
+
+
 def envelope_ok(benchmark, env):
     """Whether `env` is an envelope this copy reads, in `benchmark`'s folder."""
     mac = env.get("mac")
     source, issue, credit = env.get("source"), env.get("issue"), env.get("credit")
     return (env.get("benchmark") == benchmark
-            and (env.get("result_contract"), env.get("result_version")) in BENCHMARKS[benchmark]["readers"]
+            and reader_of(benchmark, env.get("result_contract"), env.get("result_version")) is not None
             and isinstance(env.get("date"), str) and DATE.fullmatch(env["date"]) is not None
             and isinstance(mac, dict) and isinstance(mac.get("model"), str) and MAC_MODEL.fullmatch(mac["model"])
             and ((source == "ours" and issue is None and credit is None)
@@ -451,18 +512,23 @@ def render(root):
         spec = BENCHMARKS[b]
         if not files[b] and not os.path.isfile(os.path.join(root, spec["script"])):
             continue                                  # a benchmark gets its heading with its script
-        lines += ["", "### %s" % spec["heading"], ""] + list(spec["intro"])
-        if b == "scifact" and any(env.get("hayfind") == "0.0.0" for _n, env in files[b]):
-            lines += ["", PRE_RELEASE]                # a paragraph of its own
-        lines.append("")
-        if not files[b]:
-            lines.append(NO_RESULT)
-            continue
-        versions = sorted({env["result_version"] for _n, env in files[b]}, reverse=True)
-        for i, v in enumerate(versions):
+        lines += ["", "### %s" % spec["heading"]]
+        # A table per version, the newest first, each under its own heading when there are two or more; with no
+        # file, the newest version's lines and no table.
+        versions = sorted({env["result_version"] for _n, env in files[b]}, reverse=True) or [max(spec["tables"])]
+        for v in versions:
+            intro, head = spec["tables"][v]
             if len(versions) > 1:
-                lines += (["", ] if i else []) + ["#### Version %d" % v, ""]
-            lines += list(spec["head"])
+                lines += ["", "#### Version %d" % v]
+            lines += [""] + list(intro)
+            if b == "scifact" and any(env.get("hayfind") == "0.0.0" for _n, env in files[b]
+                                      if env["result_version"] == v):
+                lines += ["", PRE_RELEASE]            # a paragraph of its own
+            lines.append("")
+            if not files[b]:
+                lines.append(NO_RESULT)
+                continue
+            lines += list(head)
             for name, env in files[b]:
                 if env["result_version"] == v:
                     rows = spec["readers"][(env["result_contract"], v)][1]
@@ -716,7 +782,7 @@ def check(root, o, say=print):
     planned = []
     for result in results:
         version = result.get("version")
-        reader = spec["readers"].get((result.get("contract"), version))
+        reader = reader_of(benchmark, result.get("contract"), version)
         if reader is None:
             raise failed("%s is %s version %s, which this copy of benchmark_results.py doesn't take"
                          % (name, _shown(result.get("contract")), _shown(version)))
