@@ -1410,6 +1410,70 @@ class TestRunJob(unittest.TestCase):
         self.assertEqual(len(step2), 1, calls)
         self.assertEqual(step2[0]["job_run"], run_id)
 
+    def test_the_page_collect_carries_the_jobs_run_too(self):
+        """The job exports its run id once, before any step, over whatever the caller's environment held, so
+        step 2's collect and step 3's `collect --source page` both carry the id the job's runs row has."""
+        r = self.w.run("run_job.sh", _HAYFIND_JOB_RUN="job-20000101-000000")
+        self.assertEqual(r.returncode, 0, r.stderr + self.w.job_log())
+        rows = [json.loads(l) for l in (self.w.ls / "runs.jsonl").read_text().splitlines()]
+        run_id = rows[-1][rows[-1].index("--run-id") + 1]
+        self.assertNotEqual(run_id, "job-20000101-000000")
+        calls = [json.loads(l) for l in (self.w.ls / "calls.jsonl").read_text().splitlines()]
+        page = [c for c in calls if c["argv"] == ["collect", "--source", "page"]]
+        self.assertEqual(len(page), 1, calls)
+        self.assertEqual({c["job_run"] for c in calls if c["argv"][:1] == ["collect"]}, {run_id})
+
+    def test_collects_6_on_a_tick_with_no_scheduler_answer_goes_on(self):
+        """With no usable answer from the scheduler the tick runs collect and pages only, and fails for the
+        scheduler. A 6 from collect there still lets pages and the page collect run, and the alert names the
+        scheduler, not collect."""
+        (self.w.pkg / "scheduler.py").unlink()                           # a deploy from before the scheduler
+        r = self.w.run("run_job.sh", STUB_COLLECT_RC=6)
+        log = self.w.job_log()
+        self.assertEqual(r.returncode, 1, r.stderr + log)
+        self.assertIn("step collect: exit 6\n", log)
+        self.assertIn("] collect: skipped the sources it couldn't read (alerted); the run goes on\n", log)
+        self.assertNotIn("collect failed: the run stops here", log)
+        calls = self.w.calls()
+        self.assertIn(["pages", "fetch", "--new", "--max", "60", "--retry"], calls)
+        self.assertIn(["collect", "--source", "page"], calls)
+        self.assertEqual(self.w.venv_calls(), [])
+        s = self.w.runs()[-1]
+        self.assertEqual((s["ok"], s["stats"]["reason"], s["stats"]["steps_failed"]), (0, "scheduler_error", 1))
+        failed = [a["body"] for a in self.w.alerts() if a["subject"] == PREFIX + "index job failed"]
+        self.assertTrue(failed and "scheduler(exit" in failed[-1] and "collect(exit" not in failed[-1], failed)
+
+    def test_collects_6_on_a_yield_tick_goes_on(self):
+        """On a tick that yields the GPU to a search, a 6 from collect still lets the steps without the GPU run;
+        the embed is deferred, and the run is ok."""
+        r = self.w.run("run_job.sh", STUB_COLLECT_RC=6, HAYFIND_FAKE_SEARCH="1")
+        log = self.w.job_log()
+        self.assertEqual(r.returncode, 0, r.stderr + log)
+        self.assertIn("] collect: skipped the sources it couldn't read (alerted); the run goes on\n", log)
+        self.assertIn(["collect", "--source", "page"], self.w.calls())
+        self.assertEqual(self.w.venv_calls(), [])
+        s = self.w.runs()[-1]
+        self.assertEqual((s["ok"], s["stats"]["mode"], s["stats"]["steps_failed"], s["stats"]["deferred_gpu"]),
+                         (1, "yield", 0, 1))
+        self.assertFalse(any(a["subject"] == PREFIX + "index job failed" for a in self.w.alerts()), self.w.alerts())
+
+    def test_collects_6_on_a_verify_run_goes_on(self):
+        """A `verify` manual run passes --verify-access to collect; a 6 from that collect goes on as a
+        scheduled tick's does."""
+        (self.w.ls / "run").mkdir(mode=0o700)
+        (self.w.ls / "run" / "manual-run").write_text("verify\n")
+        r = self.w.run("run_job.sh", STUB_COLLECT_RC=6, HAYFIND_FAKE_NOW="20:00")
+        log = self.w.job_log()
+        self.assertEqual(r.returncode, 0, r.stderr + log)
+        calls = self.w.calls()
+        self.assertIn(["collect", "--incremental", "--verify-access"], calls)
+        self.assertIn("] collect: skipped the sources it couldn't read (alerted); the run goes on\n", log)
+        self.assertIn(["collect", "--source", "page"], calls)
+        v = self.w.venv_calls()
+        self.assertTrue(any("hayfind-run embed run --model main " in l for l in v), v)
+        s = self.w.runs()[-1]
+        self.assertEqual((s["ok"], s["stats"]["steps_failed"]), (1, 0))
+
     def test_a_refused_root_is_a_failure_not_gpu_busy(self):
         """collect exits 5 when the guard refuses a root (a browser-profile marker or credential store under a
         source). That is no GPU wait: the run fails and alerts. So does a page-only
