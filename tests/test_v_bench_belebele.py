@@ -2,9 +2,10 @@
 models (HAYFIND_FAKE_MODELS=1), on a tiny invented dataset in two languages in a temp test home: the model process on
 this interpreter, the GPU lock taken and let go, both orders on the tier that has a reranker, the measures and the
 drops from English over English, the result file and its privacy check, the texts given to the model process removed
-afterwards, and combine and table on the runs. Then the ranking rules, through a stand-in hayfind package whose
-scores are set by hand: the vectors' order and its tie-break by passage id, and the reranker's order of the first
-DEPTH passages only, each cut to RR_CHARS.
+afterwards, and combine and table on the runs; each language's vector hashes, equal in two runs, and the class that
+loaded the model; the exact and fused blocks. Then the ranking rules, through a stand-in hayfind package whose scores
+are set by hand: the vectors' order and its tie-break by passage id, the reranker's order of the first DEPTH passages
+only, each cut to RR_CHARS, the exact lists its exact search gives, the index it searches, and the two lists fused.
 
     scripts/run-tests.sh test_v_bench_belebele
 
@@ -13,6 +14,8 @@ the test runner may run this file inside one already.
 """
 from __future__ import annotations
 
+import ast
+import hashlib
 import importlib.util
 import json
 import os
@@ -100,7 +103,7 @@ class TestTheWholeRun(unittest.TestCase):
     def test_the_result_file(self):
         r = self.read("large")
         self.assertEqual(r, self.results["large"])
-        self.assertEqual((r["contract"], r["version"], r["fake_models"]), ("hayfind-bench-belebele", 1, True))
+        self.assertEqual((r["contract"], r["version"], r["fake_models"]), ("hayfind-bench-belebele", 2, True))
         self.assertEqual(r["script_sha256"], B.SCRIPT_SHA256)
         self.assertRegex(r["date"], r"^\d{4}-\d{2}-\d{2}$")
         self.assertEqual(r["hayfind"]["version"], B.hayfind_version(str(PKG.parent)))
@@ -138,6 +141,33 @@ class TestTheWholeRun(unittest.TestCase):
             for mode in ("vectors", "reranked"):
                 self.assertEqual(e["drop"][mode], B.drop(en["ranks"][mode], e["ranks"][mode]))
 
+    def test_the_exact_and_fused_blocks(self):
+        for tier in ("large", "small"):
+            r = self.read(tier)
+            for e in r["pairs"]:
+                for mode in ("exact", "fused"):
+                    ranks = e["ranks"][mode]
+                    self.assertEqual(len(ranks), 8)
+                    self.assertTrue(all(x is None or 1 <= x <= 4 for x in ranks), ranks)
+                    self.assertEqual(e[mode], B.measures(ranks))
+                # four passages: the vectors' top 50 holds every one, so the fused list does too
+                self.assertTrue(all(isinstance(x, int) for x in e["ranks"]["fused"]))
+            for e in r["pairs"][:2]:                      # in one language each question shares words with its passage
+                self.assertEqual(e["exact"]["recall@1"], 1.0, e["pair"])
+                self.assertEqual(e["fused"]["recall@1"], 1.0, e["pair"])
+
+    def test_the_fingerprints_and_the_loaded_class(self):
+        for tier in ("large", "small"):
+            r = self.read(tier)
+            self.assertEqual(r["models"]["embedder_class"], "hayfind.models.FakeEmbedder")
+            prints = r["vectors_sha256"]
+            self.assertEqual(sorted(prints), ["en", "es"])                  # every language in the pairs
+            for lang in ("en", "es"):
+                self.assertEqual(sorted(prints[lang]), ["passages", "questions"])
+                for side in ("passages", "questions"):
+                    self.assertRegex(prints[lang][side], r"^[0-9a-f]{64}$")
+            self.assertNotEqual(prints["en"]["passages"], prints["es"]["passages"])
+
     def test_the_tier_without_a_reranker(self):
         r = self.read("small")
         self.assertEqual((r["models"]["embedder"], r["models"]["reranker"]), ("f2llm-v2-0.6b", None))
@@ -171,15 +201,108 @@ class TestTheWholeRun(unittest.TestCase):
         self.assertIn("Fake models", text)
 
 
+@unittest.skipUnless(B is not None, "scripts/ is only in a work tree")
+@unittest.skipUnless(numpy_there(), "the model process needs numpy")
+class TestTwoRuns(unittest.TestCase):
+    """Two fake runs of the same pairs give the same vector hashes and the same ranks; a language the pairs ask only
+    questions in has no passages' hash."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp(prefix="bb2-", dir="/tmp"))
+        data = write_data(cls.tmp / "data")
+        cls.results = {}
+        for label, pairs in (("a", "es>es,en>es,es>en"), ("b", "es>es,en>es,es>en"), ("c", "es>en")):
+            a = SimpleNamespace(data=str(data), test_home=str(cls.tmp / ("th-" + label)), tier="small", embedder=None,
+                                pairs=pairs, label=label, out=str(cls.tmp / ("out-" + label)),
+                                hayfind_src=str(PKG.parent), venv_python=sys.executable, hub=None, fake_models=True,
+                                gpu_lock_dir=None, share_gpu_lock=False, sandbox=False, accept_other_data=True)
+            cls.results[label] = B.Run(a).run()
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(str(cls.tmp), ignore_errors=True)
+
+    def test_two_runs_give_equal_hashes_and_ranks(self):
+        a, b = self.results["a"], self.results["b"]
+        self.assertEqual(a["vectors_sha256"], b["vectors_sha256"])
+        self.assertEqual([e["ranks"] for e in a["pairs"]], [e["ranks"] for e in b["pairs"]])
+
+    def test_a_language_with_questions_only(self):
+        c = self.results["c"]
+        self.assertEqual([e["pair"] for e in c["pairs"]], ["en>en", "es>en"])
+        self.assertIsNone(c["vectors_sha256"]["es"]["passages"])
+        self.assertEqual(c["vectors_sha256"]["es"]["questions"], self.results["a"]["vectors_sha256"]["es"]["questions"])
+        self.assertEqual(c["vectors_sha256"]["en"], self.results["a"]["vectors_sha256"]["en"])
+
+
+def real_schema():
+    """hayfind's own index schema (schema.SCHEMA), read from its source, for the stand-in's schema module."""
+    tree = ast.parse((PKG / "schema.py").read_text(encoding="utf-8"))
+    (sql,) = [n.value.value for n in tree.body if isinstance(n, ast.Assign)
+              and [getattr(t, "id", None) for t in n.targets] == ["SCHEMA"]]
+    return sql
+
+
+STANDIN_COMMON = """import hashlib
+
+DEPTH = 3
+RR_CHARS = 16
+
+
+def nfc(s):
+    return s
+
+
+def fts_text(s):
+    return s.upper()
+
+
+def sha256_text(s):
+    return hashlib.sha256(s.encode("utf-8")).hexdigest()
+
+
+def now_iso():
+    return "2026-01-01T00:00:00+00:00"
+
+
+class Scope(object):
+    pass
+"""
+
+STANDIN_EXACT = """import json
+import os
+
+from hayfind import models
+
+
+def exact_groups(db, query, scope, n=50, pool=300):
+    rows = db.execute("SELECT c.chunk_id, c.doc_id, c.text, f.body, c.seq, d.source, d.content_hash FROM chunks c"
+                      " JOIN fts f ON f.rowid = c.chunk_id JOIN documents d ON d.doc_id = c.doc_id"
+                      " ORDER BY c.chunk_id").fetchall()
+    with open(os.path.join(os.environ["TMPDIR"], "exact-calls.jsonl"), "a", encoding="utf-8") as f:
+        f.write(json.dumps([query, n, type(scope).__name__, [list(r[2:]) for r in rows]]) + "\\n")
+    at = {r[2]: r for r in rows}
+    groups = [{"rep": at[t][1], "docs": [at[t][1]], "best_chunk": at[t][0], "score": None}
+              for t in models.TABLE.get("exact", {}).get(query, [])]
+    return groups[:n], [query], "terms"
+"""
+
 # A stand-in hayfind package for the ranking rules: its embedder gives each text the vector a table names, so every
 # score is set by hand (one passage per axis, so a question's vector is its scores), a passage's from the documents'
 # side only and a question's from the questions' side only (each side's call written down), and its reranker scores
-# a passage only by its text cut to RR_CHARS, writing down what each call was given. The depth is 3, not 20.
+# a passage only by its text cut to RR_CHARS, writing down what each call was given. The depth is 3, not 20. Its
+# exact search gives each question the passages the table lists for it, in that order, writing down what each call
+# was given and the index it searched; that index has hayfind's own schema, and its FTS text is the passage's in
+# capitals (the stand-in's fts_text).
 STANDIN = {
     "__init__.py": '__version__ = "0.0.0"\n',
     "tiers.json": json.dumps({"tiers": [{"name": "large", "embedder": "standin-embed",
                                          "reranker": "standin-rerank"}], "models": {}}) + "\n",
-    "common.py": "DEPTH = 3\nRR_CHARS = 16\n",
+    "common.py": STANDIN_COMMON,
+    "schema.py": ("SCHEMA = %r\n\n\ndef on_open(db, readonly):\n    if not readonly:\n"
+                  "        db.executescript(SCHEMA)\n" % real_schema()),
+    "exact.py": STANDIN_EXACT,
     "gpu.py": ("class GpuLock(object):\n"
                "    def __init__(self, holder, tags):\n"
                "        self.holder, self.tags = holder, tags\n\n"
@@ -257,13 +380,26 @@ class TestTheRankingRules(unittest.TestCase):
             y: ({y: .9, "A": .5, "B": .4}, {y: .9, "A": .1, "B": .1}, (1, 1)),
         }
         cls.expect = {mode: [scenes[c][2][k] for c in LETTERS] for k, mode in enumerate(("vectors", "reranked"))}
+        # the question's passage: (its exact list, the ranks: exact, fused); fused by hand, k 60, ranks from 1
+        lists = {
+            "A": ([], (None, 1)),                     # no exact hit: the fused list is the vectors' list
+            "B": (["B"], (1, 1)),                     # 1/62 + 1/61 over A's 1/61
+            "C": (["D", "C"], (2, 2)),                # D: 1/64 + 1/61 = 125/3904 over C: 1/63 + 1/62 = 125/3906
+            "D": (["E", "A"], (None, 5)),             # A, E (1/65 + 1/61), B, C, then D at its 1/64
+            x: ([x], (1, 1)),                         # first by both
+            y: ([x, y], (2, 1)),                      # y: 1/61 + 1/62 over x's 1/61 and at best 1/64
+        }
+        cls.expect.update({mode: [lists[c][1][k] for c in LETTERS] for k, mode in enumerate(("exact", "fused"))})
         cls.questions = ["What does passage %s tell of?" % c for c in LETTERS]
         cls.texts = texts
-        table = {"docs": {}, "queries": {}, "reranker": {}}
+        cls.pids = pids
+        table = {"docs": {}, "queries": {}, "reranker": {}, "exact": {}}
         for k, c in enumerate(LETTERS):
             table["docs"][texts[c]] = [1.0 if i == k else 0.0 for i in range(len(LETTERS))]
             table["queries"][cls.questions[k]] = [scenes[c][0].get(o, 0.0) for o in LETTERS]
             table["reranker"][cls.questions[k]] = {texts[o][:16]: s for o, s in scenes[c][1].items()}
+            table["exact"][cls.questions[k]] = [texts[o] for o in lists[c][0]]
+        cls.table = table
         cls.src = src = cls.tmp / "src"
         (src / "hayfind").mkdir(parents=True)
         for name, body in STANDIN.items():
@@ -283,10 +419,42 @@ class TestTheRankingRules(unittest.TestCase):
                      (cls.tmp / "th" / "tmp" / "reranker-calls.jsonl").read_text(encoding="utf-8").splitlines()]
         cls.embeds = [json.loads(line) for line in
                       (cls.tmp / "th" / "tmp" / "embed-calls.jsonl").read_text(encoding="utf-8").splitlines()]
+        cls.exacts = [json.loads(line) for line in
+                      (cls.tmp / "th" / "tmp" / "exact-calls.jsonl").read_text(encoding="utf-8").splitlines()]
 
     @classmethod
     def tearDownClass(cls):
         shutil.rmtree(str(cls.tmp), ignore_errors=True)
+
+    def test_the_exact_and_fused_ranks(self):
+        (pair,) = self.result["pairs"]
+        self.assertEqual(pair["ranks"]["exact"], self.expect["exact"])
+        self.assertEqual(pair["ranks"]["fused"], self.expect["fused"])
+        self.assertEqual(pair["exact"], B.measures(self.expect["exact"]))
+        self.assertEqual(pair["fused"], B.measures(self.expect["fused"]))
+
+    def test_each_question_is_searched_once_over_one_document_per_passage(self):
+        by_id = [t for _p, t in sorted((B.pid_of(t), t) for t in self.texts.values())]
+        self.assertEqual([c[0] for c in self.exacts], self.questions)     # each question once, its own text
+        self.assertEqual({(c[1], c[2]) for c in self.exacts}, {(50, "Scope")})   # its top 50, every source
+        for c in self.exacts:
+            rows = c[3]
+            self.assertEqual([r[0] for r in rows], by_id)                 # one chunk each, in the passages' id order
+            self.assertEqual([r[1] for r in rows], [t.upper() for t in by_id])   # its FTS row through fts_text
+            self.assertEqual({r[2] for r in rows}, {0})                   # the document's only chunk
+            self.assertEqual({r[3] for r in rows}, {"file"})
+            self.assertEqual(len({r[4] for r in rows}), 6)                # no two fold
+
+    def test_the_fingerprints_are_the_vectors_bits_and_the_class_the_embedders(self):
+        import numpy as np
+        by_id = [t for _p, t in sorted((B.pid_of(t), t) for t in self.texts.values())]
+
+        def sha(rows):
+            return hashlib.sha256(np.asarray(rows, dtype="<f4").tobytes()).hexdigest()
+        self.assertEqual(self.result["vectors_sha256"],
+                         {"en": {"passages": sha([self.table["docs"][t] for t in by_id]),
+                                 "questions": sha([self.table["queries"][q] for q in self.questions])}})
+        self.assertEqual(self.result["models"]["embedder_class"], "hayfind.models.Embedder")
 
     def test_the_vectors_order_breaks_a_tie_by_the_passages_id(self):
         (pair,) = self.result["pairs"]
@@ -362,8 +530,7 @@ class TestAPassagePastTheDepth(unittest.TestCase):
         src = cls.tmp / "src"
         (src / "hayfind").mkdir(parents=True)
         for name, body in STANDIN.items():
-            (src / "hayfind" / name).write_text(body if name != "common.py" else "DEPTH = 20\nRR_CHARS = 16\n",
-                                                encoding="utf-8")
+            (src / "hayfind" / name).write_text(body.replace("DEPTH = 3\n", "DEPTH = 20\n"), encoding="utf-8")
         (src / "hayfind" / "table.json").write_text(json.dumps(table), encoding="utf-8")
         (cls.tmp / "data").mkdir()
         rows = [{"link": "passage-%02d" % k, "question_number": 1, "question": questions[k], "flores_passage": texts[k]}

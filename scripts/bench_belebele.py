@@ -37,10 +37,14 @@ sandboxes it already: sandboxes don't nest), so nothing downloads, and it takes 
 the test home's own lock, or with --gpu-lock-dir DIR --share-gpu-lock the lock folder of a hayfind that runs on this
 Mac, so the two never hold models at once.
 
-What it measures, for each pair of languages (the questions' language, then the passages'): MRR (the mean of one
-over the rank of the right passage), Recall@1 and Recall@5; the pair's drop from English questions over English
-passages on the same questions (the MRR difference, how many questions each side ranked better, and the two-sided
-sign test's p); the time to load the models, to embed and to rerank, and the model process's peak memory.
+What it measures, for each pair of languages (the questions' language, then the passages'): MRR (the mean of one over
+the rank of the right passage), Recall@1 and Recall@5; the same three for hayfind's exact search over the pair's
+passages (each question's top 50) and for the two lists fused by reciprocal rank fusion (k 60, equal weights; a
+passage in neither top 50 counts 0), which hayfind's own searches don't do; the pair's drop from English questions
+over English passages on the same questions (the MRR difference, how many questions each side ranked better, and the
+two-sided sign test's p); for each language, the SHA-256 of its passages' and of its questions' vectors (float32), so
+two runs can be compared bit for bit, and the class that loaded the model; the time to load the models, to embed and
+to rerank, and the model process's peak memory.
 
 What it writes: OUT/result.json (the schema below; a Mac is named by its model, chip, memory and macOS version only,
 never a host name, account or path, and the file is refused if any of those appear in it), OUT/result-failed.json
@@ -52,16 +56,18 @@ the home folder syncs (iCloud Drive, Google Drive, My Drive, Dropbox, OneDrive o
 the home folder that holds an index.db; and a test home that isn't empty, so each run needs a test home of its own.
 It never sets a state folder outside the test home, loads no job into launchd and starts no hayfind server.
 
-result.json (contract "hayfind-bench-belebele", version 1):
+result.json (contract "hayfind-bench-belebele", version 2):
     run, fake_models, date (the UTC day the run ended), wall_s, machine{model, chip, memory_gb, macos, macos_build,
     arch}, hayfind{wheel_sha256, version}, dataset{repo, revision, licence, files{lang: sha256}, hashes_match,
-    questions, passages, questions_sha256}, models{tier, embedder, embedder_tag, dtype, dim, reranker, reranker_tag,
-    depth}, gpu_lock,
-    pairs[{pair, q_lang, p_lang, n, vectors{mrr, recall@1, recall@5}, reranked{...} or null,
+    questions, passages, questions_sha256}, models{tier, embedder, embedder_tag, embedder_class, dtype, dim, reranker,
+    reranker_tag, depth}, gpu_lock, vectors_sha256{lang: {passages, questions}},
+    pairs[{pair, q_lang, p_lang, n, vectors{mrr, recall@1, recall@5}, reranked{...} or null, exact{...}, fused{...},
            drop{vectors{mrr, english_better, other_better, sign_p}, reranked{...} or null} or null,
-           ranks{vectors[...], reranked[...] or null}}],
+           ranks{vectors[...], reranked[...] or null, exact[...], fused[...]}}],
     timings{gpu_wait_s, load_s, embed_s, rerank_load_s, rerank_s, model_process_s, peak_footprint_mb}, notes[],
     script_sha256
+
+An exact or fused rank is null for a passage outside that list.
 
 A pair's ranks are the rank of each question's passage, in the order of the questions' ids sorted (the SHA-256 of
 that list is questions_sha256), so two runs compare question by question. In hayfind, wheel_sha256 is null, since
@@ -72,7 +78,7 @@ The version goes up whenever a change to this script measures or judges differen
 The published set. `combine` puts several runs' result.json files into one file, the one to attach to a Belebele
 report: {"contract": "hayfind-bench-belebele-set", "version": 1, "runs": [result, ...]}, the runs in the order of
 their labels, the keys sorted. Each input must be a finished run with real models on Belebele's published files
-(contract "hayfind-bench-belebele", version 1, fake_models false, not failed, hashes_match "match"), every label
+(contract "hayfind-bench-belebele", version 2, fake_models false, not failed, hashes_match "match"), every label
 different, every run from the same Mac. It is refused if it names the account's home folder, any /Users/<name>/
 path (the Shared folder's too), a /Users/<name> with no slash after it other than the Shared folder, the account's
 name, its full name or a word of it of four letters or more, this Mac's host name, computer name or local host name,
@@ -109,9 +115,10 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from fractions import Fraction
 from pathlib import Path
 
-SCRIPT_VERSION = 1
+SCRIPT_VERSION = 2
 
 
 def _own_sha256():
@@ -156,6 +163,7 @@ DEFAULT_PAIRS = ",".join(["%s>%s" % (x, x) for x in LANGS]
                          + ["%s>%s" % p for x in LANGS[1:] for p in (("en", x), (x, "en"))])
 BASE = ("en", "en")           # the pair every drop is measured from
 RECALL_AT = (1, 5)
+TOP = 50                      # each question's exact and vector lists that are fused: hayfind's server caps k at 50
 PAUSE_S = 0.5
 GPU_WAIT_S = 3600
 EXIT_GPU_BUSY = 5
@@ -226,14 +234,35 @@ def read_json(path):
 
 
 def measures(ranks):
-    """{mrr, recall@1, recall@5} of a list of ranks (1 is first), each rounded to 4 places."""
+    """{mrr, recall@1, recall@5} of a list of ranks (1 is first), each rounded to 4 places. A rank of None, a
+    passage outside an exact or fused list, counts 0 in each."""
     n = len(ranks)
     if not n:
         return {"mrr": None, "recall@1": None, "recall@5": None}
-    out = {"mrr": round(sum(1.0 / r for r in ranks) / n, 4)}
+    out = {"mrr": round(sum(1.0 / r for r in ranks if r is not None) / n, 4)}
     for k in RECALL_AT:
-        out["recall@%d" % k] = round(sum(1 for r in ranks if r <= k) / float(n), 4)
+        out["recall@%d" % k] = round(sum(1 for r in ranks if r is not None and r <= k) / float(n), 4)
     return out
+
+
+def fuse(fast_ids, exact_ids, k=60):
+    """The two lists fused by reciprocal rank fusion with equal weights: a document gets 1 / (k + its rank) from
+    each list that holds it, ranks counted from 1, and the sums order the union of the two lists, the higher first;
+    a tie goes to the better fast rank, then the better exact rank, then the smaller id (a document missing from a
+    list ranks below every document in it). The sums are exact fractions, so no order depends on rounding. A new
+    list; neither list given is changed."""
+    score, fast_rank, exact_rank = {}, {}, {}
+    for ranked, rank_of in ((fast_ids, fast_rank), (exact_ids, exact_rank)):
+        for rank, d in enumerate(ranked, 1):
+            rank_of[d] = rank
+            score[d] = score.get(d, 0) + 1 / Fraction(k + rank)
+    absent = len(fast_ids) + len(exact_ids) + 1
+    return sorted(score, key=lambda d: (-score[d], fast_rank.get(d, absent), exact_rank.get(d, absent), d))
+
+
+def rank_in(ranked, item):
+    """`item`'s rank in the list `ranked` (1 is first), or None when the list doesn't hold it."""
+    return ranked.index(item) + 1 if item in ranked else None
 
 
 def sign_p(a, b):
@@ -833,7 +862,9 @@ class Run(object):
     def fill(self, result, got, n_q, n_p):
         """The measures, from the model process's ranks."""
         result["models"].update({"embedder_tag": got.get("embedder_tag"), "reranker_tag": got.get("reranker_tag"),
-                                 "dtype": got.get("dtype"), "dim": got.get("dim"), "depth": got.get("depth")})
+                                 "dtype": got.get("dtype"), "dim": got.get("dim"), "depth": got.get("depth"),
+                                 "embedder_class": got.get("embedder_class")})
+        result["vectors_sha256"] = got.get("vectors_sha256")
         result["timings"] = {k: got.get(k) for k in ("gpu_wait_s", "load_s", "embed_s", "rerank_load_s", "rerank_s",
                                                      "model_process_s", "peak_footprint_mb")}
         ranks = got.get("ranks") or {}
@@ -843,18 +874,22 @@ class Run(object):
             name = "%s>%s" % (q, p)
             r = ranks.get(name) or {}
             modes = {}
-            for mode in ("vectors", "reranked"):
+            for mode in ("vectors", "reranked", "exact", "fused"):
                 xs = r.get(mode)
                 if xs is None and (mode == "reranked" and not self.reranker):
                     modes[mode] = None
                     continue
+                listed = mode in ("exact", "fused")          # a top-50 list, or two fused: a passage may be outside
+                last = min(n_p, {"exact": TOP, "fused": 2 * TOP}.get(mode, n_p))
                 if not (isinstance(xs, list) and len(xs) == n_q
-                        and all(isinstance(x, int) and not isinstance(x, bool) and 1 <= x <= n_p for x in xs)):
+                        and all((x is None and listed) or (isinstance(x, int) and not isinstance(x, bool)
+                                                            and 1 <= x <= last) for x in xs)):
                     raise CheckFailed("the model process gave no %s ranks for %s" % (mode, name))
                 modes[mode] = xs
             entry = {"pair": name, "q_lang": q, "p_lang": p, "n": n_q,
                      "vectors": measures(modes["vectors"]),
                      "reranked": measures(modes["reranked"]) if modes["reranked"] is not None else None,
+                     "exact": measures(modes["exact"]), "fused": measures(modes["fused"]),
                      "ranks": modes, "drop": None}
             pairs.append(entry)
         base = pairs[0]
@@ -881,10 +916,77 @@ class Run(object):
 # ------------------------------------------------------------------ the model process (hayfind's model Python)
 
 
+def vectors_sha256(P, Q):
+    """{lang: {"passages", "questions"}}: the SHA-256 of each language's vectors as little-endian float32, the
+    passages in their ids' order and the questions in theirs, so two runs compare bit for bit; None for a side the
+    pairs don't embed."""
+    import numpy as np
+
+    def sha(X):
+        return hashlib.sha256(np.ascontiguousarray(X, dtype="<f4").tobytes()).hexdigest()
+    return {lang: {"passages": sha(P[lang]) if lang in P else None, "questions": sha(Q[lang]) if lang in Q else None}
+            for lang in sorted(set(P) | set(Q))}
+
+
+def loaded_class(emb):
+    """The module and name of the class that holds the embedder's weights: for a SentenceTransformer, its first
+    module's model (`model`, or `auto_model` before Sentence Transformers 6), else that module; for another
+    embedder (hayfind's stand-in models), its own class."""
+    st = getattr(emb, "model", None)
+    inner = emb
+    if st is not None:
+        first = st[0]
+        inner = getattr(first, "model", None)
+        if inner is None:
+            inner = getattr(first, "auto_model", None)
+        if inner is None:
+            inner = first
+    return "%s.%s" % (type(inner).__module__, type(inner).__qualname__)
+
+
+def exact_lists(spec, folder):
+    """{pair: each question's exact list}: hayfind's exact search (exact.exact_groups with every source in scope,
+    as the server's exact mode asks it for its top 50) of each question over the pair's passages, the passages'
+    indices, best first, at most TOP. It searches an index with hayfind's own schema, one per passage language, made
+    in `folder`: one document of one chunk per passage, in their ids' order, the chunk the passage's text and its
+    FTS row C.fts_text of it, as collect writes them; each document's content hash is its own id, so no two fold."""
+    import sqlite3
+    from hayfind import common as C
+    from hayfind import exact as X
+    from hayfind import schema as SC
+    out = {}
+    for p in sorted(spec["passages"]):
+        db = sqlite3.connect(os.path.join(folder, "exact-%s.db" % p))
+        try:
+            SC.on_open(db, False)
+            now, at = C.now_iso(), {}
+            for i, text in enumerate(spec["passages"][p]):
+                doc_id = "file:%d" % i
+                at[doc_id] = i
+                db.execute("INSERT INTO documents(doc_id, source, title, date, born, date_last, path, content_hash,"
+                           " source_key, state, first_seen, last_seen, n_chunks, extra)"
+                           " VALUES (?, 'file', '', NULL, ?, NULL, ?, ?, ?, 'live', ?, ?, 1, '{}')",
+                           (doc_id, now, str(i), doc_id, doc_id, now, now))
+                cur = db.execute("INSERT INTO chunks(doc_id, seq, date, ts, text, text_hash, redactions)"
+                                 " VALUES (?, 0, NULL, NULL, ?, ?, 0)", (doc_id, text, C.sha256_text(text)))
+                db.execute("INSERT INTO fts(rowid, body) VALUES (?, ?)", (cur.lastrowid, C.fts_text(text)))
+            db.commit()
+            scope = C.Scope()
+            for q, pp in spec["pairs"]:
+                if pp == p:
+                    out["%s>%s" % (q, p)] = [
+                        [at[g["rep"]] for g in X.exact_groups(db, C.nfc(question).strip(), scope, n=TOP)[0]]
+                        for question in spec["questions"][q]]
+        finally:
+            db.close()
+    return out
+
+
 def worker(spec_path, src, out_path):
-    """Embed, rank and rerank with hayfind's own loaders, holding hayfind's GPU lock as a benchmark; write the
-    ranks to `out_path`. Runs on hayfind's model Python with `src` (the folder holding the hayfind package) first
-    on sys.path. Returns the exit code."""
+    """Embed, rank and rerank with hayfind's own loaders, holding hayfind's GPU lock as a benchmark; then, the lock
+    let go, rank each question with hayfind's exact search (exact_lists) and fuse each question's two top-50 lists;
+    write the ranks, the vectors' hashes and the loaded class to `out_path`. Runs on hayfind's model Python with
+    `src` (the folder holding the hayfind package) first on sys.path. Returns the exit code."""
     t_start = time.monotonic()
     sys.path.insert(0, os.path.abspath(src))
     import numpy as np
@@ -929,21 +1031,25 @@ def worker(spec_path, src, out_path):
             Q[lang] = emb.encode_queries(spec["questions"][lang])
             say("%s: %d questions embedded" % (lang, len(spec["questions"][lang])))
         out["embed_s"] = round(time.monotonic() - t0, 1)
+        out["vectors_sha256"] = vectors_sha256(P, Q)
+        out["embedder_class"] = loaded_class(emb)
         emb.unload()
         answers = spec["answers"]
         depth = int(C.DEPTH)
         idx = np.arange(int(spec["n_passages"]))
-        ranks, heads = {}, {}
+        ranks, heads, tops = {}, {}, {}
         for q, p in spec["pairs"]:
             name = "%s>%s" % (q, p)
             S = Q[q] @ P[p].T
-            vec, head = [], []
+            vec, head, top = [], [], []
             for i in range(S.shape[0]):
                 order = np.lexsort((idx, -S[i]))            # by score, the passage's id order on a tie
                 vec.append(int(np.flatnonzero(order == answers[i])[0]) + 1)
                 head.append([int(j) for j in order[:depth]])
+                top.append([int(j) for j in order[:TOP]])
             ranks[name] = {"vectors": vec, "reranked": None}
             heads[name] = head
+            tops[name] = top
         if rr_key:
             rr = M.load_reranker(rr_key)
             ok, rows = M.rsanity(rr)
@@ -965,6 +1071,11 @@ def worker(spec_path, src, out_path):
             rr.unload()
     finally:
         lock.release()
+    lists = exact_lists(spec, os.path.dirname(os.path.abspath(spec_path)))     # no model: after the lock
+    for q, p in spec["pairs"]:
+        name = "%s>%s" % (q, p)
+        ranks[name]["exact"] = [rank_in(hits, answers[i]) for i, hits in enumerate(lists[name])]
+        ranks[name]["fused"] = [rank_in(fuse(tops[name][i], hits), answers[i]) for i, hits in enumerate(lists[name])]
     peak = M.footprint_mb()[1]
     out["peak_footprint_mb"] = round(peak, 1) if peak is not None else None
     out["model_process_s"] = round(time.monotonic() - t_start, 1)
