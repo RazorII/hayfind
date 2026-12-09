@@ -431,10 +431,11 @@ def rederive(doc_id, staging):
     excluded by guard.excluded where the guard has it, or refused by the guard;
     derived.Unavailable when it is there but can't be read now (a cloud placeholder, a symlink whose target sits in
     an evicted folder or in a folder the walk may not search or list, a failing read, a refused root). A symlink is
-    judged by its target, as the walk judges it: once the walk's stops let it through, the target's own lstat
-    decides (gone: None; EDEADLK or dataless: not on disk; EACCES or EPERM: unavailable), and its size and stat are
-    the target's, so it is made with the key collect stores for it. A later root's document (its id an absolute
-    path) is made under that root, as _walk_root names it (_root_of)."""
+    judged by its target, as the walk judges it: refused before its way is looked at, and once the walk's stops let
+    it through, the target's own lstat decides (gone, or no folder where one on its way was: None; EDEADLK or
+    dataless: not on disk; any other failure, EACCES and EPERM among them: unavailable, as for a plain file), and
+    its size and stat are the target's, so it is made with the key collect stores for it. A later root's document
+    (its id an absolute path) is made under that root, as _walk_root names it (_root_of)."""
     from hayfind import derived as D
     import collections
     if not doc_id.startswith("file:"):
@@ -481,6 +482,8 @@ def rederive(doc_id, staging):
         rroot = _resolved(root)
         if not G._under(real, rroot) or G.link_target_skipped(real, rroot, skip):
             return None
+        if G.refuse_deep(real, on_disk=True):
+            return None                                  # refused as the walk refuses it, before its way is looked at
         try:
             stop = G.link_target_stop(real, rroot, os.lstat(root).st_dev)   # the walk's root's volume
         except OSError as e:
@@ -493,13 +496,12 @@ def rederive(doc_id, staging):
             return None                                  # on another volume, or gone: the walk wouldn't read it
         try:
             st = os.lstat(real)                          # the target itself, as the walk judges it
-        except OSError as e:
-            own = G._LSTAT_STOPS.get(e.errno)
-            if own == "evicted":
-                raise D.Unavailable("not on disk")
-            if own == "unlisted":
-                raise D.Unavailable("%s: %s" % (type(e).__name__, e))
+        except (FileNotFoundError, NotADirectoryError):
             return None                                  # a dangling link: the walk drops it
+        except OSError as e:
+            if G._LSTAT_STOPS.get(e.errno) == "evicted":
+                raise D.Unavailable("not on disk")
+            raise D.Unavailable("%s: %s" % (type(e).__name__, e))   # as for a plain file whose lstat fails so
     if C.is_dataless(st):
         raise D.Unavailable("not on disk")
     if _too_big(KIND[os.path.splitext(rel)[1].lower()], st.st_size):

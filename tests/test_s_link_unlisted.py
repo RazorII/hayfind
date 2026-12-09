@@ -10,7 +10,10 @@ What they hold the code to:
     link's path goes into ctx.unlisted with an "unlisted" event, as the walk records that folder, and collect keeps
     the link's document as it was;
   * a dangling link (its target gone) is still dropped, and rederive still says gone for it;
-  * rederive says unavailable for each such link, so the re-derive steps keep its text;
+  * rederive says unavailable for each such link, so the re-derive steps keep its text, and for a link whose
+    target's own lookup fails for any reason but its being gone, as it says for a plain file;
+  * rederive refuses a link into a browser profile before it looks at any folder on the target's way, as the walk
+    does: no folder in the profile is opened or listed;
   * rederive takes the target's own lookup after the walk's stops: a link to an evicted target isn't read and is
     unavailable, a link to a target over the size cap isn't made again, and the document it makes carries the
     target's key, as collect stores it.
@@ -318,6 +321,67 @@ class TestRederive(unittest.TestCase):
             os.unlink(str(root() / "plain/t3.pdf"))
             self.assertIsNone(files_reader.rederive("file:docs/l3.pdf", self.staging))
             self.assertEqual(self.make("docs/l3.pdf"), "gone")
+
+    def test_a_link_whose_targets_own_lookup_fails_otherwise_is_unavailable(self):
+        # An I/O error or a timeout on the target's own lookup isn't the target being gone: rederive says
+        # unavailable, as it does for a plain file whose lookup fails so, and the re-derive steps keep the text.
+        with world():
+            plant(root())
+            target = str(root() / "plain/t4.pdf")
+            failing_paths = {os.path.realpath(target), os.path.normpath(target)}     # as linked, and as listed
+            real_lstat = os.lstat
+            for code in (errno.EIO, errno.ETIMEDOUT):
+                def failing(p, *a, code=code, **k):
+                    if not isinstance(p, int) and os.path.normpath(os.fsdecode(os.fspath(p))) in failing_paths:
+                        raise OSError(code, os.strerror(code), p)
+                    return real_lstat(p, *a, **k)
+                with self.subTest(errno=errno.errorcode[code]):
+                    with mock.patch.object(os, "lstat", failing):
+                        with self.assertRaises(D.Unavailable):
+                            files_reader.rederive("file:docs/l4.pdf", self.staging)
+                        self.assertEqual(self.make("docs/l4.pdf"), "unavailable")
+                        self.assertEqual(self.make("plain/t4.pdf"), "unavailable")     # as for the plain file
+            self.assertEqual(self.make("docs/l4.pdf"), "made")                        # once it answers again
+
+    def test_a_link_into_a_browser_profile_opens_no_folder(self):
+        # The walk refuses such a link before it looks at the target's way (refuse_deep); rederive does too, so no
+        # folder in the profile is opened or listed.
+        with world():
+            base = str(root())
+            plant(base)
+            for rel, text in (("prof/Local State", "{}\n"), ("prof/sub/p.pdf", TEXT["plain/t4.pdf"])):
+                p = Path(base) / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(text)
+            os.symlink("../prof/sub/p.pdf", os.path.join(base, "docs", "lp.pdf"))
+            refused = []
+            ctx = C.ScanCtx(full=True, known={}, stats=collections.Counter(), staging=Path(base))
+            found = [os.path.relpath(p, base) for p, _st in G.walk(
+                base, ctx, skip_dirs=files_reader.SKIP_DIRS, want=files_reader._want,
+                on_refuse=lambda rel, why: refused.append(rel))]
+            self.assertNotIn("docs/lp.pdf", found)
+            self.assertIn("docs/lp.pdf", refused)                                    # the walk refuses it
+            prof = {os.path.normpath(os.path.join(base, "prof")), os.path.realpath(os.path.join(base, "prof"))}
+            touched = []
+            real_open, real_scandir = os.open, os.scandir
+
+            def inside(p):
+                s = None if isinstance(p, int) else os.path.normpath(os.fsdecode(os.fspath(p)))
+                return s is not None and any(s == x or s.startswith(x + "/") for x in prof)
+
+            def spy_open(p, *a, **k):
+                if inside(p):
+                    touched.append(("open", os.fsdecode(os.fspath(p))))
+                return real_open(p, *a, **k)
+
+            def spy_scandir(p="."):
+                if inside(p):
+                    touched.append(("scandir", os.fsdecode(os.fspath(p))))
+                return real_scandir(p)
+            with mock.patch.object(os, "open", spy_open), mock.patch.object(os, "scandir", spy_scandir):
+                self.assertIsNone(files_reader.rederive("file:docs/lp.pdf", self.staging))
+                self.assertEqual(self.make("docs/lp.pdf"), "gone")
+            self.assertEqual(touched, [])
 
     def test_a_link_to_an_evicted_target_is_not_read(self):
         with world():
