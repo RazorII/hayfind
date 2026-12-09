@@ -6398,14 +6398,14 @@
     }
    ],
    "format": "pdf",
-   "header": "{sender}, kontoutskrift {period}, konto {account}",
+   "header": "{sender}, kontoutskrift {period}, konto {kontonr}",
    "id": "F-BANK",
    "lang": "no",
    "lines": [
     {
      "h": "Kontoutskrift for {period}"
     },
-    "Kontonummer: {account}",
+    "Kontonummer: {kontonr}",
     "Kontotype: Brukskonto med kort",
     "Kundenummer: {customer}",
     "Utskriftsdato: {doc_date}",
@@ -6816,11 +6816,6 @@
      "same_in_family": true,
      "type": "amount"
     },
-    "account": {
-     "pattern": "####.##.#####",
-     "same_in_family": true,
-     "type": "id"
-    },
     "archref": {
      "pattern": "#########",
      "type": "id"
@@ -7045,6 +7040,11 @@
      "hi": 5900000,
      "lo": 3400000,
      "type": "amount"
+    },
+    "kontonr": {
+     "pattern": "####.##.#####",
+     "same_in_family": true,
+     "type": "id"
     },
     "opening": {
      "currency": "NOK",
@@ -7879,7 +7879,7 @@
     "first": "2025-01",
     "issue_day": 9
    },
-   "sender": "Corvane Mobile",
+   "sender": "Corvelin Mobile",
    "slots": {
     "abroad": {
      "hi": 25,
@@ -26074,7 +26074,7 @@
     "spud": {
      "options": [
       "Ashby Earlies",
-      "Fenmoor Gold",
+      "Fennholt Gold",
       "Wexcombe Pink"
      ],
      "type": "choice"
@@ -27118,9 +27118,9 @@
     },
     "model": {
      "options": [
-      "Linford",
-      "Ashgrove",
-      "Kenmore"
+      "Brackwold",
+      "Quillmere",
+      "Tallowmere"
      ],
      "type": "choice"
     },
@@ -31650,7 +31650,7 @@
      "options": [
       "Nordic Grain",
       "Dark Rye Plus",
-      "Heritage Grain"
+      "Sheafwold Grain"
      ],
      "type": "choice"
     },
@@ -32420,9 +32420,9 @@
     },
     "pumpmodel": {
      "options": [
-      "Fenmoor Kestrel",
-      "Fenmoor Osprey",
-      "Fenmoor Merlin"
+      "Fennholt Kestrel",
+      "Fennholt Osprey",
+      "Fennholt Merlin"
      ],
      "type": "choice"
     },
@@ -32453,9 +32453,9 @@
     },
     "telemetry": {
      "options": [
-      "Vantrel Signal",
-      "Vantrel Relay",
-      "Vantrel Beacon"
+      "Quorrel Signal",
+      "Quorrel Relay",
+      "Quorrel Beacon"
      ],
      "type": "choice"
     },
@@ -35232,8 +35232,8 @@
     },
     "shop": {
      "options": [
-      "Kaikanten",
-      "Sentrumsgården",
+      "Kaibrinken",
+      "Torvhjørnet",
       "Stasjonsplassen"
      ],
      "type": "choice"
@@ -35425,7 +35425,7 @@
    "slots": {
     "cabinet": {
      "options": [
-      "Voltex Hjem",
+      "Spenntun Hjem",
       "Strømvakt Kompakt",
       "Lynhjem Basis"
      ],
