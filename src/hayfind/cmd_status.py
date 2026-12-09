@@ -187,6 +187,14 @@ def gather_status(scan=True, server=True):
         if cov is not None:
             covered, missing = cov.get("covered") or 0, cov.get("missing") or 0
             cov["pct"] = round(100.0 * covered / (covered + missing), 1) if covered + missing else None
+            # The file is written at the index_gen embed saw; collect moves the index on after that. A coverage
+            # counted at an older gen says nothing about the chunks gained since: count the gap as missing.
+            idx = st["index"]
+            if cov.get("index_gen") is not None and idx and idx.get("index_gen") is not None:
+                cov["current"] = str(cov["index_gen"]) == str(idx["index_gen"])
+                if not cov["current"]:
+                    cov["missing"] = max(0, n_chunks - covered)
+                    cov["pct"] = round(100.0 * (n_chunks - cov["missing"]) / n_chunks, 1) if n_chunks else None
         st["vectors"][role] = {"key": key, "folder": f.name if f else None, "coverage": cov}
     if server:
         from hayfind import client
@@ -323,6 +331,13 @@ def _listing(ix):
     return have + [s for s in sorted(ix["documents"]) if s not in have and s not in gone] + gone
 
 
+def _coverage_words(st, cov):
+    gens = ""
+    if cov.get("current") is False:
+        gens = "; counted at gen %s, the index is at gen %s" % (cov.get("index_gen"), st["index"]["index_gen"])
+    return "%s%% of chunks (%s missing%s)" % (cov.get("pct"), cov.get("missing"), gens)
+
+
 def render_status(st):
     out = ["hayfind status · %s" % st["home"]]
     ix = st["index"]
@@ -390,7 +405,7 @@ def render_status(st):
             out.append("vectors %s: none (%s)" % (role, "exact search only" if role == "main" else "none configured"))
             continue
         out.append("vectors %s (%s): %s%s" % (role, v["folder"] or v["key"],
-                                              "%s%% of chunks (%s missing)" % (cov.get("pct"), cov.get("missing")) if cov else "none yet",
+                                              _coverage_words(st, cov) if cov else "none yet",
                                               "; becomes main once complete" if role == "next" else ""))
     srv = st["server"]
     if srv.get("launchd"):
