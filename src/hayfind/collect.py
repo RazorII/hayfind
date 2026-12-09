@@ -895,10 +895,14 @@ def _run(sources, full, limit, verify_access, deadline, allow_deletes):
             shutil.rmtree(str(staging), ignore_errors=True)
             os.close(lock)
     out = dict(stats)
-    out.pop("failed", None)                              # set from ok and fault alone, below
+    for k in ("job_run", "failed"):                      # job_run from the job alone, failed from ok and fault
+        out.pop(k, None)
     for s, v in access.items():
         out["access." + s] = v
     out.update({"ok": ok, "run_id": run_id, "incomplete": sorted(incomplete)})
+    job_run = _job_run()
+    if job_run:
+        out["job_run"] = job_run
     if not ok:
         out["failed"] = "reader" if fault else "skipped"
     if off:
