@@ -188,13 +188,15 @@ def gather_status(scan=True, server=True):
             covered, missing = cov.get("covered") or 0, cov.get("missing") or 0
             cov["pct"] = round(100.0 * covered / (covered + missing), 1) if covered + missing else None
             # The file is written at the index_gen embed saw; collect moves the index on after that. A coverage
-            # counted at an older gen says nothing about the chunks gained since: count the gap as missing.
-            idx = st["index"]
-            if cov.get("index_gen") is not None and idx and idx.get("index_gen") is not None:
-                cov["current"] = str(cov["index_gen"]) == str(idx["index_gen"])
-                if not cov["current"]:
-                    cov["missing"] = max(0, n_chunks - covered)
-                    cov["pct"] = round(100.0 * (n_chunks - cov["missing"]) / n_chunks, 1) if n_chunks else None
+            # counted at another gen says nothing about the chunks gained since, so estimate the gap and say so.
+            try:
+                gens = int(cov["index_gen"]), int((st["index"] or {})["index_gen"])
+            except (KeyError, TypeError, ValueError, OverflowError):     # OverflowError: json.loads reads Infinity
+                gens = None
+            if gens is not None and gens[0] != gens[1]:
+                n = min(n_chunks, max(missing, n_chunks - covered))
+                cov["estimated_missing"] = n
+                cov["pct"] = round(100.0 * (n_chunks - n) / n_chunks, 1) if n_chunks else None
         st["vectors"][role] = {"key": key, "folder": f.name if f else None, "coverage": cov}
     if server:
         from hayfind import client
@@ -332,10 +334,10 @@ def _listing(ix):
 
 
 def _coverage_words(st, cov):
-    gens = ""
-    if cov.get("current") is False:
-        gens = "; counted at gen %s, the index is at gen %s" % (cov.get("index_gen"), st["index"]["index_gen"])
-    return "%s%% of chunks (%s missing%s)" % (cov.get("pct"), cov.get("missing"), gens)
+    if "estimated_missing" not in cov:
+        return "%s%% of chunks (%s missing)" % (cov.get("pct"), cov.get("missing"))
+    return "%s%% of chunks (about %s missing; last counted at gen %s, the index is at gen %s)" % (
+        cov.get("pct"), cov["estimated_missing"], int(cov["index_gen"]), int(st["index"]["index_gen"]))
 
 
 def render_status(st):

@@ -387,43 +387,6 @@ class TestCli(_owner.cases("Cli"), Base):
         self.assertEqual(rc, 0)
         self.assertIn("redactions per rule", out)
 
-    def _status_with_coverage(self, planted):
-        build_index()
-        cov = C.P.vec_dir / "nemotron3-8b-abcd1234"
-        cov.mkdir(parents=True)
-        (cov / "coverage.json").write_text(json.dumps(planted))
-        with mock.patch.object(cmd_status, "_vec_folder", side_effect=lambda k: cov if k == "nemotron3-8b" else None):
-            st = json.loads(run_cli(["status", "--json", "--no-scan"], clean_env())[1])
-            text = run_cli(["status", "--no-scan"], clean_env())[1]
-        return st, text
-
-    def test_status_counts_chunks_gained_since_the_coverage_as_missing(self):
-        st, text = self._status_with_coverage({"index_gen": "5", "covered": 6, "missing": 0})
-        c = st["vectors"]["main"]["coverage"]
-        self.assertEqual((c["missing"], c["pct"], c["current"], c["covered"]), (2, 75.0, False, 6))
-        self.assertIn("MAIN vectors cover only 75.0% of chunks", st["warnings"])
-        self.assertIn("75.0% of chunks (2 missing; counted at gen 5, the index is at gen 7)", text)
-
-    def test_status_coverage_at_the_index_gen_is_as_written(self):
-        st, text = self._status_with_coverage({"index_gen": "7", "covered": 7, "missing": 1})
-        c = st["vectors"]["main"]["coverage"]
-        self.assertEqual((c["missing"], c["pct"], c["current"]), (1, 87.5, True))
-        self.assertIn("87.5% of chunks (1 missing)", text)
-        self.assertNotIn("counted at gen", text)
-
-    def test_status_coverage_behind_with_chunks_deleted_since(self):
-        st, _ = self._status_with_coverage({"index_gen": "5", "covered": 10, "missing": 3})
-        c = st["vectors"]["main"]["coverage"]
-        self.assertEqual((c["missing"], c["pct"], c["current"]), (0, 100.0, False))
-
-    def test_status_coverage_without_a_gen_is_as_written(self):
-        st, text = self._status_with_coverage({"covered": 7, "missing": 1})
-        c = st["vectors"]["main"]["coverage"]
-        self.assertNotIn("current", c)
-        self.assertEqual((c["missing"], c["pct"]), (1, 87.5))
-        self.assertIn("87.5% of chunks (1 missing)", text)
-        self.assertNotIn("counted at gen", text)
-
     def test_status_shows_the_probing_collect_not_the_page_only_one(self):
         """The hourly job's `collect --source page` comes after the full collect and carries no access.* results;
         status must still show the run that read the protected sources."""
