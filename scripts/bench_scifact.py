@@ -128,6 +128,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from fractions import Fraction
 from pathlib import Path
 
 SCRIPT_VERSION = 2
@@ -299,7 +300,7 @@ def fuse(fast_ids, exact_ids, k=RRF_K):
     scores, ranks = {}, ({}, {})
     for ranked, rank_of in zip((fast_ids, exact_ids), ranks):
         for rank, d in enumerate(ranked, 1):
-            scores[d] = scores.get(d, 0.0) + 1.0 / (k + rank)
+            scores[d] = scores.get(d, 0) + 1 / Fraction(k + rank)     # exact: an exact tie never falls to rounding
             rank_of.setdefault(d, rank)
     absent = len(fast_ids) + len(exact_ids) + 1          # below every rank a list holds
     return sorted(scores, key=lambda d: (-scores[d], ranks[0].get(d, absent), ranks[1].get(d, absent), d))

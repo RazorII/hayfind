@@ -61,6 +61,31 @@ def interleaved(a, b):
     return out
 
 
+def placed(prefix, n, at):
+    """A list of n ids made with `prefix`, with the documents of `at` ({rank: document}) at their ranks."""
+    out = ids(prefix, n)
+    for rank, d in at.items():
+        out[rank - 1] = d
+    return out
+
+
+def by_rank(fast, exact, leave_out):
+    """The documents of `fast` and `exact` but `leave_out`, rank by rank, the fast list's first at each rank: the fused
+    order of documents that each sit in one list only."""
+    out = []
+    for i in range(max(len(fast), len(exact))):
+        out += [d for d in (fast[i:i + 1] + exact[i:i + 1]) if d not in leave_out]
+    return out
+
+
+def exact_tie(x, y):
+    """A case where x (fast rank, exact rank) and y (fast rank, exact rank) score the same, exactly, and only one list
+    holds each other document: the fused list starts x, y (x's fast rank is the better), then the rest by rank."""
+    fast = placed("f", max(x[0], y[0]), {x[0]: "x", y[0]: "y"})
+    exact = placed("e", max(x[1], y[1]), {x[1]: "x", y[1]: "y"})
+    return fast, exact, None, ["x", "y"] + by_rank(fast, exact, {"x", "y"}), None
+
+
 # The cases: (name, fast list, exact list, k or None for fuse's default, the fused order, the hand-computed scores or
 # None). Each score is 1/(k + rank) summed over the lists holding the document; no list holds a document twice.
 CASES = [
@@ -88,7 +113,13 @@ CASES = [
     ("k 60 by default", ["a", "x", "b"], ["y", "z", "b"], None, ["b", "a", "y", "x", "z"], None),
     ("k is the caller's: k 1 makes three documents tie", ["a", "x", "b"], ["y", "z", "b"], 1, ["a", "b", "y", "x", "z"],
      None),
+    ("an exact tie, fast 12 and exact 28 against fast 39 and exact 6",) + exact_tie((12, 28), (39, 6)),
+    ("an exact tie, fast 28 and exact 12 against fast 39 and exact 6",) + exact_tie((28, 12), (39, 6)),
+    ("an exact tie, fast 30 and exact 50 against fast 39 and exact 39",) + exact_tie((30, 50), (39, 39)),
 ]
+# The cases whose two leading documents tie exactly while their sums in floats differ in the last place, the wrong
+# way: summed in floats, their order would follow the rounding, not the rule.
+EXACT_TIES = [c[0] for c in CASES if c[0].startswith("an exact tie, ")]
 
 
 def reference_scores(fast, exact, k=K, number=Fraction):
@@ -166,7 +197,20 @@ class TestTheTable(unittest.TestCase):
             with self.subTest(case=name):
                 kk = K if k is None else k
                 self.assertEqual(reference_order(fast, exact, kk, Fraction), want)
-                self.assertEqual(reference_order(fast, exact, kk, float), want)
+                if name not in EXACT_TIES:
+                    self.assertEqual(reference_order(fast, exact, kk, float), want)
+
+    def test_the_exact_ties_tie_exactly_and_floats_order_them_against_the_rule(self):
+        self.assertEqual(len(EXACT_TIES), 3)
+        for name, fast, exact, k, want, _scores in [c for c in CASES if c[0] in EXACT_TIES]:
+            with self.subTest(case=name):
+                scores = reference_scores(fast, exact, K if k is None else k)
+                self.assertEqual(scores["x"], scores["y"])
+                self.assertEqual(want[:2], ["x", "y"])
+                self.assertLess(fast.index("x"), fast.index("y"))
+                floats = reference_scores(fast, exact, K if k is None else k, float)
+                self.assertLess(floats["x"], floats["y"])
+                self.assertEqual(reference_order(fast, exact, K if k is None else k, float)[:2], ["y", "x"])
 
     def test_the_hand_computed_scores_are_the_rules(self):
         by_hand = [(name, fast, exact, k, scores) for name, fast, exact, k, _want, scores in CASES if scores]
@@ -213,34 +257,38 @@ class TestTheScripts(unittest.TestCase):
 
 # Stand-in fuses for the check itself: one by the rule, and one for each way a fuse can go wrong.
 def by_the_rule(fast_ids, exact_ids, k=60):
-    return reference_order(fast_ids, exact_ids, k, float)
+    return reference_order(fast_ids, exact_ids, k)
 
 
 def k_by_name_only(fast_ids, exact_ids, *, k=60):
-    return reference_order(fast_ids, exact_ids, k, float)
+    return reference_order(fast_ids, exact_ids, k)
 
 
 def k_by_position_only(fast_ids, exact_ids, k=60, /):
-    return reference_order(fast_ids, exact_ids, k, float)
+    return reference_order(fast_ids, exact_ids, k)
 
 
 def ranks_from_0(fast_ids, exact_ids, k=60):
-    return reference_order(fast_ids, exact_ids, k - 1, float)
+    return reference_order(fast_ids, exact_ids, k - 1)
 
 
 def ties_by_id(fast_ids, exact_ids, k=60):
-    scores = reference_scores(fast_ids, exact_ids, k, float)
+    scores = reference_scores(fast_ids, exact_ids, k)
     return sorted(scores, key=lambda d: (-scores[d], d))
 
 
+def sums_in_floats(fast_ids, exact_ids, k=60):
+    return reference_order(fast_ids, exact_ids, k, float)
+
+
 def changes_its_lists(fast_ids, exact_ids, k=60):
-    out = reference_order(fast_ids, exact_ids, k, float)
+    out = reference_order(fast_ids, exact_ids, k)
     fast_ids.reverse()
     return out
 
 
 def gives_a_tuple(fast_ids, exact_ids, k=60):
-    return tuple(reference_order(fast_ids, exact_ids, k, float))
+    return tuple(reference_order(fast_ids, exact_ids, k))
 
 
 class TestTheCheck(unittest.TestCase):
@@ -251,6 +299,12 @@ class TestTheCheck(unittest.TestCase):
         for fuse in (k_by_name_only, k_by_position_only, ranks_from_0, ties_by_id, changes_its_lists, gives_a_tuple):
             with self.subTest(fuse=fuse.__name__):
                 self.assertNotEqual(fuse_problems(fuse), [])
+
+    def test_a_fuse_summing_floats_fails_on_the_exact_ties_only(self):
+        problems = fuse_problems(sums_in_floats)
+        self.assertEqual(len(problems), len(EXACT_TIES), problems)
+        for name, line in zip(EXACT_TIES, problems):
+            self.assertTrue(line.startswith(name + ": gave "), line)
 
     def test_the_word_is_found_whole_and_in_any_letter_case(self):
         for text in ("fused", "the fused list", 'HEAD = "| Fused MRR | Fused Recall@1 |"', "FUSED", "ranks.fused[]",
