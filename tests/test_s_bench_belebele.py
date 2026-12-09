@@ -17,6 +17,7 @@ import hashlib
 import importlib.util
 import io
 import errno
+import itertools
 import json
 import math
 import os
@@ -1063,19 +1064,43 @@ def gitleaks():
                                                           "/usr/local/bin"]))
 
 
-# An invented vocabulary; every passage is 12 of its words, so all have one length and a file's header line (three
-# words, the same in every file but its name) moves no bm25 score: bm25 reads a row's length only against the mean.
+# An invented vocabulary; every passage is 12 words long as the index counts them (index_length), so all have one
+# length and a file's header line (three words, the same in every file but its name) moves no bm25 score: bm25 reads
+# a row's length only against the mean.
 WORDS = ("amber heron lantern willow copper harbor meadow thistle granite orchard falcon pebble cedar marsh violet "
          "kettle glacier bramble cobalt ferry saffron quarry beacon juniper tundra minnow rafter lichen sorrel basalt "
          "nimbus canopy drizzle ember fjord gable hollow indigo jetty kestrel").split()
 NEVE = "n" + chr(233) + "v" + chr(233)        # a word with diacritics, which the index and the phrases both drop
+# Invented runs of Thai letters (consonants only, no word of the language). The index stores a Thai run as its
+# overlapping bigrams with a space on each side (fts_text), and only Thai changes there, so these are what tells the
+# bench's FTS rows from the raw passage text: 4 letters make 3 bigrams, 5 make 4, and 3 glued to an ID make 2 and
+# leave the ID a word of its own.
+THAI_4 = "".join(map(chr, (0x0E01, 0x0E14, 0x0E21, 0x0E19)))
+THAI_5 = THAI_4 + chr(0x0E07)
+THAI_3 = "".join(map(chr, (0x0E25, 0x0E2A, 0x0E1A)))
+
+
+def is_thai(ch):
+    return 0x0E00 <= ord(ch) <= 0x0E7F
+
+
+def index_length(text):
+    """How many words the index's FTS row of `text` holds: each word, a run of Thai letters inside one counted as its
+    bigrams (one fewer than its letters, at least one)."""
+    n = 0
+    for word in re.findall(r"\w+", text):
+        for thai, run in itertools.groupby(word, is_thai):
+            letters = len(list(run))
+            n += max(1, letters - 1) if thai else 1
+    return n
 
 
 def equal_length_corpus():
     """30 passages (in their files' order, p00.txt to p29.txt) and the questions asked of them: questions with no
     exact string (each word OR-ed and ranked by bm25 when the whole question isn't found), quoted phrases, IDs, a
-    phrase copied from a passage, a word with diacritics, and one that matches nothing. No question holds a word of
-    a file's header (file, txt, a pNN)."""
+    phrase copied from a passage, a word with diacritics, one that matches nothing, and three in Thai letters (a run
+    alone, an ID that a passage glues to a Thai run, and a question that mixes the two scripts). No question holds a
+    word of a file's header (file, txt, a pNN)."""
     rnd = random.Random(20261209)
     words = [[rnd.choice(WORDS[:8]) if rnd.random() < 0.4 else rnd.choice(WORDS) for _ in range(12)]
              for _ in range(30)]
@@ -1086,12 +1111,16 @@ def equal_length_corpus():
     words[14][2] = "ZX9T81"
     for i in (5, 6):
         words[i][9] = NEVE
+    words[27][3:6] = [THAI_4]                  # 9 words and 3 bigrams
+    words[28][7:10] = [THAI_3 + "P3W77"]       # 9 words, 2 bigrams and the ID
+    words[29][0:4] = [THAI_5]                  # 4 bigrams, the first 3 THAI_4's, and 8 words
     passages = [" ".join(w).capitalize() + "." for w in words]
     questions = ["Where does the amber heron rest?", 'Which one mentions "copper kettle"?', "Is K7Q42 near the harbor?",
                  "K7Q42 and ZX9T81", '"copper kettle" with K7Q42', '"violet ember" or K7Q42', "glacier meadow falcon",
                  " ".join(words[20][2:6]), "What about the %s?" % NEVE, "Nothing here is said at all",
                  "amber willow lantern", "heron", "cedar marsh violet kettle", "Why is the lichen on basalt?",
-                 "WILLOW Thistle granite", "copper copper amber"]
+                 "WILLOW Thistle granite", "copper copper amber", THAI_4, "Where is P3W77?",
+                 "Is the %s amber?" % THAI_4[1:]]
     return passages, questions
 
 
@@ -1134,7 +1163,9 @@ class TestTheExactSideIsHayfindsOwn(Temp):
     def test_the_same_exact_order_as_collect_and_the_servers_exact_mode(self):
         passages, questions = equal_length_corpus()
         self.assertEqual(len(set(passages)), 30)
-        self.assertEqual({len(p.split()) for p in passages}, {12})
+        self.assertEqual({index_length(p) for p in passages}, {12})
+        self.assertEqual([i for i, p in enumerate(passages) if any(is_thai(ch) for ch in p)], [27, 28, 29])
+        self.assertEqual([len(passages[i].split()) for i in (27, 28, 29)], [10, 10, 9])     # unspaced, fewer
         corpus = self.tmp / "corpus"
         corpus.mkdir()
         for i, text in enumerate(passages):
@@ -1177,6 +1208,11 @@ class TestTheExactSideIsHayfindsOwn(Temp):
         self.assertEqual(lists[questions.index("K7Q42 and ZX9T81")], [14])
         self.assertEqual(sorted(lists[questions.index("Is K7Q42 near the harbor?")]), [8, 14, 19])
         self.assertEqual(sorted(lists[questions.index("What about the %s?" % NEVE)][:2]), [5, 6])
+        # Thai: found only through fts_text's bigrams, and the ID only once fts_text has spaced it from the Thai run.
+        self.assertEqual(sorted(lists[questions.index(THAI_4)]), [27, 29])
+        self.assertEqual(lists[questions.index("Where is P3W77?")], [28])
+        mixed = lists[questions.index("Is the %s amber?" % THAI_4[1:])]
+        self.assertTrue({27, 29} <= set(mixed) and len(mixed) > 2, mixed)
 
 
 class CannedAnswers(object):
