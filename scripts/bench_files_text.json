@@ -7105,7 +7105,7 @@
     },
     "t10": {
      "options": [
-      "Nettkjøp Bokhylla Forlag",
+      "Nettkjøp Ordkvisten Forlag",
       "Nettkjøp Tindeutstyr",
       "Nettkjøp Brenningsvik Sport",
       "Nettkjøp Hyssing Hobby"
@@ -7149,7 +7149,7 @@
     },
     "t16": {
      "options": [
-      "Kortkjøp Elvebakken Jernvare",
+      "Kortkjøp Spovebakken Jernvare",
       "Kortkjøp Kverntorget Blomster",
       "Kortkjøp Strand Sko og Veske"
      ],
@@ -7166,7 +7166,7 @@
     },
     "t19": {
      "options": [
-      "Nettkjøp Bokhylla Forlag",
+      "Nettkjøp Ordkvisten Forlag",
       "Nettkjøp Tindeutstyr",
       "Nettkjøp Brenningsvik Sport",
       "Nettkjøp Hyssing Hobby"
@@ -8102,14 +8102,14 @@
     2,
     2
    ],
-   "path": "home/energy/westmere-{yyyy}-Q{q}.pdf",
+   "path": "home/energy/holmbray-{yyyy}-Q{q}.pdf",
    "period": {
     "count": 12,
     "every": "quarter",
     "first": "2023-Q1",
     "issue_day": 9
    },
-   "sender": "Westmere Energy",
+   "sender": "Holmbray Energy",
    "slots": {
     "account": {
      "pattern": "########",
@@ -10856,7 +10856,7 @@
     "kjotthandel": {
      "options": [
       "Torvbua kjøtt",
-      "Lyngmo gårdsslakteri",
+      "Bregnemo gårdsslakteri",
       "Kvernbekken kjøttutsalg"
      ],
      "type": "choice"
@@ -12788,7 +12788,7 @@
      "options": [
       "Thrushwell Roofing",
       "Larkmoor Slating",
-      "Brindle Edge Roofing"
+      "Purlingham Roofing"
      ],
      "type": "choice"
     }
@@ -13766,9 +13766,9 @@
    "slots": {
     "campsite": {
      "options": [
-      "Sealholm Camping",
+      "Selkiehope Camping",
       "Gannet Bay Site",
-      "Machair View Campsite"
+      "Duneholt View Campsite"
      ],
      "type": "choice"
     },
@@ -24187,7 +24187,7 @@
      "options": [
       "Hagelund Frø",
       "Bjørkvik Planteskole",
-      "Solbakken Gartneri",
+      "Valmuetun Gartneri",
       "Moseby Hagesenter"
      ],
      "type": "choice"
@@ -24954,7 +24954,7 @@
     "camp": {
      "options": [
       "Skjærvika leirskole",
-      "Furuneset leirsted",
+      "Lomvineset leirsted",
       "Tjernli leirskole"
      ],
      "type": "choice"
@@ -25702,7 +25702,7 @@
      "options": [
       "Skogtun Ved",
       "Rypetun Gårdsved",
-      "Elvebakken Vedsalg"
+      "Spovebakken Vedsalg"
      ],
      "type": "choice"
     }
@@ -26466,8 +26466,8 @@
     },
     "cottage": {
      "options": [
-      "Gull Rock House",
-      "Tidewater Barn",
+      "Scarnwick House",
+      "Ebbcombe Barn",
       "Saltmallow Lodge"
      ],
      "type": "choice"
@@ -27072,7 +27072,7 @@
    "id": "X-EN-12",
    "lang": "en",
    "lines": [
-    "From: Deliveries, Beechmond Furniture <deliveries@example.com>",
+    "From: Deliveries, Elmwyke Furniture <deliveries@example.com>",
     "To: home@example.com",
     "Date: {doc_date}",
     "Subject: Your delivery is booked",
@@ -27098,7 +27098,7 @@
     "",
     "Thanks,",
     "The Delivery Team",
-    "Beechmond Furniture"
+    "Elmwyke Furniture"
    ],
    "name_style": "descriptive",
    "path": "mail/sofa-delivery.txt",
@@ -30935,8 +30935,8 @@
     },
     "manager": {
      "options": [
-      "Fjordbu Forvaltning AS",
-      "Lerkehaug Eiendomsdrift AS",
+      "Sjøbutunet Forvaltning AS",
+      "Trostehaug Eiendomsdrift AS",
       "Tunstad Boligforvaltning AS"
      ],
      "type": "choice"
@@ -32962,7 +32962,7 @@
     4
    ],
    "path": "hus/husleiekontrakt-leilighet.pdf",
-   "sender": "Kvartal Utleie AS",
+   "sender": "Moltelund Utleie AS",
    "slots": {
     "area": {
      "hi": 88,
@@ -32994,7 +32994,7 @@
      "type": "date"
     }
    },
-   "title": "Husleiekontrakt Kvartal Utleie",
+   "title": "Husleiekontrakt Moltelund Utleie",
    "title_style": "specific"
   },
   {
@@ -33564,7 +33564,7 @@
     2
    ],
    "path": "hus/garanti/garantibevis-2023-10-14.pdf",
-   "sender": "Elvebakken Hvitevarer AS",
+   "sender": "Spovebakken Hvitevarer AS",
    "slots": {
     "model": {
      "options": [
@@ -33586,7 +33586,7 @@
      "type": "date"
     }
    },
-   "title": "Garantibevis Elvebakken Hvitevarer",
+   "title": "Garantibevis Spovebakken Hvitevarer",
    "title_style": "specific"
   },
   {
@@ -34215,7 +34215,7 @@
     1
    ],
    "path": "nedlastinger/kvittering (3).pdf",
-   "sender": "Klarsyn Optikk",
+   "sender": "Glimtsyn Optikk",
    "slots": {
     "frame": {
      "options": [
@@ -35214,7 +35214,7 @@
     3
    ],
    "path": "jobb/arbeidsavtale-sommerjobb.pdf",
-   "sender": "Fjordbakeriet AS",
+   "sender": "Tjeldbakeriet AS",
    "slots": {
     "first": {
      "offset_days": [
@@ -35491,7 +35491,7 @@
      "h": "Bekreftelse på depositumskonto"
     },
     "Vi bekrefter at det er opprettet en depositumskonto i forbindelse med leie av et næringslokale.",
-    "Utleier: Smia Næringsbygg AS",
+    "Utleier: Tjæretomta Næringsbygg AS",
     "Kontonummer: {acct}",
     "Kontoen ble opprettet {opened}",
     "Innestående beløp: {held} kr",
@@ -37142,7 +37142,7 @@
     "Sold on behalf of the promoter",
     "Order placed {doc_date}",
     "",
-    "An evening of folk songs with the Saltmarsh Strings",
+    "An evening of folk songs with the Shinglewell Strings",
     "Venue: {venue}",
     "Performance date: {show}",
     "Doors open at 19:00; the music starts half an hour later.",
@@ -37198,10 +37198,10 @@
     },
     "venue": {
      "options": [
-      "Cornmarket Hall",
+      "Barleystow Hall",
       "Old Ropeworks",
-      "Tidewater Pavilion",
-      "Lamplight Rooms"
+      "Ebbcombe Pavilion",
+      "Tapervale Rooms"
      ],
      "type": "choice"
     }
@@ -37692,7 +37692,7 @@
     3
    ],
    "path": "contracts/storage-unit.pdf",
-   "sender": "Binsworth Self Storage",
+   "sender": "Boxholme Self Storage",
    "slots": {
     "fee": {
      "currency": "GBP",
@@ -37711,7 +37711,7 @@
      "type": "id"
     }
    },
-   "title": "Binsworth self storage licence",
+   "title": "Boxholme self storage licence",
    "title_style": "specific"
   },
   {
@@ -38320,7 +38320,7 @@
     2
    ],
    "path": "home/boiler/2025-02-11 service.pdf",
-   "sender": "Hearthwell Heating",
+   "sender": "Hobstead Heating",
    "slots": {
     "charge": {
      "currency": "GBP",

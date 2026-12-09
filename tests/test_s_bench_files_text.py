@@ -84,7 +84,7 @@ ROWS = {
     "F-PHONE": {"lang": "en", "sender": "Corvelin Mobile", "path": "phone/statement ({n}).pdf", "pages": [2, 2],
                 "name_style": "opaque", "title_style": "generic", "title": "Your bill",
                 "period": {"every": "month", "first": "2025-01", "count": 12}},
-    "F-ENERGY": {"lang": "en", "sender": "Westmere Energy", "path": "home/energy/westmere-{yyyy}-Q{q}.pdf",
+    "F-ENERGY": {"lang": "en", "sender": "Holmbray Energy", "path": "home/energy/holmbray-{yyyy}-Q{q}.pdf",
                  "pages": [2, 2], "name_style": "dated", "title_style": "none", "title": None,
                  "period": {"every": "quarter", "first": "2023-Q1", "count": 12}},
     "F-INS": {"lang": "en", "sender": "Tamsin Mutual", "path": "insurance/home-renewal-{yyyy}.pdf",
