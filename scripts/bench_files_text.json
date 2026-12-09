@@ -24694,7 +24694,7 @@
    "id": "X-NO-08",
    "lang": "no",
    "lines": [
-    "Fra: Rørfiks Nord AS <tilbud@example.com>",
+    "Fra: Tettfuge Nord AS <tilbud@example.com>",
     "Til: hjemme@example.com",
     "Dato: {doc_date}",
     "Emne: Tilbud på oppussing av bad",
@@ -24720,7 +24720,7 @@
     "",
     "Med vennlig hilsen",
     "Tilbudsavdelingen",
-    "Rørfiks Nord AS"
+    "Tettfuge Nord AS"
    ],
    "name_style": "descriptive",
    "path": "epost/tilbud-nytt-baderom.txt",
