@@ -109,7 +109,7 @@ def tiers():
 
 
 def models():
-    """Every model the tiers know: key -> {kind, index_peak_gib, query_gib, remote_code, ...} (a copy)."""
+    """Every model the tiers know: key -> {kind, index_peak_gib, query_gib, download, ...} (a copy)."""
     return copy.deepcopy(data()["models"])
 
 
