@@ -1046,7 +1046,8 @@ import json, os, sys
 H = os.environ["HAYFIND_HOME"]
 a = sys.argv[1:]
 with open(os.path.join(H, "calls.jsonl"), "a") as f:
-    f.write(json.dumps({"prog": "hayfind", "argv": a, "raw": os.environ.get("HAYFIND_APPLE_RAW")}) + "\n")
+    f.write(json.dumps({"prog": "hayfind", "argv": a, "raw": os.environ.get("HAYFIND_APPLE_RAW"),
+                        "job_run": os.environ.get("_HAYFIND_JOB_RUN")}) + "\n")
 if a[:1] == ["jobmeta"]:
     p = os.path.join(H, "jobmeta.json")
     d = json.load(open(p)) if os.path.exists(p) else {}
@@ -1358,6 +1359,56 @@ class TestRunJob(unittest.TestCase):
         self.assertEqual(self.w.venv_calls(), [])
         self.assertTrue(any(a["subject"] == PREFIX + "index job failed" and "collect(exit 1)" in a["body"]
                             for a in self.w.alerts()))
+
+    def test_collects_6_goes_on_to_pages_embed_and_the_later_steps(self):
+        """collect exits 6 when its only failure is a source it skipped (denied, or missing where that fails the
+        run) and it alerted itself: the job counts the step done and runs every later step of the tick; the run is
+        ok and "index job failed" isn't sent."""
+        r = self.w.run("run_job.sh", STUB_COLLECT_RC=6)
+        self.assertEqual(r.returncode, 0, r.stderr + self.w.job_log())
+        s = self.w.runs()[-1]
+        self.assertEqual((s["ok"], s["stats"]["steps_failed"]), (1, 0))
+        calls, v = self.w.calls(), self.w.venv_calls()
+        self.assertIn(["pages", "fetch", "--new", "--max", "60", "--retry"], calls)
+        self.assertIn(["collect", "--source", "page"], calls)
+        self.assertIn(["gc"], calls)
+        self.assertTrue(any(l.endswith("hayfind-run embed run --model main --incremental --wait-gpu 20 --max-minutes 60")
+                            for l in v), v)
+        log = self.w.job_log()
+        self.assertIn("step collect: exit 6\n", log)
+        self.assertIn("] collect: skipped the sources it couldn't read (alerted); the run goes on\n", log)
+        self.assertLess(log.index("step collect: exit 6"), log.index("collect: skipped the sources"))
+        self.assertNotIn("FAILED: collect", log)
+        self.assertNotIn("collect failed: the run stops here", log)
+        self.assertFalse(any(a["subject"] == PREFIX + "index job failed" for a in self.w.alerts()), self.w.alerts())
+
+    def test_a_6_from_the_page_collect_is_a_failed_step(self):
+        """Only step 2's collect maps 6: from `collect --source page` (or any other step) it is a failed step,
+        and the run goes on to the embed and alerts."""
+        r = self.w.run("run_job.sh", STUB_COLLECT_PAGE_RC=6)
+        self.assertEqual(r.returncode, 1, r.stderr + self.w.job_log())
+        s = self.w.runs()[-1]
+        self.assertEqual((s["ok"], s["stats"]["steps_failed"]), (0, 1))
+        log = self.w.job_log()
+        self.assertIn("FAILED: collect-pages exit 6", log)
+        self.assertNotIn("collect: skipped the sources", log)
+        self.assertTrue(any(l.endswith("hayfind-run embed run --model main --incremental --wait-gpu 20 --max-minutes 60")
+                            for l in self.w.venv_calls()), self.w.venv_calls())
+        self.assertTrue(any(a["subject"] == PREFIX + "index job failed" and "collect-pages(exit 6)" in a["body"]
+                            for a in self.w.alerts()), self.w.alerts())
+
+    def test_the_jobs_collect_names_the_jobs_run(self):
+        """The job exports its run id as _HAYFIND_JOB_RUN once it has one, so the collect it starts carries the
+        same id the job's runs row has."""
+        r = self.w.run("run_job.sh")
+        self.assertEqual(r.returncode, 0, r.stderr + self.w.job_log())
+        rows = [json.loads(l) for l in (self.w.ls / "runs.jsonl").read_text().splitlines()]
+        run_id = rows[-1][rows[-1].index("--run-id") + 1]
+        self.assertRegex(run_id, r"^job-[0-9]{8}-[0-9]{6}$")
+        calls = [json.loads(l) for l in (self.w.ls / "calls.jsonl").read_text().splitlines()]
+        step2 = [c for c in calls if c["argv"][:2] == ["collect", "--incremental"]]
+        self.assertEqual(len(step2), 1, calls)
+        self.assertEqual(step2[0]["job_run"], run_id)
 
     def test_a_refused_root_is_a_failure_not_gpu_busy(self):
         """collect exits 5 when the guard refuses a root (a browser-profile marker or credential store under a

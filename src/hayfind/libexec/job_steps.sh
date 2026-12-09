@@ -21,7 +21,8 @@
 #           step the scheduler is asked again.
 #
 #   1. health: the pinned weights present; the freshness and server agents loaded (alerts, continues)
-#   2. collect --incremental (--verify-access on a `verify` manual run). A failure stops the run.
+#   2. collect --incremental (--verify-access on a `verify` manual run). A failure stops the run, except exit 6:
+#      collect skipped only sources it couldn't read and alerted, so the run goes on.
 #   3. pages fetch --new --max 60 (the first run after 03:00 also --retry, Wayback included), then
 #      collect --source page; then `derived check` (stdlib, cheap: a producer that moved queues its documents)
 #   4. the embed: `embed run --model main --incremental` with the light or the heavy budget; on a heavy tick, when
@@ -45,7 +46,8 @@
 # defers for the policy, the battery or quiet hours (it runs light); held back by heat or memory pressure it runs
 # without the GPU. Exit 76 (battery), 77 (user returned), exit 5 from a GPU step (GPU busy) and exit 75 (yielded
 # to a search) are logged as deferred, never as failures. One step failing marks the run failed but doesn't skip
-# unrelated later steps; a collect failure stops the run. A scheduler that gives no usable answer is a failed
+# unrelated later steps; a collect failure stops the run, unless collect's only failure was a source it skipped
+# (exit 6), which counts as done. A scheduler that gives no usable answer is a failed
 # step: the tick runs light without the GPU (collect and pages only), and the owner is told. Exit 0 unless a step
 # failed.
 set -uo pipefail
@@ -178,6 +180,7 @@ else   # no usable answer: collect and pages only, no model loads (the readings 
   S_MAIN_MODEL=main; S_FIRST_BUILD=0; S_GPU=0; S_RD_UNTIL=00:00; S_RD_LIMIT=0; S_NEXT_MODEL=none
   TODAY="$(hf_date +%Y-%m-%d)"; NOW_M=$(mins "$(now_hm)"); RUN_ID="job-$(hf_date +%Y%m%d-%H%M%S)"; STARTED="$(hf_iso)"
 fi
+export _HAYFIND_JOB_RUN="$RUN_ID"
 MODE="$S_STATE"; REASON="$S_REASON"
 MAIN_MODEL="$S_MAIN_MODEL"; NEXT_MODEL="$S_NEXT_MODEL"; FIRST_BUILD="$S_FIRST_BUILD"; GPU="$S_GPU"
 
@@ -355,6 +358,10 @@ fi
 args=(collect --incremental)
 [ "${_HAYFIND_VERIFY:-0}" = 1 ] && args+=(--verify-access)
 run collect "$PY" -I -B "$CLI" "${args[@]}"
+if [ "$RC" = 6 ]; then        # only sources it couldn't read were skipped, and collect alerted: the run goes on
+  log "collect: skipped the sources it couldn't read (alerted); the run goes on"
+  RC=0
+fi
 judge collect "$RC"
 if [ "$VERDICT" = failed ]; then
   log "collect failed: the run stops here"
