@@ -7,7 +7,9 @@ A benchmark script that measures a fused list fuses its fast list and its exact 
 rank fusion with k 60 and equal weights, in one function, fuse(fast_ids, exact_ids, k=60): a document gets
 1/(k + its rank) from each list that holds it, ranks counted from 1, and the sums order the union of the two lists,
 the higher first; a tie goes to the better fast rank, then the better exact rank, then the smaller document id. A
-document in neither list isn't in the fused list.
+document in neither list isn't in the fused list. Each list holds a document once: a caller removes repeats before
+fuse (bench_scifact.py already does with the ids it ranks), so no case has one and how a fuse treats one isn't
+checked.
 
 * **The table.** Its cases: both lists empty, each list alone, a document in one list only, ties (the same sum, and
   one list's rank against the other's, each against the ids' order), the k-60 arithmetic on three hand-computed
@@ -16,9 +18,13 @@ document in neither list isn't in the fused list.
   rule, once in exact fractions and once in floats, so no case's order depends on rounding, and the hand-computed
   scores are the reference's.
 * **The scripts.** The glob finds every scripts/bench_*.py; a script that defines fuse at its top level (read from
-  its text, nothing imported) is loaded, and its fuse must take (fast_ids, exact_ids, k=60), give every case's
-  order as a list, and leave both lists as they were. A script whose text names a fused list must define fuse, so a
-  benchmark script added later can't leave the table out.
+  its text, nothing imported) is loaded, and its fuse must take (fast_ids, exact_ids, k=60), each of the three by
+  position or by name, give every case's order as a list (k given by position, and once by name), and leave both
+  lists as they were. A script whose text names a fused list (the whole word, in any letter case) must define fuse,
+  so a benchmark script added later can't leave the table out.
+* **The check itself.** A fuse written from the rule passes it; one whose k can only be named or only be given by
+  position, one counting ranks from 0, one breaking ties by the id alone, one that changes a list it was given and
+  one that gives a tuple don't. The word is found whole and in any letter case, never inside another word.
 
 Standard library only; runs on /usr/bin/python3 3.9. Nothing reaches the network; the scripts are only read, and
 those that define fuse are imported.
@@ -40,7 +46,7 @@ import _harness  # noqa: F401  (refuses a real HOME before anything here runs)
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
 K = 60
-NAMES_A_FUSED_LIST = re.compile(r"(?<![A-Za-z0-9_])fused(?![A-Za-z0-9_])")
+NAMES_A_FUSED_LIST = re.compile(r"(?<![A-Za-z0-9_])fused(?![A-Za-z0-9_])", re.IGNORECASE)
 needs_scripts = unittest.skipUnless((SCRIPTS / "bench_scifact.py").is_file(), "scripts/ is only in a work tree")
 
 
@@ -56,7 +62,7 @@ def interleaved(a, b):
 
 
 # The cases: (name, fast list, exact list, k or None for fuse's default, the fused order, the hand-computed scores or
-# None). Each score is 1/(k + rank) summed over the lists holding the document.
+# None). Each score is 1/(k + rank) summed over the lists holding the document; no list holds a document twice.
 CASES = [
     ("both lists empty", [], [], None, [], None),
     ("the fast list alone", ["a", "b", "c"], [], None, ["a", "b", "c"], None),
@@ -102,6 +108,38 @@ def reference_order(fast, exact, k=K, number=Fraction):
     er = {d: i for i, d in enumerate(exact, 1)}
     absent = len(fast) + len(exact) + 1
     return sorted(scores, key=lambda d: (-scores[d], fr.get(d, absent), er.get(d, absent), d))
+
+
+def names_a_fused_list(text):
+    return NAMES_A_FUSED_LIST.search(text) is not None
+
+
+def fuse_problems(fuse):
+    """What `fuse` gets wrong against the table, one line each; [] when nothing."""
+    params = list(inspect.signature(fuse).parameters.values())
+    if [p.name for p in params] != ["fast_ids", "exact_ids", "k"]:
+        return ["its parameters are %s" % ", ".join(p.name for p in params)]
+    if any(p.kind is not inspect.Parameter.POSITIONAL_OR_KEYWORD for p in params):
+        return ["a parameter can't be given both by position and by name"]
+    if params[2].default != K:
+        return ["k's default is %r" % (params[2].default,)]
+    problems = []
+    by_name = [c for c in CASES if c[3] not in (None, K)][0]
+    for (name, fast, exact, k, want, _scores), named in [(c, False) for c in CASES] + [(by_name, True)]:
+        a, b = copy.deepcopy(fast), copy.deepcopy(exact)
+        name += ", k by name" if named else ""
+        try:
+            got = fuse(a, b) if k is None else fuse(a, b, k=k) if named else fuse(a, b, k)
+        except Exception as e:  # noqa: BLE001  (any failure is the fuse's)
+            problems.append("%s: %s" % (name, type(e).__name__))
+            continue
+        if not isinstance(got, list):
+            problems.append("%s: gave a %s, not a list" % (name, type(got).__name__))
+        elif got != want:
+            problems.append("%s: gave %s" % (name, repr(got)[:200]))
+        if (a, b) != (fast, exact):
+            problems.append("%s: changed a list it was given" % name)
+    return problems
 
 
 def defines_fuse(path):
@@ -164,23 +202,62 @@ class TestTheScripts(unittest.TestCase):
     def test_a_script_that_names_a_fused_list_defines_fuse(self):
         for path in bench_scripts():
             with self.subTest(script=path.name):
-                if NAMES_A_FUSED_LIST.search(path.read_text(encoding="utf-8")):
+                if names_a_fused_list(path.read_text(encoding="utf-8")):
                     self.assertTrue(defines_fuse(path), "%s names a fused list but defines no fuse" % path.name)
 
     def test_every_scripts_fuse_follows_the_table(self):
         for path in [p for p in bench_scripts() if defines_fuse(p)]:
-            fuse = load_fuse(path)
-            with self.subTest(script=path.name, check="signature"):
-                params = list(inspect.signature(fuse).parameters.values())
-                self.assertEqual([p.name for p in params], ["fast_ids", "exact_ids", "k"])
-                self.assertEqual(params[2].default, K)
-            for name, fast, exact, k, want, _scores in CASES:
-                with self.subTest(script=path.name, case=name):
-                    a, b = copy.deepcopy(fast), copy.deepcopy(exact)
-                    got = fuse(a, b) if k is None else fuse(a, b, k=k)
-                    self.assertIsInstance(got, list)
-                    self.assertEqual(got, want)
-                    self.assertEqual((a, b), (fast, exact))
+            with self.subTest(script=path.name):
+                self.assertEqual(fuse_problems(load_fuse(path)), [])
+
+
+# Stand-in fuses for the check itself: one by the rule, and one for each way a fuse can go wrong.
+def by_the_rule(fast_ids, exact_ids, k=60):
+    return reference_order(fast_ids, exact_ids, k, float)
+
+
+def k_by_name_only(fast_ids, exact_ids, *, k=60):
+    return reference_order(fast_ids, exact_ids, k, float)
+
+
+def k_by_position_only(fast_ids, exact_ids, k=60, /):
+    return reference_order(fast_ids, exact_ids, k, float)
+
+
+def ranks_from_0(fast_ids, exact_ids, k=60):
+    return reference_order(fast_ids, exact_ids, k - 1, float)
+
+
+def ties_by_id(fast_ids, exact_ids, k=60):
+    scores = reference_scores(fast_ids, exact_ids, k, float)
+    return sorted(scores, key=lambda d: (-scores[d], d))
+
+
+def changes_its_lists(fast_ids, exact_ids, k=60):
+    out = reference_order(fast_ids, exact_ids, k, float)
+    fast_ids.reverse()
+    return out
+
+
+def gives_a_tuple(fast_ids, exact_ids, k=60):
+    return tuple(reference_order(fast_ids, exact_ids, k, float))
+
+
+class TestTheCheck(unittest.TestCase):
+    def test_a_fuse_by_the_rule_passes(self):
+        self.assertEqual(fuse_problems(by_the_rule), [])
+
+    def test_what_the_check_refuses(self):
+        for fuse in (k_by_name_only, k_by_position_only, ranks_from_0, ties_by_id, changes_its_lists, gives_a_tuple):
+            with self.subTest(fuse=fuse.__name__):
+                self.assertNotEqual(fuse_problems(fuse), [])
+
+    def test_the_word_is_found_whole_and_in_any_letter_case(self):
+        for text in ("fused", "the fused list", 'HEAD = "| Fused MRR | Fused Recall@1 |"', "FUSED", "ranks.fused[]",
+                     '"answers-fused.jsonl"'):
+            self.assertTrue(names_a_fused_list(text), text)
+        for text in ("refused", "Refused", "confused", "unfused", "fused_ids", "fusedness", "fuse", "fusion"):
+            self.assertFalse(names_a_fused_list(text), text)
 
 
 if __name__ == "__main__":
