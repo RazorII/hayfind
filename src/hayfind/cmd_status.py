@@ -187,6 +187,16 @@ def gather_status(scan=True, server=True):
         if cov is not None:
             covered, missing = cov.get("covered") or 0, cov.get("missing") or 0
             cov["pct"] = round(100.0 * covered / (covered + missing), 1) if covered + missing else None
+            # The file is written at the index_gen embed saw; collect moves the index on after that. A coverage
+            # counted at another gen says nothing about the chunks gained since, so estimate the gap and say so.
+            try:
+                gens = int(cov["index_gen"]), int((st["index"] or {})["index_gen"])
+            except (KeyError, TypeError, ValueError, OverflowError):     # OverflowError: json.loads reads Infinity
+                gens = None
+            if gens is not None and gens[0] != gens[1]:
+                n = min(n_chunks, max(missing, n_chunks - covered))
+                cov["estimated_missing"] = n
+                cov["pct"] = round(100.0 * (n_chunks - n) / n_chunks, 1) if n_chunks else None
         st["vectors"][role] = {"key": key, "folder": f.name if f else None, "coverage": cov}
     if server:
         from hayfind import client
@@ -323,6 +333,13 @@ def _listing(ix):
     return have + [s for s in sorted(ix["documents"]) if s not in have and s not in gone] + gone
 
 
+def _coverage_words(st, cov):
+    if "estimated_missing" not in cov:
+        return "%s%% of chunks (%s missing)" % (cov.get("pct"), cov.get("missing"))
+    return "%s%% of chunks (about %s missing; last counted at gen %s, the index is at gen %s)" % (
+        cov.get("pct"), cov["estimated_missing"], int(cov["index_gen"]), int(st["index"]["index_gen"]))
+
+
 def render_status(st):
     out = ["hayfind status · %s" % st["home"]]
     ix = st["index"]
@@ -390,7 +407,7 @@ def render_status(st):
             out.append("vectors %s: none (%s)" % (role, "exact search only" if role == "main" else "none configured"))
             continue
         out.append("vectors %s (%s): %s%s" % (role, v["folder"] or v["key"],
-                                              "%s%% of chunks (%s missing)" % (cov.get("pct"), cov.get("missing")) if cov else "none yet",
+                                              _coverage_words(st, cov) if cov else "none yet",
                                               "; becomes main once complete" if role == "next" else ""))
     srv = st["server"]
     if srv.get("launchd"):
