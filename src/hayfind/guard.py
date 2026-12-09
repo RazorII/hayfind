@@ -991,6 +991,7 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
             ctx.evicted_dirs.add(rel(p))                 # kept as evicted, like an entry whose stat says EDEADLK
         elif why in ("other-volume", "unlisted"):
             ctx.unlisted.add(rel(p))                     # not crossed or not read, and nothing deleted
+            _note_unlisted_link(ctx, rel(p))             # a link, not a folder: the folder that stops it is the walk's
             C.log_event(why, path=rel(p))
         return why is not None
 
@@ -1119,6 +1120,18 @@ def _note_excluded(ctx, r):
         except AttributeError:
             return
     ex.add(r)
+
+
+def _note_unlisted_link(ctx, r):
+    # The link's own entry in ctx.unlisted, also kept in ctx.unlisted_links (made when the ctx has none), so a
+    # count of unlisted folders can leave it out. A ctx that takes no new attribute is left as it is.
+    links = getattr(ctx, "unlisted_links", None)
+    if links is None:
+        try:
+            links = ctx.unlisted_links = set()
+        except AttributeError:
+            return
+    links.add(r)
 
 
 def _unlistable(ctx, r, e):

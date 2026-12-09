@@ -735,7 +735,10 @@ def _unlisted_streak(db, ctxs):
     now = {k: v for k, v in old.items() if not scanned.intersection(k.split(":", 1)[0].split("+"))}
     counted = set()
     for source, ctx in ctxs:
+        links = getattr(ctx, "unlisted_links", None) or ()
         for p in ctx.unlisted:
+            if p in links:
+                continue                                 # a link the walk stopped: no folder of its own
             k = "%s:%s" % (source, p)
             now[k] = int(old.get(k, 0)) + 1
             counted.add(k)
