@@ -2,7 +2,7 @@
 its documents from, against the schema kept in tests/fixtures/bench-files-text-schema.json. The file is JSON in
 its canonical form (sorted keys, indent 1, letters as written), UTF-8 and NFC, with nothing outside printable ASCII
 but the twelve letters the schema allows; its contract and top keys are the schema's; every entry has its kind's
-fields and only those, sits in a group of its kind with the group's language and format, never more entries than the
+fields and only those, sits in a group of its kind with the group's language and format, exactly as many entries as the
 group has documents, and a family or long PDF follows its row of the set's document table; no slot is a name or
 named like a built-in placeholder, every slot is used, and every placeholder is known; no text holds a run of more
 than 11 digits or a card-shaped one, a phone number or a URL with a user, an e-mail address is at example.com, .org
@@ -62,15 +62,49 @@ FEWEST_BANK_LINES = 40
 YEARS = (2000, 2099)
 LAST_DAY = 31
 
-# The set's document table, one row per family and long PDF written so far. Writing another family or long PDF
-# adds its row here.
+# The set's document table, one row per family and long PDF.
 ROWS = {
     "F-POWER": {"lang": "no", "sender": "Lysvik Kraft AS", "path": "regninger/strom/strom-{yyyy}-{mm}.pdf",
                 "pages": [2, 2], "name_style": "dated", "title_style": "specific",
                 "title_starts": "Str" + chr(0xF8) + "mregning",
                 "period": {"every": "month", "first": "2025-01", "count": 12}},
+    "F-PAY": {"lang": "no", "sender": "Brattli Verksted AS", "path": "jobb/lonn/lonnsslipp ({n}).pdf",
+              "pages": [1, 1], "name_style": "opaque", "title_style": "none", "title": None,
+              "period": {"every": "month", "first": "2025-01", "count": 12}},
+    "F-BANK": {"lang": "no", "sender": "Sandv" + chr(0xE6) + "r Sparebank",
+               "path": "bank/kontoutskrift_{yyyy}_{mm}.pdf",
+               "pages": [3, 3], "name_style": "dated", "title_style": "generic", "title": "Kontoutskrift",
+               "period": {"every": "month", "first": "2025-01", "count": 12}},
+    "F-NET": {"lang": "no", "sender": "Fjelltr" + chr(0xE5) + "d Nett AS", "path": "regninger/faktura-{invoice}.pdf",
+              "pages": [1, 1], "name_style": "opaque", "title_style": "none", "title": None,
+              "period": {"every": "month", "first": "2025-01", "count": 12}},
+    "F-PRINT": {"lang": "en", "sender": "Harrowgate Print Ltd", "path": "invoices/{invoice}.pdf", "pages": [1, 2],
+                "name_style": "opaque", "title_style": "specific", "title_starts": "Invoice",
+                "period": {"every": "dates"}},
+    "F-PHONE": {"lang": "en", "sender": "Corvane Mobile", "path": "phone/statement ({n}).pdf", "pages": [2, 2],
+                "name_style": "opaque", "title_style": "generic", "title": "Your bill",
+                "period": {"every": "month", "first": "2025-01", "count": 12}},
+    "F-ENERGY": {"lang": "en", "sender": "Westmere Energy", "path": "home/energy/westmere-{yyyy}-Q{q}.pdf",
+                 "pages": [2, 2], "name_style": "dated", "title_style": "none", "title": None,
+                 "period": {"every": "quarter", "first": "2023-Q1", "count": 12}},
+    "F-INS": {"lang": "en", "sender": "Tamsin Mutual", "path": "insurance/home-renewal-{yyyy}.pdf",
+              "pages": [2, 2], "name_style": "dated", "title_style": "specific",
+              "title_starts": "Home insurance renewal",
+              "period": {"every": "year", "first": "2014", "count": 12}},
+    "L-COOP": {"lang": "no", "path": "borettslag/arsberetning-2024.pdf", "pages": 72, "name_style": "descriptive",
+               "title_style": "specific",
+               "title": chr(0xC5) + "rsberetning 2024 - M" + chr(0xE5) + "keberget Borettslag"},
+    "L-PLAN": {"lang": "no", "path": "kommune/kommunedelplan-vann-avlop.pdf", "pages": 96,
+               "name_style": "descriptive", "title_style": "none", "title": None},
     "L-HEAT": {"lang": "no", "path": "hus/varmepumpe-brukerhandbok.pdf", "pages": 64, "name_style": "descriptive",
                "title_style": "generic", "title": "Brukerh" + chr(0xE5) + "ndbok"},
+    "L-BREAD": {"lang": "en", "path": "manuals/tolvane-bm90-manual.pdf", "pages": 80, "name_style": "descriptive",
+                "title_style": "specific", "title_starts": "Tolvane BM90"},
+    "L-TRUST": {"lang": "en", "path": "clubs/rowing-trust-annual-report-2024.pdf", "pages": 60,
+                "name_style": "descriptive", "title_style": "none", "title": None},
+    "L-PUMP": {"lang": "en", "path": "work/marrowfield/pumping-station-design-notes.pdf", "pages": 120,
+               "name_style": "descriptive", "title_style": "specific",
+               "title": "Marrowfield Pumping Station Upgrade - Design Notes"},
 }
 
 MONTHS = {
@@ -352,9 +386,12 @@ class TextRules:
                 group = self.entry(kind, spec, e, where)
                 if group:
                     counts[group] = counts.get(group, 0) + 1
-        for g, n in sorted(counts.items()):
-            if n > self.s["groups"][g]["entries"]:
-                self.bad("group " + g, "%d entries, more than its %d" % (n, self.s["groups"][g]["entries"]))
+        for g, gs in sorted(self.s["groups"].items()):
+            n = counts.get(g, 0)
+            if n > gs["entries"]:
+                self.bad("group " + g, "%d entries, more than its %d" % (n, gs["entries"]))
+            elif n < gs["entries"]:
+                self.bad("group " + g, "%d entries, fewer than its %d" % (n, gs["entries"]))
         for g in sorted(ROWS):
             if g not in counts:
                 self.bad("group " + g, "has a row but no entry")
@@ -828,7 +865,9 @@ class TestEachRuleRefuses(unittest.TestCase):
             return [i for i, x in enumerate(lines) if isinstance(x, str) and "{%s}" % slot in x][0]
 
         def text_facts(d):
-            for i in range(8):
+            # one more than a ninth of the facts the file holds: over a tenth of them all, whatever the file's size
+            have = sum(len(e.get("facts") or ()) for spec in self.s["entries"].values() for e in d[spec["list"]])
+            for i in range(have // 9 + 1):
                 heat(d)["facts"].append({"kinds": ["deep"], "line": "Merk: {t%d}." % i, "slot": "t%d" % i,
                                          "type": "text", "want": "a remark"})
                 heat(d)["slots"]["t%d" % i] = {"type": "choice", "options": ["x%d" % i]}
@@ -879,6 +918,7 @@ class TestEachRuleRefuses(unittest.TestCase):
             "a long PDF it doesn't follow": (lambda d: heat(d).update(pages=72), "its row says"),
             "a row with no entry": (lambda d: d["long"].remove(heat(d)), "has a row but no entry"),
             "a group over its count": (lambda d: d["long"].append(copy.deepcopy(heat(d))), "more than its 1"),
+            "a group short of its count": (lambda d: d["oneoffs"].pop(), "fewer than its 30"),
             "a fact's slot twice": (lambda d: fam(d)["lines"].append("Igjen: {%s} kr" % amount(d)["slot"]),
                                     "exactly one plain line"),
             "a deep fact's slot in a bank": (lambda d: bank(d)["lines"].append("Se {%s}." % num(d)["slot"]),
