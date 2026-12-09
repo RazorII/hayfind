@@ -351,7 +351,7 @@ class InitiatorChecks(_Base):
         db = searchlog.open_log()
         try:
             self.assertEqual(searchlog.log_initiators(db), (OWNER_INIT, "claude", "unknown"))
-            self.assertEqual(db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone(), ("1",))
+            self.assertEqual(db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone(), ("2",))
             with self.assertRaises(sqlite3.IntegrityError):            # the CHECK still holds
                 with db:
                     db.execute("INSERT INTO searches(ts, asker, initiator, query, mode, mode_used, scope, k, vec_top, "
