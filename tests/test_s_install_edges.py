@@ -3,8 +3,9 @@
     scripts/run-tests.sh test_s_install_edges
 
 - The models step downloads, of each pinned revision, only the files the model's loader reads (setup.HUB_CODE's
-  loader_files): the root's configs, tokenizer files, chat templates, model card, code and weights in one format,
-  and every file of each module folder modules.json names; never an onnx/ export, images or licence files. On the
+  loader_files): the root's configs, tokenizer files (a licence or notice file named *.txt with them), chat
+  templates, model card and weights in one format, and every file of each module folder modules.json names; never
+  the root's code (*.py), an onnx/ export, images or other licence files. On the
   pinned rows' own listings it leaves out only those, and the sizes tiers.json records for each row (its
   repository and revision, the same as models.py's) are the sum of what it takes. The download asks the hub for
   them by name, each name escaped so it matches only itself; a revision with no config.json or no weights file, a
@@ -58,8 +59,8 @@ from hayfind import setup as S                                  # noqa: E402
 from hayfind import tiers                                       # noqa: E402
 
 # The pinned rows' repositories at their pinned revisions, as the hub lists them (path -> bytes), and the module
-# folders their modules.json names: read from the hub's own listings of those revisions (voyage-4-nano's from a
-# downloaded snapshot of it, its one code file's name shortened here). Public model metadata.
+# folders their modules.json names: read from the hub's own listings of those revisions (voyage-4-nano's one code
+# file's name shortened here, and its docs/ folder, which no loader reads, left out). Public model metadata.
 LISTINGS = {
     "f2llm-v2-0.6b": {
         "modules": ["", "1_Pooling", "2_Normalize"],
@@ -75,7 +76,8 @@ LISTINGS = {
     "voyage-4-nano": {
         "modules": ["", "1_Pooling", "2_Normalize"],
         "files": {
-            "1_Pooling/config.json": 313, "README.md": 9889, "config.json": 1041,
+            ".gitattributes": 1519, "1_Pooling/config.json": 313, "LICENSE.txt": 11343, "NOTICE.txt": 797,
+            "README.md": 9889, "config.json": 1041,
             "config_sentence_transformers.json": 378, "merges.txt": 1671839, "model.safetensors": 692919112,
             "modeling_bidirectional.py": 3491, "modules.json": 349, "sentence_bert_config.json": 59,
             "tokenizer.json": 7031645, "tokenizer_config.json": 7228, "vocab.json": 2776833,
@@ -122,10 +124,10 @@ LISTINGS = {
 LEFT = {
     "f2llm-v2-0.6b": {".gitattributes", "img/mrl.png", "img/performance.png", "onnx/model.onnx",
                       "onnx/model.onnx_data"},
-    "voyage-4-nano": set(),
+    "voyage-4-nano": {".gitattributes", "modeling_bidirectional.py"},
     "f2llm-v2-4b": {".gitattributes", "img/mrl.png", "img/performance.png"},
     "nemotron3-8b": {".gitattributes", "CONTRIBUTING.md", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"},
-    "nemotron35-rerank-8b": {".gitattributes", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"},
+    "nemotron35-rerank-8b": {".gitattributes", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "model.py"},
 }
 HTTP_LOGGER = "huggingface_hub.utils._http"
 TOKEN_NOTICE = ("Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable "
@@ -269,6 +271,21 @@ class TestTheLoaderFiles(HubCase):
                 self.assertEqual(S.download_fact(key, row(key)["id"], row(key)["rev"]), fact)
                 self.assertIsNone(S.download_fact(key, row(key)["id"], "0" * 40), "another revision: no size")
 
+    def test_no_root_code_is_taken_and_the_two_rows_that_had_some_shrink(self):
+        lf = self.ns["loader_files"]
+        for key in LISTINGS:
+            with self.subTest(key=key):
+                files = lf(LISTINGS[key]["files"], modules_json(key))
+                self.assertFalse([p for p in files if "/" not in p and p.endswith(".py")])
+        for key, want in (("voyage-4-nano", (13, 704430826)), ("nemotron35-rerank-8b", (17, 16779601262))):
+            with self.subTest(key=key):
+                files = lf(LISTINGS[key]["files"], modules_json(key))
+                self.assertEqual((len(files), sum(LISTINGS[key]["files"][p] for p in files)), want)
+                self.assertEqual((tiers.model_info(key)["download"]["files"],
+                                  tiers.model_info(key)["download"]["bytes"]), want)
+        files = lf(LISTINGS["voyage-4-nano"]["files"], modules_json("voyage-4-nano"))
+        self.assertTrue({"LICENSE.txt", "NOTICE.txt"} <= set(files), "*.txt in the root comes, as a vocabulary would")
+
     def test_tier_1s_model_is_a_third_of_its_repository(self):
         files = self.ns["loader_files"](LISTINGS["f2llm-v2-0.6b"]["files"], modules_json("f2llm-v2-0.6b"))
         got = sum(LISTINGS["f2llm-v2-0.6b"]["files"][p] for p in files)
@@ -293,12 +310,13 @@ class TestTheLoaderFiles(HubCase):
                    "logo.png": 1, "additional_chat_templates/tool.jinja": 1, "additional_chat_templates/a/b.jinja": 1,
                    "2_Dense/config.json": 1, "2_Dense/model.safetensors": 1, "2_Dense/pytorch_model.bin": 1,
                    "2_Dense/deeper/extra.json": 1, "onnx/model.onnx": 9, "onnx/config.json": 1,
-                   "openvino/openvino_model.bin": 9, "3_Other/config.json": 1}
+                   "openvino/openvino_model.bin": 9, "3_Other/config.json": 1, "2_Dense/layer.py": 1}
         mods = [{"path": ""}, {"path": "1_Pooling"}, {"path": "./2_Dense/"}]
         self.assertEqual(lf(listing, mods), sorted([
             "config.json", "model.safetensors", "spiece.model", "vocab.txt", "x.tiktoken", "chat_template.jinja",
-            "modeling_x.py", "README.md", "additional_chat_templates/tool.jinja", "2_Dense/config.json",
-            "2_Dense/model.safetensors", "2_Dense/pytorch_model.bin", "2_Dense/deeper/extra.json"]))
+            "README.md", "additional_chat_templates/tool.jinja", "2_Dense/config.json",
+            "2_Dense/model.safetensors", "2_Dense/pytorch_model.bin", "2_Dense/deeper/extra.json",
+            "2_Dense/layer.py"]))
         self.assertEqual(lf({"config.json": 1, "model.safetensors": 9, "1_Pooling/config.json": 1}),
                          ["config.json", "model.safetensors"], "no modules.json: the root alone")
 
@@ -335,8 +353,9 @@ class TestTheDownload(HubCase):
         hub = self.stand_in("nemotron35-rerank-8b")
         self.download(hub)
         got = self.snapshot_files(hub)
-        self.assertTrue({"2_Dense/config.json", "2_Dense/model.safetensors", "1_Pooling/config.json", "model.py",
+        self.assertTrue({"2_Dense/config.json", "2_Dense/model.safetensors", "1_Pooling/config.json",
                          "chat_template.jinja", "processor_config.json"} <= got)
+        self.assertNotIn("model.py", got)
         self.assertFalse(got & LEFT["nemotron35-rerank-8b"])
 
     def test_each_name_matches_only_itself(self):

@@ -54,8 +54,8 @@ Every step is safe to repeat, in this order:
      on the venv when their files aren't there yet, then each is proved to resolve offline: its files, as
      models.weights_present reads them, and its config.json through huggingface_hub with HF_HUB_OFFLINE=1.
      Only the files the model's loader reads are downloaded (HUB_CODE's loader_files, from the revision's own
-     listing and its modules.json: the root's configs, tokenizer files, chat templates, model card, code and
-     weights in one format, and every module folder modules.json names), never the repository's exports in
+     listing and its modules.json: the root's configs, tokenizer files, chat templates, model card and weights in one
+     format, and every module folder modules.json names), never the repository's exports in
      other formats (an onnx/ folder) or its images. The one step that downloads models; nothing else ever
      does. The weights go to the Hugging Face cache models.hub_cache names (HF_HUB_CACHE, else HF_HOME/hub,
      else ~/.cache/huggingface/hub), the hub pointed at it, and the jobs carry the same variables (7.).
@@ -149,13 +149,14 @@ HUB_CODE = r"""import glob, json, logging, posixpath, sys
 
 # What a model's loader reads, by sentence-transformers' and transformers' own layout. In the repository's root
 # (the root module's folder): every config (*.json: the model's, sentence-transformers' own, the tokenizer's, the
-# processor's, the weights' index), the tokenizer's vocabularies (*.txt, *.model, *.tiktoken), the chat templates
-# (*.jinja, and additional_chat_templates/), the model card sentence-transformers reads (README.md), the
-# repository's own code (*.py, which its auto_map names and a row with remote_code runs), and the weights in one
-# format: every *.safetensors, else pytorch_model*.bin (models.WEIGHT_RE's two kinds). Every file of each module
-# folder modules.json names, which sentence-transformers may read as a whole. Nothing else: exports in other
-# formats (an onnx/ or openvino/ folder, *.h5, *.msgpack, *.gguf), images and the rest stay on the hub.
-ROOT_SUFFIXES = (".json", ".txt", ".model", ".tiktoken", ".jinja", ".py")
+# processor's, the weights' index), the tokenizer's vocabularies (*.txt, *.model, *.tiktoken; a licence or notice
+# file named *.txt comes with them), the chat templates (*.jinja, and additional_chat_templates/), the model card
+# sentence-transformers reads (README.md), and the weights in one format: every *.safetensors, else
+# pytorch_model*.bin (models.WEIGHT_RE's two kinds). Every file of each module folder modules.json names, which
+# sentence-transformers may read as a whole. Nothing else: the repository's own code (*.py in the root, which no
+# loader runs: voyage-4-nano's model class is hayfind's own copy), exports in other formats (an onnx/ or openvino/
+# folder, *.h5, *.msgpack, *.gguf), images and the rest stay on the hub.
+ROOT_SUFFIXES = (".json", ".txt", ".model", ".tiktoken", ".jinja")
 ROOT_NAMES = ("README.md",)
 TEMPLATES = "additional_chat_templates/"
 
