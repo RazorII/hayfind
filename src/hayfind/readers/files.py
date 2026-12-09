@@ -430,8 +430,11 @@ def rederive(doc_id, staging):
     in such a place (guard.link_target_skipped) or on another volume than the root (guard.link_target_stop),
     excluded by guard.excluded where the guard has it, or refused by the guard;
     derived.Unavailable when it is there but can't be read now (a cloud placeholder, a symlink whose target sits in
-    an evicted folder, a failing read, a refused root). A later root's document (its id an absolute path) is made
-    under that root, as _walk_root names it (_root_of)."""
+    an evicted folder or in a folder the walk may not search or list, a failing read, a refused root). A symlink is
+    judged by its target, as the walk judges it: once the walk's stops let it through, the target's own lstat
+    decides (gone: None; EDEADLK or dataless: not on disk; EACCES or EPERM: unavailable), and its size and stat are
+    the target's, so it is made with the key collect stores for it. A later root's document (its id an absolute
+    path) is made under that root, as _walk_root names it (_root_of)."""
     from hayfind import derived as D
     import collections
     if not doc_id.startswith("file:"):
@@ -484,8 +487,19 @@ def rederive(doc_id, staging):
             raise D.Unavailable("%s: %s" % (type(e).__name__, e))
         if stop == "evicted":
             raise D.Unavailable("not on disk")
+        if stop == "unlisted":
+            raise D.Unavailable(stop)                    # the walk keeps it, unread, as it keeps an unlisted folder
         if stop is not None:
             return None                                  # on another volume, or gone: the walk wouldn't read it
+        try:
+            st = os.lstat(real)                          # the target itself, as the walk judges it
+        except OSError as e:
+            own = G._LSTAT_STOPS.get(e.errno)
+            if own == "evicted":
+                raise D.Unavailable("not on disk")
+            if own == "unlisted":
+                raise D.Unavailable("%s: %s" % (type(e).__name__, e))
+            return None                                  # a dangling link: the walk drops it
     if C.is_dataless(st):
         raise D.Unavailable("not on disk")
     if _too_big(KIND[os.path.splitext(rel)[1].lower()], st.st_size):

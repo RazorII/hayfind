@@ -253,5 +253,74 @@ class TestCollect(unittest.TestCase):
                 self.run_mode(mode)
 
 
+# ====================================================================== rederive
+
+class TestRederive(unittest.TestCase):
+    def setUp(self):
+        self.staging = tempfile.mkdtemp(prefix="hf-lu-staging-", dir="/tmp")
+        self.addCleanup(shutil.rmtree, self.staging, True)
+
+    def make(self, rel):
+        return D._make_one(files_reader.rederive, "pdf", "file:" + rel, self.staging)[0]
+
+    def test_a_link_into_a_folder_it_may_not_search_or_list_is_unavailable(self):
+        with world():
+            plant(root())
+            for mode in MODES:
+                with self.subTest(mode=mode):
+                    n = len(events("rederive-unavailable"))
+                    with denied(root() / "locked", mode):
+                        for rel in DENIED:
+                            with self.assertRaises(D.Unavailable):
+                                files_reader.rederive("file:" + rel, self.staging)
+                            self.assertEqual(self.make(rel), "unavailable")
+                        self.assertEqual(self.make("docs/l4.pdf"), "made")
+                    self.assertEqual(len(events("rederive-unavailable")) - n, len(DENIED))
+            for rel in DENIED:
+                self.assertEqual(self.make(rel), "made")                       # once readable again
+
+    def test_a_dangling_link_is_still_gone(self):
+        with world():
+            plant(root())
+            os.unlink(str(root() / "plain/t3.pdf"))
+            self.assertIsNone(files_reader.rederive("file:docs/l3.pdf", self.staging))
+            self.assertEqual(self.make("docs/l3.pdf"), "gone")
+
+    def test_a_link_to_an_evicted_target_is_not_read(self):
+        with world():
+            plant(root())
+            target = os.path.realpath(str(root() / "plain/t4.pdf"))
+            with Dataless([target]).on():
+                found, _ctx, _logged = walk(str(root()))
+                self.assertTrue(C.is_dataless(found["docs/l4.pdf"]))         # the walk yields it as evicted
+                with mock.patch.object(files_reader, "read_doc", wraps=files_reader.read_doc) as read:
+                    with self.assertRaises(D.Unavailable):
+                        files_reader.rederive("file:docs/l4.pdf", self.staging)
+                self.assertEqual(read.call_count, 0)
+
+    def test_a_link_to_a_target_over_the_size_cap_is_not_made_again(self):
+        with world():
+            plant(root())
+            size = os.stat(str(root() / "plain/t4.pdf")).st_size
+            self.assertGreater(size, 40)
+            self.assertLess(os.lstat(str(root() / "docs/l4.pdf")).st_size, 40)
+            with mock.patch.object(files_reader, "MAX_BINARY_BYTES", 40):
+                found, _ctx, _logged = walk(str(root()))
+                self.assertTrue(files_reader._too_big("pdf", found["docs/l4.pdf"].st_size))   # scan skips it
+                with mock.patch.object(files_reader, "read_doc", wraps=files_reader.read_doc) as read:
+                    self.assertIsNone(files_reader.rederive("file:docs/l4.pdf", self.staging))
+                self.assertEqual(read.call_count, 0)
+
+    def test_the_document_made_again_carries_the_targets_key(self):
+        with world() as t:
+            plant(root())
+            t.collect(["file"])
+            st = os.stat(str(root() / "plain/t4.pdf"))
+            doc = files_reader.rederive("file:docs/l4.pdf", self.staging)
+            self.assertEqual(doc.source_key, "%d:%d" % (st.st_mtime_ns, st.st_size))
+            self.assertEqual(doc.source_key, t.doc("file:docs/l4.pdf")["source_key"])    # as collect stored it
+            self.assertEqual(doc.date, t.doc("file:docs/l4.pdf")["date"])
+
+
 if __name__ == "__main__":
     unittest.main()
