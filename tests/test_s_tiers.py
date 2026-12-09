@@ -164,8 +164,6 @@ class TestTheData(unittest.TestCase):
         self.assertIsNone(tiers.index_peak_gib("no-such-model"))
         self.assertIsNone(tiers.index_peak_gib(None))
         self.assertEqual(tiers.model_info(RERANK)["query_gib"], 21.9)
-        self.assertTrue(tiers.model_info("voyage-4-nano")["remote_code"])
-        self.assertFalse(tiers.model_info("f2llm-v2-0.6b")["remote_code"])
 
     def test_every_model_is_a_row_and_every_row_a_model(self):
         from hayfind import models as M
@@ -175,7 +173,9 @@ class TestTheData(unittest.TestCase):
         self.assertEqual(set(M.MODELS), set(EMBEDDERS))
         for k, m in ms.items():
             row = M.MODELS.get(k) or M.RERANKERS[k]
-            self.assertEqual(bool(row.get("remote_code")), m["remote_code"], k)
+            self.assertNotIn("remote_code", m, k)               # no model runs its repository's code
+            self.assertNotIn("remote_code", row, k)
+        self.assertEqual([k for k in sorted(ms) if (M.MODELS.get(k) or {}).get("own_class")], ["voyage-4-nano"])
 
     def test_the_new_rows_are_pinned(self):
         from hayfind import models as M
@@ -187,8 +187,8 @@ class TestTheData(unittest.TestCase):
                           "voyageai/voyage-4-nano"))
         self.assertEqual((vo["q"], vo["d"]), ("Represent the query for retrieving supporting documents: ",
                                               "Represent the document for retrieval: "))
-        self.assertTrue(vo["remote_code"])
-        self.assertFalse(f2.get("remote_code"))
+        self.assertTrue(vo["own_class"])
+        self.assertFalse(f2.get("own_class"))
 
     def test_the_profile_default_is_tier_one(self):
         d = config.defaults()

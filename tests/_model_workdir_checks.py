@@ -2,8 +2,8 @@
 process started in. test_s_model_workdir (/usr/bin/python3) and test_v_model_workdir (the venv) both run them.
 
 What they hold the code to:
-  * the embedder (with and without repository code) and the reranker each ask their library to load from a folder
-    made for that load in the state folder: empty, 0700, the process's own, named model-load-<pid>-...;
+  * the embedder (with and without hayfind's own model class) and the reranker each ask their library to load from
+    a folder made for that load in the state folder: empty, 0700, the process's own, named model-load-<pid>-...;
   * so a name a pinned configuration gives for the library to look for relative to the working folder (a
     tokenizer's or a module's folder, "org/name") finds nothing, wherever the process started, also where the
     refusal of other repositories is taken away (as for a spelling it doesn't know);
@@ -48,6 +48,7 @@ require_temp_home("_model_workdir_checks")
 
 from hayfind import common as C    # noqa: E402
 from hayfind import models as M    # noqa: E402
+from hayfind import voyage_model   # noqa: E402
 
 NAMED = ("invented/tok", "invented/helper")
 NAME_KEYS = ("tokenizer_name_or_path", "processor_name")
@@ -71,12 +72,26 @@ def _names_in(folder):
     return sorted(set(out))
 
 
+class _OwnClass(object):
+    """Stands in for voyage_model.model_class(): what from_pretrained builds passes the own-class check (a head 2048
+    wide, no causal attention layer)."""
+
+    @classmethod
+    def from_pretrained(cls, name, **kw):
+        m = cls()
+        m.linear = types.SimpleNamespace(out_features=2048)
+        m.model = types.SimpleNamespace(layers=[types.SimpleNamespace(self_attn=types.SimpleNamespace(
+            is_causal=False))])
+        return m
+
+
 class _Loaded(object):
     max_seq_length = 8192
     tokenizer = None
+    inner = None
 
     def __getitem__(self, i):
-        return types.SimpleNamespace()
+        return types.SimpleNamespace() if self.inner is None else types.SimpleNamespace(auto_model=self.inner)
 
 
 def _stand_ins(seen, behaviour):
@@ -111,9 +126,20 @@ def _stand_ins(seen, behaviour):
             return _Loaded()
         return load
 
-    stm.Normalize = Normalize
+    class Transformer(object):
+        pass
+
+    def with_module_classes(name, module_classes, **kw):
+        got = st.SentenceTransformer(name, **dict(kw, module_classes=module_classes))
+        for cls in module_classes.values():
+            got.inner = cls.__new__(cls)._load_model(name, "feature-extraction", None, "torch", False,
+                                                     **dict(kw.get("model_kwargs") or {}))
+        return got
+
+    stm.Normalize, stm.Transformer = Normalize, Transformer
     st.models = stm
     st.SentenceTransformer, st.CrossEncoder = make("embedder"), make("reranker")
+    st.SentenceTransformer._load_with_module_classes = with_module_classes
     torch = types.ModuleType("torch")
     torch.bfloat16, torch.float16 = "bfloat16-stand-in", "float16-stand-in"
     torch.backends = types.SimpleNamespace(mps=types.SimpleNamespace(is_available=lambda: False))
@@ -142,9 +168,12 @@ class ModelWorkdirChecks(object):
         os.environ.pop("HF_HOME", None)
         os.environ.pop("HAYFIND_FAKE_MODELS", None)    # the real loaders, on stand-in libraries only
         for p in (mock.patch.dict(sys.modules, _stand_ins(self.seen, self.behaviour)),
-                  mock.patch.object(C, "FAKE_MODELS", False), mock.patch.object(C, "HOME", Path(self.state))):
+                  mock.patch.object(C, "FAKE_MODELS", False), mock.patch.object(C, "HOME", Path(self.state)),
+                  mock.patch.object(voyage_model, "model_class", lambda: _OwnClass)):
             p.start()
             self.addCleanup(p.stop)
+        voyage_model.transformer_module.cache_clear()   # built on this case's stand-in Transformer
+        self.addCleanup(voyage_model.transformer_module.cache_clear)
         self.assertFalse(M.fake_models())
         self.home = os.path.realpath(os.path.expanduser("~"))   # the test's own HOME (require_temp_home)
         old = os.open(".", os.O_RDONLY)
@@ -177,11 +206,11 @@ class ModelWorkdirChecks(object):
             self.write(d, "tokenizer_config.json", {"planted": True})
 
     def loaders(self):
-        """(name, key, row, load) for an embedder with repository code, one without, and the reranker."""
-        rc = next(k for k, r in sorted(M.MODELS.items()) if r.get("remote_code"))
+        """(name, key, row, load) for the embedder with hayfind's own model class, one without, and the reranker."""
+        rc = next(k for k, r in sorted(M.MODELS.items()) if r.get("own_class"))
         plain = "f2llm-v2-0.6b"
         rr = sorted(M.RERANKERS)[0]
-        return (("remote-code embedder", rc, M.MODELS[rc], M.Embedder),
+        return (("own-class embedder", rc, M.MODELS[rc], M.Embedder),
                 ("embedder", plain, M.MODELS[plain], M.Embedder),
                 ("reranker", rr, M.RERANKERS[rr], M.Reranker))
 
