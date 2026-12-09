@@ -258,7 +258,7 @@ class TestCollectMissingAlert(unittest.TestCase):
     def test_a_named_root_that_is_missing_says_so(self):
         gone = self.w.path("root-not-there")
         rc, res = self.collect(self.w.with_roots(gone))
-        self.assertEqual((rc, res["ok"], res["access.file"]), (1, False, "missing"))
+        self.assertEqual((rc, res["ok"], res["access.file"]), (6, False, "missing"))
         alerts = self.w.alerts()
         self.assertEqual(len(alerts), 1, alerts)
         kind, subject, body = alerts[0]
@@ -275,7 +275,7 @@ class TestCollectMissingAlert(unittest.TestCase):
         prof = self.w.with_roots(self.w.folder("root-here"))
         self.w.add_convo(prof)
         rc, res = self.collect(prof)
-        self.assertEqual((rc, res["ok"], res["access.convo"]), (1, False, "missing"))
+        self.assertEqual((rc, res["ok"], res["access.convo"]), (6, False, "missing"))
         alerts = self.w.alerts()
         self.assertEqual([a[0] for a in alerts], ["permission"], alerts)
         self.assertTrue(alerts[0][1].endswith("collect couldn't find convo"), alerts[0][1])
@@ -287,7 +287,7 @@ class TestCollectMissingAlert(unittest.TestCase):
             self.skipTest("root lists any folder")
         shut = self.w.folder("root-shut", mode=0)
         rc, res = self.collect(self.w.with_roots(shut))
-        self.assertEqual((rc, res["ok"], res["access.file"]), (1, False, "denied"))
+        self.assertEqual((rc, res["ok"], res["access.file"]), (6, False, "denied"))
         alerts = self.w.alerts()
         self.assertEqual(len(alerts), 1, alerts)
         kind, subject, body = alerts[0]
@@ -302,7 +302,7 @@ class TestCollectMissingAlert(unittest.TestCase):
             self.skipTest("root lists any folder")
         shut = self.w.folder("projects-shut", mode=0)
         rc, res = self.collect(self.w.with_roots(self.w.path("root-not-there"), projects=shut))
-        self.assertEqual((rc, res["access.convo"], res["access.file"]), (1, "denied", "missing"))
+        self.assertEqual((rc, res["access.convo"], res["access.file"]), (6, "denied", "missing"))
         alerts = sorted(self.w.alerts(), key=lambda a: a[1])
         self.assertEqual([a[0] for a in alerts], ["permission", "permission"], alerts)
         (_, find_subject, find_body), (_, read_subject, read_body) = alerts
@@ -320,7 +320,7 @@ class TestCollectMissingAlert(unittest.TestCase):
         raw = os.path.join(self.w.state, "stores", "raw")
         self.assertFalse(os.path.exists(os.path.join(raw, "NoteStore.sqlite")))   # bash made no copy
         rc, res = self.collect(prof, HAYFIND_APPLE_RAW="1")
-        self.assertEqual((rc, res["ok"], res["access.note"]), (1, False, "missing"))
+        self.assertEqual((rc, res["ok"], res["access.note"]), (6, False, "missing"))
         alerts = self.w.alerts()
         self.assertEqual(len(alerts), 1, alerts)
         kind, subject, body = alerts[0]
@@ -332,7 +332,7 @@ class TestCollectMissingAlert(unittest.TestCase):
         self.assertNotIn("permission dropped", body.lower())
         self.w.clear_alerts()                                   # without raw mode, the store itself is missing
         rc, res = self.collect(prof)
-        self.assertEqual((rc, res["access.note"]), (1, "missing"))
+        self.assertEqual((rc, res["access.note"]), (6, "missing"))
         alerts = self.w.alerts()
         self.assertEqual(len(alerts), 1, alerts)
         self.assertTrue(alerts[0][1].endswith("collect couldn't find note"), alerts[0][1])
@@ -344,7 +344,7 @@ class TestCollectMissingAlert(unittest.TestCase):
         prof = self.w.with_roots(root)
         rc, c, _ = self.w.doctor(HAYFIND_PROFILE=prof)
         self.assertEqual((rc, c["reader.file"]["level"]), (0, "warn"))
-        self.assertEqual(self.collect(prof)[0], 1)
+        self.assertEqual(self.collect(prof)[0], 6)
         os.mkdir(root, 0o700)
         self.w.clear_alerts()
         rc, res = self.collect(prof)

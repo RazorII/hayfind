@@ -1066,7 +1066,7 @@ class TestDeleteGuards(unittest.TestCase):
             self.assertEqual(run[0], 0)
             self.assertEqual(json.loads(run[1])["access.file"], "denied")
             with mock.patch.object(os, "open", os_open), contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(L.main(["collect", "--source", "files"]), 1)
+                self.assertEqual(L.main(["collect", "--source", "files"]), 6)
 
     def test_the_delete_cap(self):
         with Tree() as t:

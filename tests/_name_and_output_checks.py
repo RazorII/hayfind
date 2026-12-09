@@ -319,17 +319,21 @@ class HeldNameChecks(object):
         def spy(p="."):
             listed.append(os.path.normpath(os.fsdecode(p)))
             return real_scandir(p)
+        refused = []
         with mock.patch.object(os, "scandir", spy):
-            got = walk(root)
+            got = walk(root, on_refuse=lambda rel, why: refused.append(rel))
             with mock.patch.object(C, "ROOTS", {"file": [Path(root)]}):
                 self.assertEqual(G.safe_read_bytes(os.path.join(root, "docs", "b.md")), b"an invented line\n")
                 for name in ("a.md", "c.md"):
                     with self.subTest(link=name):
                         with self.assertRaises(G.Refused):
                             G.safe_read_bytes(os.path.join(root, "docs", name))
-        self.assertIn("docs/b.md", got)
+        self.assertNotIn("docs/b.md", got)          # its target is below a folder the walk may not list: kept, unread
+        self.assertNotIn("docs/b.md", refused)      # and not refused: its name is plain
         self.assertNotIn("docs/a.md", got)
         self.assertNotIn("docs/c.md", got)
+        self.assertIn("docs/a.md", refused)
+        self.assertIn("docs/c.md", refused)
         prof = os.path.join(root, "prof")
         self.assertEqual([p for p in listed if p == prof or p.startswith(prof + "/")], [])
 
