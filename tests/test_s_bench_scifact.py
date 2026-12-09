@@ -37,6 +37,7 @@ import urllib.error
 import urllib.parse
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from _harness import PKG             # noqa: E402  (puts the package on sys.path; work tree or deploy)
 from hayfind import config           # noqa: E402
@@ -862,6 +863,7 @@ class TestTheExactPhaseAndTheFusedList(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = Path(tempfile.mkdtemp(prefix="bf-", dir="/tmp"))
+        cls.addClassCleanup(shutil.rmtree, str(cls.tmp), True)      # whether or not the runs below succeed
         cls.runners = {}
         for label, tier, embedder, data in (
                 ("small", "small", "voyage-4-nano", write_data(cls.tmp / "data-300", CORPUS_12, QUERIES_300,
@@ -872,10 +874,6 @@ class TestTheExactPhaseAndTheFusedList(unittest.TestCase):
             with contextlib.redirect_stderr(io.StringIO()):
                 r.result = r.run()
             cls.runners[label] = r
-
-    @classmethod
-    def tearDownClass(cls):
-        shutil.rmtree(str(cls.tmp), ignore_errors=True)
 
     def out(self, label, name):
         return Path(self.runners[label].a.out) / name
@@ -972,6 +970,33 @@ class TestTheExactPhaseAndTheFusedList(unittest.TestCase):
             self.assertEqual(got, [{"answers": "answers-fused.jsonl", "quality": r.result["fused"]["quality"]},
                                    {"answers": "answers-exact.jsonl",
                                     "quality": r.result["search"]["exact"]["quality"]}])
+
+
+@needs_script
+class TestTheClassFolderGoesWhenARunFails(unittest.TestCase):
+    """The whole runs' class above, its first run made to raise: its folder in /tmp is removed all the same."""
+
+    def test_a_run_that_raises_leaves_no_folder_behind(self):
+        made, real_mkdtemp = [], tempfile.mkdtemp
+
+        def mkdtemp(*a, **k):
+            made.append(real_mkdtemp(*a, **k))
+            return made[-1]
+
+        def run(self):
+            raise RuntimeError("an invented failure partway through a run")
+
+        self.addCleanup(lambda: [shutil.rmtree(p, ignore_errors=True) for p in made])
+        result = unittest.TestResult()
+        suite = unittest.TestSuite([TestTheExactPhaseAndTheFusedList("test_the_profile_names_the_embedder_given")])
+        with mock.patch.object(tempfile, "mkdtemp", mkdtemp), mock.patch.object(B.Runner, "run", run):
+            suite.run(result)
+        self.assertEqual(result.testsRun, 0)
+        self.assertEqual(len(result.errors), 1)
+        self.assertIn("an invented failure partway through a run", result.errors[0][1])
+        folders = [p for p in made if os.path.basename(p).startswith("bf-")]
+        self.assertEqual(len(folders), 1, made)
+        self.assertFalse(os.path.exists(folders[0]), "the class's folder stayed in /tmp after a run raised")
 
 
 class HeldDuringExact(InProcess):
