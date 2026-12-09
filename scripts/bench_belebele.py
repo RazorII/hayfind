@@ -309,12 +309,12 @@ def fetch(data_dir, langs=LANGS, opener=None, sleep=time.sleep):
             got = hashlib.sha256(body).hexdigest()
             if len(body) != size or got != sha:
                 raise CheckFailed("%s.jsonl: %d bytes, SHA-256 %s; the published file is %d bytes, %s; not kept"
-                                  % (name, len(body), got[:16], size, sha[:16]))
+                                  % (name, len(body), got[:12], size, sha[:12]))
             part = p.with_name(p.name + ".part")
             with open(str(part), "wb") as f:
                 f.write(body)
             os.replace(str(part), str(p))
-            say("%s.jsonl: %d bytes, SHA-256 %s" % (name, size, sha[:16]))
+            say("%s.jsonl: %d bytes, SHA-256 %s" % (name, size, sha[:12]))
         files[lang] = {"file": "%s.jsonl" % name, "bytes": size, "sha256": sha}
     man = {"repo": REPO, "revision": COMMIT, "licence": LICENCE, "files": files}
     write_json(d / "MANIFEST.json", man, mode=0o644)

@@ -280,6 +280,29 @@ class TestFetch(Temp):
 
 
 @needs_script
+class TestWhatFetchPrintsOfAHash(Temp):
+    """A file's SHA-256, as fetch prints it for a file it keeps and refuses one that differs: its first 12
+    characters, in the same words."""
+
+    def test_twelve_characters_of_the_kept_file_and_of_both_sides_of_a_refused_one(self):
+        name = B.FILES["nb"][0]
+        body = "".join(json.dumps(r) + "\n" for r in rows_of("en")).encode("utf-8")
+        sha = hashlib.sha256(body).hexdigest()
+        hub = FakeHub({name: body})
+        err = io.StringIO()
+        with mock.patch.dict(B.FILES, {"nb": (name, len(body), sha)}), contextlib.redirect_stderr(err):
+            B.fetch(self.tmp / "data", ("nb",), opener=hub, sleep=lambda s: None)
+        self.assertEqual(err.getvalue(), "bench: %s.jsonl: %d bytes, SHA-256 %s\n" % (name, len(body), sha[:12]))
+        self.assertRegex(err.getvalue(), r"^bench: nob_Latn\.jsonl: \d+ bytes, SHA-256 [0-9a-f]{12}\n$")
+        published = "0123456789ab" + "c" * 52
+        with mock.patch.dict(B.FILES, {"nb": (name, len(body) + 1, published)}):
+            with self.assertRaises(B.CheckFailed) as cm:
+                B.fetch(self.tmp / "data2", ("nb",), opener=hub, sleep=lambda s: None)
+        self.assertEqual(str(cm.exception), "%s.jsonl: %d bytes, SHA-256 %s; the published file is %d bytes, "
+                                            "0123456789ab; not kept" % (name, len(body), sha[:12], len(body) + 1))
+
+
+@needs_script
 class TestData(Temp):
     def test_items_line_up_across_languages(self):
         d = write_data(self.tmp / "data")
