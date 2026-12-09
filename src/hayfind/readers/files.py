@@ -617,6 +617,14 @@ class _RootCtx(object):
             except AttributeError:
                 pass
         self.excluded = _Absolute(ex, root)
+        links = getattr(ctx, "unlisted_links", None)
+        if links is None:
+            links = set()
+            try:
+                ctx.unlisted_links = links
+            except AttributeError:
+                pass
+        self.unlisted_links = _Absolute(links, root)
 
 
 def _candidates(ctx):
