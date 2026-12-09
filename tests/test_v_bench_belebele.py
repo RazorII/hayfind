@@ -558,5 +558,99 @@ class TestAPassagePastTheDepth(unittest.TestCase):
         self.assertEqual([len(c[1]) for c in self.calls], [20] * self.N)      # the reranker saw the first 20 only
 
 
+def standin_run(tmp, texts, questions, table, label, models_py=None):
+    """A whole run in `tmp` over the stand-in package (STANDIN, its models.py replaced by `models_py` when given)
+    with the scores of `table`: one English passage per question, question k's own passage texts[k]. The result."""
+    src = tmp / "src"
+    (src / "hayfind").mkdir(parents=True)
+    for name, body in STANDIN.items():
+        body = models_py if name == "models.py" and models_py is not None else body
+        (src / "hayfind" / name).write_text(body, encoding="utf-8")
+    (src / "hayfind" / "table.json").write_text(json.dumps(table), encoding="utf-8")
+    (tmp / "data").mkdir()
+    rows = [{"link": "passage-%d" % k, "question_number": 1, "question": q, "flores_passage": t}
+            for k, (q, t) in enumerate(zip(questions, texts))]
+    (tmp / "data" / ("%s.jsonl" % B.FILES["en"][0])).write_text(
+        "".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    a = SimpleNamespace(data=str(tmp / "data"), test_home=str(tmp / "th"), tier="large", embedder=None,
+                        pairs="en>en", label=label, out=str(tmp / "out"), hayfind_src=str(src),
+                        venv_python=sys.executable, hub=None, fake_models=True, gpu_lock_dir=None,
+                        share_gpu_lock=False, sandbox=False, accept_other_data=True)
+    return B.Run(a).run()
+
+
+@unittest.skipUnless(B is not None, "scripts/ is only in a work tree")
+@unittest.skipUnless(numpy_there(), "the model process needs numpy")
+class TestTheFastListGoesFirst(unittest.TestCase):
+    """The run fuses each question's vectors' list as the fast list and its exact list as the exact one. Passages A
+    and B sit at crossed ranks: the vectors put A first and B second, the exact search B first and A second, so both
+    sums are 1/61 + 1/62 and the tie goes to the better fast rank, A's. A's question finds its passage first in the
+    fused list and B's second; with the two lists passed the other way round it would be the reverse. C's question,
+    with no exact hit, keeps the vectors' rank."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp(prefix="bbf-", dir="/tmp"))
+        cls.addClassCleanup(shutil.rmtree, str(cls.tmp), ignore_errors=True)
+        letters = "ABC"
+        texts = ["Passage %s tells of %s." % (c, ABOUT[c]) for c in letters]
+        questions = ["What does passage %s tell of?" % c for c in letters]
+        scores = {"A": [.9, .8, .1], "B": [.9, .8, .1], "C": [.5, .4, .9]}     # over A, B, C
+        exact = {"A": ["B", "A"], "B": ["B", "A"], "C": []}
+        table = {"docs": {t: [1.0 if i == k else 0.0 for i in range(3)] for k, t in enumerate(texts)},
+                 "queries": {questions[k]: scores[c] for k, c in enumerate(letters)},
+                 "reranker": {q: {} for q in questions},
+                 "exact": {questions[k]: [texts[letters.index(o)] for o in exact[c]] for k, c in enumerate(letters)}}
+        cls.result = standin_run(cls.tmp, texts, questions, table, "standin-sides")
+
+    def test_a_tie_on_crossed_ranks_goes_to_the_better_vectors_rank(self):
+        (pair,) = self.result["pairs"]
+        self.assertEqual(pair["ranks"]["vectors"], [1, 2, 1])
+        self.assertEqual(pair["ranks"]["exact"], [2, 1, None])
+        self.assertEqual(pair["ranks"]["fused"], [1, 2, 1])
+        self.assertEqual(pair["fused"], B.measures([1, 2, 1]))
+
+    def test_the_two_lists_the_other_way_round_give_the_other_order(self):
+        """What the run would give with the lists swapped: the case tells the two calls apart."""
+        self.assertEqual(B.fuse(["A", "B", "C"], ["B", "A"]), ["A", "B", "C"])
+        self.assertEqual(B.fuse(["B", "A"], ["A", "B", "C"]), ["B", "A", "C"])
+
+
+def sentence_transformer_models(attr):
+    """The stand-in's models.py with an embedder shaped as a SentenceTransformer: its `model` a list whose first
+    module holds the weights' class under `attr` (`model` as from Sentence Transformers 6, `auto_model` as before)."""
+    old = "class Embedder(object):\n    dim, load_s = 6, 0.0\n\n"
+    body = STANDIN["models.py"]
+    assert body.count(old) == 1
+    return body.replace(old, ("class WeightsModel(object):\n    pass\n\n\n"
+                              "class FirstModule(object):\n    def __init__(self):\n"
+                              "        self.%s = WeightsModel()\n\n\n" % attr) + old +
+                        "    def __init__(self):\n        self.model = [FirstModule()]\n\n")
+
+
+@unittest.skipUnless(B is not None, "scripts/ is only in a work tree")
+@unittest.skipUnless(numpy_there(), "the model process needs numpy")
+class TestTheClassThatHoldsTheWeights(unittest.TestCase):
+    """A whole run with an embedder shaped as a SentenceTransformer names the class its first module holds, under
+    `model` or under `auto_model`, never hayfind's own wrapper class."""
+
+    def run_shaped(self, attr):
+        tmp = Path(tempfile.mkdtemp(prefix="bbw-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, str(tmp), ignore_errors=True)
+        texts = ["Passage %s tells of %s." % (c, ABOUT[c]) for c in "AB"]
+        questions = ["What does passage %s tell of?" % c for c in "AB"]
+        table = {"docs": {t: [1.0 if i == k else 0.0 for i in range(2)] for k, t in enumerate(texts)},
+                 "queries": {questions[0]: [.9, .1], questions[1]: [.1, .9]},
+                 "reranker": {q: {} for q in questions}, "exact": {}}
+        return standin_run(tmp, texts, questions, table, "standin-" + attr.replace("_", "-"),
+                           models_py=sentence_transformer_models(attr))
+
+    def test_the_first_modules_model(self):
+        self.assertEqual(self.run_shaped("model")["models"]["embedder_class"], "hayfind.models.WeightsModel")
+
+    def test_the_first_modules_auto_model(self):
+        self.assertEqual(self.run_shaped("auto_model")["models"]["embedder_class"], "hayfind.models.WeightsModel")
+
+
 if __name__ == "__main__":
     unittest.main()

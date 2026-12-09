@@ -275,6 +275,23 @@ class TestSkippedBesideAFault(unittest.TestCase):
             self.main("writer", "open")
             self.assertEqual(self.newest_run(h)[1].get("job_run"), JOB_RUN)
 
+    def test_the_output_carries_the_job_run_only_from_the_index_job(self):
+        """collect --json (run()'s dict) names the job's run as the runs row does: from _HAYFIND_JOB_RUN alone,
+        never the one a probe wrote into the stats."""
+        with mock.patch.dict(os.environ), RS.Profile([self.plug("writer", _writer("ok"))]), RS.Home() as h:
+            os.environ.pop("_HAYFIND_JOB_RUN", None)
+            rc, res = self.main("writer")
+            self.assertEqual((rc, res["ok"]), (0, True))
+            self.assertNotIn("job_run", res)
+            self.assertNotIn("job_run", self.newest_run(h)[1])
+            os.environ["_HAYFIND_JOB_RUN"] = JOB_RUN
+            rc, res = self.main("writer")
+            self.assertEqual((rc, res.get("job_run"), self.newest_run(h)[1].get("job_run")), (0, JOB_RUN, JOB_RUN))
+            os.environ["_HAYFIND_JOB_RUN"] = "not-a-job-run"
+            rc, res = self.main("writer")
+            self.assertNotIn("job_run", res)
+            self.assertNotIn("job_run", self.newest_run(h)[1])
+
     def test_an_ok_run_answers_no_failed_whatever_a_probe_wrote(self):
         with mock.patch.dict(os.environ), RS.Profile([self.plug("writer", _writer("ok"))]), RS.Home() as h:
             os.environ.pop("_HAYFIND_JOB_RUN", None)

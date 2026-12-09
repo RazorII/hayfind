@@ -29,6 +29,7 @@ from __future__ import annotations
 import collections
 import contextlib
 import errno
+import json
 import os
 import shutil
 import tempfile
@@ -37,6 +38,7 @@ from pathlib import Path
 from unittest import mock
 
 from _derived_checks import C, D, events, files_reader, world   # noqa: E402
+from hayfind import collect as L                                 # noqa: E402
 from hayfind import guard as G                                   # noqa: E402
 
 TEXT = {
@@ -287,6 +289,72 @@ class TestCollect(unittest.TestCase):
         for mode in MODES:
             with self.subTest(mode=mode):
                 self.run_mode(mode)
+
+    def test_the_unlisted_alert_counts_the_folder_and_not_the_links_into_it(self):
+        def streak(t):
+            return json.loads(t.q("SELECT value FROM meta WHERE key='unlisted_streak'")[0][0])
+
+        for mode in MODES:
+            with self.subTest(mode=mode):
+                sent = []
+                with world() as t, mock.patch.object(L, "_alert", lambda kind, subject, body: sent.append(
+                        (kind, subject))):
+                    plant(root())
+                    self.assertTrue(t.collect(["file"])["ok"])
+                    n = len(events("unlisted-streak"))
+                    with denied(root() / "locked", mode):
+                        for i in range(3):
+                            res = t.collect(["file"])
+                            self.assertEqual(res.get("docs_kept_unlisted"), 5)      # the links' documents too
+                            self.assertEqual(streak(t), {"file:locked": i + 1})
+                    self.assertEqual(sent, [("unlisted", "collect can't list 1 folder(s)")])
+                    self.assertEqual([e["folders"] for e in events("unlisted-streak")[n:]], [["file:locked"]])
+                    for rel in DENIED:
+                        self.assertEqual(t.doc("file:" + rel)["state"], "live")
+
+    def test_a_link_into_another_volume_adds_no_folder_either(self):
+        real_stop = G.link_target_stop
+
+        def stop(real, *a, **k):
+            return "other-volume" if "/plain/" in real else real_stop(real, *a, **k)
+
+        with world() as t:
+            plant(root())
+            self.assertTrue(t.collect(["file"])["ok"])
+            with mock.patch.object(G, "link_target_stop", stop):
+                for _ in range(3):
+                    res = t.collect(["file"])
+                    self.assertEqual(res.get("docs_kept_unlisted"), 2)              # docs/l3.pdf and docs/l4.pdf
+            self.assertEqual(json.loads(t.q("SELECT value FROM meta WHERE key='unlisted_streak'")[0][0]), {})
+            self.assertNotIn("unlisted", t.alerts)
+
+    def test_a_later_roots_links_into_an_unlisted_folder_add_no_folder_either(self):
+        def streak(t):
+            return json.loads(t.q("SELECT value FROM meta WHERE key='unlisted_streak'")[0][0])
+
+        for mode in MODES:
+            with self.subTest(mode=mode):
+                sent = []
+                with world() as t, mock.patch.object(L, "_alert", lambda kind, subject, body: sent.append(
+                        (kind, subject))):
+                    two = t.dir / "two"
+                    plant(root())
+                    plant(two)
+                    roots = [root(), two]
+                    later = os.path.normpath(os.path.abspath(str(two)))   # a later root's documents are absolute
+                    with mock.patch.object(C, "ROOT_PATHS", tuple(roots)), mock.patch.dict(C.ROOTS, {"file": roots}):
+                        self.assertTrue(t.collect(["file"])["ok"])
+                        n = len(events("unlisted-streak"))
+                        with denied(two / "locked", mode):
+                            for i in range(3):
+                                res = t.collect(["file"])
+                                self.assertEqual(res.get("docs_kept_unlisted"), 5)  # the links' documents too
+                                self.assertEqual(streak(t), {"file:" + os.path.join(later, "locked"): i + 1})
+                        self.assertEqual(sent, [("unlisted", "collect can't list 1 folder(s)")])
+                        self.assertEqual([e["folders"] for e in events("unlisted-streak")[n:]],
+                                         [["file:" + os.path.join(later, "locked")]])
+                        for rel in DENIED:
+                            self.assertEqual(t.doc("file:" + os.path.join(later, rel))["state"], "live")
 
 
 # ====================================================================== rederive

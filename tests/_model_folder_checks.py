@@ -307,6 +307,19 @@ class ModelFolderChecks(object):
         self.own = type("OwnClass", (_OwnClass,), {})
         M.Embedder("voyage-4-nano")                       # and the class itself loads
 
+    def test_a_load_that_ends_with_a_subclass_of_hayfinds_class_stops(self):
+        """Hayfind's class itself, not one derived from it: a load whose model is a subclass of
+        voyage_model.model_class() stops with a RuntimeError naming that subclass."""
+        row = M.MODELS["voyage-4-nano"]
+        self.snapshot(row["id"], row["rev"])
+        own = type("OwnClass", (_OwnClass,), {})
+        own.builds = type("Derived", (own,), {"builds": None})
+        self.own = own
+        with self.assertRaises(RuntimeError) as cm:
+            M.Embedder("voyage-4-nano")
+        self.assertTrue(issubclass(own.builds, own))
+        self.assertEqual(cm.exception.args[0], "%s.%s" % (own.builds.__module__, own.builds.__qualname__))
+
     def test_hayfinds_module_refuses_another_backend_or_an_adapter_before_it_builds(self):
         built = []
 
