@@ -755,7 +755,7 @@ def run(sources=None, full=False, limit=None, verify_access=False, deadline=None
     access.<source> results, plus ok, run_id and incomplete, readers_refused when the registry refused a reader,
     and failed when the run is not ok: "skipped" when its only failures were sources it skipped (denied, or
     missing where that fails the run), "reader" when a reader failed besides; main exits 6 for "skipped" and 1
-    for "reader"). The runs row also names the index job's run (job_run) when _HAYFIND_JOB_RUN holds one
+    for "reader"). The runs row names the index job's run (job_run) only when _HAYFIND_JOB_RUN holds one
     (_job_run). Raises AlreadyRunning, FileNotFoundError (no ~/.hayfind), guard.Refused (a root inside a
     credential store) and SecretScanError (gitleaks couldn't run: nothing from that batch was stored); the
     runs row is written either way. The sources default to every installed reader; a source whose reader is
@@ -872,6 +872,8 @@ def _run(sources, full, limit, verify_access, deadline, allow_deletes):
             if db is not None:
                 changed += stats["docs_changed"]
                 stats_out = dict(stats)
+                for k in ("job_run", "failed"):          # this run's own keys, never a reader's or a probe's
+                    stats_out.pop(k, None)
                 for s, v in access.items():
                     stats_out["access." + s] = v
                 stats_out["incomplete"] = sorted(incomplete)
@@ -893,6 +895,7 @@ def _run(sources, full, limit, verify_access, deadline, allow_deletes):
             shutil.rmtree(str(staging), ignore_errors=True)
             os.close(lock)
     out = dict(stats)
+    out.pop("failed", None)                              # set from ok and fault alone, below
     for s, v in access.items():
         out["access." + s] = v
     out.update({"ok": ok, "run_id": run_id, "incomplete": sorted(incomplete)})
@@ -905,6 +908,7 @@ def _run(sources, full, limit, verify_access, deadline, allow_deletes):
     C.log_event("collect", run_id=run_id, ok=ok, changed=out.get("docs_changed", 0),
                 deleted=out.get("docs_deleted", 0), incomplete=out["incomplete"])
     return out
+
 
 def _job_run():
     """The index job's run id when the job started this run (_HAYFIND_JOB_RUN, matching JOB_RUN), else None."""

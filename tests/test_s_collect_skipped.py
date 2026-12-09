@@ -8,7 +8,8 @@ runs row.
   fail the old way, failed "reader" and exit 1, whatever else was skipped beside it.
 - An optional source that is missing, or later roots that can't be reached, leave the run ok: exit 0, no failed.
 - _HAYFIND_JOB_RUN, when it reads job- and a YYYYMMDD-HHMMSS stamp, goes into the runs row's stats as job_run;
-  anything else is left out.
+  anything else is left out. A job_run or failed a probe writes into the shared stats never reaches the runs
+  row, and an ok run answers no failed.
 
     scripts/run-tests.sh test_s_collect_skipped
 
@@ -177,6 +178,24 @@ READER = ReaderSpec(name="broken", scan=scan, order=6)
 '''
 
 
+def _writer(answer):
+    """Plug-in source text for a reader whose probe writes the run's own keys into the shared stats and answers
+    `answer`."""
+    return HEAD + '''def scan(ctx):
+    yield %s
+
+
+def probe(source, fresh=False, stats=None):
+    if stats is not None:
+        stats["job_run"] = "job-20991231-235959"
+        stats["failed"] = "skipped"
+    return "%s"
+
+
+READER = ReaderSpec(name="writer", scan=scan, probe=probe, order=7)
+''' % (_doc("writer"), answer)
+
+
 class TestSkippedBesideAFault(unittest.TestCase):
     def setUp(self):
         self.base = RS.tmpdir("hf-sf-")
@@ -237,6 +256,36 @@ class TestSkippedBesideAFault(unittest.TestCase):
                 rc, res = self.main("shut", "open")
             self.assertEqual((rc, res["ok"], res.get("failed")), (1, False, "reader"))
             self.assertEqual(len(res["readers_refused"]), 1)
+
+    def newest_run(self, h):
+        ok, stats = h.q("SELECT ok, stats FROM runs WHERE kind='collect' ORDER BY rowid DESC LIMIT 1")[0]
+        return ok, json.loads(stats)
+
+    def test_a_probe_cannot_write_the_job_run_or_failed(self):
+        with mock.patch.dict(os.environ), RS.Profile([self.plug("writer", _writer("denied")),
+                                                      self.plug("open", OPEN)]), RS.Home() as h:
+            os.environ.pop("_HAYFIND_JOB_RUN", None)
+            rc, res = self.main("writer", "open")
+            self.assertEqual((rc, res["ok"], res.get("failed")), (6, False, "skipped"))
+            ok, stats = self.newest_run(h)
+            self.assertEqual((ok, stats["access.writer"]), (0, "denied"))
+            self.assertNotIn("job_run", stats)           # only _HAYFIND_JOB_RUN names the job's run
+            self.assertNotIn("failed", stats)
+            os.environ["_HAYFIND_JOB_RUN"] = JOB_RUN
+            self.main("writer", "open")
+            self.assertEqual(self.newest_run(h)[1].get("job_run"), JOB_RUN)
+
+    def test_an_ok_run_answers_no_failed_whatever_a_probe_wrote(self):
+        with mock.patch.dict(os.environ), RS.Profile([self.plug("writer", _writer("ok"))]), RS.Home() as h:
+            os.environ.pop("_HAYFIND_JOB_RUN", None)
+            rc, res = self.main("writer")
+            self.assertEqual((rc, res["ok"]), (0, True))
+            self.assertNotIn("failed", res)
+            self.assertEqual(self.ids(h, "writer"), ["writer:1"])
+            ok, stats = self.newest_run(h)
+            self.assertEqual(ok, 1)
+            self.assertNotIn("job_run", stats)
+            self.assertNotIn("failed", stats)
 
 # ====================================================================== collect's private folder helper
 
