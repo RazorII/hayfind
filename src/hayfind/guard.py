@@ -871,9 +871,10 @@ def link_target_stop(real, rroot, rdev, max_depth=None):
     taken from the root down and judged in the walk's order: "evicted" when its lstat says EDEADLK, "unlisted" when
     its lstat says EACCES or EPERM (the walk may not search the folder above it), "depth" when it lies deeper than
     max_depth lets the walk go (1 = only the root's own files), "evicted" when it is dataless, "other-volume" when
-    its device isn't `rdev` (the walk's root's: the walk never crosses a volume), and, as the walk's listing of it
-    would say, "unlisted" when it can't be opened for listing ("evicted" for EDEADLK); "missing" when it can't be
-    lstat'ed for another reason, or opened because it is gone or no folder (gone since the link was resolved).
+    its device isn't `rdev` (the walk's root's: the walk never crosses a volume), and "unlisted" when it can't be
+    opened for listing ("evicted" for EDEADLK), as the walk's listing of it would say; "missing" when it can't be
+    lstat'ed for another reason, or opened because it is gone or no folder (gone since the link was resolved: its
+    target is gone with it, as an lstat would say, though the walk's own listing would call such a folder unlisted).
     Nothing below that folder is looked at; a folder on the way is opened only as a folder, not through a link, and
     closed at once, with nothing read. walk() asks it for every link it meets, and rederive asks it too."""
     folder = rroot

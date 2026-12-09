@@ -6,18 +6,20 @@ and judge a linked file by the file itself, not the link; on /usr/bin/python3.
 
 What they hold the code to:
   * a link whose target sits in, or below, a folder that can't be searched or listed (mode 000, mode 0311, a
-    folder whose entries can't be looked up, or an EPERM refusal as TCC gives it) isn't read: the link's path goes
-    into ctx.unlisted with an "unlisted" event, as the walk records that folder, and collect keeps the link's
-    document as it was;
+    folder whose entries can't be looked up, or an EPERM refusal in either shape TCC may give it) isn't read: the
+    link's path goes into ctx.unlisted with an "unlisted" event, as the walk records that folder, and collect keeps
+    the link's document as it was;
   * a dangling link (its target gone) is still dropped, and rederive still says gone for it;
   * rederive says unavailable for each such link, so the re-derive steps keep its text;
   * rederive takes the target's own lookup after the walk's stops: a link to an evicted target isn't read and is
     unavailable, a link to a target over the size cap isn't made again, and the document it makes carries the
     target's key, as collect stores it.
-The EPERM refusal is stood in for as the re-derive probe did: os.lstat and os.open say EPERM below the folder,
-os.scandir says it for the folder and below, and the folder's own lookup and open still answer. An evicted target
-is stood in for by its lookup carrying the dataless flag. The world is test_s_collect's temp tree with
-_derived_checks' fake converters (its "PDFs" are plain text); every file and folder is invented.
+The EPERM refusal is stood in for in two shapes. As the re-derive probe did ("eperm"): os.lstat and os.open say
+EPERM below the folder, os.scandir says it for the folder and below, and the folder's own lookup and open still
+answer. And with every lookup answering ("eperm-open"): os.open and os.scandir say EPERM for the folder and below,
+so only the open of a folder on a link's way finds it. An evicted target is stood in for by its lookup carrying the
+dataless flag. The world is test_s_collect's temp tree with _derived_checks' fake converters (its "PDFs" are plain
+text); every file and folder is invented.
 """
 from __future__ import annotations
 
@@ -46,7 +48,7 @@ LINKS = {"docs/l1.pdf": "../locked/t1.pdf", "docs/l2.pdf": "../locked/sub/t2.pdf
          "docs/l3.pdf": "../plain/t3.pdf", "docs/l4.pdf": "../plain/t4.pdf"}
 DENIED = ("docs/l1.pdf", "docs/l2.pdf")          # their targets sit in locked/ and one folder below it
 CHANGED = "A different invented text, written after the first collect, that no read may bring into the index."
-MODES = ("000", "0311", "eperm")                 # the folder's mode, or the EPERM stand-in
+MODES = ("000", "0311", "eperm", "eperm-open")   # the folder's mode, or an EPERM stand-in
 
 
 def root():
@@ -105,13 +107,26 @@ class Eperm(object):
             yield
 
 
+class EpermOpen(Eperm):
+    """TCC's refusal in its other possible shape: every lookup answers, and os.open and os.scandir say EPERM for
+    `folder` and below, so a folder's contents are refused and its items' details are not."""
+
+    def lstat(self, p, *a, **k):
+        return self.real["lstat"](p, *a, **k)
+
+    def open(self, p, *a, **k):
+        if (self.below(p) or self._path(p) == self.folder) and not k.get("dir_fd"):
+            self.refuse(p)
+        return self.real["open"](p, *a, **k)
+
+
 @contextlib.contextmanager
 def denied(folder, mode):
     """`folder` can't be searched or listed while in hand: chmod 000 (neither), 0311 (searched, not listed), 0444
-    (listed, nothing in it looked up), or the EPERM stand-in."""
+    (listed, nothing in it looked up), or an EPERM stand-in."""
     folder = str(folder)
-    if mode == "eperm":
-        with Eperm(folder).on():
+    if mode in ("eperm", "eperm-open"):
+        with (Eperm if mode == "eperm" else EpermOpen)(folder).on():
             yield
         return
     os.chmod(folder, {"000": 0, "0311": 0o311, "0444": 0o444}[mode])
@@ -214,6 +229,24 @@ class TestTheWalk(unittest.TestCase):
         self.assertEqual(G.link_target_stop(gone, rroot, rdev), "missing")    # ENOENT stays missing
         through_a_file = os.path.join(self.base, "plain", "t4.pdf", "x.pdf")
         self.assertEqual(G.link_target_stop(through_a_file, rroot, rdev), "missing")  # ENOTDIR: no folder there
+
+    def test_a_folder_whose_open_fails_stops_the_link_by_its_error(self):
+        # The folder's lookup answered, and its open then fails: gone or no folder since the lookup is "missing"
+        # (the target is gone with it, as a lookup failing so says), EDEADLK "evicted", anything else "unlisted".
+        rroot, rdev = self.base, os.lstat(self.base).st_dev
+        folder = os.path.join(self.base, "locked")
+        target = os.path.join(folder, "sub", "t2.pdf")
+        real_open = os.open
+        for code, stop in ((errno.ENOENT, "missing"), (errno.ENOTDIR, "missing"), (errno.EDEADLK, "evicted"),
+                           (errno.EACCES, "unlisted"), (errno.EPERM, "unlisted"), (errno.ELOOP, "unlisted"),
+                           (errno.EIO, "unlisted")):
+            def failing(p, flags, *a, code=code, **k):
+                if not isinstance(p, int) and os.path.normpath(os.fsdecode(os.fspath(p))) == folder:
+                    raise OSError(code, os.strerror(code), p)
+                return real_open(p, flags, *a, **k)
+            with self.subTest(errno=errno.errorcode[code]):
+                with mock.patch.object(os, "open", failing):
+                    self.assertEqual(G.link_target_stop(target, rroot, rdev), stop)
 
 
 # ====================================================================== collect
