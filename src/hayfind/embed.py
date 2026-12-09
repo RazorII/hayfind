@@ -227,10 +227,13 @@ def coverage(ref, have):
     return covered, total - covered
 
 
-def write_coverage(key, ix, vdb, ref, have=None):
+def write_coverage(key, ix, vdb, ref, have=None, gen=None):
+    """`gen`: the index gen read before `ref` was counted (a collect may commit while embed runs, and a reader
+    sees it); None reads it now."""
     have = have_hashes(vdb) if have is None else have
     covered, missing = coverage(ref, have)
-    data = {"key": key, "lock8": M.lock8(key), "index_gen": index_gen_now(ix), "vec_gen": state_get(vdb, "vec_gen", "0"),
+    gen = index_gen_now(ix) if gen is None else gen
+    data = {"key": key, "lock8": M.lock8(key), "index_gen": gen, "vec_gen": state_get(vdb, "vec_gen", "0"),
             "covered": covered, "missing": missing, "built": C.now_iso()}
     _write_json(M.vec_folder(key) / "coverage.json", data)
     return data
@@ -328,13 +331,14 @@ def _embed_locked(r, gpu, full, max_minutes, deadline, t_start):
         _say("%s: %s" % (key, e))
         return EXIT_LOCK
     r.ix = C.open_index(readonly=True)
+    gen = index_gen_now(r.ix)                                     # before the count: the gen its counts are at
     ref = referenced(r.ix)
     with r.vdb:
         touch_refs(r.vdb, ref, C.now_iso())
     have = have_hashes(r.vdb)
     todo = work_list(ref, have)
     if not todo:
-        write_coverage(key, r.ix, r.vdb, ref, have)
+        write_coverage(key, r.ix, r.vdb, ref, have, gen=gen)
         _say("%s: every chunk has a vector; nothing to embed" % key)
         return EXIT_OK
 
@@ -383,13 +387,14 @@ def _embed_locked(r, gpu, full, max_minutes, deadline, t_start):
                 with r.vdb:
                     state_set(r.vdb, "vec_gen", int(state_get(r.vdb, "vec_gen", "0")) + 1)
                 last_gen = time.time()
-            write_coverage(key, r.ix, r.vdb, ref, have)
+            write_coverage(key, r.ix, r.vdb, ref, have, gen=gen)
             _say("%s: %d/%d texts · %.1f min" % (key, min(s + n, len(todo)), len(todo), (time.time() - t0) / 60))
             if r.reason:
                 break
         if r.reason is None and full:                             # --full: cover what collect added meanwhile
             r.ix.close()
             r.ix = C.open_index(readonly=True)
+            gen = index_gen_now(r.ix)
             ref = referenced(r.ix)
             todo = work_list(ref, have)
         else:
@@ -410,7 +415,8 @@ def _cleanup(r, gpu, code):
                 state_set(r.vdb, "last_run", C.now_iso())
                 state_set(r.vdb, "last_stop", r.reason or "done")
             if r.ix is not None and r.emb is not None:
-                write_coverage(r.key, r.ix, r.vdb, referenced(r.ix))
+                gen = index_gen_now(r.ix)
+                write_coverage(r.key, r.ix, r.vdb, referenced(r.ix), gen=gen)
     except Exception:                                             # noqa: BLE001
         traceback.print_exc()
     if r.emb is not None:
@@ -482,6 +488,7 @@ def gc_run(now=None):
         return out
     ix = C.open_index(readonly=True)
     try:
+        gen = index_gen_now(ix)
         ref = referenced(ix)
         for name, key in current.items():
             if not (C.P.vec_dir / name / "vec.db").exists():
@@ -512,7 +519,7 @@ def gc_run(now=None):
                         out["vacuumed"].append(name)
                     except sqlite3.OperationalError as e:     # busy: next month
                         out.setdefault("vacuum_skipped", []).append("%s: %s" % (name, e))
-                write_coverage(key, ix, vdb, ref)
+                write_coverage(key, ix, vdb, ref, gen=gen)
             finally:
                 vdb.close()
     finally:
