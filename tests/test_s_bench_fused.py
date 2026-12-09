@@ -37,6 +37,7 @@ import importlib.util
 import inspect
 import re
 import sys
+import tempfile
 import unittest
 from fractions import Fraction
 from pathlib import Path
@@ -345,10 +346,13 @@ class TestTheCheck(unittest.TestCase):
                   "class Ranks(object):\n    def fuse(self, fast_ids, exact_ids, k=60):\n        return []\n",
                   "class Ranks(object):\n    fuse = print\n", "print(fuse)\n", "from bench_other import fuse as rrf\n",
                   "import bench_other.fuse as rrf\n", "rrf = lambda fuse: fuse\n", "x = [fuse for fuse in ()]\n",
-                  "fused = print\n"]
-        for text, want in [(t, True) for t in binds] + [(t, False) for t in others]:
-            with self.subTest(text=text):
-                self.assertIs("fuse" in top_level_names(ast.parse(text)), want)
+                  "fused = print\n", "from bench_other import *"]
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "bench_x.py"
+            for text, want in [(t, True) for t in binds] + [(t, False) for t in others]:
+                with self.subTest(text=text):
+                    path.write_text(text, encoding="utf-8")
+                    self.assertIs(defines_fuse(path), want)
 
     def test_the_word_is_found_whole_and_in_any_letter_case(self):
         for text in ("fused", "the fused list", 'HEAD = "| Fused MRR | Fused Recall@1 |"', "FUSED", "ranks.fused[]",
