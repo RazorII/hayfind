@@ -1,0 +1,868 @@
+{
+ "banks": {
+  "strom-no": {
+   "lang": "no",
+   "lines": [
+    "Strømprisen følger markedet og kan endre seg fra time til time.",
+    "Måleren din leses av automatisk, så du trenger ikke sende inn målerstand.",
+    "Nettleien betales til nettselskapet der du bor og kommer på en egen regning.",
+    "Med eFaktura får du regningen rett i nettbanken.",
+    "Med AvtaleGiro trekkes beløpet fra kontoen din på forfallsdagen.",
+    "Husk å si fra i god tid hvis du skal flytte.",
+    "På Min side kan du følge forbruket ditt time for time.",
+    "Har du spørsmål om regningen, finner du svar på Min side.",
+    "Senk innetemperaturen en grad eller to når ingen er hjemme.",
+    "Varmtvannsberederen er ofte en av de største strømbrukerne i et hus.",
+    "Oppvaskmaskin og vaskemaskin kan gjerne gå om natten, når prisen ofte er lavest.",
+    "Avtalen løper til du sier den opp.",
+    "Du kan si opp avtalen skriftlig eller på Min side.",
+    "Prisene vi oppgir, er med merverdiavgift.",
+    "Påslaget er det vi tar for å kjøpe inn og levere strømmen til deg.",
+    "Fastbeløpet dekker kostnadene ved kundeforholdet.",
+    "Betaler du for sent, kan vi sende en påminnelse med gebyr.",
+    "Er noe feil på regningen, ber vi deg kontakte oss før forfall.",
+    "Strømmen kjøpes på kraftbørsen, der prisen settes for hver time i døgnet.",
+    "Vinterhalvåret gir som regel høyere forbruk enn sommeren.",
+    "Kalde og vindstille dager kan gi høye priser.",
+    "Mye nedbør fyller vannmagasinene og gir ofte lavere priser.",
+    "Slå av lys og apparater i rom du ikke bruker.",
+    "En varmepumpe kan gi en merkbar nedgang i strømforbruket.",
+    "Tette vinduer og dører holder varmen inne.",
+    "Lad elbilen om natten, når det er mindre belastning på nettet.",
+    "Du får beskjed på e-post når en ny regning er klar.",
+    "Regningen viser forbruket for hele kalendermåneden.",
+    "Har du solceller, kan vi kjøpe overskuddsstrømmen din.",
+    "Kundenummeret ditt står øverst på regningen.",
+    "Oppgi alltid kundenummeret når du kontakter oss.",
+    "Du kan bytte strømavtale når du vil, uten å betale for det.",
+    "Vi varsler deg i god tid før prisene eller vilkårene endres.",
+    "Spørsmål om strømbrudd må rettes til nettselskapet.",
+    "Ved strømbrudd finner du driftsmeldinger hos nettselskapet.",
+    "Vi deler ikke opplysningene dine med andre uten samtykke.",
+    "Vilkårene for avtalen finner du på Min side.",
+    "Får du regning for en bolig du har flyttet fra, må du si fra med en gang.",
+    "Etterbetaling og tilbakebetaling kommer på neste regning.",
+    "Snittprisen avhenger av når på døgnet du bruker strømmen.",
+    "Takk for at du er kunde hos oss.",
+    "En kortere dusj sparer både vann og strøm.",
+    "Panelovner med termostat gir jevnere varme og lavere forbruk.",
+    "Strømstøtten regnes ut automatisk og trekkes fra på regningen."
+   ]
+  },
+  "varme-bruk-no": {
+   "lang": "no",
+   "lines": [
+    "Trykk på av/på-knappen for å starte varmepumpen.",
+    "Velg driftsmodus med modusknappen på fjernkontrollen.",
+    "I varmedrift henter anlegget varme fra uteluften og gir den fra seg inne.",
+    "I kjøledrift virker anlegget som et klimaanlegg om sommeren.",
+    "Avfukting tar fuktighet ut av luften uten å senke temperaturen mye.",
+    "I automatisk drift velger anlegget selv mellom varme og kjøling.",
+    "Viftedrift sirkulerer luften uten å varme eller kjøle.",
+    "Still inn ønsket temperatur med pilknappene.",
+    "Viftehastigheten kan settes til lav, middels, høy eller automatisk.",
+    "Lamellene kan stilles slik at luften blåser opp, ned eller til siden.",
+    "Svingfunksjonen fordeler luften jevnt i rommet.",
+    "Med tidsuret kan anlegget starte og stoppe til faste tider.",
+    "Ukeprogrammet kan ha ulike tider for hverdager og helger.",
+    "Turbo gir full effekt en kort stund når rommet skal varmes raskt.",
+    "Fjernkontrollen må peke mot mottakeren på innedelen.",
+    "Displayet på innedelen viser temperaturen du har valgt.",
+    "Lyset i displayet kan dempes om natten.",
+    "Det lønner seg å holde en jevn temperatur hele døgnet.",
+    "Senk temperaturen litt om natten for bedre søvn og lavere forbruk.",
+    "Lukk dørene til rom som ikke skal varmes opp.",
+    "Unngå å sette møbler foran innedelen.",
+    "Gardiner bør ikke henge foran luftutløpet.",
+    "Varmepumpen virker best når forskjellen mellom ute og inne er liten.",
+    "Når det er svært kaldt ute, går varmeeffekten ned.",
+    "Det er normalt at utedelen damper i kaldt vær.",
+    "Det er normalt at det renner vann fra utedelen under drift.",
+    "Etter oppstart kan det ta litt tid før det kommer varm luft.",
+    "Anlegget husker innstillingene etter et strømbrudd.",
+    "Barnesikringen låser knappene på fjernkontrollen.",
+    "Bytt batteriene i fjernkontrollen når displayet blir svakt.",
+    "Bruk to like batterier av samme type.",
+    "Hold fjernkontrollen i holderen på veggen, så blir den ikke borte.",
+    "Fjernkontrollen kan måle temperaturen der du sitter.",
+    "Frostsikring holder huset frostfritt når det står tomt.",
+    "Ved frostsikring holder anlegget en lav og jevn temperatur.",
+    "For å styre anlegget fra telefonen må det være koblet til det trådløse nettet.",
+    "Du kan gi hvert rom sitt eget navn i appen.",
+    "Varsler fra anlegget kan sendes til telefonen din.",
+    "Flere i husstanden kan styre anlegget fra hver sin telefon.",
+    "Ved første oppstart bør viften gå på høyt trinn en stund.",
+    "Still ikke kjølingen mye lavere enn temperaturen ute.",
+    "Et termometer i rommet hjelper deg å finne riktig innstilling."
+   ]
+  },
+  "varme-feil-no": {
+   "lang": "no",
+   "lines": [
+    "Sjekk at strømmen er på og at sikringen ikke har gått.",
+    "Kontroller at batteriene i fjernkontrollen virker.",
+    "Starter ikke anlegget, vent litt og prøv igjen.",
+    "Etter at anlegget er slått av, går det en stund før det kan startes igjen.",
+    "Varmepumpen beskytter seg selv mot å starte for ofte.",
+    "Blir rommet ikke varmt, sjekk at riktig driftsmodus er valgt.",
+    "Tette filtre gir svak luftstrøm.",
+    "Står dører og vinduer åpne, blir rommet ikke varmt.",
+    "En klikkelyd når anlegget starter eller stopper, er normalt.",
+    "En susende lyd kommer av kuldemediet som strømmer i rørene.",
+    "Knirking kan komme av at plastdeler utvider seg når temperaturen endrer seg.",
+    "Damp fra utedelen under avriming er normalt.",
+    "Under avriming stopper viften inne en stund.",
+    "Avrimingen starter av seg selv når det dannes is på utedelen.",
+    "Drypper det vann fra innedelen, kan dreneringen være tett.",
+    "Kommer det is på rørene, kan det være for lite kuldemedium i anlegget.",
+    "Kontakt forhandleren hvis feilen kommer tilbake.",
+    "Noter feilkoden i displayet før du kontakter service.",
+    "En blinkende lampe på innedelen betyr at anlegget trenger tilsyn.",
+    "Slå anlegget av, vent litt og slå det på igjen for å nullstille det.",
+    "Virker ikke fjernkontrollen, kan sterkt lys forstyrre mottakeren.",
+    "Lysrør og sollys kan påvirke signalet fra fjernkontrollen.",
+    "Mister appen kontakten, sjekk det trådløse nettet hjemme.",
+    "Start ruteren på nytt hvis anlegget ikke vises i appen.",
+    "Uvanlige lyder fra utedelen kan komme av løse skruer eller is.",
+    "Rist aldri utedelen for å løsne is.",
+    "Lukter det brent, slå anlegget av med en gang.",
+    "Lavere varmeeffekt i sterk kulde er normalt for en luft-til-luft varmepumpe.",
+    "Går sikringen flere ganger, må en elektriker se på anlegget.",
+    "Feil som skyldes manglende vedlikehold, dekkes ikke av garantien.",
+    "Les feilsøkingstabellen før du kontakter service.",
+    "Mange feil forsvinner når filtrene blir rengjort.",
+    "Sjekk at ingenting blokkerer luftinntaket.",
+    "Viften kan gå en stund etter at anlegget er slått av.",
+    "Det er normalt at luften er kjølig de første minuttene etter oppstart.",
+    "Starter ikke tidsuret anlegget, sjekk at klokken er riktig stilt.",
+    "Etter et strømbrudd må klokken i fjernkontrollen kanskje stilles på nytt.",
+    "En feilkode forsvinner ikke før årsaken er rettet.",
+    "Ikke åpne utedelen selv for å lete etter feilen.",
+    "Beskriv feilen så nøyaktig du kan når du kontakter forhandleren.",
+    "Ha kjøpskvitteringen klar når du ber om hjelp."
+   ]
+  },
+  "varme-montering-no": {
+   "lang": "no",
+   "lines": [
+    "Velg en plassering der luften kan spre seg fritt i rommet.",
+    "Innedelen bør henge høyt på en yttervegg.",
+    "Unngå å plassere innedelen over en dør eller rett over en sofa.",
+    "Utedelen bør stå skjermet for vind og snøfall.",
+    "Utedelen må ikke stå der det renner vann ned fra taket.",
+    "Plasser utedelen slik at naboene ikke plages av lyden.",
+    "Utedelen skal stå på et stativ eller en veggkonsoll over snønivå.",
+    "Rørene føres gjennom veggen i et hull med fall utover.",
+    "Hullet i veggen tettes godt mot trekk og fukt.",
+    "Dreneringsslangen skal ha jevnt fall og ingen bukter.",
+    "Kuldemedierørene skal være isolert hele veien.",
+    "Den elektriske tilkoblingen skal utføres av en elektriker.",
+    "Varmepumpen skal ha egen kurs i sikringsskapet.",
+    "Installatøren skal fylle ut og signere installasjonsskjemaet.",
+    "Ta vare på installasjonsskjemaet sammen med kjøpskvitteringen.",
+    "Etter monteringen skal anlegget lekkasjetestes.",
+    "Anlegget vakuumeres før kuldemediet slippes inn i rørene.",
+    "Prøvekjør anlegget i både varme og kjøling før installatøren går.",
+    "Installatøren skal vise deg hvordan anlegget brukes.",
+    "Sjekk at innedelen henger vannrett.",
+    "En skjev innedel kan føre til at vann renner ut.",
+    "Velg en vegg som tåler vekten av innedelen.",
+    "Monteringsbraketten skrus fast i bærende konstruksjon.",
+    "Lange rørføringer gir dårligere virkningsgrad og bør unngås.",
+    "Ikke monter innedelen nær varmekilder som peis eller ovn.",
+    "Ikke monter innedelen der den får direkte sollys.",
+    "Utedelen bør ikke stå i en trang nisje der luften blir stående.",
+    "Den kalde luften fra utedelen må kunne blåse fritt bort.",
+    "Nær sjøen bør utedelen beskyttes mot saltsprut.",
+    "Stativet bør festes slik at det ikke vibrerer.",
+    "Gummiføtter under utedelen demper vibrasjoner.",
+    "Spør installatøren om råd når rommet er stort og åpent.",
+    "Varmepumpen gir best resultat i hus med åpne løsninger.",
+    "I hus med mange små rom kan det trenges flere innedeler.",
+    "Rørene kan skjules i en kanal langs veggen.",
+    "Kanalen kan males i samme farge som veggen.",
+    "Monteringen må følge produsentens anvisninger for at garantien skal gjelde.",
+    "Ikke flytt anlegget selv etter at det er montert.",
+    "Skal utedelen flyttes, må kuldemediet tas hånd om av fagfolk.",
+    "Nettverksmodulen monteres bak frontdekselet på innedelen.",
+    "Les installasjonsveiledningen som følger med utedelen.",
+    "Installatøren melder installasjonen til produsenten, slik at garantien blir registrert."
+   ]
+  },
+  "varme-service-no": {
+   "lang": "no",
+   "lines": [
+    "Garantien gjelder fra den dagen anlegget ble installert.",
+    "Ta vare på kjøpskvitteringen som bevis på kjøpsdatoen.",
+    "Garantien dekker feil i materialer og produksjon.",
+    "Garantien dekker ikke skader som skyldes feil bruk.",
+    "Skader etter lynnedslag eller overspenning dekkes ikke av garantien.",
+    "Ved feil kontakter du forhandleren du kjøpte anlegget av.",
+    "Service skal utføres av en godkjent installatør.",
+    "Bruk bare originale reservedeler.",
+    "Uoriginale deler kan gjøre at garantien faller bort.",
+    "Forbrukerkjøpsloven gir deg rettigheter i tillegg til garantien.",
+    "En reklamasjon må meldes innen rimelig tid etter at feilen ble oppdaget.",
+    "Ved reklamasjon må du oppgi serienummeret på anlegget.",
+    "Serienummeret står på merkeplaten på siden av innedelen.",
+    "Anlegget inneholder fluorholdige klimagasser.",
+    "Kuldemediet må ikke slippes ut i luften.",
+    "Når anlegget skal kasseres, skal kuldemediet tas hånd om av fagfolk.",
+    "Utrangert elektrisk utstyr kan leveres gratis til forhandleren eller en gjenvinningsstasjon.",
+    "En overkrysset søppeldunk betyr at produktet ikke skal kastes i restavfallet.",
+    "Emballasjen kan leveres til innsamling av papp og plast.",
+    "Med riktig vedlikehold får varmepumpen lang levetid.",
+    "Produsenten arbeider hele tiden med å forbedre produktene.",
+    "Utseende og tekniske data kan endres uten varsel.",
+    "Bildene i håndboken kan avvike noe fra ditt anlegg.",
+    "Mer informasjon får du hos forhandleren.",
+    "Programvaren i anlegget kan oppdateres gjennom appen.",
+    "Oppdateringer installeres mens anlegget står i ro.",
+    "Registrer anlegget hos produsenten for å få beskjed om oppdateringer.",
+    "Opplysningene du registrerer, brukes bare til service og garanti.",
+    "Energimerket viser hvor effektivt anlegget er i ulike klimasoner.",
+    "Anlegget er prøvd etter gjeldende europeiske standarder.",
+    "Samsvarserklæringen kan du få ved å spørre produsenten.",
+    "Håndboken finnes også på flere andre språk.",
+    "Spør forhandleren om en serviceavtale med årlig kontroll.",
+    "Med en serviceavtale får du kontrollen til fast tid hvert år.",
+    "Et servicebesøk omfatter rengjøring, kontroll og eventuelle justeringer.",
+    "Etter service får du en rapport over hva som er gjort.",
+    "Oppbevar rapportene sammen med denne håndboken.",
+    "Garantien følger anlegget hvis boligen blir solgt.",
+    "En ny eier bør få både håndboken og servicerapportene.",
+    "Takk for at du valgte en varmepumpe fra oss.",
+    "Varmepumpen kan gi lavere utslipp når den erstatter oljefyring.",
+    "God isolasjon i boligen gir mer igjen for varmepumpen."
+   ]
+  },
+  "varme-sikkerhet-no": {
+   "lang": "no",
+   "lines": [
+    "Les alle sikkerhetsreglene før du tar varmepumpen i bruk.",
+    "Varmepumpen skal bare installeres av en sertifisert installatør.",
+    "Ikke stikk fingre eller gjenstander inn i luftutløpet mens viften går.",
+    "Slå av strømmen før du åpner frontdekselet.",
+    "Barn skal ikke leke med varmepumpen eller fjernkontrollen.",
+    "Ikke spray vann direkte på innedelen.",
+    "Bruk aldri brennbare sprayer i nærheten av anlegget.",
+    "Kuldemediet i anlegget er brannfarlig og skal bare håndteres av fagfolk.",
+    "Kjenner du en uvanlig lukt, slå av anlegget og kontakt forhandleren.",
+    "Ikke klatre på utedelen, og ikke legg tunge ting oppå den.",
+    "Sørg for at luftinntaket på utedelen aldri blir dekket til.",
+    "Strømkabelen må ikke klemmes, bøyes kraftig eller skjøtes.",
+    "Bruk ikke skjøteledning eller grenuttak til varmepumpen.",
+    "Anlegget skal være jordet etter gjeldende forskrifter.",
+    "Ved tordenvær kan det være lurt å slå av varmepumpen.",
+    "Reparasjoner skal utføres av autorisert servicepersonell.",
+    "Feil montering kan føre til vannlekkasje, elektrisk støt eller brann.",
+    "Hold dyr og planter unna den kalde luftstrømmen.",
+    "Ikke la luften blåse rett på kroppen over lang tid.",
+    "Luft godt ut hvis varmepumpen brukes i samme rom som en gassovn.",
+    "Personer med nedsatt funksjonsevne bør bruke anlegget under tilsyn.",
+    "Ikke bruk varmepumpen til å kjøle ned mat, planter eller kunstverk.",
+    "Sjekk at monteringsbraketten sitter godt før innedelen henges opp.",
+    "Stopp anlegget straks hvis det kommer røyk eller gnister fra det.",
+    "Rengjøring må aldri skje mens anlegget er koblet til strøm.",
+    "En skadet strømkabel må byttes av en fagperson.",
+    "Utedelen skal stå på et stabilt underlag som tåler vekten.",
+    "Ikke plasser varmepumpen der det kan lekke brennbar gass.",
+    "Unngå å bruke anlegget i rom med mye fuktighet, som baderom.",
+    "Vær forsiktig med de skarpe kantene på lamellene når du rengjør.",
+    "Bruk hansker når du håndterer metalldeler på utedelen.",
+    "Ikke dra i kabelen når du trekker ut støpselet.",
+    "Fjernkontrollen skal ikke utsettes for vann eller sterk varme.",
+    "Batteriene skal oppbevares utilgjengelig for små barn.",
+    "Brukte batterier leveres til en innsamlingsordning.",
+    "Hold området rundt utedelen fritt for snø og is.",
+    "Pass på at smeltevann fra utedelen ikke fryser til is på gangveien.",
+    "Lekker det kuldemedium, skal rommet luftes godt ut.",
+    "Ikke gjør endringer på anlegget selv.",
+    "Anlegget er ikke laget for bruk i kjøretøy eller på båter.",
+    "Følg alltid advarslene på merkeplatene på anlegget.",
+    "Ta vare på denne håndboken for senere bruk."
+   ]
+  },
+  "varme-vedlikehold-no": {
+   "lang": "no",
+   "lines": [
+    "Slå av anlegget og trekk ut støpselet før rengjøring.",
+    "Åpne frontdekselet ved å løfte det forsiktig i begge sider.",
+    "Ta ut luftfiltrene og støvsug dem på begge sider.",
+    "Er filtrene svært skitne, kan de vaskes i lunkent vann med litt mild såpe.",
+    "La filtrene tørke helt før de settes på plass igjen.",
+    "Sett aldri inn våte filtre.",
+    "Bruk aldri varmepumpen uten filtre.",
+    "Tørk av innedelen med en myk, tørr klut.",
+    "Bruk ikke skuremidler, løsemidler eller sterke rengjøringsmidler.",
+    "Rene filtre gir bedre luft og lavere strømforbruk.",
+    "Tette filtre gjør at anlegget må arbeide hardere.",
+    "Hold lamellene på utedelen fri for løv, snø og skitt.",
+    "Børst forsiktig av utedelen med en myk børste.",
+    "Spyl aldri utedelen med høytrykksspyler.",
+    "Sjekk at dreneringen fra utedelen ikke er tett.",
+    "Se etter om høsten at ingen planter vokser inntil utedelen.",
+    "Før vinteren bør du sjekke at utedelen står fritt og stødig.",
+    "Et lite tak over utedelen beskytter mot snø som raser fra taket.",
+    "Rengjør fjernkontrollen med en tørr klut.",
+    "Sjekk at isolasjonen på rørene utendørs er hel.",
+    "Skadet isolasjon kan gi kondens og varmetap.",
+    "En årlig kontroll hos en fagperson gir anlegget lengre levetid.",
+    "Ved kontrollen sjekkes trykket i kuldekretsen og de elektriske koblingene.",
+    "Før logg over rengjøring og service.",
+    "Skal du være borte lenge, rengjør filtrene før du reiser.",
+    "Har anlegget stått lenge, bør viften gå en stund før vanlig bruk.",
+    "Lukt fra innedelen kan komme av støv på varmeveksleren.",
+    "Varmeveksleren inne bør bare rengjøres av en fagperson.",
+    "Kontroller av og til at innedelen henger rett.",
+    "Kondensvann fra innedelen ledes bort i en slange.",
+    "Sjekk at slangen ikke har knekk.",
+    "Ikke dekk til utedelen med presenning om vinteren.",
+    "Fjern is forsiktig, aldri med skarpe redskaper.",
+    "Lamellene på varmeveksleren er tynne og bøyes lett.",
+    "Skjeve lameller kan rettes med en egen kam.",
+    "Bytt filtre som er slitte eller har hull.",
+    "Et luktfilter kan settes inn i tillegg til de vanlige filtrene.",
+    "Ionisatoren rengjøres med en tørr pensel.",
+    "Ikke bruk vann på de elektriske delene.",
+    "Husk å sette frontdekselet godt på plass etter rengjøring.",
+    "Kjennes luftstrømmen ujevn, kan filtrene være tette.",
+    "Jevnlig vedlikehold er et krav for at garantien skal gjelde."
+   ]
+  }
+ },
+ "contract": "hayfind-bench-files-text",
+ "families": [
+  {
+   "about": "A monthly bill from the company that supplies electricity to a detached house in a small Norwegian coastal town.",
+   "facts": [
+    {
+     "kinds": [
+      "lookalike"
+     ],
+     "slot": "total",
+     "type": "amount",
+     "want": "the sum charged for {period_en}"
+    },
+    {
+     "kinds": [
+      "lookalike"
+     ],
+     "slot": "usage",
+     "type": "number",
+     "want": "how much power the house drew in {period_en}"
+    },
+    {
+     "kinds": [
+      "lookalike"
+     ],
+     "slot": "due",
+     "type": "date",
+     "want": "the last day to settle the {period_en} invoice"
+    },
+    {
+     "kinds": [
+      "lookalike"
+     ],
+     "slot": "vat",
+     "type": "amount",
+     "want": "the value-added tax included in the {period_en} charge"
+    },
+    {
+     "kinds": [
+      "lookalike"
+     ],
+     "slot": "support",
+     "type": "amount",
+     "want": "how much the state support scheme took off the {period_en} charge"
+    },
+    {
+     "kinds": [
+      "literal"
+     ],
+     "slot": "invoice",
+     "type": "id",
+     "want": "the number the supplier gave the {period_en} invoice"
+    },
+    {
+     "kinds": [
+      "literal"
+     ],
+     "slot": "kid",
+     "type": "id",
+     "want": "the payment code to quote when paying the {period_en} bill"
+    }
+   ],
+   "format": "pdf",
+   "header": "{sender}",
+   "id": "F-POWER",
+   "lang": "no",
+   "lines": [
+    {
+     "h": "Strømregning {period}"
+    },
+    "Kundenummer: {customer}",
+    "Fakturanummer: {invoice}",
+    "Fakturadato: {doc_date}",
+    "Avregning for {period}, timesmålt forbruk.",
+    {
+     "h": "Forbruk og pris"
+    },
+    "Målt forbruk i perioden: {usage} kWh",
+    "Snittpris for perioden: {price} øre per kWh",
+    {
+     "row": [
+      "Fastbeløp",
+      "{fixed} kr"
+     ]
+    },
+    {
+     "row": [
+      "Påslag",
+      "{markup} kr"
+     ]
+    },
+    "Fratrukket strømstøtte: {support} kr",
+    "Herav merverdiavgift: {vat} kr",
+    {
+     "h": "Til betaling"
+    },
+    "Å betale: {total} kr",
+    "Forfallsdato: {due}",
+    "KID-nummer: {kid}",
+    {
+     "bank": "strom-no",
+     "n": [
+      2,
+      3
+     ]
+    },
+    {
+     "page": true
+    },
+    {
+     "h": "Nyttig informasjon"
+    },
+    {
+     "bank": "strom-no",
+     "n": [
+      7,
+      10
+     ]
+    },
+    "Spørsmål om regningen kan sendes til kundeservice@example.com.",
+    "",
+    "Med vennlig hilsen",
+    "Kundeservice, {sender}"
+   ],
+   "name_style": "dated",
+   "pages": [
+    2,
+    2
+   ],
+   "path": "regninger/strom/strom-{yyyy}-{mm}.pdf",
+   "period": {
+    "count": 12,
+    "every": "month",
+    "first": "2025-01",
+    "issue_day": 6
+   },
+   "sender": "Lysvik Kraft AS",
+   "slots": {
+    "customer": {
+     "pattern": "######",
+     "same_in_family": true,
+     "type": "id"
+    },
+    "due": {
+     "offset_days": [
+      14,
+      21
+     ],
+     "type": "date"
+    },
+    "fixed": {
+     "currency": "NOK",
+     "hi": 4900,
+     "lo": 4900,
+     "same_in_family": true,
+     "type": "amount"
+    },
+    "invoice": {
+     "pattern": "#######",
+     "type": "id"
+    },
+    "kid": {
+     "pattern": "###########",
+     "type": "id"
+    },
+    "markup": {
+     "currency": "NOK",
+     "hi": 5900,
+     "lo": 2000,
+     "type": "amount"
+    },
+    "price": {
+     "hi": 199,
+     "lo": 32,
+     "type": "number",
+     "unit": "øre per kWh"
+    },
+    "support": {
+     "currency": "NOK",
+     "hi": 45000,
+     "lo": 5000,
+     "type": "amount"
+    },
+    "total": {
+     "currency": "NOK",
+     "hi": 299000,
+     "lo": 150000,
+     "type": "amount"
+    },
+    "usage": {
+     "hi": 1490,
+     "lo": 600,
+     "type": "number",
+     "unit": "kWh"
+    },
+    "vat": {
+     "currency": "NOK",
+     "hi": 59800,
+     "lo": 30000,
+     "type": "amount"
+    }
+   },
+   "title": "Strømregning {period}",
+   "title_style": "specific"
+  }
+ ],
+ "files": [],
+ "filler": [],
+ "long": [
+  {
+   "about": "The user guide that came with the air-to-air heat pump fitted in the living room.",
+   "chapters": [
+    {
+     "bank": "varme-sikkerhet-no",
+     "h": "Viktige sikkerhetsregler"
+    },
+    {
+     "bank": "varme-montering-no",
+     "h": "Plassering og montering"
+    },
+    {
+     "bank": "varme-montering-no",
+     "h": "Før første oppstart"
+    },
+    {
+     "bank": "varme-bruk-no",
+     "h": "Fjernkontrollen"
+    },
+    {
+     "bank": "varme-bruk-no",
+     "h": "Driftsmoduser"
+    },
+    {
+     "bank": "varme-bruk-no",
+     "h": "Daglig bruk og sparetips"
+    },
+    {
+     "bank": "varme-sikkerhet-no",
+     "h": "Sikker bruk i hverdagen"
+    },
+    {
+     "bank": "varme-vedlikehold-no",
+     "h": "Rengjøring"
+    },
+    {
+     "bank": "varme-vedlikehold-no",
+     "h": "Vedlikehold gjennom året"
+    },
+    {
+     "bank": "varme-feil-no",
+     "h": "Feilsøking"
+    },
+    {
+     "bank": "varme-feil-no",
+     "h": "Lyder, lukt og vann"
+    },
+    {
+     "bank": "varme-service-no",
+     "h": "Garanti og service"
+    },
+    {
+     "bank": "varme-service-no",
+     "h": "Miljø og gjenvinning"
+    }
+   ],
+   "date": "2023-04-17",
+   "facts": [
+    {
+     "kinds": [
+      "deep"
+     ],
+     "line": "Står varmepumpen ubrukt i mer enn {idle}, bør du slå av strømmen til den.",
+     "slot": "idle",
+     "type": "duration",
+     "want": "how long the unit may stand unused before its mains supply should be cut"
+    },
+    {
+     "kinds": [
+      "deep"
+     ],
+     "line": "Varmepumpen kan varme opp rom og åpne løsninger på inntil {area} kvadratmeter.",
+     "slot": "area",
+     "type": "number",
+     "want": "the largest floor space the unit is rated to warm"
+    },
+    {
+     "kinds": [
+      "deep"
+     ],
+     "line": "Det må være minst {ceiling} mm fri plass mellom innedelen og taket.",
+     "slot": "ceiling",
+     "type": "number",
+     "want": "how much clearance the inside part needs above it"
+    },
+    {
+     "kinds": [
+      "deep"
+     ],
+     "line": "Etter {filterhours} i drift viser displayet en påminnelse om filterrens.",
+     "slot": "filterhours",
+     "type": "duration",
+     "want": "how many running hours pass before the reminder to clean the dust screens comes up"
+    },
+    {
+     "kinds": [
+      "deep"
+     ],
+     "line": "På høyeste viftetrinn flytter innedelen opptil {airflow} kubikkmeter luft i timen.",
+     "slot": "airflow",
+     "type": "number",
+     "want": "the most air the inside part can move in an hour at full fan speed"
+    },
+    {
+     "kinds": [
+      "deep"
+     ],
+     "line": "Foran utedelen må minst {frontgap} mm være helt fritt for luftstrømmen.",
+     "slot": "frontgap",
+     "type": "number",
+     "want": "how much open space the outside part needs in front of it"
+    },
+    {
+     "kinds": [
+      "deep"
+     ],
+     "line": "Fra fabrikken er anlegget fylt med {gas} gram kuldemedium.",
+     "slot": "gas",
+     "type": "number",
+     "want": "how much refrigerant the system holds when delivered"
+    },
+    {
+     "kinds": [
+      "deep"
+     ],
+     "line": "Det høyeste effektforbruket fra strømnettet er {maxw} watt.",
+     "slot": "maxw",
+     "type": "number",
+     "want": "the peak electrical draw of the unit"
+    },
+    {
+     "kinds": [
+      "deep"
+     ],
+     "line": "Ved normal bruk i et gjennomsnittlig norsk hus er årsforbruket rundt {annualkwh} kWh.",
+     "slot": "annualkwh",
+     "type": "number",
+     "want": "the typical yearly electricity use of the unit in an ordinary home"
+    },
+    {
+     "kinds": [
+      "deep"
+     ],
+     "line": "Nominell varmeeffekt ved normal drift er {heatw} watt.",
+     "slot": "heatw",
+     "type": "number",
+     "want": "the rated heating output"
+    },
+    {
+     "kinds": [
+      "deep"
+     ],
+     "line": "Service i hele landet utføres av {servicenet}.",
+     "slot": "servicenet",
+     "type": "name",
+     "want": "which firm carries out repairs across the country"
+    },
+    {
+     "kinds": [
+      "deep"
+     ],
+     "line": "På fjernkontrollen heter den stilleste innstillingen {quietname}.",
+     "slot": "quietname",
+     "type": "name",
+     "want": "what the quietest setting is called on the handset"
+    },
+    {
+     "kinds": [
+      "deep"
+     ],
+     "line": "Med appen {appname} kan du styre varmepumpen fra mobilen.",
+     "slot": "appname",
+     "type": "name",
+     "want": "the name of the phone program for running the unit from afar"
+    },
+    {
+     "kinds": [
+      "literal"
+     ],
+     "line": "Nye luftfiltre bestilles med delenummer {filterpart}.",
+     "slot": "filterpart",
+     "type": "id",
+     "want": "the order code for replacement dust screens"
+    },
+    {
+     "kinds": [
+      "literal"
+     ],
+     "line": "Feilkode {errcode} vises når innedelen mister kontakten med utedelen.",
+     "slot": "errcode",
+     "type": "id",
+     "want": "the fault code shown when the two halves of the system lose touch"
+    },
+    {
+     "kinds": [
+      "literal"
+     ],
+     "line": "Nettverksmodulen for appen har typebetegnelse {wifimodule}.",
+     "slot": "wifimodule",
+     "type": "id",
+     "want": "the type designation of the add-on that links the unit to a home network"
+    }
+   ],
+   "format": "pdf",
+   "front": [
+    {
+     "h": "Skarvhei SV-42"
+    },
+    "Luft-til-luft varmepumpe for helårsbruk",
+    "Brukerhåndbok for innedel, utedel og fjernkontroll",
+    "Utgave: {doc_date}",
+    "",
+    "Les hele håndboken før du tar varmepumpen i bruk, og ta godt vare på den.",
+    ""
+   ],
+   "header": "Skarvhei SV-42 luft-til-luft varmepumpe",
+   "id": "L-HEAT",
+   "lang": "no",
+   "name_style": "descriptive",
+   "pages": 64,
+   "path": "hus/varmepumpe-brukerhandbok.pdf",
+   "slots": {
+    "airflow": {
+     "hi": 490,
+     "lo": 370,
+     "type": "number",
+     "unit": "kubikkmeter luft i timen"
+    },
+    "annualkwh": {
+     "hi": 3100,
+     "lo": 2100,
+     "type": "number",
+     "unit": "kWh"
+    },
+    "appname": {
+     "options": [
+      "Skarvhei Hjem",
+      "Skarvhei Styring",
+      "Skarvhei Kontroll"
+     ],
+     "type": "choice"
+    },
+    "area": {
+     "hi": 140,
+     "lo": 80,
+     "type": "number",
+     "unit": "kvadratmeter"
+    },
+    "ceiling": {
+     "hi": 230,
+     "lo": 150,
+     "type": "number",
+     "unit": "mm"
+    },
+    "errcode": {
+     "pattern": "E@###",
+     "type": "id"
+    },
+    "filterhours": {
+     "hi": 360,
+     "lo": 240,
+     "type": "duration",
+     "unit": "hours"
+    },
+    "filterpart": {
+     "pattern": "SV-#####",
+     "type": "id"
+    },
+    "frontgap": {
+     "hi": 640,
+     "lo": 500,
+     "type": "number",
+     "unit": "mm"
+    },
+    "gas": {
+     "hi": 1150,
+     "lo": 650,
+     "type": "number",
+     "unit": "gram"
+    },
+    "heatw": {
+     "hi": 4800,
+     "lo": 3200,
+     "type": "number",
+     "unit": "watt"
+    },
+    "idle": {
+     "hi": 79,
+     "lo": 65,
+     "type": "duration",
+     "unit": "days"
+    },
+    "maxw": {
+     "hi": 1900,
+     "lo": 1200,
+     "type": "number",
+     "unit": "watt"
+    },
+    "quietname": {
+     "options": [
+      "Nattro",
+      "Stillemodus",
+      "Hviskemodus"
+     ],
+     "type": "choice"
+    },
+    "servicenet": {
+     "options": [
+      "Skarvhei Partner",
+      "Skarvhei Service",
+      "Skarvhei Montasje"
+     ],
+     "type": "choice"
+    },
+    "wifimodule": {
+     "pattern": "WM-@@##",
+     "type": "id"
+    }
+   },
+   "title": "Brukerhåndbok",
+   "title_style": "generic"
+  }
+ ],
+ "oneoffs": [],
+ "version": 1
+}
