@@ -12,7 +12,8 @@ Every reader opens files only through safe_open/safe_read_bytes and lists folder
 Symlinked folders are never followed; a symlinked file is read only when its target stays inside the
 same root and passes the refusals too, and when the walk would read the target where it is: its path below the
 root goes through no skipped folder and, unless the walk reads hidden ones, no dot-folder, and isn't a dotfile;
-and through no folder the walk wouldn't enter: deeper than its max_depth, evicted, or on another volume.
+and through no folder the walk wouldn't enter: deeper than its max_depth, evicted, on another volume, or one it
+may not search or list, whose link keeps its document as the walk keeps an unlisted folder's.
 Nothing inside a credential store (deny-list, password-manager or browser-store names) is ever listed, stat'ed
 or opened: _resolve() checks each path component by name before it lstat()s it. The deny-list's paths are found
 however a path spells them: in any letter case, through the data volume (/System/Volumes/Data/...), and, in the
@@ -858,28 +859,42 @@ def link_target_skipped(real, rroot, skip_dirs=(), hidden=False):
     return any(x in skip for x in parts[:-1])
 
 
+# What a failed lstat on a link's way, or of its target, stops the walk as (link_target_stop, walk): any other
+# failure means the target is gone, and the link dangles.
+_LSTAT_STOPS = {errno.EDEADLK: "evicted", errno.EACCES: "unlisted", errno.EPERM: "unlisted"}
+
+
 def link_target_stop(real, rroot, rdev, max_depth=None):
     """Where a walk of the resolved root `rroot` stops before the folder a symlinked file's resolved target `real`
     sits in, by the rules it applies to each folder it enters once its name has passed (link_target_skipped has the
     names): None when the walk enters every folder on the way. Else the first folder below the root that stops it,
-    taken from the root down and judged in the walk's order: "evicted" when its lstat says EDEADLK, "depth" when it
-    lies deeper than max_depth lets the walk go (1 = only the root's own files), "evicted" when it is dataless,
-    "other-volume" when its device isn't `rdev` (the walk's root's: the walk never crosses a volume); "missing" when
-    it can't be lstat'ed for another reason (gone since the link was resolved). Nothing below that folder is looked
-    at, and nothing is opened. walk() asks it for every link it meets, and rederive asks it too."""
+    taken from the root down and judged in the walk's order: "evicted" when its lstat says EDEADLK, "unlisted" when
+    its lstat says EACCES or EPERM (the walk may not search the folder above it), "depth" when it lies deeper than
+    max_depth lets the walk go (1 = only the root's own files), "evicted" when it is dataless, "other-volume" when
+    its device isn't `rdev` (the walk's root's: the walk never crosses a volume), and, as the walk's listing of it
+    would say, "unlisted" when it can't be opened for listing ("evicted" for EDEADLK); "missing" when it can't be
+    lstat'ed for another reason, or opened because it is gone or no folder (gone since the link was resolved).
+    Nothing below that folder is looked at; a folder on the way is opened only as a folder, not through a link, and
+    closed at once, with nothing read. walk() asks it for every link it meets, and rederive asks it too."""
     folder = rroot
     for i, name in enumerate(os.path.relpath(real, rroot).split("/")[:-1]):
         folder = os.path.join(folder, name)
         try:
             st = os.lstat(folder)
         except OSError as e:
-            return "evicted" if e.errno == errno.EDEADLK else "missing"
+            return _LSTAT_STOPS.get(e.errno, "missing")
         if max_depth is not None and i + 1 >= max_depth:
             return "depth"
         if C.is_dataless(st):
             return "evicted"
         if st.st_dev != rdev:
             return "other-volume"
+        try:
+            os.close(os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW))   # may the walk list it?
+        except OSError as e:
+            if e.errno == errno.EDEADLK:
+                return "evicted"
+            return "missing" if e.errno in (errno.ENOENT, errno.ENOTDIR) else "unlisted"
     return None
 
 
@@ -904,7 +919,10 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
     nothing; evicted, or the target's own lstat says EDEADLK, the link's path into ctx.evicted_dirs, uncounted, as
     the walk records an entry whose stat says EDEADLK (a dataless folder on the way is counted once, by the walk
     itself when it meets the folder; an lstat that says EDEADLK is counted by neither); on another volume, the
-    link's path into ctx.unlisted with an other-volume event.
+    link's path into ctx.unlisted with an other-volume event; one the walk may not search or list, or the target's
+    own lstat says EACCES or EPERM, the link's path into ctx.unlisted with an unlisted event, uncounted as an
+    other-volume link is, so the link's document is kept and its target never read. A link whose target's own
+    lstat fails any other way dangles, and is dropped.
     skip_dirs: folder names never entered (SKIP_DIRS, SKIP_PROJECTS), folded once (skip_names) and matched
     against each name met folded (folded(): a canonical caseless match), as a case-insensitive volume finds a name,
     so 'private' skips the folder 'Private' and a name written in one Unicode form, or in another form the volume
@@ -963,15 +981,16 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
         else:
             C.log_event("refused", path=rel(p), reason=why)
 
-    def link_stopped(p, real, st):
-        # True when the walk stops before a link's target (link_target_stop), or the target's own lstat said EDEADLK
-        # (st None), recorded for the link as the walk records the place that stops it.
-        why = link_target_stop(real, rroot, rdev, max_depth) or (None if st is not None else "evicted")
+    def link_stopped(p, real, own):
+        # True when the walk stops before a link's target (link_target_stop), or the target's own lstat failed (`own`:
+        # "evicted" for EDEADLK, "unlisted" for EACCES or EPERM), recorded for the link as the walk records the place
+        # that stops it.
+        why = link_target_stop(real, rroot, rdev, max_depth) or own
         if why == "evicted":
             ctx.evicted_dirs.add(rel(p))                 # kept as evicted, like an entry whose stat says EDEADLK
-        elif why == "other-volume":
-            ctx.unlisted.add(rel(p))                     # not crossed, and nothing deleted
-            C.log_event("other-volume", path=rel(p))
+        elif why in ("other-volume", "unlisted"):
+            ctx.unlisted.add(rel(p))                     # not crossed or not read, and nothing deleted
+            C.log_event(why, path=rel(p))
         return why is not None
 
     try:
@@ -1029,11 +1048,12 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
                 if why:
                     refused(p, why); continue  # RULE walk-symlink-target
                 try:
-                    st = os.lstat(real)
+                    st, own = os.lstat(real), None
                 except OSError as x:
-                    if x.errno != errno.EDEADLK:
+                    own = _LSTAT_STOPS.get(x.errno)
+                    if own is None:
                         continue                         # a dangling link
-                    st = None                            # it, or a folder on its way, is evicted (link_stopped)
+                    st = None                            # evicted, or in a folder it may not search (link_stopped)
                 if st is not None and stat.S_ISDIR(st.st_mode):
                     refused(p, "symlinked folder (never followed)"); continue  # RULE walk-symlink-dir
                 if ex_path(p, real) or (st is not None and ex_key(st)) or _ancestor_excluded(
@@ -1042,8 +1062,8 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
                     continue
                 if link_target_skipped(real, nroot, skip, hidden):
                     continue                             # its target is in a skipped or hidden place
-                if link_stopped(p, real, st):
-                    continue                             # its target is too deep, evicted or on another volume
+                if link_stopped(p, real, own):
+                    continue                             # its target is too deep, evicted, elsewhere or unlisted
                 if stat.S_ISREG(st.st_mode):
                     yield p, st
                 continue
