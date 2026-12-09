@@ -1,0 +1,973 @@
+{
+ "bank": {
+  "min_lines": 40,
+  "required": {
+   "lang": "lang",
+   "lines": "list[text]"
+  },
+  "what": "sentences with no slot, drawn by keyed choice into paragraphs"
+ },
+ "contract": "hayfind-bench-files-text-schema",
+ "describes": {
+  "contract": "hayfind-bench-files-text",
+  "file": "scripts/bench_files_text.json",
+  "version": 1
+ },
+ "encoding": {
+  "nfc": true,
+  "non_ascii_allowed": "\u00e6\u00f8\u00e5\u00c6\u00d8\u00c5\u00e9\u00c9\u00fc\u00dc\u00f6\u00d6",
+  "refused": "any other character outside printable ASCII: no curly quotes, no dashes but the hyphen, no no-break or narrow spaces, no tabs, no control or format characters",
+  "utf8": true
+ },
+ "entries": {
+  "family": {
+   "fact_kinds": [
+    "lookalike",
+    "literal"
+   ],
+   "list": "families",
+   "min_facts": {
+    "lookalike": 2
+   },
+   "optional": {},
+   "required": {
+    "about": "card",
+    "facts": "facts",
+    "format": "pdf",
+    "header": "text",
+    "id": "group",
+    "lang": "lang",
+    "lines": "lines",
+    "name_style": "name_style",
+    "pages": "range",
+    "path": "path",
+    "period": "period",
+    "sender": "text",
+    "slots": "slots",
+    "title": "text|null",
+    "title_style": "title_style"
+   },
+   "what": "twelve look-alike PDFs from one sender, one per period; every slot is drawn again for each period unless it says same_in_family"
+  },
+  "file": {
+   "fact_kinds": [
+    "other",
+    "literal"
+   ],
+   "list": "files",
+   "min_facts": {
+    "any": 1
+   },
+   "optional": {},
+   "required": {
+    "about": "card",
+    "date": "date",
+    "facts": "facts",
+    "format": "md|txt",
+    "group": "group",
+    "id": "entry_id",
+    "lang": "lang",
+    "lines": "lines",
+    "name_style": "name_style",
+    "path": "path",
+    "slots": "slots"
+   },
+   "what": "one Markdown or text file: a note, a technical file or plain text"
+  },
+  "filler": {
+   "fact_kinds": [],
+   "list": "filler",
+   "min_facts": {},
+   "optional": {},
+   "required": {
+    "format": "md|txt",
+    "group": "group",
+    "id": "entry_id",
+    "lang": "lang",
+    "lines": "lines",
+    "path": "path",
+    "slots": "slots"
+   },
+   "what": "a Markdown or text file on another topic; no question points at it, its date is 2025-06-15"
+  },
+  "long": {
+   "fact_kinds": [
+    "deep",
+    "literal"
+   ],
+   "list": "long",
+   "min_facts": {
+    "deep": 10
+   },
+   "optional": {},
+   "required": {
+    "about": "card",
+    "chapters": "chapters",
+    "date": "date",
+    "facts": "long_facts",
+    "format": "pdf",
+    "front": "lines",
+    "header": "text",
+    "id": "group",
+    "lang": "lang",
+    "name_style": "name_style",
+    "pages": "int",
+    "path": "path",
+    "slots": "slots",
+    "title": "text|null",
+    "title_style": "title_style"
+   },
+   "what": "one PDF of 60 to 120 pages: front lines, then chapters filled from banks to the page count, each fact's line placed at the depth the plan gives it"
+  },
+  "oneoff": {
+   "fact_kinds": [
+    "other",
+    "literal"
+   ],
+   "list": "oneoffs",
+   "min_facts": {
+    "other": 1
+   },
+   "optional": {
+    "sender": "text"
+   },
+   "required": {
+    "about": "card",
+    "date": "date",
+    "facts": "facts",
+    "format": "pdf",
+    "group": "group",
+    "header": "text",
+    "id": "entry_id",
+    "lang": "lang",
+    "lines": "lines",
+    "name_style": "name_style",
+    "pages": "range",
+    "path": "path",
+    "slots": "slots",
+    "title": "text|null",
+    "title_style": "title_style"
+   },
+   "what": "one PDF of 1 to 4 pages: a letter, receipt, ticket, contract or certificate"
+  }
+ },
+ "example": {
+  "banks": {
+   "bread-en": {
+    "lang": "en",
+    "lines": [
+     "Place the bread maker on a flat, dry surface.",
+     "Measure the flour with the cup that came in the box.",
+     "Unplug the machine before you clean it.",
+     "Let the pan cool down before you lift it out.",
+     "Wipe the outside with a soft, damp cloth."
+    ]
+   },
+   "garden-en": {
+    "lang": "en",
+    "lines": [
+     "The tomatoes need water every second evening.",
+     "Move the herbs to the sunny side in spring.",
+     "Compost goes on the beds in late autumn."
+    ]
+   },
+   "strom-no": {
+    "lang": "no",
+    "lines": [
+     "M\u00e5leren leses av automatisk hver time.",
+     "Ved str\u00f8mbrudd, se driftsmeldinger p\u00e5 nettsiden v\u00e5r.",
+     "Prisen f\u00f8lger markedet og varierer gjennom d\u00f8gnet.",
+     "Husk \u00e5 melde flytting i god tid.",
+     "Nettleien betales til nettselskapet i ditt omr\u00e5de."
+    ]
+   },
+   "tur-no": {
+    "lang": "no",
+    "lines": [
+     "Sjekk v\u00e6rmeldingen kvelden f\u00f8r.",
+     "Ta med ekstra sokker og en lue.",
+     "Stien er godt merket hele veien."
+    ]
+   }
+  },
+  "contract": "hayfind-bench-files-text",
+  "families": [
+   {
+    "about": "A monthly electricity bill from the local power company, for a house in a small town.",
+    "facts": [
+     {
+      "kinds": [
+       "lookalike"
+      ],
+      "slot": "total",
+      "type": "amount",
+      "want": "the sum charged for {period_en}"
+     },
+     {
+      "kinds": [
+       "lookalike"
+      ],
+      "slot": "usage",
+      "type": "number",
+      "want": "how much electricity the house used in {period_en}"
+     },
+     {
+      "kinds": [
+       "lookalike"
+      ],
+      "slot": "due",
+      "type": "date",
+      "want": "the last day to settle the {period_en} invoice"
+     }
+    ],
+    "format": "pdf",
+    "header": "{sender}",
+    "id": "F-POWER",
+    "lang": "no",
+    "lines": [
+     {
+      "h": "Str\u00f8mregning {period}"
+     },
+     "Kundenummer: {customer}",
+     "Fakturadato: {doc_date}",
+     "M\u00e5lt forbruk denne perioden: {usage} kWh",
+     {
+      "row": [
+       "Fastledd",
+       "{fixed} kr"
+      ]
+     },
+     "\u00c5 betale: {total} kr",
+     "Forfallsdato: {due}",
+     {
+      "page": true
+     },
+     {
+      "bank": "strom-no",
+      "n": [
+       3,
+       5
+      ]
+     }
+    ],
+    "name_style": "dated",
+    "pages": [
+     2,
+     2
+    ],
+    "path": "regninger/strom/strom-{yyyy}-{mm}.pdf",
+    "period": {
+     "count": 12,
+     "every": "month",
+     "first": "2025-01",
+     "issue_day": 5
+    },
+    "sender": "Eksempel Kraft AS",
+    "slots": {
+     "customer": {
+      "pattern": "######",
+      "same_in_family": true,
+      "type": "id"
+     },
+     "due": {
+      "offset_days": [
+       14,
+       21
+      ],
+      "type": "date"
+     },
+     "fixed": {
+      "currency": "NOK",
+      "hi": 18000,
+      "lo": 18000,
+      "type": "amount"
+     },
+     "total": {
+      "currency": "NOK",
+      "hi": 98000,
+      "lo": 31000,
+      "type": "amount"
+     },
+     "usage": {
+      "hi": 2400,
+      "lo": 380,
+      "type": "number",
+      "unit": "kWh"
+     }
+    },
+    "title": "Str\u00f8mregning {period}",
+    "title_style": "specific"
+   }
+  ],
+  "files": [
+   {
+    "about": "A packing note for a weekend in the mountains.",
+    "date": "2025-07-03",
+    "facts": [
+     {
+      "kinds": [
+       "other"
+      ],
+      "slot": "walk",
+      "type": "duration",
+      "want": "how long the hike from the car to the cabin takes"
+     }
+    ],
+    "format": "md",
+    "group": "N-NO",
+    "id": "N-NO-01",
+    "lang": "no",
+    "lines": [
+     "# Pakkeliste fjelltur",
+     "",
+     "- Sovepose og liggeunderlag",
+     "- Kokeapparat og gassboks",
+     "Turen tar {walk} fra parkeringen til hytta.",
+     {
+      "bank": "tur-no",
+      "n": [
+       2,
+       4
+      ]
+     }
+    ],
+    "name_style": "descriptive",
+    "path": "notater/pakkeliste-fjelltur.md",
+    "slots": {
+     "walk": {
+      "hi": 5,
+      "lo": 2,
+      "type": "duration",
+      "unit": "hours"
+     }
+    }
+   },
+   {
+    "about": "The settings reference of a small file sync tool.",
+    "date": "2025-03-20",
+    "facts": [
+     {
+      "kinds": [
+       "literal"
+      ],
+      "slot": "key",
+      "type": "id",
+      "want": "the setting that controls how frequently pending work is saved"
+     }
+    ],
+    "format": "md",
+    "group": "T-EN",
+    "id": "T-EN-01",
+    "lang": "en",
+    "lines": [
+     "# Settings",
+     "",
+     "retry_backoff_ms = 750",
+     "Set {key} to change how often the queue is written out."
+    ],
+    "name_style": "descriptive",
+    "path": "projects/example-sync/settings.md",
+    "slots": {
+     "key": {
+      "options": [
+       "queue_flush_interval_ms"
+      ],
+      "type": "choice"
+     }
+    }
+   }
+  ],
+  "filler": [
+   {
+    "format": "txt",
+    "group": "FILL-EN",
+    "id": "FILL-EN-01",
+    "lang": "en",
+    "lines": [
+     "Garden notes",
+     "",
+     {
+      "bank": "garden-en",
+      "n": [
+       3,
+       6
+      ]
+     }
+    ],
+    "path": "misc/example-garden-notes.txt",
+    "slots": {}
+   }
+  ],
+  "long": [
+   {
+    "about": "The user manual of a bread maker bought for the kitchen.",
+    "chapters": [
+     {
+      "bank": "bread-en",
+      "h": "Safety"
+     },
+     {
+      "bank": "bread-en",
+      "h": "Daily use"
+     },
+     {
+      "bank": "bread-en",
+      "h": "Cleaning"
+     }
+    ],
+    "date": "2024-11-02",
+    "facts": [
+     {
+      "kinds": [
+       "deep"
+      ],
+      "line": "Leave the dough to rest for {rest} before you start the bake cycle.",
+      "slot": "rest",
+      "type": "duration",
+      "want": "the waiting time for the mixture prior to heating"
+     },
+     {
+      "kinds": [
+       "literal"
+      ],
+      "line": "Replacement paddle part number: {part}",
+      "slot": "part",
+      "type": "id",
+      "want": "the order code for the spare mixing blade"
+     }
+    ],
+    "format": "pdf",
+    "front": [
+     {
+      "h": "Example Bakewell BM1"
+     },
+     "User manual",
+     ""
+    ],
+    "header": "Example Bakewell BM1",
+    "id": "L-BREAD",
+    "lang": "en",
+    "name_style": "descriptive",
+    "pages": 60,
+    "path": "manuals/example-bm1-manual.pdf",
+    "slots": {
+     "part": {
+      "pattern": "BM-#####",
+      "type": "id"
+     },
+     "rest": {
+      "hi": 40,
+      "lo": 20,
+      "type": "duration",
+      "unit": "minutes"
+     }
+    },
+    "title": "Example Bakewell BM1 User Manual",
+    "title_style": "specific"
+   }
+  ],
+  "oneoffs": [
+   {
+    "about": "A letter from the town hall that came with a pass for leaving the car on the street.",
+    "date": "2025-02-11",
+    "facts": [
+     {
+      "kinds": [
+       "other"
+      ],
+      "slot": "zone",
+      "type": "name",
+      "want": "which part of the town the resident pass covers"
+     },
+     {
+      "kinds": [
+       "literal"
+      ],
+      "slot": "permit",
+      "type": "id",
+      "want": "the code printed on the pass"
+     }
+    ],
+    "format": "pdf",
+    "group": "O-EN",
+    "header": "{sender}",
+    "id": "O-EN-01",
+    "lang": "en",
+    "lines": [
+     "Dear resident,",
+     "Your permit is enclosed and starts on {doc_date}.",
+     "Valid in parking area: {zone}",
+     "Permit reference: {permit}",
+     "",
+     "The Parking Office"
+    ],
+    "name_style": "descriptive",
+    "pages": [
+     1,
+     1
+    ],
+    "path": "letters/example-parking-permit.pdf",
+    "sender": "Example Borough Council",
+    "slots": {
+     "permit": {
+      "pattern": "PP-######",
+      "type": "id"
+     },
+     "zone": {
+      "options": [
+       "Zone C",
+       "Zone F",
+       "Zone K"
+      ],
+      "type": "choice"
+     }
+    },
+    "title": null,
+    "title_style": "none"
+   }
+  ],
+  "version": 1
+ },
+ "facts": {
+  "card": "the card a writer sees is about, then 'You want: ' and want; it shares no word of four letters or more (casefolded, Python \\w+ tokens, placeholders and slot values aside) with the fact's line",
+  "line": "the fact's slot occurs in exactly one string line of its entry (in a long entry, only in the fact's own line), never in a row, a heading, the title or the header; in the path as well only for a literal fact",
+  "literal": "a fact whose kinds hold literal has type id; no other fact has type id",
+  "long_required_also": {
+   "line": "text: the one line that holds the fact, its slot once"
+  },
+  "required": {
+   "kinds": "list, from the entry kind's fact_kinds",
+   "slot": "a slot of the entry",
+   "type": "fact_type",
+   "want": "English: what the asker wants, may hold {period_en} and {year}"
+  },
+  "slot_types": {
+   "amount": [
+    "amount"
+   ],
+   "date": [
+    "date"
+   ],
+   "duration": [
+    "duration"
+   ],
+   "id": [
+    "id",
+    "choice"
+   ],
+   "month": [
+    "month"
+   ],
+   "name": [
+    "choice"
+   ],
+   "number": [
+    "number"
+   ],
+   "text": [
+    "choice"
+   ]
+  },
+  "text_share": "facts of type text are at most 10% of all facts",
+  "types": [
+   "amount",
+   "date",
+   "month",
+   "number",
+   "duration",
+   "name",
+   "id",
+   "text"
+  ]
+ },
+ "groups": {
+  "F-BANK": {
+   "documents": 12,
+   "entries": 1,
+   "entry": "family",
+   "format": "pdf",
+   "lang": "no"
+  },
+  "F-ENERGY": {
+   "documents": 12,
+   "entries": 1,
+   "entry": "family",
+   "format": "pdf",
+   "lang": "en"
+  },
+  "F-INS": {
+   "documents": 12,
+   "entries": 1,
+   "entry": "family",
+   "format": "pdf",
+   "lang": "en"
+  },
+  "F-NET": {
+   "documents": 12,
+   "entries": 1,
+   "entry": "family",
+   "format": "pdf",
+   "lang": "no"
+  },
+  "F-PAY": {
+   "documents": 12,
+   "entries": 1,
+   "entry": "family",
+   "format": "pdf",
+   "lang": "no"
+  },
+  "F-PHONE": {
+   "documents": 12,
+   "entries": 1,
+   "entry": "family",
+   "format": "pdf",
+   "lang": "en"
+  },
+  "F-POWER": {
+   "documents": 12,
+   "entries": 1,
+   "entry": "family",
+   "format": "pdf",
+   "lang": "no"
+  },
+  "F-PRINT": {
+   "documents": 12,
+   "entries": 1,
+   "entry": "family",
+   "format": "pdf",
+   "lang": "en"
+  },
+  "FILL-EN": {
+   "documents": 30,
+   "entries": 30,
+   "entry": "filler",
+   "format": "md|txt",
+   "lang": "en"
+  },
+  "FILL-NO": {
+   "documents": 30,
+   "entries": 30,
+   "entry": "filler",
+   "format": "md|txt",
+   "lang": "no"
+  },
+  "L-BREAD": {
+   "documents": 1,
+   "entries": 1,
+   "entry": "long",
+   "format": "pdf",
+   "lang": "en"
+  },
+  "L-COOP": {
+   "documents": 1,
+   "entries": 1,
+   "entry": "long",
+   "format": "pdf",
+   "lang": "no"
+  },
+  "L-HEAT": {
+   "documents": 1,
+   "entries": 1,
+   "entry": "long",
+   "format": "pdf",
+   "lang": "no"
+  },
+  "L-PLAN": {
+   "documents": 1,
+   "entries": 1,
+   "entry": "long",
+   "format": "pdf",
+   "lang": "no"
+  },
+  "L-PUMP": {
+   "documents": 1,
+   "entries": 1,
+   "entry": "long",
+   "format": "pdf",
+   "lang": "en"
+  },
+  "L-TRUST": {
+   "documents": 1,
+   "entries": 1,
+   "entry": "long",
+   "format": "pdf",
+   "lang": "en"
+  },
+  "N-EN": {
+   "documents": 40,
+   "entries": 40,
+   "entry": "file",
+   "format": "md",
+   "lang": "en"
+  },
+  "N-NO": {
+   "documents": 40,
+   "entries": 40,
+   "entry": "file",
+   "format": "md",
+   "lang": "no"
+  },
+  "O-EN": {
+   "documents": 30,
+   "entries": 30,
+   "entry": "oneoff",
+   "format": "pdf",
+   "lang": "en"
+  },
+  "O-NO": {
+   "documents": 30,
+   "entries": 30,
+   "entry": "oneoff",
+   "format": "pdf",
+   "lang": "no"
+  },
+  "T-EN": {
+   "documents": 40,
+   "entries": 40,
+   "entry": "file",
+   "format": "md",
+   "lang": "en"
+  },
+  "T-NO": {
+   "documents": 10,
+   "entries": 10,
+   "entry": "file",
+   "format": "md",
+   "lang": "no"
+  },
+  "X-EN": {
+   "documents": 20,
+   "entries": 20,
+   "entry": "file",
+   "format": "txt",
+   "lang": "en"
+  },
+  "X-NO": {
+   "documents": 20,
+   "entries": 20,
+   "entry": "file",
+   "format": "txt",
+   "lang": "no"
+  }
+ },
+ "lines": {
+  "bank": "{\"bank\": bank id, \"n\": range}: n sentences from the bank, as one paragraph",
+  "blank": "\"\": an empty line",
+  "h": "{\"h\": text}: a heading, Helvetica-Bold in a PDF; written as it is in md and txt",
+  "page": "{\"page\": true}: PDF only, the next line starts a new page",
+  "row": "{\"row\": [text, ...], \"repeat\": range (optional)}: PDF only, cells at fixed x positions; never holds a fact's slot; slots in a repeated row are drawn again for each repetition",
+  "string": "one text run on one line, wrapped by width unless it holds a fact (then it must fit one line, at most 90 characters filled in)"
+ },
+ "needs": [
+  {
+   "format": "pdf",
+   "kind": "lookalike",
+   "questions": 90
+  },
+  {
+   "format": "pdf",
+   "kind": "deep",
+   "questions": 45
+  },
+  {
+   "format": "pdf",
+   "kind": "other",
+   "questions": 60
+  },
+  {
+   "format": "md",
+   "kind": "other",
+   "questions": 30
+  },
+  {
+   "format": "txt",
+   "kind": "other",
+   "questions": 15
+  },
+  {
+   "format": "pdf",
+   "kind": "literal",
+   "questions": 30
+  },
+  {
+   "format": "md",
+   "kind": "literal",
+   "questions": 20
+  },
+  {
+   "format": "txt",
+   "kind": "literal",
+   "questions": 10
+  }
+ ],
+ "period": {
+  "count": 12,
+  "every": [
+   "month",
+   "quarter",
+   "year",
+   "dates"
+  ],
+  "first": "YYYY-MM for month, YYYY-Qn for quarter, YYYY for year",
+  "issue": "month and quarter: dated issue_day of the month after the period; year: issue_month and issue_day of that year; dates: the twelve dates given",
+  "required": {
+   "dates": [
+    "dates"
+   ],
+   "month": [
+    "first",
+    "count",
+    "issue_day"
+   ],
+   "quarter": [
+    "first",
+    "count",
+    "issue_day"
+   ],
+   "year": [
+    "first",
+    "count",
+    "issue_month",
+    "issue_day"
+   ]
+  }
+ },
+ "placeholders": {
+  "card": [
+   "period_en",
+   "year"
+  ],
+  "family": [
+   "sender",
+   "period",
+   "doc_date",
+   "yyyy",
+   "mm",
+   "q",
+   "n"
+  ],
+  "file": [
+   "doc_date",
+   "yyyy"
+  ],
+  "filler": [],
+  "long": [
+   "doc_date",
+   "yyyy"
+  ],
+  "oneoff": [
+   "sender",
+   "doc_date",
+   "yyyy"
+  ],
+  "what": "sender: the entry's sender; period: the period in the entry's language (mars 2025, 1. kvartal 2024, March 2025, Q1 2024, 2019); doc_date: the document's date, long style; yyyy, mm, q: the period's year, month (01-12) and quarter (1-4); n: the document's place in download order, 1 to 12, a keyed shuffle (opaque names); period_en: the period in English; year: the period's year"
+ },
+ "rules": [
+  "no person's name anywhere: senders are invented organisations, letters are signed by a role",
+  "e-mail addresses only at example.com, example.org or example.net; no phone numbers; no URL with a user",
+  "no run of more than 11 digits in any line; no 15 or 16 digits with single spaces or hyphens between",
+  "no line puts two bare numbers side by side: every amount carries kr, NOK, GBP, EUR or a label",
+  "technical files: no field named password, secret, token or api_key, nor any such word",
+  "every document's text is distinct, and every fact's value occurs once in its document and in no family sibling (the generator checks both)",
+  "titles use ASCII and the allowed letters only; about a third of the PDFs have a specific title, a third a generic one, a third none"
+ ],
+ "slots": {
+  "optional_any": {
+   "same_in_family": "families only: one value for all twelve; such a slot can't hold a lookalike fact"
+  },
+  "refused": [
+   "a slot named name",
+   "a slot of type name",
+   "a slot named like a built-in placeholder"
+  ],
+  "types": {
+   "amount": {
+    "required": [
+     "lo",
+     "hi",
+     "currency"
+    ],
+    "what": "hundredths, lo and hi integers; currency NOK, GBP or EUR; written 2 318,40 (no) or 2,318.40 (en); the line names kr, NOK, GBP or a label beside it"
+   },
+   "choice": {
+    "required": [
+     "options"
+    ],
+    "what": "one of the options, keyed; for invented organisations, products and places, settings keys, model ids and file names"
+   },
+   "date": {
+    "optional": [
+     "style"
+    ],
+    "required": [
+     "offset_days"
+    ],
+    "what": "the document's date plus a keyed number of days in offset_days [lo, hi]; style long (14. mars 2025, 14 March 2025, the default) or numeric (14.03.2025, 2025-03-14)"
+   },
+   "duration": {
+    "required": [
+     "lo",
+     "hi",
+     "unit"
+    ],
+    "what": "an integer of minutes, hours or days, written with the unit in the entry's language"
+   },
+   "id": {
+    "required": [
+     "pattern"
+    ],
+    "what": "'#' a digit, '@' a capital letter, anything else as written, ASCII; no run of more than 11 digits"
+   },
+   "month": {
+    "required": [
+     "offset_months"
+    ],
+    "what": "the document's month plus a keyed number of months in offset_months [lo, hi], written mars 2025 or March 2025"
+   },
+   "number": {
+    "optional": [
+     "unit"
+    ],
+    "required": [
+     "lo",
+     "hi"
+    ],
+    "what": "an integer, groups of three apart (1 482 no, 1,482 en); unit is what the line writes after it, for accept[]"
+   }
+  }
+ },
+ "top": {
+  "banks": "dict[bank]",
+  "contract": "str",
+  "families": "list[family]",
+  "files": "list[file]",
+  "filler": "list[filler]",
+  "long": "list[long]",
+  "oneoffs": "list[oneoff]",
+  "version": "int"
+ },
+ "totals": {
+  "documents": 392,
+  "files": 230,
+  "pdf": 162
+ },
+ "types": {
+  "card": "English, no placeholder: what the document is, for the writer who never sees it",
+  "chapters": "a list of {h: text, bank: bank id}, at least 3",
+  "date": "YYYY-MM-DD, the document's date and its file time at 12:00 UTC",
+  "entry_id": "the group, a hyphen and two digits (O-NO-07), unique; never changes once questions exist",
+  "facts": "a list of facts, see facts",
+  "group": "a group id from groups whose entry kind is this entry's",
+  "lang": "no or en, the language every line of the entry is in",
+  "lines": "a list of line forms, see lines",
+  "long_facts": "a list of facts, each with its own line, see facts",
+  "name_style": "dated, opaque or descriptive (qset.md section 8)",
+  "path": "relative path under corpus/, ASCII letters, digits, space, '.', '_', '-', '(', ')' and '/', ending in .pdf, .md or .txt as its format; may hold built-in placeholders and id slots",
+  "period": "an object, see period",
+  "range": "[lo, hi], integers, lo <= hi",
+  "slots": "an object, slot name -> slot spec, see slots",
+  "text": "a string in the entry's language, may hold {slot} and built-in placeholders",
+  "title_style": "specific, generic or none; none exactly when title is null"
+ },
+ "version": 1
+}
