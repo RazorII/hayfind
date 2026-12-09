@@ -29,6 +29,10 @@ into docs/benchmarks/: the repository's own files and page, check, add, uncredit
   username as a whole word in any letter case, or whose username is too short to look for. page --check fails on an
   edited cell and on an edited file; a second version starts a table of its own above the first; every reader still
   reads its fixture, one per result contract and version ever read.
+* **Version 2.** check reruns the combine of a SciFact and a Belebele set of version 2 runs, and fails one edited
+  after combine. page gives version 2 and version 1 a table each, under each version's own line and head: SciFact's
+  version 2 adds MRR@10, an exact row and a fused row with no times; Belebele's adds the fused columns, on the
+  vectors' row only. Every version a reader reads has its table, and every fixture's rows fit its head.
 * **Pinned.** The map of the kit's matched pairs has exactly the kit's keys and ids; the subcommands, options, help
   texts and exit codes are pinned; a date, a Mac's model and a file's name take ASCII digits only.
 
@@ -284,6 +288,10 @@ def main():
 sys.exit(main())
 '''
 
+# The stand-in Belebele script: the SciFact stand-in's combine, writing a Belebele set.
+BELEBELE_STANDIN = SCIFACT_STANDIN.replace('prog="bench_scifact.py"', 'prog="bench_belebele.py"').replace(
+    '"hayfind-bench-scifact-set"', '"hayfind-bench-belebele-set"')
+
 MAC = {"model": "Mac14,2", "chip": "Apple M2", "memory_gb": 16, "macos": "26.6"}
 PAGE = """# Benchmarks
 
@@ -414,6 +422,42 @@ class Repo(unittest.TestCase):
 
     def scifact_set(self, *runs):
         out, code = self.combine("bench_scifact.py", [], list(runs))
+        self.assertIsNotNone(out, code)
+        return out
+
+    def scifact_run_2(self, label, ended="2026-12-12"):
+        """A version 2 run, its search with the exact phase and the fused list beside it."""
+        q = {"ndcg@10": 0.7, "recall@10": 0.8, "recall@50": 0.9, "mrr@10": 0.6}
+        return self.scifact_run(
+            label, ended=ended, version=2, hayfind={"wheel_sha256": "e" * 64, "version": "0.1.5"},
+            search={"full": {"mode": "full", "modes_used": {"fast": 300}, "quality": q, "cold": {"client_ms": 2690.0},
+                             "warm": {"client_ms": {"p50": 110.0}}},
+                    "exact": {"mode": "exact", "modes_used": {"exact": 300},
+                              "quality": {"ndcg@10": 0.5, "recall@10": 0.6, "recall@50": 0.7, "mrr@10": 0.45},
+                              "cold": {"client_ms": 900.0}, "warm": {"client_ms": {"p50": 40.0}}}},
+            fused={"of": "full", "quality": {"ndcg@10": 0.75, "recall@10": 0.85, "recall@50": 0.95, "mrr@10": 0.65},
+                   "per_query": [{"qid": "1", "ndcg@10": 1.0, "recall@10": 1.0, "recall@50": 1.0, "mrr@10": 1.0}]})
+
+    def belebele_run(self, label, version=1, date="2026-12-12", sha=None):
+        m = {"mrr": 0.8056, "recall@1": 0.6667, "recall@5": 1.0}
+        r = {"contract": "hayfind-bench-belebele", "version": version, "run": label, "fake_models": False,
+             "date": date, "script_sha256": sha or self.belebele_sha,
+             "machine": {"model": "Mac16,1", "chip": "Apple M4", "memory_gb": 48, "macos": "26.6"},
+             "hayfind": {"wheel_sha256": None, "version": "0.1.4" if version == 1 else "0.1.5"},
+             "models": {"tier": "small", "embedder": "f2llm-v2-0.6b", "reranker": None},
+             "pairs": [{"pair": "en>en", "q_lang": "en", "p_lang": "en", "n": 6, "vectors": m, "reranked": None,
+                        "drop": None, "ranks": {"vectors": [1, 2, 1, 1, 3, 1], "reranked": None}}],
+             "notes": []}
+        if version > 1:
+            r["models"]["embedder_class"] = "example.Embedder"
+            r["vectors_sha256"] = {"en": {"passages": "a" * 64, "questions": "b" * 64}}
+            r["pairs"][0].update(exact={"mrr": 0.5, "recall@1": 0.5, "recall@5": 0.5},
+                                 fused={"mrr": 0.9, "recall@1": 0.8333, "recall@5": 1.0})
+            r["pairs"][0]["ranks"].update(exact=[1, None, 1, None, 2, None], fused=[1, 1, 1, 1, 2, 1])
+        return r
+
+    def belebele_set(self, *runs):
+        out, code = self.combine("bench_belebele.py", [], list(runs))
         self.assertIsNotNone(out, code)
         return out
 
@@ -792,23 +836,32 @@ class TestAdd(Repo):
     def test_a_belebele_set_the_real_combine_wrote_is_a_file_per_run_with_its_rows(self):
         real = (ROOT / "scripts" / "bench_belebele.py").read_text(encoding="utf-8")
         sha = self.commit_script("bench_belebele.py", real)
+        version = int(re.search(r"^SCRIPT_VERSION = (\d+)", real, re.M).group(1))
+        self.assertIn(version, (1, 2))           # the runs below are written as each version's result is
 
         def run(label, emb, rr):
             m = {"mrr": 0.8056, "recall@1": 0.6667, "recall@5": 1.0}
-            return {"contract": "hayfind-bench-belebele", "version": 1, "run": label, "fake_models": False,
-                    "date": "2026-12-04", "wall_s": 12.5, "script_sha256": sha,
-                    "machine": {"model": "Mac16,1", "chip": "Apple M4", "memory_gb": 48, "macos": "26.6"},
-                    "hayfind": {"wheel_sha256": None, "version": "0.1.4"},
-                    "dataset": {"repo": "facebook/belebele",
-                                "revision": "7899cdfa4e1e0d733fd77c848e2c273cb1d32be2", "licence": "CC BY-SA 4.0",
-                                "files": {"en": "a" * 64}, "hashes_match": "match", "questions": 6, "passages": 3,
-                                "questions_sha256": "b" * 64},
-                    "models": {"tier": label, "embedder": emb, "reranker": rr, "depth": 20},
-                    "pairs": [{"pair": "en>en", "q_lang": "en", "p_lang": "en", "n": 6, "vectors": m,
-                               "reranked": m if rr else None, "drop": None,
-                               "ranks": {"vectors": [1, 2, 1, 1, 3, 1],
-                                         "reranked": [1, 2, 1, 1, 3, 1] if rr else None}}],
-                    "notes": []}
+            r = {"contract": "hayfind-bench-belebele", "version": version, "run": label, "fake_models": False,
+                 "date": "2026-12-04", "wall_s": 12.5, "script_sha256": sha,
+                 "machine": {"model": "Mac16,1", "chip": "Apple M4", "memory_gb": 48, "macos": "26.6"},
+                 "hayfind": {"wheel_sha256": None, "version": "0.1.4"},
+                 "dataset": {"repo": "facebook/belebele",
+                             "revision": "7899cdfa4e1e0d733fd77c848e2c273cb1d32be2", "licence": "CC BY-SA 4.0",
+                             "files": {"en": "a" * 64}, "hashes_match": "match", "questions": 6, "passages": 3,
+                             "questions_sha256": "b" * 64},
+                 "models": {"tier": label, "embedder": emb, "reranker": rr, "depth": 20},
+                 "pairs": [{"pair": "en>en", "q_lang": "en", "p_lang": "en", "n": 6, "vectors": m,
+                            "reranked": m if rr else None, "drop": None,
+                            "ranks": {"vectors": [1, 2, 1, 1, 3, 1],
+                                      "reranked": [1, 2, 1, 1, 3, 1] if rr else None}}],
+                 "notes": []}
+            if version == 2:
+                r["models"]["embedder_class"] = "example.Embedder"
+                r["vectors_sha256"] = {"en": {"passages": "c" * 64, "questions": "d" * 64}}
+                r["pairs"][0].update(exact={"mrr": 0.5, "recall@1": 0.5, "recall@5": 0.5},
+                                     fused={"mrr": 0.9, "recall@1": 0.8333, "recall@5": 1.0})
+                r["pairs"][0]["ranks"].update(exact=[1, None, 1, None, 2, None], fused=[1, 1, 1, 1, 2, 1])
+            return r
         paths = []
         for i, r in enumerate((run("large", "nemotron3-8b", "nemotron35-rerank-8b"),
                                run("small", "f2llm-v2-0.6b", None))):
@@ -825,11 +878,12 @@ class TestAdd(Repo):
         self.assertEqual(self.files("belebele"), ["2026-12-04-mac16-1-1.json", "2026-12-04-mac16-1-2.json"])
         self.assertEqual(self.envelope("belebele", "2026-12-04-mac16-1-1.json")["script_sha256"], sha)
         page = self.page()
+        fused, none = ("", "") if version == 1 else (" 0.900 | 0.833 | 1.000 |", " - | - | - |")
         self.assertIn("| [2026-12-04](benchmarks/belebele/2026-12-04-mac16-1-1.json) | Apple M4, 48 GB, Mac16,1 | "
-                      "0.1.4 | `nemotron3-8b` and `nemotron35-rerank-8b` | English, English | 0.806 | 0.667 | 1.000 | "
-                      "ours |", page)
+                      "0.1.4 | `nemotron3-8b` and `nemotron35-rerank-8b` | English, English | 0.806 | 0.667 | 1.000 |"
+                      "%s ours |" % none, page)
         self.assertIn("| [2026-12-04](benchmarks/belebele/2026-12-04-mac16-1-2.json) | Apple M4, 48 GB, Mac16,1 | "
-                      "0.1.4 | `f2llm-v2-0.6b` | English, English | 0.806 | 0.667 | 1.000 | ours |", page)
+                      "0.1.4 | `f2llm-v2-0.6b` | English, English | 0.806 | 0.667 | 1.000 |%s ours |" % fused, page)
         self.assertEqual(self.run_br("page", check=True)[0], 0)
 
     def test_it_never_writes_over_a_file(self):
@@ -990,8 +1044,8 @@ class TestPage(Repo):
     def test_the_pre_release_sentence_is_a_paragraph_of_its_own(self):
         run = self.scifact_run("a-t1", hayfind={"wheel_sha256": "e" * 64, "version": "0.0.0"})
         self.assertEqual(self.run_br("add", self.scifact_set(run), ours=True, data=self.data)[0], 0)
-        self.assertIn("\n".join(["### SciFact", "", BR.BENCHMARKS["scifact"]["intro"][0], "", BR.PRE_RELEASE, "",
-                                 BR.SCIFACT_HEAD[0]]), self.page())
+        self.assertIn("\n".join(["### SciFact", "", BR.BENCHMARKS["scifact"]["tables"][1][0][0], "", BR.PRE_RELEASE,
+                                 "", BR.SCIFACT_HEAD[0]]), self.page())
 
     def test_no_result_yet_and_a_heading_only_with_its_script(self):
         self.assertEqual(self.run_br("page")[0], 0)
@@ -1007,9 +1061,11 @@ class TestPage(Repo):
         spec = BR.BENCHMARKS["runner-speed"]
         readers = dict(spec["readers"])
         readers[(PAIR_CONTRACT, 2)] = readers[(PAIR_CONTRACT, 1)]
-        old = spec["readers"]
-        spec["readers"] = readers
-        self.addCleanup(spec.__setitem__, "readers", old)
+        tables = dict(spec["tables"])
+        tables[2] = tables[1]
+        for key, value in (("readers", readers), ("tables", tables)):
+            self.addCleanup(spec.__setitem__, key, spec[key])
+            spec[key] = value
         path = self.root / "docs" / "benchmarks" / "runner-speed" / "2026-12-14-mac14-2-1.json"
         env = json.loads(path.read_text(encoding="utf-8"))
         env["result"]["version"] = env["result_version"] = 2
@@ -1046,6 +1102,89 @@ class TestPage(Repo):
         (self.root / "docs" / "benchmarks.md").write_text(PAGE + PAGE, encoding="utf-8")
         got = self.run_br("page")
         self.assertEqual((got[0], got[2]), (1, "failed: docs/benchmarks.md needs each of its two markers once\n"))
+
+
+class TestVersionTwo(Repo):
+    """SciFact and Belebele runs of version 2 beside version 1's, through the stand-in combines."""
+
+    def setUp(self):
+        Repo.setUp(self)
+        self.belebele_sha = self.commit_script("bench_belebele.py", BELEBELE_STANDIN)
+
+    def test_the_belebele_stand_in_writes_a_belebele_set(self):
+        self.assertEqual(BELEBELE_STANDIN.count("bench_belebele.py"), 1)
+        self.assertEqual(BELEBELE_STANDIN.count("hayfind-bench-belebele-set"), 1)
+        self.assertNotIn("scifact", BELEBELE_STANDIN)
+
+    def test_check_reruns_a_version_2_combine_of_each_benchmark(self):
+        for benchmark, s, data, sha in (
+                ("scifact", self.scifact_set(self.scifact_run_2("b-t2")), self.data, self.scifact_sha),
+                ("belebele", self.belebele_set(self.belebele_run("b-small", 2)), None, self.belebele_sha)):
+            with self.subTest(benchmark=benchmark):
+                code, out, err = self.run_br("check", s, ours=True, data=data)
+                self.assertEqual(code, 0, err)
+                self.assertRegex(out, r"\Aok: docs/benchmarks/%s/2026-12-12-mac1[46]-[12]-1\.json \(%s, Apple M[24], "
+                                      r"(16|48) GB, Mac1[46],[12], 2026-12-12, script [0-9a-f]{7}\)\n\Z"
+                                 % (benchmark, BR.BENCHMARKS[benchmark]["title"]))
+                planned = BR.check(str(self.root), self.options(s, ours=True, data=data), say=lambda x: None)
+                self.assertEqual([(e["result_contract"], e["result_version"], e["script_sha256"]) for _r, e in planned],
+                                 [(BR.BENCHMARKS[benchmark]["run"], 2, sha)])
+                doc = json.loads(s.read_text(encoding="utf-8"))
+                other = self.work / ("%s-reindented.json" % benchmark)
+                other.write_text(json.dumps(doc, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+                                 encoding="utf-8")
+                got = self.run_br("check", other, ours=True, data=data)
+                self.assertEqual((got[0], got[2]), (1, "failed: %s isn't what combine writes from its own runs; send "
+                                                       "the file combine wrote, unchanged\n" % other.name))
+
+    def test_the_page_gives_version_2_and_version_1_a_table_each_with_their_heads(self):
+        for s, data in ((self.scifact_set(self.scifact_run("a-t1")), self.data),
+                        (self.scifact_set(self.scifact_run_2("b-t2")), self.data),
+                        (self.belebele_set(self.belebele_run("a-small", 1, date="2026-12-04")), None),
+                        (self.belebele_set(self.belebele_run("b-small", 2)), None)):
+            code, _out, err = self.run_br("add", s, ours=True, data=data)
+            self.assertEqual(code, 0, err)
+        text = self.page()
+        part = text[text.index(BR.BEGIN):text.index(BR.END) + len(BR.END)]
+        sf = "| Apple M2, 16 GB, Mac14,2 | 26.6 |"
+        bb = "| Apple M4, 48 GB, Mac16,1 |"
+        self.assertEqual(part, "\n".join([
+            BR.BEGIN, "", "### SciFact", "", "#### Version 2", "",
+            "Each row is one search mode of one run. Index time is the first build's collect and embed. The fused rows "
+            "fuse the fast and exact lists, as Fused with exact search says; hayfind's searches don't fuse.", "",
+            "| Date | Mac | macOS | hayfind | Models | Mode | nDCG@10 | Recall@10 | MRR@10 | Index time | First search "
+            "(loads the model) | Later searches (median) | From |",
+            "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+            "| [2026-12-12](benchmarks/scifact/2026-12-12-mac14-2-1.json) %s 0.1.5 | `f2llm-v2-0.6b` | fast | 0.700 | "
+            "0.800 | 0.600 | 5.0 min | 2.69 s | 0.11 s | ours |" % sf,
+            "| [2026-12-12](benchmarks/scifact/2026-12-12-mac14-2-1.json) %s 0.1.5 | `f2llm-v2-0.6b` | exact | 0.500 | "
+            "0.600 | 0.450 | - | - | - | ours |" % sf,
+            "| [2026-12-12](benchmarks/scifact/2026-12-12-mac14-2-1.json) %s 0.1.5 | `f2llm-v2-0.6b` | fused | 0.750 | "
+            "0.850 | 0.650 | - | - | - | ours |" % sf, "",
+            "#### Version 1", "", BR.BENCHMARKS["scifact"]["tables"][1][0][0], "",
+            BR.SCIFACT_HEAD[0], BR.SCIFACT_HEAD[1],
+            "| [2026-12-10](benchmarks/scifact/2026-12-10-mac14-2-1.json) %s 0.1.4 | `f2llm-v2-0.6b` | fast | 0.700 | "
+            "0.800 | 5.0 min | 2.69 s | 0.11 s | ours |" % sf, "",
+            "### Belebele", "", "#### Version 2", "",
+            "Each row is one model, or a model and its reranker, on one pair of languages: the questions in the first, "
+            "the passages in the second. The fused columns are measured, not shipped (Fused with exact search).", "",
+            "| Date | Mac | hayfind | Models | Questions, passages | MRR | Recall@1 | Recall@5 | Fused MRR | Fused "
+            "Recall@1 | Fused Recall@5 | From |",
+            "|---|---|---|---|---|---|---|---|---|---|---|---|",
+            "| [2026-12-12](benchmarks/belebele/2026-12-12-mac16-1-1.json) %s 0.1.5 | `f2llm-v2-0.6b` | English, "
+            "English | 0.806 | 0.667 | 1.000 | 0.900 | 0.833 | 1.000 | ours |" % bb, "",
+            "#### Version 1", "", BR.BENCHMARKS["belebele"]["tables"][1][0][0], "",
+            BR.BELEBELE_HEAD[0], BR.BELEBELE_HEAD[1],
+            "| [2026-12-04](benchmarks/belebele/2026-12-04-mac16-1-1.json) %s 0.1.4 | `f2llm-v2-0.6b` | English, "
+            "English | 0.806 | 0.667 | 1.000 | ours |" % bb, "",
+            "### Runner speed", ""] + list(BR.BENCHMARKS["runner-speed"]["tables"][1][0]) + [
+            "", BR.NO_RESULT, "", BR.END]))
+        self.assertEqual(self.run_br("page", check=True)[0], 0)
+        path = self.root / "docs" / "benchmarks" / "belebele" / "2026-12-12-mac16-1-1.json"
+        env = json.loads(path.read_text(encoding="utf-8"))
+        env["result"]["pairs"][0]["fused"]["mrr"] = 0.95
+        path.write_text(dump(env), encoding="utf-8")
+        self.assertEqual(self.run_br("page", check=True)[0], 1)
 
 # ------------------------------------------------------------------ the readers and what is pinned
 
@@ -1087,6 +1226,67 @@ FIXTURES = {
          "[#13](https://github.com/RazorII/hayfind/issues/13) |",
          "| [2026-12-05](benchmarks/belebele/x.json) | Apple M3, 48 GB, Mac15,3 | 0.1.4 | `nemotron3-8b` | Norwegian "
          "Bokmal, English | 0.881 | 0.839 | 0.934 | [#13](https://github.com/RazorII/hayfind/issues/13) |"]),
+    # Version 2 as bench_scifact.py's schema has it: MRR@10 in every quality, an exact phase, and the fused list
+    # beside the search (from the fast phase on a tier with a reranker).
+    ("hayfind-bench-scifact", 2): (
+        {"contract": "hayfind-bench-scifact", "version": 2, "run": "x-large", "ended_utc": "2026-12-12",
+         "machine": {"model": "Mac15,3", "chip": "Apple M3", "memory_gib": 24, "macos": "26.6"},
+         "hayfind": {"version": "0.1.5"},
+         "profile": {"embedder": "nemotron3-8b", "reranker": "nemotron35-rerank-8b"},
+         "builds": [{"collect": {"wall_s": 120.0}, "embed": {"run_s": 1650.0}}],
+         "search": {"full": {"modes_used": {"full": 300}, "quality": {"ndcg@10": 0.8351, "recall@10": 0.9444,
+                                                                     "recall@50": 0.9722, "mrr@10": 0.8012},
+                             "cold": {"client_ms": 22930.0}, "warm": {"client_ms": {"p50": 7920.4}}},
+                    "fast": {"modes_used": {"fast": 300}, "quality": {"ndcg@10": 0.8259, "recall@10": 0.94,
+                                                                     "recall@50": 0.9611, "mrr@10": 0.7911},
+                             "cold": {"client_ms": 7420.0}, "warm": {"client_ms": {"p50": 220.0}}},
+                    "exact": {"mode": "exact", "modes_used": {"exact": 300},
+                              "quality": {"ndcg@10": 0.6123, "recall@10": 0.7461, "recall@50": 0.8522,
+                                          "mrr@10": 0.5844},
+                              "cold": {"client_ms": 510.0}, "warm": {"client_ms": {"p50": 35.0}}}},
+         "fused": {"of": "fast", "quality": {"ndcg@10": 0.8402, "recall@10": 0.9556, "recall@50": 0.9833,
+                                             "mrr@10": 0.8107},
+                   "per_query": [{"qid": "1", "ndcg@10": 1.0, "recall@10": 1.0, "recall@50": 1.0, "mrr@10": 1.0}]}},
+        ("2026-12-12", {"model": "Mac15,3", "chip": "Apple M3", "memory_gb": 24, "macos": "26.6"}, "0.1.5"),
+        ["| [2026-12-12](benchmarks/scifact/x.json) | Apple M3, 24 GB, Mac15,3 | 26.6 | 0.1.5 | `nemotron3-8b` and "
+         "`nemotron35-rerank-8b` | full | 0.835 | 0.944 | 0.801 | 29.5 min | 22.93 s | 7.92 s | ours |",
+         "| [2026-12-12](benchmarks/scifact/x.json) | Apple M3, 24 GB, Mac15,3 | 26.6 | 0.1.5 | `nemotron3-8b` | fast "
+         "| 0.826 | 0.940 | 0.791 | 29.5 min | 7.42 s | 0.22 s | ours |",
+         "| [2026-12-12](benchmarks/scifact/x.json) | Apple M3, 24 GB, Mac15,3 | 26.6 | 0.1.5 | `nemotron3-8b` | exact "
+         "| 0.612 | 0.746 | 0.584 | - | - | - | ours |",
+         "| [2026-12-12](benchmarks/scifact/x.json) | Apple M3, 24 GB, Mac15,3 | 26.6 | 0.1.5 | `nemotron3-8b` | fused "
+         "| 0.840 | 0.956 | 0.811 | - | - | - | ours |"]),
+    # Version 2 as bench_belebele.py's schema has it: each pair's exact and fused measures and ranks, each language's
+    # vector hashes and the class that loaded the model.
+    ("hayfind-bench-belebele", 2): (
+        {"contract": "hayfind-bench-belebele", "version": 2, "run": "x-large", "date": "2026-12-12",
+         "machine": {"model": "Mac15,3", "chip": "Apple M3", "memory_gb": 48, "macos": "26.6"},
+         "hayfind": {"version": "0.1.5"},
+         "models": {"embedder": "nemotron3-8b", "embedder_class": "example.Embedder",
+                    "reranker": "nemotron35-rerank-8b"},
+         "vectors_sha256": {"en": {"passages": "a" * 64, "questions": "b" * 64},
+                            "nb": {"passages": None, "questions": "c" * 64}},
+         "pairs": [{"pair": "en>en", "q_lang": "en", "p_lang": "en", "vectors": {"mrr": 0.9421, "recall@1": 0.8911,
+                                                                                 "recall@5": 0.99},
+                    "reranked": {"mrr": 0.9612, "recall@1": 0.9333, "recall@5": 0.9944},
+                    "exact": {"mrr": 0.7012, "recall@1": 0.6233, "recall@5": 0.8111},
+                    "fused": {"mrr": 0.9512, "recall@1": 0.9122, "recall@5": 0.9944},
+                    "ranks": {"vectors": [1, 2], "reranked": [1, 1], "exact": [3, None], "fused": [1, 2]}},
+                   {"pair": "nb>en", "q_lang": "nb", "p_lang": "en", "vectors": {"mrr": 0.8814, "recall@1": 0.8389,
+                                                                                 "recall@5": 0.9344},
+                    "reranked": None, "exact": {"mrr": 0.0, "recall@1": 0.0, "recall@5": 0.0},
+                    "fused": {"mrr": 0.8814, "recall@1": 0.8389, "recall@5": 0.9344},
+                    "ranks": {"vectors": [1, 4], "reranked": None, "exact": [None, None], "fused": [1, 4]}}]},
+        ("2026-12-12", {"model": "Mac15,3", "chip": "Apple M3", "memory_gb": 48, "macos": "26.6"}, "0.1.5"),
+        ["| [2026-12-12](benchmarks/belebele/x.json) | Apple M3, 48 GB, Mac15,3 | 0.1.5 | `nemotron3-8b` | English, "
+         "English | 0.942 | 0.891 | 0.990 | 0.951 | 0.912 | 0.994 | "
+         "[#13](https://github.com/RazorII/hayfind/issues/13) |",
+         "| [2026-12-12](benchmarks/belebele/x.json) | Apple M3, 48 GB, Mac15,3 | 0.1.5 | `nemotron3-8b` and "
+         "`nemotron35-rerank-8b` | English, English | 0.961 | 0.933 | 0.994 | - | - | - | "
+         "[#13](https://github.com/RazorII/hayfind/issues/13) |",
+         "| [2026-12-12](benchmarks/belebele/x.json) | Apple M3, 48 GB, Mac15,3 | 0.1.5 | `nemotron3-8b` | Norwegian "
+         "Bokmal, English | 0.881 | 0.839 | 0.934 | 0.881 | 0.839 | 0.934 | "
+         "[#13](https://github.com/RazorII/hayfind/issues/13) |"]),
     ("hayfind-bench-runner-speed-pair", 1): (
         {"contract": "hayfind-bench-runner-speed-pair", "version": 1,
          "first": {"date": "2026-12-13", "machine": {"model": "Mac14,2", "chip": "Apple M2", "memory_gb": 16,
@@ -1119,6 +1319,67 @@ class TestTheReaders(unittest.TestCase):
                        "source": "ours" if b == "scifact" else "issue", "issue": None if b == "scifact" else 13,
                        "credit": None}
                 self.assertEqual(rows_of("benchmarks/%s/x.json" % b, env), rows)
+
+    def test_every_version_read_has_its_table_and_every_fixtures_rows_fit_its_head(self):
+        def columns(line):
+            return line.count("|") - 1
+        for b in BR.ORDER:
+            spec = BR.BENCHMARKS[b]
+            with self.subTest(benchmark=b):
+                self.assertEqual(set(spec["tables"]), {v for _c, v in spec["readers"]})
+                for v, (intro, head) in spec["tables"].items():
+                    self.assertTrue(intro and all(isinstance(x, str) and x for x in intro), v)
+                    self.assertEqual(len(head), 2)
+                    self.assertEqual(head[1], "|" + "---|" * columns(head[0]))
+        for (contract, v), (_result, _facts, rows) in FIXTURES.items():
+            b = [b for b in BR.ORDER if (contract, v) in BR.BENCHMARKS[b]["readers"]][0]
+            head = BR.BENCHMARKS[b]["tables"][v][1]
+            for row in rows:
+                self.assertEqual(columns(row), columns(head[0]), (contract, v, row))
+
+    def test_the_version_2_heads_and_lines(self):
+        self.assertEqual(BR.SCIFACT_HEAD_2[0], BR.SCIFACT_HEAD[0].replace("| Recall@10 |", "| Recall@10 | MRR@10 |"))
+        self.assertEqual(BR.BELEBELE_HEAD_2[0], BR.BELEBELE_HEAD[0].replace(
+            "| From |", "| Fused MRR | Fused Recall@1 | Fused Recall@5 | From |"))
+        self.assertEqual(BR.BENCHMARKS["scifact"]["tables"][2], (
+            ["Each row is one search mode of one run. Index time is the first build's collect and embed. The fused "
+             "rows fuse the fast and exact lists, as Fused with exact search says; hayfind's searches don't fuse."],
+            BR.SCIFACT_HEAD_2))
+        self.assertEqual(BR.BENCHMARKS["belebele"]["tables"][2], (
+            ["Each row is one model, or a model and its reranker, on one pair of languages: the questions in the "
+             "first, the passages in the second. The fused columns are measured, not shipped (Fused with exact "
+             "search)."], BR.BELEBELE_HEAD_2))
+        self.assertEqual(BR.BENCHMARKS["scifact"]["tables"][1][0], [
+            "Each row is one search mode of one run. Index time is the first build's collect and embed."])
+        self.assertEqual(BR.BENCHMARKS["belebele"]["tables"][1][0], [
+            "Each row is one model, or a model and its reranker, on one pair of languages: the questions in the "
+            "first, the passages in the second."])
+
+    def test_a_scifact_fused_list_inside_the_search_gives_the_same_rows(self):
+        result, facts, rows = copy.deepcopy(FIXTURES[("hayfind-bench-scifact", 2)])
+        result["search"]["fused"] = result.pop("fused")
+        env = {"result": result, "date": facts[0], "mac": facts[1], "hayfind": facts[2], "source": "ours",
+               "issue": None, "credit": None}
+        self.assertEqual(BR.scifact_rows_2("benchmarks/scifact/x.json", env), rows)
+
+    def test_a_version_2_run_without_its_new_parts_shows_dashes(self):
+        result, facts, rows = copy.deepcopy(FIXTURES[("hayfind-bench-scifact", 2)])
+        for q in (result["search"]["full"]["quality"], result["search"]["fast"]["quality"]):
+            del q["mrr@10"]
+        del result["search"]["exact"], result["fused"]
+        env = {"result": result, "date": facts[0], "mac": facts[1], "hayfind": facts[2], "source": "ours",
+               "issue": None, "credit": None}
+        self.assertEqual(BR.scifact_rows_2("benchmarks/scifact/x.json", env),
+                         [r.replace(m, "| - |") for r, m in zip(rows[:2], ("| 0.801 |", "| 0.791 |"))])
+        result, facts, rows = copy.deepcopy(FIXTURES[("hayfind-bench-belebele", 2)])
+        for e in result["pairs"]:
+            del e["fused"]
+        env = {"result": result, "date": facts[0], "mac": facts[1], "hayfind": facts[2], "source": "ours",
+               "issue": None, "credit": None}
+        got = BR.belebele_rows_2("benchmarks/belebele/x.json", env)
+        self.assertEqual(len(got), 3)
+        for row in got:
+            self.assertTrue(row.endswith("| - | - | - | ours |"), row)
 
     def test_a_scifact_rows_chip_and_model_names_are_plain_text(self):
         result = copy.deepcopy(FIXTURES[("hayfind-bench-scifact", 1)][0])
