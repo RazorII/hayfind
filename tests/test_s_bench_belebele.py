@@ -1279,5 +1279,52 @@ class TestTheTablesCellsArePlainText(unittest.TestCase):
                          "| x-t1 | Apple M4, 16 GB | f2llm-v2-0.6b | en>en | 0.900 | 0.667 | 1.000 | - |")
 
 
+class Weights(object):
+    pass
+
+
+class AutoWeights(object):
+    pass
+
+
+class First(object):
+    pass
+
+
+def first_module(**attrs):
+    first = First()
+    for name, value in attrs.items():
+        setattr(first, name, value)
+    return first
+
+
+def shaped(first):
+    """An embedder shaped as a SentenceTransformer whose first module is `first`."""
+    return SimpleNamespace(model=[first])
+
+
+def class_name(cls):
+    return "%s.%s" % (cls.__module__, cls.__qualname__)
+
+
+@unittest.skipUnless(B is not None, "scripts/ is only in a work tree")
+class TestTheLoadedClass(unittest.TestCase):
+    def test_the_first_modules_model(self):
+        self.assertEqual(B.loaded_class(shaped(first_module(model=Weights()))), class_name(Weights))
+
+    def test_the_first_modules_auto_model(self):
+        self.assertEqual(B.loaded_class(shaped(first_module(auto_model=AutoWeights()))), class_name(AutoWeights))
+
+    def test_model_before_auto_model(self):
+        both = first_module(model=Weights(), auto_model=AutoWeights())
+        self.assertEqual(B.loaded_class(shaped(both)), class_name(Weights))
+
+    def test_a_first_module_with_neither_is_named_itself(self):
+        self.assertEqual(B.loaded_class(shaped(first_module())), class_name(First))
+
+    def test_an_embedder_without_a_model_is_named_itself(self):
+        self.assertEqual(B.loaded_class(Weights()), class_name(Weights))
+
+
 if __name__ == "__main__":
     unittest.main()

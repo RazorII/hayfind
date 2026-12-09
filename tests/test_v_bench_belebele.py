@@ -616,5 +616,41 @@ class TestTheFastListGoesFirst(unittest.TestCase):
         self.assertEqual(B.fuse(["B", "A"], ["A", "B", "C"]), ["B", "A", "C"])
 
 
+def sentence_transformer_models(attr):
+    """The stand-in's models.py with an embedder shaped as a SentenceTransformer: its `model` a list whose first
+    module holds the weights' class under `attr` (`model` as from Sentence Transformers 6, `auto_model` as before)."""
+    old = "class Embedder(object):\n    dim, load_s = 6, 0.0\n\n"
+    body = STANDIN["models.py"]
+    assert body.count(old) == 1
+    return body.replace(old, ("class WeightsModel(object):\n    pass\n\n\n"
+                              "class FirstModule(object):\n    def __init__(self):\n"
+                              "        self.%s = WeightsModel()\n\n\n" % attr) + old +
+                        "    def __init__(self):\n        self.model = [FirstModule()]\n\n")
+
+
+@unittest.skipUnless(B is not None, "scripts/ is only in a work tree")
+@unittest.skipUnless(numpy_there(), "the model process needs numpy")
+class TestTheClassThatHoldsTheWeights(unittest.TestCase):
+    """A whole run with an embedder shaped as a SentenceTransformer names the class its first module holds, under
+    `model` or under `auto_model`, never hayfind's own wrapper class."""
+
+    def run_shaped(self, attr):
+        tmp = Path(tempfile.mkdtemp(prefix="bbw-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, str(tmp), ignore_errors=True)
+        texts = ["Passage %s tells of %s." % (c, ABOUT[c]) for c in "AB"]
+        questions = ["What does passage %s tell of?" % c for c in "AB"]
+        table = {"docs": {t: [1.0 if i == k else 0.0 for i in range(2)] for k, t in enumerate(texts)},
+                 "queries": {questions[0]: [.9, .1], questions[1]: [.1, .9]},
+                 "reranker": {q: {} for q in questions}, "exact": {}}
+        return standin_run(tmp, texts, questions, table, "standin-" + attr.replace("_", "-"),
+                           models_py=sentence_transformer_models(attr))
+
+    def test_the_first_modules_model(self):
+        self.assertEqual(self.run_shaped("model")["models"]["embedder_class"], "hayfind.models.WeightsModel")
+
+    def test_the_first_modules_auto_model(self):
+        self.assertEqual(self.run_shaped("auto_model")["models"]["embedder_class"], "hayfind.models.WeightsModel")
+
+
 if __name__ == "__main__":
     unittest.main()
