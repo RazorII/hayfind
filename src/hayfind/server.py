@@ -79,6 +79,7 @@ from pathlib import Path
 from hayfind import common as C  # noqa: E402
 from hayfind import gpu as gpu_lock  # noqa: E402
 from hayfind import models as M  # noqa: E402
+from hayfind import statefolder as SF  # noqa: E402
 
 PROTO = 1
 GPU_WAIT_S = 90
@@ -278,8 +279,9 @@ def exact_only_profile(models=None):
 
 def _try_lock(path):
     """The lock file at `path` held (an fd), or None while another process holds it: run/collect.lock (a
-    collect) or run/pages.lock (a page fetch)."""
-    C.P.run.mkdir(mode=0o700, parents=True, exist_ok=True)
+    collect) or run/pages.lock (a page fetch). Makes run/ as the other commands do, never the state folder itself:
+    without it, statefolder.Missing and nothing made."""
+    SF.make(C.P.run, C.HOME)
     fd = os.open(str(path), os.O_RDWR | os.O_CREAT, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
