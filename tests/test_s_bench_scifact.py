@@ -1,5 +1,6 @@
-"""test_s_bench_scifact.py - scripts/bench_scifact.py, the SciFact benchmark: its metrics on hand-computed rankings,
-the fetch on canned answers (no network; the cards' licence tag check and the data's own licences in the manifest),
+"""test_s_bench_scifact.py - scripts/bench_scifact.py, the SciFact benchmark: its metrics on hand-computed rankings
+(MRR@10 and the fused list among them), whole runs on a stand-in for hayfind's command line (the exact phase over
+300 queries, the fused list beside the search, --embedder and its refusal), the fetch on canned answers (no network; the cards' licence tag check and the data's own licences in the manifest),
 the corpus files and their id check on a three-abstract invented corpus, run's wheel path made absolute,
 the profile it writes (read back by hayfind's own config), the parsing of a canned search answer, the Mac readings'
 parsers, the result's privacy check, the table, every refusal, its collect step through the real command line
@@ -113,12 +114,25 @@ class TestMetrics(unittest.TestCase):
         qrels = {"1": {"a"}, "2": {"b", "c"}}
         means, per = B.score_rankings({"1": ["a"], "2": ["x", "b"], "9": ["z"]}, qrels)
         self.assertEqual(sorted(per), ["1", "2"])                              # unjudged queries don't count
-        self.assertEqual(per["1"], {"ndcg@10": 1.0, "recall@10": 1.0, "recall@50": 1.0})
+        self.assertEqual(per["1"], {"ndcg@10": 1.0, "recall@10": 1.0, "recall@50": 1.0, "mrr@10": 1.0})
         n2 = (1 / math.log2(3)) / (1 + 1 / math.log2(3))
         self.assertAlmostEqual(per["2"]["ndcg@10"], n2, places=12)
-        self.assertEqual(means, {"ndcg@10": round((1 + n2) / 2, 4), "recall@10": 0.75, "recall@50": 0.75})
+        self.assertEqual(per["2"]["mrr@10"], 0.5)
+        self.assertEqual(means, {"ndcg@10": round((1 + n2) / 2, 4), "recall@10": 0.75, "recall@50": 0.75,
+                                 "mrr@10": 0.75})
         means, _ = B.score_rankings({}, qrels)                                # no answer scores 0
-        self.assertEqual(means, {"ndcg@10": 0.0, "recall@10": 0.0, "recall@50": 0.0})
+        self.assertEqual(means, {"ndcg@10": 0.0, "recall@10": 0.0, "recall@50": 0.0, "mrr@10": 0.0})
+
+    def test_mrr_by_hand(self):
+        self.assertEqual(B.mrr_at(["a", "x"], {"a"}), 1.0)
+        self.assertEqual(B.mrr_at(["x", "y", "a", "b"], {"a", "b"}), 1 / 3)       # the first judged one counts
+        self.assertEqual(B.mrr_at(["x", "x", "a"], {"a"}), 0.5)                  # a document counts once
+        ranked = ["x%d" % i for i in range(9)] + ["a"]
+        self.assertEqual(B.mrr_at(ranked, {"a"}), 0.1)                          # rank 10 is inside @10
+        self.assertEqual(B.mrr_at(["x9"] + ranked, {"a"}), 0.0)                 # rank 11 isn't
+        self.assertEqual(B.mrr_at(["x9"] + ranked, {"a"}, 11), 1 / 11)
+        self.assertEqual(B.mrr_at([], {"a"}), 0.0)
+        self.assertEqual(B.mrr_at(["a"], set()), 0.0)
 
     def test_percentile_and_summary(self):
         self.assertEqual(B.percentile([1, 2, 3, 4], 50), 2.5)
@@ -308,12 +322,34 @@ class TestProfile(Temp):
         self.assertEqual(small["models"], {"embedder": "f2llm-v2-0.6b", "reranker": None})
         self.assertNotIn("gpu", small)
         with self.assertRaises(ValueError):
-            B.make_profile(th, "medium")
+            B.make_profile(th, "tiny")
         for p in (prof, small):
             got = config.effective(config.loads(json.dumps(p), source="bench"))     # hayfind's own reading
             self.assertEqual(got["schedule.policy"], "off")
             self.assertEqual(got["tier"], p["tier"])
             self.assertEqual(got["timezone"], "UTC")
+
+    def test_medium_and_another_embedder_the_tier_offers(self):
+        th = str(self.tmp)
+        medium = B.make_profile(th, "medium")
+        self.assertEqual(medium["models"], {"embedder": "f2llm-v2-4b", "reranker": None})
+        other = B.make_profile(th, "small", embedder="voyage-4-nano")
+        self.assertEqual(other["models"], {"embedder": "voyage-4-nano", "reranker": None})
+        self.assertEqual(B.make_profile(th, "small", embedder=None)["models"]["embedder"], "f2llm-v2-0.6b")
+        self.assertEqual(B.tier_embedders("small"), ["f2llm-v2-0.6b", "voyage-4-nano"])
+        self.assertEqual(B.tier_embedders("medium"), ["f2llm-v2-4b"])
+        self.assertEqual(B.tier_embedders("large"), ["nemotron3-8b"])
+        for p in (medium, other):
+            got = config.effective(config.loads(json.dumps(p), source="bench"))     # hayfind's own reading
+            self.assertEqual((got["tier"], got["models.embedder"]), (p["tier"], p["models"]["embedder"]))
+
+    def test_the_tiers_are_the_packages(self):
+        tiers = {t["name"]: t for t in json.loads((PKG / "tiers.json").read_text(encoding="utf-8"))["tiers"]}
+        for name, t in B.TIERS.items():
+            with self.subTest(tier=name):
+                self.assertEqual((t["embedder"], t["reranker"]), (tiers[name]["embedder"], tiers[name]["reranker"]))
+                self.assertEqual(B.tier_embedders(name), [tiers[name]["embedder"]] + tiers[name]["embedder_options"])
+        self.assertEqual(sorted(B.TIERS), sorted(n for n, t in tiers.items() if t["embedder"]))
 
     def test_write_profile_never_over_one(self):
         p = B.write_profile(str(self.tmp), B.make_profile(str(self.tmp), "small"))
@@ -630,9 +666,326 @@ class TestWheelPath(Temp):
 
 
 
+@needs_script
+class TestFused(unittest.TestCase):
+    """The fused list of a run: each query's fast list and exact list, each its first K documents, a document once,
+    fused by fuse (the table every benchmark script's fuse shares is tests/test_s_bench_fused.py's)."""
+
+    def test_fuse_by_hand(self):
+        self.assertEqual(B.fuse(["a", "b", "c"], ["c", "a"]), ["a", "c", "b"])
+        self.assertEqual(B.fuse(["b", "a"], ["a", "b"]), ["b", "a"])               # a tie: the better fast rank
+        self.assertEqual(B.fuse([], ["c", "b"]), ["c", "b"])
+        self.assertEqual(B.fuse([], []), [])
+        self.assertEqual(B.RRF_K, 60)
+
+    def test_each_list_its_first_k_and_a_document_once(self):
+        fast = {"1": ["d%02d" % i for i in range(1, 61)], "2": ["x", "x", "y"]}
+        exact = {"1": ["e01", "d55"], "3": ["z"]}
+        got = B.fused_rankings(fast, exact, ["1", "2", "3", "4"])
+        self.assertEqual(sorted(got), ["1", "2", "3", "4"])
+        self.assertEqual(got["1"], B.fuse(fast["1"][:B.K], exact["1"]))
+        # d55 is the exact list's second, and its fast rank (55) falls outside the fast list's top 50: one share
+        self.assertEqual(got["1"][:4], ["d01", "e01", "d02", "d55"])
+        self.assertEqual(len(got["1"]), 52)                   # the fast top 50, e01 and d55
+        self.assertNotIn("d51", got["1"])
+        self.assertIn("e01", got["1"])
+        self.assertEqual(got["2"], ["x", "y"])
+        self.assertEqual(got["3"], ["z"])
+        self.assertEqual(got["4"], [])
+        self.assertEqual(fast["2"], ["x", "x", "y"])          # the lists given stay as they were
+
+    def test_the_result_block(self):
+        qrels = {"1": {"a"}, "2": {"b"}}
+        rankings = {"1": ["x", "a"], "2": ["b"], "9": ["a"]}
+        got = B.fused_result("full", rankings, qrels)
+        self.assertEqual(sorted(got), ["of", "per_query", "quality"])
+        self.assertEqual(got["of"], "full")
+        self.assertEqual(got["quality"], B.score_rankings(rankings, qrels)[0])
+        self.assertEqual(got["quality"]["mrr@10"], 0.75)
+        self.assertEqual([r["qid"] for r in got["per_query"]], ["1", "2"])
+        self.assertEqual(got["per_query"][0], {"qid": "1", "ndcg@10": round(1 / math.log2(3), 4), "recall@10": 1.0,
+                                               "recall@50": 1.0, "mrr@10": 0.5})
+
+
+# A stand-in for hayfind's command line, for the run's tests: run starts /usr/bin/python3 -I -B on the libexec file
+# of --hayfind-src, so a folder holding this as hayfind/libexec/hayfind (and an __init__.py with a version) stands
+# in for hayfind. collect counts the corpus; a search by meaning gives every document in an order of the query's own;
+# an exact search the documents holding a word of the query, the most such words first; the rest do nothing. Each
+# call is appended to stand-in-calls.jsonl in the test home. answer() is also called in this process.
+STAND_IN = r"""import hashlib, json, os, sys
+
+
+def answer(args, home):
+    corpus = os.path.join(home, "corpus")
+    if args[:1] == ["collect"]:
+        n = len([x for x in os.listdir(corpus) if x.endswith(".txt")])
+        return 0, json.dumps({"docs_changed": n, "chunks_added": n})
+    if args[:2] == ["server", "status"]:
+        return 0, json.dumps({"server": {"pid": None}})
+    if args[:1] != ["search"]:
+        return 0, ""
+    query = args[args.index("--") + 1]
+    words = set(query.lower().split())
+    docs = sorted(x[:-4] for x in os.listdir(corpus) if x.endswith(".txt"))
+    with open(os.path.join(home, ".config", "hayfind", "profile.json"), encoding="utf-8") as f:
+        reranker = json.load(f)["models"]["reranker"]
+    if "--exact" in args:
+        text = {}
+        for d in docs:
+            with open(os.path.join(corpus, d + ".txt"), encoding="utf-8") as f:
+                text[d] = set(f.read().lower().replace(".", " ").split())
+        hits = sorted((d for d in docs if words & text[d]), key=lambda d: (-len(words & text[d]), d))
+        mode = "exact"
+    else:
+        hits = sorted(docs, key=lambda d: hashlib.sha256((query + "/" + d).encode("utf-8")).hexdigest())
+        mode = "full" if reranker and "--fast" not in args else "fast"
+    k = int(args[args.index("-k") + 1])
+    results = [{"rank": i, "path": os.path.join(corpus, d + ".txt")} for i, d in enumerate(hits[:k], 1)]
+    for r in results:
+        if mode == "full":
+            r["score_rr"] = 0.5
+    return (0 if results else 1), json.dumps({"ok": True, "mode_used": mode, "timings": {"total_ms": 1.0},
+                                              "results": results})
+
+
+if __name__ == "__main__":
+    home = os.environ["HOME"]
+    with open(os.path.join(home, "stand-in-calls.jsonl"), "a", encoding="utf-8") as f:
+        f.write(json.dumps(sys.argv[1:]) + "\n")
+    rc, out = answer(sys.argv[1:], home)
+    print(out)
+    sys.exit(rc)
+"""
+ANSWER = {"__name__": "stand_in"}
+exec(compile(STAND_IN, "<stand-in>", "exec"), ANSWER)
+
+# 300 judged queries over twelve abstracts, as many as SciFact's test set: query n names two of the abstracts' words,
+# and the first names the one abstract judged for it.
+WORDS = ["heron", "copper", "tram", "lemon", "kettle", "harbour", "violin", "maple", "glacier", "pepper", "lantern",
+         "meadow"]
+CORPUS_12 = [{"_id": str(101 + i), "title": "", "text": "A short note on the %s." % w} for i, w in enumerate(WORDS)]
+QUERIES_300 = [{"_id": str(n), "text": "%s %s" % (WORDS[n % 12], WORDS[(5 * n + 1) % 12])} for n in range(1, 301)]
+QRELS_300 = ("query-id\tcorpus-id\tscore\n" + "".join("%d\t%d\t1\n" % (n, 101 + n % 12)
+                                                      for n in range(1, 301))).encode("utf-8")
+QUALITY = ["mrr@10", "ndcg@10", "recall@10", "recall@50"]
+
+
+def stand_in_src(folder):
+    """A folder that stands in for --hayfind-src: hayfind/libexec/hayfind is STAND_IN."""
+    lib = Path(folder) / "hayfind" / "libexec"
+    lib.mkdir(parents=True, exist_ok=True)
+    (lib / "hayfind").write_text(STAND_IN, encoding="utf-8")
+    (lib.parent / "__init__.py").write_text('__version__ = "0.0.0"\n', encoding="utf-8")
+    return str(folder)
+
+
+class InProcess(object):
+    """A Runner whose commands the stand-in answers in this process (300 searches a phase in no time): every
+    command's arguments, after the stand-in's own path, recorded in order."""
+
+    def call(self, argv, name, env=None, timeout=None, on_line=None):
+        args = [str(x) for x in argv[4:]]
+        self.calls.append(args)
+        pr = B.Proc()
+        pr.rc, pr.out = ANSWER["answer"](args, (env or self.env())["HOME"])
+        pr.wall_s, pr.max_rss_mb = 0.001, 1.0
+        return pr
+
+
+def run_args(tmp, data, tier, embedder=None, label="t"):
+    return SimpleNamespace(data=str(data), test_home=str(tmp / ("th-" + label)), tier=tier, embedder=embedder,
+                           label=label, out=str(tmp / ("out-" + label)), wheel=None, fake_models=True,
+                           hayfind_src=stand_in_src(tmp / ("src-" + label)), venv_python="/usr/bin/false",
+                           gpu_lock_dir=None, share_gpu_lock=False, builds=1, keep_builds=False, install_figures=None,
+                           sandbox=False, sandbox_rules=None, accept_other_data=True, idle_wait=0.0, dry_run=False)
+
+
+@needs_script
+class TestTheExactPhaseAndTheFusedList(unittest.TestCase):
+    """Whole runs with the stand-in: 300 queries on tier 1 with voyage-4-nano in place of its default, answered in
+    this process, and three queries on tier 3 (a reranker, so a fast phase too)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp(prefix="bf-", dir="/tmp"))
+        cls.runners = {}
+        for label, tier, embedder, data in (
+                ("small", "small", "voyage-4-nano", write_data(cls.tmp / "data-300", CORPUS_12, QUERIES_300,
+                                                               QRELS_300)),
+                ("large", "large", None, write_data(cls.tmp / "data-3"))):
+            r = type("Run", (InProcess, B.Runner), {})(run_args(cls.tmp, data, tier, embedder, label))
+            r.calls = []
+            with contextlib.redirect_stderr(io.StringIO()):
+                r.result = r.run()
+            cls.runners[label] = r
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(str(cls.tmp), ignore_errors=True)
+
+    def out(self, label, name):
+        return Path(self.runners[label].a.out) / name
+
+    def test_the_profile_names_the_embedder_given(self):
+        r = self.runners["small"]
+        prof = json.loads((Path(r.th) / ".config" / "hayfind" / "profile.json").read_text(encoding="utf-8"))
+        self.assertEqual(prof["models"], {"embedder": "voyage-4-nano", "reranker": None})
+        self.assertEqual(r.result["profile"]["embedder"], "voyage-4-nano")
+        self.assertEqual(r.result["profile"]["tier"], "small")
+        self.assertEqual(self.runners["large"].result["profile"]["embedder"], "nemotron3-8b")
+
+    def test_the_exact_phase_searches_every_query_once(self):
+        r = self.runners["small"]
+        searches = [c for c in r.calls if c[:1] == ["search"]]
+        exact = [c for c in searches if "--exact" in c]
+        self.assertEqual(len(exact), 300)
+        self.assertEqual({tuple(c[:7]) for c in exact},
+                         {("search", "--json", "--no-log", "-k", "50", "--exact", "--")})
+        self.assertEqual(sorted(c[7] for c in exact), sorted(q["text"] for q in QUERIES_300))
+        self.assertEqual(len(searches), 600)                  # the full phase's 300, then the exact phase's
+        self.assertEqual(searches[300:], exact)
+        before = r.calls[:r.calls.index(exact[0])]
+        self.assertEqual(before[-3:], [["server", "status"], ["server", "stop"], ["gpu", "wait-free", "--timeout",
+                                                                                  str(B.GPU_WAIT_S)]])
+        phase = r.result["search"]["exact"]
+        self.assertEqual((phase["mode"], phase["queries"], phase["modes_used"]), ("exact", 300, {"exact": 300}))
+        lines = self.out("small", "answers-exact.jsonl").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(lines), 300)
+        first = json.loads(lines[0])
+        self.assertEqual(first, {"qid": "1", "ranked": ["102", "107"]})   # copper and violin: one word each
+
+    def test_the_phases_in_order(self):
+        self.assertEqual(sorted(self.runners["small"].result["search"]), ["exact", "full"])
+        self.assertEqual(sorted(self.runners["large"].result["search"]), ["exact", "fast", "full"])
+        modes = [[x for x in c if x in ("--fast", "--exact")] for c in self.runners["large"].calls
+                 if c[:1] == ["search"]]
+        self.assertEqual(modes, [[], [], ["--fast"], ["--fast"], ["--exact"], ["--exact"]])
+        for label in ("small", "large"):
+            for phase in self.runners[label].result["search"]:
+                self.assertTrue(self.out(label, "answers-%s.jsonl" % phase).is_file(), (label, phase))
+
+    def test_the_fused_list_follows_fuse(self):
+        for label, of in (("small", "full"), ("large", "fast")):
+            with self.subTest(run=label):
+                r = self.runners[label]
+                fast = B.read_answers(self.out(label, "answers-%s.jsonl" % of))
+                exact = B.read_answers(self.out(label, "answers-exact.jsonl"))
+                fused = B.read_answers(self.out(label, "answers-fused.jsonl"))
+                self.assertEqual(sorted(fused), sorted(fast))
+                for qid in fused:
+                    self.assertEqual(fused[qid], B.fuse(fast[qid][:50], exact.get(qid, [])[:50]), qid)
+                _c, _q, qrels, _m = B.load_data(r.a.data)
+                self.assertEqual(r.result["fused"], B.fused_result(of, fused, qrels))
+                self.assertEqual(r.result["fused"]["of"], of)
+        some = B.read_answers(self.out("small", "answers-fused.jsonl"))["1"]
+        self.assertEqual(sorted(some[:2]), ["102", "107"])    # in both lists: above every document in one only
+        self.assertEqual(len(some), 12)
+
+    def test_the_fused_list_sits_beside_the_search(self):
+        for r in self.runners.values():
+            self.assertIn("fused", r.result)
+            self.assertNotIn("fused", r.result["search"])
+            self.assertEqual(sorted(r.result["fused"]), ["of", "per_query", "quality"])
+            self.assertEqual(sorted(r.result["fused"]["per_query"][0]), sorted(["qid"] + QUALITY))
+        written = json.loads(self.out("small", "result.json").read_text(encoding="utf-8"))
+        self.assertEqual(written["fused"], self.runners["small"].result["fused"])
+        self.assertEqual(len(written["fused"]["per_query"]), 300)
+        self.assertEqual(written["version"], 2)
+
+    def test_every_phase_and_the_fused_list_have_mrr_at_10(self):
+        for label, r in self.runners.items():
+            blocks = dict(r.result["search"], fused=r.result["fused"])
+            for name, block in blocks.items():
+                with self.subTest(run=label, block=name):
+                    self.assertEqual(sorted(block["quality"]), QUALITY)
+                    for row in block["per_query"]:
+                        self.assertIn("mrr@10", row)
+                        self.assertGreaterEqual(row["mrr@10"], 0.0)
+                        self.assertLessEqual(row["mrr@10"], 1.0)
+        exact = self.runners["small"].result["search"]["exact"]["quality"]
+        # the judged abstract and the other word's, in id order: first when its word comes first among the twelve
+        by_hand = sum(1.0 if n % 12 < (5 * n + 1) % 12 else 0.5 for n in range(1, 301)) / 300
+        self.assertEqual((exact["mrr@10"], exact["recall@10"]), (round(by_hand, 4), 1.0))
+
+    def test_score_reads_the_fused_answers(self):
+        for label in ("small", "large"):
+            r = self.runners[label]
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(B.main(["score", "--data", r.a.data, str(self.out(label, "answers-fused.jsonl")),
+                                         str(self.out(label, "answers-exact.jsonl"))]), 0)
+            got = [json.loads(ln) for ln in out.getvalue().splitlines()]
+            self.assertEqual(got, [{"answers": "answers-fused.jsonl", "quality": r.result["fused"]["quality"]},
+                                   {"answers": "answers-exact.jsonl",
+                                    "quality": r.result["search"]["exact"]["quality"]}])
+
+
+@needs_script
+class TestEmbedderOnTheCommandLine(Temp):
+    """run --embedder through the command line and the stand-in started as a process: the profile names the embedder
+    given, and an embedder the tier doesn't offer is refused (exit 2) before anything is written."""
+
+    def argv(self, tier, embedder, data=None):
+        out = ["run", "--data", str(data or self.tmp / "data"), "--test-home", str(self.tmp / "th"), "--tier", tier,
+               "--label", "t", "--out", str(self.tmp / "out"), "--fake-models", "--hayfind-src",
+               stand_in_src(self.tmp / "src"), "--venv-python", "/usr/bin/false", "--no-sandbox",
+               "--accept-other-data", "--idle-wait", "0"]
+        return out + (["--embedder", embedder] if embedder else [])
+
+    def test_a_run_with_voyage(self):
+        d = write_data(self.tmp / "data")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            code = B.main(self.argv("small", "voyage-4-nano", d))
+        self.assertEqual(code, 0, err.getvalue())
+        prof = json.loads((self.tmp / "th" / ".config" / "hayfind" / "profile.json").read_text(encoding="utf-8"))
+        self.assertEqual(prof["models"]["embedder"], "voyage-4-nano")
+        r = json.loads((self.tmp / "out" / "result.json").read_text(encoding="utf-8"))
+        self.assertEqual((r["version"], r["profile"]["embedder"]), (2, "voyage-4-nano"))
+        self.assertEqual(sorted(r["search"]), ["exact", "full"])
+        self.assertEqual(r["fused"]["of"], "full")
+        calls = [json.loads(ln) for ln in (self.tmp / "th" / "stand-in-calls.jsonl").read_text(
+            encoding="utf-8").splitlines()]
+        exact = [c for c in calls if c[:1] == ["search"] and "--exact" in c]
+        self.assertEqual([c[:6] for c in exact], [["search", "--json", "--no-log", "-k", "50", "--exact"]] * 2)
+        for name in ("answers-full.jsonl", "answers-exact.jsonl", "answers-fused.jsonl"):
+            self.assertEqual(len((self.tmp / "out" / name).read_text(encoding="utf-8").splitlines()), 2, name)
+
+    def test_an_embedder_the_tier_doesnt_offer_is_refused(self):
+        for tier, embedder in (("large", "voyage-4-nano"), ("small", "nemotron3-8b"), ("medium", "voyage-4-nano"),
+                               ("small", "no-such-model")):
+            with self.subTest(tier=tier, embedder=embedder):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                    with self.assertRaises(SystemExit) as cm:
+                        B.main(self.argv(tier, embedder))
+                self.assertEqual(cm.exception.code, 2)
+                self.assertIn("--embedder", err.getvalue())
+                for offered in B.tier_embedders(tier):
+                    self.assertIn(offered, err.getvalue())
+                self.assertFalse((self.tmp / "th").exists())
+                self.assertFalse((self.tmp / "out").exists())
+
+    def test_the_tiers_own_embedder_and_its_options_pass(self):
+        # past the embedder's check, the run stops at the test home: a folder this script didn't make (exit 3)
+        busy = self.tmp / "busy"
+        busy.mkdir()
+        (busy / "note.txt").write_text("x", encoding="utf-8")
+        for tier in sorted(B.TIERS):
+            for embedder in B.tier_embedders(tier):
+                with self.subTest(tier=tier, embedder=embedder):
+                    argv = self.argv(tier, embedder)
+                    argv[argv.index("--test-home") + 1] = str(busy)
+                    err = io.StringIO()
+                    with contextlib.redirect_stderr(err):
+                        self.assertEqual(B.main(argv), 3)
+                    self.assertIn("isn't empty", err.getvalue())
+                    self.assertEqual([x.name for x in busy.iterdir()], ["note.txt"])
+
+
 def run_result(label, chip="Apple M1", ndcg=0.7, **over):
     """A finished real-model run's result, as run writes one (the fields the table reads, and per-query rows)."""
-    r = {"contract": "hayfind-bench-scifact", "version": 1, "run": label, "fake_models": False,
+    r = {"contract": "hayfind-bench-scifact", "version": 2, "run": label, "fake_models": False,
          "started_utc": "2026-11-24T10:00:00Z", "ended_utc": "2026-11-24T11:00:00Z", "wall_s": 3600.0,
          "machine": {"model": "Mac15,3", "chip": chip, "memory_gib": 16, "macos": "27.2", "macos_build": "27C5",
                      "arch": "arm64"},
@@ -740,7 +1093,7 @@ class TestCombine(Temp):
         self.refused([dated], says="not a JSON object")
         self.refused({"contract": "hayfind-bench-scifact-set", "version": 1, "runs": [run_result("x")]},
                      says="time of day")                      # a set's inner runs aren't cut to their dates
-        for v in (2, 0, "1", True, None):
+        for v in (1, 3, 0, "2", 2.0, True, None):          # version 1 is the script before the exact phase
             self.refused(run_result("x", version=v), says="version")
 
     def test_refuses_failed_and_dry_runs_and_bad_labels(self):
@@ -956,6 +1309,18 @@ class TestCombine(Temp):
         with self.assertRaises(B.CheckFailed):
             B.load_results([str(self.tmp / "s2.json")])
 
+    def test_a_run_with_the_exact_phase_and_the_fused_list(self):
+        r = run_result("v2-t1")
+        r["search"]["exact"] = {"mode": "exact", "queries": 300, "modes_used": {"exact": 300},
+                                "quality": {"ndcg@10": 0.5, "recall@10": 0.6, "recall@50": 0.7, "mrr@10": 0.45},
+                                "per_query": [{"qid": "1", "ndcg@10": 1.0, "mode_used": "exact"}]}
+        r["fused"] = {"of": "full", "quality": {"ndcg@10": 0.75, "recall@10": 0.85, "recall@50": 0.95, "mrr@10": 0.65},
+                      "per_query": [{"qid": "1", "ndcg@10": 1.0, "recall@10": 1.0, "recall@50": 1.0, "mrr@10": 1.0}]}
+        self.assertEqual(self.combine([self.put("out-v2", r)]), ["v2-t1"])
+        run = json.loads((self.tmp / "set.json").read_text(encoding="utf-8"))["runs"][0]
+        self.assertEqual((run["version"], run["fused"], run["search"]["exact"]),
+                         (2, r["fused"], r["search"]["exact"]))
+
     def test_the_command_line(self):
         paths = self.three()
         out, err = io.StringIO(), io.StringIO()
@@ -984,14 +1349,16 @@ class TestCombine(Temp):
 
 # The subcommands' options as they stood when both Macs' runs pinned the script: (dest, option strings, default,
 # required, action, choices, type, nargs). A pinned copy's result files must combine as they are, so none of
-# fetch, prepare, run or score may change.
+# fetch, prepare, run or score may change, but for what version 2 of the result added: run's medium tier and
+# --embedder.
 PINNED_OPTIONS = {
     "fetch": [("data", ["--data"], None, True, "_StoreAction", None, None, None)],
     "prepare": [("data", ["--data"], None, True, "_StoreAction", None, None, None),
                 ("corpus", ["--corpus"], None, True, "_StoreAction", None, None, None)],
     "run": [("data", ["--data"], None, True, "_StoreAction", None, None, None),
             ("test_home", ["--test-home"], None, True, "_StoreAction", None, None, None),
-            ("tier", ["--tier"], None, True, "_StoreAction", ["large", "small"], None, None),
+            ("tier", ["--tier"], None, True, "_StoreAction", ["large", "medium", "small"], None, None),
+            ("embedder", ["--embedder"], None, False, "_StoreAction", None, None, None),
             ("label", ["--label"], None, True, "_StoreAction", None, None, None),
             ("out", ["--out"], None, True, "_StoreAction", None, None, None),
             ("wheel", ["--wheel"], None, False, "_StoreAction", None, None, None),

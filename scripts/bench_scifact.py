@@ -3,7 +3,7 @@
 
     python3 scripts/bench_scifact.py fetch   --data DIR
     python3 scripts/bench_scifact.py prepare --data DIR --corpus DIR
-    python3 scripts/bench_scifact.py run     --data DIR --test-home DIR --tier small|large --label NAME --out DIR
+    python3 scripts/bench_scifact.py run     --data DIR --test-home DIR --tier small|medium|large [--embedder KEY] --label NAME --out DIR
                                              (--wheel FILE | --fake-models --hayfind-src DIR --venv-python FILE)
                                              [--gpu-lock-dir DIR --share-gpu-lock] [--builds N] [--install-figures FILE]
     python3 scripts/bench_scifact.py score   --data DIR ANSWERS.jsonl ...
@@ -34,23 +34,25 @@ its models, the corpus as the one root, every other source off, alerts to the bu
 then times `hayfind collect --json` and `hayfind embed run --model main --full` (re-run after a designed refusal:
 75, it yielded the GPU to a search; 5, the GPU stayed busy; 76, on battery, after `hayfind wait-ac`), samples the
 Mac's heat and memory every 15 s, and runs the 300 test queries through `hayfind search --json --no-log -k 50`:
-in full mode and, when the tier has a reranker, again with `--fast`, each phase after `hayfind server stop` so its
-first search is cold. 60 s after each phase's last search it reads the server's memory (phys_footprint, by
-proc_pid_rusage). `--builds N` builds the index N times back to back (the later builds in their own state folders
-inside the test home) to show whether throughput falls as the Mac warms; searches and sizes are the first build's.
+in full mode and, when the tier has a reranker, again with `--fast`, then once more with `--exact`, each phase after
+`hayfind server stop` so its first search is cold. 60 s after each phase's last search it reads the server's memory
+(phys_footprint, by proc_pid_rusage). `--builds N` builds the index N times back to back (the later builds in their own
+state folders inside the test home) to show whether throughput falls as the Mac warms; searches and sizes are the first
+build's.
 
 What it measures: install time and sizes (its own install, and an install measured elsewhere given with
 `--install-figures`); collect and embed wall time and documents a second; peak memory (embed's own perf record,
 the processes' lifetime phys_footprint, max RSS); the index on disk and per 10,000 documents; cold and warm
 (p50, p95) search latency, the client's wall time and the server's own timings, with and without the reranker;
-nDCG@10, Recall@10 and Recall@50 (hayfind's server caps k at 50, so Recall@100 can't be asked for); the idle
-server's memory; embed throughput per 512-text slice over time; the thermal state and memory pressure (pmset,
-sysctl and NSProcessInfo's thermalState; nothing needs sudo).
+nDCG@10, Recall@10, Recall@50 and MRR@10 (the rank of the first judged abstract), for each mode and for the fast and
+exact lists fused by reciprocal rank fusion (k 60, equal weights), which hayfind's own searches don't do (hayfind's
+server caps k at 50, so Recall@100 can't be asked for); the idle server's memory; embed throughput per 512-text slice
+over time; the thermal state and memory pressure (pmset, sysctl and NSProcessInfo's thermalState; nothing needs sudo).
 
 What it writes: `OUT/result.json` (the schema below; a Mac is named by its model, chip, memory and macOS version
 only, never a host name, account or path, and the file is refused if any of those appear in it),
-`OUT/answers-<phase>.jsonl` (each query id with the corpus ids it got back, for `score`), and `OUT/logs/` (every
-command's output, local only: it names the test home).
+`OUT/answers-<phase>.jsonl` (each query id with the corpus ids it got back, for `score`), `OUT/answers-fused.jsonl` (the
+fused list, the same way), and `OUT/logs/` (every command's output, local only: it names the test home).
 
 What it never does. It refuses a test home that is the account's home folder, holds it, or lies inside hayfind's
 own state or profile folders, the uv, cache or config folders, ~/Library, ~/Documents, ~/Desktop or ~/Downloads;
@@ -62,7 +64,7 @@ own rules (a search waits for the GPU, an embed yields to a search). Every hayfi
 under `sandbox-exec` with the network denied but unix sockets (`--no-sandbox` when the caller sandboxes it
 already: sandboxes don't nest), so nothing downloads during a run. It loads no job into launchd.
 
-result.json (contract "hayfind-bench-scifact", version 1):
+result.json (contract "hayfind-bench-scifact", version 2):
     run, fake_models, started_utc, ended_utc, wall_s, machine{model, chip, memory_gib, macos, macos_build, arch},
     hayfind{wheel_sha256, version}, dataset{repos, revisions, files{name: sha256}, counts, hashes_match},
     profile{tier, embedder, reranker, gpu_lock}, install{measured, reported, sizes_kib},
@@ -70,9 +72,10 @@ result.json (contract "hayfind-bench-scifact", version 1):
             embed{wall_s, run_s, waited_s, attempts, exits, docs_per_s, chunks, tokens, tok_s, load_s, encode_s,
                   peak_footprint_mb, slices[{t_s, done, total, texts_per_s}]}, index_kib{...}, index_kib_per_10k}],
     search{<phase>{mode, queries, cold{client_ms, server_ms}, warm{client_ms{p50, p95, mean},
-           server_total_ms{p50, p95, mean}}, busy_retries, modes_used, reranked_top20, quality{ndcg@10, recall@10,
-           recall@50}, server_peak_mb, idle{after_s, phys_footprint_mb}, per_query[{qid, client_ms, server_ms,
-           ndcg@10, recall@10, recall@50, mode_used}]}},
+           server_total_ms{p50, p95, mean}}, busy_retries, modes_used, reranked_top20,
+           quality{ndcg@10, recall@10, recall@50, mrr@10}, server_peak_mb, idle{after_s, phys_footprint_mb},
+           per_query[{qid, client_ms, server_ms, ndcg@10, recall@10, recall@50, mode_used}]}},
+    fused{of, quality{ndcg@10, recall@10, recall@50, mrr@10}, per_query[{qid, ndcg@10, recall@10, recall@50, mrr@10}]},
     samples[{t_s, phase, thermal, thermal_state, pressure, mem_available_pct, swap_used_mb}],
     throttling{verdict, why, slice_ratio_last_vs_first}, notes[], script_sha256
 
@@ -127,7 +130,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-SCRIPT_VERSION = 1
+SCRIPT_VERSION = 2
 
 
 def _own_sha256():
@@ -176,7 +179,10 @@ REVISIONS = {CORPUS_REPO: "b3b5335604bf5ee3c4447671af975ea25143d4f5",
 DATA_FILES = ("corpus.jsonl", "queries.jsonl", "test.tsv")
 ID_RE = re.compile(r"^[0-9]+$")
 K = 50                        # hayfind's server caps k at 50
-TIERS = {"small": {"embedder": "f2llm-v2-0.6b", "reranker": None},
+RRF_K = 60                    # the fused list's reciprocal rank fusion: 1/(60 + rank) from each list
+# Each tier's models, as tiers.json has them; embedder_options are the other embedders a tier offers (--embedder).
+TIERS = {"small": {"embedder": "f2llm-v2-0.6b", "reranker": None, "embedder_options": ("voyage-4-nano",)},
+         "medium": {"embedder": "f2llm-v2-4b", "reranker": None},
          "large": {"embedder": "nemotron3-8b", "reranker": "nemotron35-rerank-8b"}}
 PYTHON_VERSION = "3.14.8"     # the venv's Python (hayfind setup's VENV_PYTHON_VERSION)
 LABEL_PREFIX = "io.github.razorii.hayfindbench"
@@ -274,6 +280,46 @@ def recall_at(ranked, relevant, k):
     return len(set(_unique(ranked)[:k]) & relevant) / float(len(relevant))
 
 
+def mrr_at(ranked, relevant, k=10):
+    """The reciprocal rank of the first of `relevant` in the first k of `ranked` (a document counted once, at its
+    first place): 1.0 at rank 1, 0.5 at rank 2, and 0.0 when none is there or nothing is relevant."""
+    relevant = set(relevant)
+    for i, d in enumerate(_unique(ranked)[:k]):
+        if d in relevant:
+            return 1.0 / (i + 1)
+    return 0.0
+
+
+def fuse(fast_ids, exact_ids, k=RRF_K):
+    """The fast list and the exact list fused by reciprocal rank fusion with equal weights: a document gets
+    1/(k + its rank) from each list that holds it, ranks counted from 1, and the sums order the union of the two
+    lists, the higher first; a tie goes to the better fast rank, then the better exact rank, then the smaller
+    document id. Neither list is changed. tests/test_s_bench_fused.py checks it against the table every benchmark
+    script's fuse shares."""
+    scores, ranks = {}, ({}, {})
+    for ranked, rank_of in zip((fast_ids, exact_ids), ranks):
+        for rank, d in enumerate(ranked, 1):
+            scores[d] = scores.get(d, 0.0) + 1.0 / (k + rank)
+            rank_of.setdefault(d, rank)
+    absent = len(fast_ids) + len(exact_ids) + 1          # below every rank a list holds
+    return sorted(scores, key=lambda d: (-scores[d], ranks[0].get(d, absent), ranks[1].get(d, absent), d))
+
+
+def fused_rankings(fast, exact, qids):
+    """{qid: the fused list} for each of `qids`: fuse of its fast and exact lists ({qid: ranked ids} each), each list
+    its first K documents, a document once (at its first place)."""
+    return {q: fuse(_unique(fast.get(q) or [])[:K], _unique(exact.get(q) or [])[:K]) for q in qids}
+
+
+def fused_result(of, rankings, qrels):
+    """result.json's fused: `of`, the phase whose list was fused with the exact phase's; the quality of the fused
+    `rankings`; and each judged query's scores, as a phase's per_query rows carry them."""
+    means, scores = score_rankings(rankings, qrels)
+    return {"of": of, "quality": means,
+            "per_query": [dict([("qid", q)] + [(m, round(v, 4)) for m, v in sorted(scores[q].items())])
+                          for q in sorted(scores, key=_id_key)]}
+
+
 def percentile(values, q):
     """The q-th percentile (0 to 100) by linear interpolation between the closest ranks (numpy's default)."""
     vals = sorted(float(v) for v in values)
@@ -295,11 +341,11 @@ def summary(values):
 def score_rankings(rankings, qrels):
     """{qid: ranked ids} against {qid: relevant ids}: the means over every judged query (a query with no answer
     scores 0) and each query's own scores."""
-    per, totals = {}, {"ndcg@10": 0.0, "recall@10": 0.0, "recall@50": 0.0}
+    per, totals = {}, {"ndcg@10": 0.0, "recall@10": 0.0, "recall@50": 0.0, "mrr@10": 0.0}
     for qid in sorted(qrels, key=_id_key):
         ranked = rankings.get(qid) or []
         s = {"ndcg@10": ndcg_at(ranked, qrels[qid], 10), "recall@10": recall_at(ranked, qrels[qid], 10),
-             "recall@50": recall_at(ranked, qrels[qid], 50)}
+             "recall@50": recall_at(ranked, qrels[qid], 50), "mrr@10": mrr_at(ranked, qrels[qid], 10)}
         per[qid] = s
         for k in totals:
             totals[k] += s[k]
@@ -684,13 +730,19 @@ def check_lock_dir(lock_dir, th, share):
     return os.path.normpath(lock_dir)
 
 
-def make_profile(th, tier, lock_dir=None):
-    """The run's profile: the tier and its models, the corpus as the one root, every other source off, alerts to
-    the built-in log, no job ever loaded, the index's zone UTC (so no time in a record names the Mac's own zone)."""
+def tier_embedders(tier):
+    """The embedders `tier` offers: its own first, then its embedder_options."""
+    return [TIERS[tier]["embedder"]] + list(TIERS[tier].get("embedder_options") or ())
+
+
+def make_profile(th, tier, lock_dir=None, embedder=None):
+    """The run's profile: the tier and its models (`embedder` in place of the tier's own, when given: one the tier
+    offers, as run's command line makes sure), the corpus as the one root, every other source off, alerts to the
+    built-in log, no job ever loaded, the index's zone UTC (so no time in a record names the Mac's own zone)."""
     if tier not in TIERS:
-        raise ValueError("tier is small or large")
+        raise ValueError("tier is small, medium or large")
     prof = {"contract": "profile", "contract_version": 1, "tier": tier,
-            "models": {"embedder": TIERS[tier]["embedder"], "reranker": TIERS[tier]["reranker"]},
+            "models": {"embedder": embedder or TIERS[tier]["embedder"], "reranker": TIERS[tier]["reranker"]},
             "roots": [os.path.join(th, "corpus")],
             "sources": {"claude_transcripts": False, "apple_notes": False, "apple_reminders": False},
             "notify": {"backend": "log"}, "launchd": {"label_prefix": LABEL_PREFIX},
@@ -921,6 +973,8 @@ class Runner(object):
         self.state = os.path.join(self.th, ".hayfind")
         self.n_call = 0
         self.docs = EXPECT["documents"]
+        self.embedder = getattr(a, "embedder", None) or TIERS[a.tier]["embedder"]
+        self.rankings = {}       # {phase: {qid: ranked ids}}, for the fused list
 
     # -- the environment every command gets
 
@@ -1025,7 +1079,7 @@ class Runner(object):
     def profile(self):
         """make_profile's, with the gitleaks this run's PATH or the caller's finds named in tools.gitleaks (collect
         refuses to store text it couldn't scan)."""
-        prof = make_profile(self.th, self.a.tier, self.lock_dir)
+        prof = make_profile(self.th, self.a.tier, self.lock_dir, self.embedder)
         path = os.pathsep.join([self.env()["PATH"], os.environ.get("PATH", "")])
         found = shutil.which("gitleaks", path=path)
         if found and os.path.isabs(found):
@@ -1112,7 +1166,7 @@ class Runner(object):
                              if p.is_dir() and not p.is_symlink()),
                "venv": du_kib(os.path.join(self.state, "venv")), "models": {}}
         hub = th / ".cache" / "huggingface" / "hub"
-        for key in (TIERS[self.a.tier]["embedder"], TIERS[self.a.tier]["reranker"]):
+        for key in (self.embedder, TIERS[self.a.tier]["reranker"]):
             fact = self.download_fact(key) if key else None
             if fact:
                 snap = hub / ("models--" + fact["repo"].replace("/", "--")) / "snapshots" / fact["revision"]
@@ -1195,8 +1249,8 @@ class Runner(object):
         for i, qid in enumerate(qids):
             if i == 0:
                 self.wait_gpu(env)
-            argv = self.hayfind("search", "--json", "--no-log", "-k", str(K)) + (["--fast"] if mode == "fast" else []) \
-                + ["--", queries[qid]]
+            argv = self.hayfind("search", "--json", "--no-log", "-k", str(K)) \
+                + {"fast": ["--fast"], "exact": ["--exact"]}.get(mode, []) + ["--", queries[qid]]
             for _try in range(SEARCH_BUSY_TRIES):
                 pr = self.call(argv, "search-%s-%s" % (phase, qid), env=env, timeout=1800)
                 if pr.rc == 4 and "busy" in pr.err:
@@ -1227,6 +1281,7 @@ class Runner(object):
         idle = footprint_mb(pid)[0] if pid else None
         self.server_stop(env)
         write_answers(self.out / ("answers-%s.jsonl" % phase), rankings)
+        self.rankings[phase] = rankings
         warm = per[1:]
         cold = {k: per[0][k] for k in ("client_ms", "server_ms", "load_ms")} if per else None
         return {"mode": mode, "queries": len(qids), "cold": cold,
@@ -1235,6 +1290,14 @@ class Runner(object):
                 "busy_retries": busy, "modes_used": modes, "reranked_top20": reranked, "quality": means,
                 "server_peak_mb": peak, "idle": {"after_s": self.a.idle_wait, "phys_footprint_mb": idle},
                 "per_query": per}
+
+    def fused(self, of, queries, qrels):
+        """The fused list of every query, from the `of` phase's list (the vectors' alone: full on a tier without a
+        reranker, fast on one with) and the exact phase's: written as answers-fused.jsonl, so score reads it like
+        any answers file, and returned as result.json's fused."""
+        rankings = fused_rankings(self.rankings[of], self.rankings["exact"], sorted(queries, key=_id_key))
+        write_answers(self.out / "answers-fused.jsonl", rankings)
+        return fused_result(of, rankings, qrels)
 
     def server_pid(self, env):
         pr = self.call(self.hayfind("server", "status"), "server-status", env=env, timeout=60)
@@ -1274,7 +1337,7 @@ class Runner(object):
                               "revisions": {k: v["revision"] for k, v in man["sources"].items()},
                               "files": {k: v["sha256"] for k, v in man["files"].items()}, "counts": man["counts"],
                               "hashes_match": hashes},
-                  "profile": {"tier": a.tier, "embedder": TIERS[a.tier]["embedder"],
+                  "profile": {"tier": a.tier, "embedder": self.embedder,
                               "reranker": TIERS[a.tier]["reranker"],
                               "gpu_lock": "shared" if self.lock_dir and not _inside(self.lock_dir, self.th)
                               else "the test home's own"},
@@ -1325,6 +1388,8 @@ class Runner(object):
             else:
                 result["search"]["full"] = self.search_phase("full", "full", queries, qrels)
                 self.notes.append("tier %s has no reranker: a full search is a fast one, so it ran once" % a.tier)
+            result["search"]["exact"] = self.search_phase("exact", "exact", queries, qrels)
+            result["fused"] = self.fused("fast" if TIERS[a.tier]["reranker"] else "full", queries, qrels)
             if a.builds > 1 and not a.keep_builds:
                 for n in range(2, a.builds + 1):
                     shutil.rmtree(os.path.join(self.th, ".hayfind-b%d" % n), ignore_errors=True)
@@ -1770,9 +1835,10 @@ def _tier_help():
         + " (large wants a Mac with 48 GB)"
 
 
-def build_parser():
+def build_parser(embedders=None):
     """The command line. run's options keep their names and defaults: both Macs' runs use a pinned copy of this
-    script, and their result files must combine as they are."""
+    script, and their result files must combine as they are. `embedders`, when given, are the only values run's
+    --embedder takes: main passes a tier's own, so argparse refuses another in its own words."""
     ap = argparse.ArgumentParser(prog="bench_scifact.py", description="hayfind on SciFact")
     sub = ap.add_subparsers(dest="cmd")
     p = sub.add_parser("fetch", help="download SciFact once and check it")
@@ -1788,6 +1854,8 @@ def build_parser():
                         "other cases, if it is the account's home folder or holds it, lies in a protected or "
                         "synced folder, or holds files this script didn't make")
     p.add_argument("--tier", required=True, choices=sorted(TIERS), help=_tier_help())
+    p.add_argument("--embedder", metavar="KEY", choices=embedders,
+                   help="another embedder the tier offers (small: voyage-4-nano)")
     p.add_argument("--label", required=True, metavar="NAME",
                    help="the run's name in result.json and the table; combine orders a set's runs by it")
     p.add_argument("--out", required=True, metavar="DIR",
@@ -1841,7 +1909,7 @@ def build_parser():
                         "(default %(default)s)")
     p.add_argument("--dry-run", action="store_true",
                    help="with --wheel: clone the caches, install the app and print setup's plan, then stop")
-    p = sub.add_parser("score", help="nDCG@10, Recall@10 and Recall@50 of answers files")
+    p = sub.add_parser("score", help="nDCG@10, Recall@10, Recall@50 and MRR@10 of answers files")
     p.add_argument("--data", required=True)
     p.add_argument("answers", nargs="+")
     p = sub.add_parser("combine", help="put runs' result.json files into one set file, the one to publish")
@@ -1892,6 +1960,9 @@ def main(argv=None):
             labels = combine(a.results, a.out, refuse=a.refuse, data=a.data)
             print(json.dumps({"set": os.path.basename(a.out), "runs": labels}, sort_keys=True))
             return 0
+        if a.embedder is not None and a.embedder not in tier_embedders(a.tier):
+            build_parser(tier_embedders(a.tier)).parse_args(argv)     # refused: argparse names the tier's (exit 2)
+            return 2
         if a.builds < 1:
             ap.error("--builds is 1 or more")
         if a.fake_models == bool(a.wheel):
