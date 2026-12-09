@@ -173,10 +173,34 @@ def fuse_problems(fuse):
     return problems
 
 
+def top_level_names(tree):
+    """Every name a module binds at its top level: by def or class, by an assignment of any kind (a name stored to,
+    in a tuple too), by an import (its `as` name, else its first part) and by an except clause's `as`, inside the
+    module's if, try, with and loop blocks as well; never a name bound inside a function, a class, a lambda or a
+    comprehension."""
+    names, todo = set(), list(tree.body)
+    while todo:
+        n = todo.pop()
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(n.name)
+            todo.extend(n.decorator_list)
+            continue
+        if isinstance(n, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            continue                                       # their names are their own
+        if isinstance(n, (ast.Import, ast.ImportFrom)):
+            names.update((a.asname or a.name).split(".")[0] for a in n.names)
+        elif isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
+            names.add(n.id)
+        elif isinstance(n, ast.ExceptHandler) and n.name:
+            names.add(n.name)
+        todo.extend(ast.iter_child_nodes(n))
+    return names
+
+
 def defines_fuse(path):
-    """Whether the script at `path` defines fuse at its top level, read from its text."""
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    return any(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == "fuse" for n in tree.body)
+    """Whether the script at `path` binds fuse at its top level (a def, an assignment, an import), read from its
+    text."""
+    return "fuse" in top_level_names(ast.parse(path.read_text(encoding="utf-8"), filename=str(path)))
 
 
 def bench_scripts():
@@ -305,6 +329,26 @@ class TestTheCheck(unittest.TestCase):
         self.assertEqual(len(problems), len(EXACT_TIES), problems)
         for name, line in zip(EXACT_TIES, problems):
             self.assertTrue(line.startswith(name + ": gave "), line)
+
+    def test_any_top_level_binding_of_fuse_defines_it(self):
+        binds = ["def fuse(fast_ids, exact_ids, k=60):\n    return []\n",
+                 "async def fuse(fast_ids, exact_ids, k=60):\n    return []\n",
+                 "def _rrf(fast_ids, exact_ids, k=60):\n    return list(fast_ids)\n\n\nfuse = _rrf\n",
+                 "fuse: object = print\n", "fuse = other = print\n", "fuse, other = print, print\n",
+                 "from bench_other import fuse\n", "from bench_other import rrf as fuse\n",
+                 "import fuse\n", "import bench_other as fuse\n",
+                 "try:\n    from bench_other import fuse\nexcept ImportError:\n    fuse = None\n",
+                 "if True:\n    def fuse(fast_ids, exact_ids, k=60):\n        return []\n",
+                 "class fuse(object):\n    pass\n", "for fuse in (print,):\n    pass\n",
+                 "with open(__file__) as fuse:\n    pass\n"]
+        others = ["def rrf(fast_ids, exact_ids, k=60):\n    fuse = 1\n    return [fuse]\n",
+                  "class Ranks(object):\n    def fuse(self, fast_ids, exact_ids, k=60):\n        return []\n",
+                  "class Ranks(object):\n    fuse = print\n", "print(fuse)\n", "from bench_other import fuse as rrf\n",
+                  "import bench_other.fuse as rrf\n", "rrf = lambda fuse: fuse\n", "x = [fuse for fuse in ()]\n",
+                  "fused = print\n"]
+        for text, want in [(t, True) for t in binds] + [(t, False) for t in others]:
+            with self.subTest(text=text):
+                self.assertIs("fuse" in top_level_names(ast.parse(text)), want)
 
     def test_the_word_is_found_whole_and_in_any_letter_case(self):
         for text in ("fused", "the fused list", 'HEAD = "| Fused MRR | Fused Recall@1 |"', "FUSED", "ranks.fused[]",
