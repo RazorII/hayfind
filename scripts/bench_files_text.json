@@ -14161,7 +14161,7 @@
     "hostel": {
      "options": [
       "Ferrymoss Hostel",
-      "Pennywort Bunkhouse",
+      "Thornwhin Bunkhouse",
       "Wychcombe Hostel"
      ],
      "type": "choice"
@@ -15122,7 +15122,7 @@
      "options": [
       "Hollowmere Farm Camping",
       "Wrenside Meadows",
-      "Coldwell Bottom Campsite"
+      "Cherrowell Bottom Campsite"
      ],
      "type": "choice"
     }
@@ -27230,7 +27230,7 @@
     },
     "venue": {
      "options": [
-      "Millbrook Assembly Rooms",
+      "Pellingrove Assembly Rooms",
       "Hollin Barn",
       "the Quayside Hall"
      ],
@@ -31921,7 +31921,7 @@
     "Trustees' annual report and accounts for the year ended 31 December 2024",
     "Approved by the board on {doc_date}",
     "",
-    "Rowing for all ages and abilities on the River Tarne.",
+    "Rowing for all ages and abilities on the River Skirwen.",
     "Contact the club secretary at secretary@example.com.",
     ""
    ],
@@ -32018,7 +32018,7 @@
     },
     "regatta": {
      "options": [
-      "Tarne Spring Regatta",
+      "Skirwen Spring Regatta",
       "Hollowmere Regatta",
       "Saltby Head Race"
      ],
