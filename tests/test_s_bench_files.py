@@ -1,28 +1,65 @@
-"""test_s_bench_files.py - scripts/bench_files.py, the Files and PDFs benchmark. So far: the schema of its text file
-(tests/fixtures/bench-files-text-schema.json), which scripts/bench_files_text.json is written against. The fixture
-loads and is ASCII in its canonical form; its groups give section 4's 392 documents (162 PDFs, 230 files) and its
-needs section 5's 300 questions by kind and format; the letters it allows outside ASCII are the twelve Norwegian
-and accented ones, each in Latin-1 and cp1252; no slot may be a name; its example, one entry of each kind, meets
-every rule; and each rule refuses the example once that rule is broken in it.
+"""test_s_bench_files.py - scripts/bench_files.py, the Files and PDFs benchmark.
+
+The schema of its text file (tests/fixtures/bench-files-text-schema.json), which scripts/bench_files_text.json is
+written against: the fixture loads and is ASCII in its canonical form; its groups give section 4's 392 documents (162
+PDFs, 230 files) and its needs section 5's 300 questions by kind and format; the letters it allows outside ASCII are
+the twelve Norwegian and accented ones, each in Latin-1 and cp1252; no slot may be a name; its example, one entry of
+each kind, meets every rule; and each rule refuses the example once that rule is broken in it.
+
+The script, on a stand-in text file this test writes (invented and neutral, as big as the set): keyed choice and its
+fixed values, and a new entry leaving every other document's bytes as they were; the number, amount, date, month and
+duration formats and the forms an answer may give; the PDF writer, a fixed page byte for byte, with nothing in it
+that differs between runs or Macs; the generator, every fact once in its document and in none of its look-alikes,
+every text distinct, no card-shaped digit run, nothing hayfind's redaction finds, section 5's plan, the deep facts
+in their bands, the key and the cards; generate, the same bytes twice, file times and modes, its refusals and its
+pins; the measures and the fused list; compare, the same arithmetic as hayfind's report; grade and its rule;
+combine and table; pdftotext reading every fact line; and the command line. The published set gets the same set
+checks once its text file is written.
 
     scripts/run-tests.sh test_s_bench_files
 
-Standard library only. Nothing reaches the network; nothing is written.
+Standard library only. Nothing reaches the network; what is written goes into temp folders under /tmp. The
+redaction check needs gitleaks and the pdftotext checks poppler; each skips without it.
 """
 from __future__ import annotations
 
+import argparse
+import contextlib
 import copy
+import datetime as dt
+import hashlib
+import importlib.util
+import io
 import json
+import os
 import re
+import shutil
+import stat
+import subprocess
+import tempfile
 import unicodedata
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from _harness import PKG             # noqa: E402,F401  (puts the package on sys.path; work tree or deploy)
+from _harness import PKG, require_temp_home, temp_tree     # noqa: E402  (puts the package on sys.path)
+
+_T = temp_tree("hf-bf-")         # a temp tree for every folder, unless the runner gave one
+require_temp_home("test_s_bench_files")
+
 from hayfind import redact           # noqa: E402
+from hayfind import report           # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_FILE = ROOT / "tests" / "fixtures" / "bench-files-text-schema.json"
+SCRIPT = ROOT / "scripts" / "bench_files.py"
+# fixed values of keyed choice and of the PDF writer: a change to either changes every set
+KEYED_A = 3487882134634954956
+PICK_X = "b"
+NUM_Y = 11
+NUMS_1_6 = [6, 3, 1, 3, 3, 1, 1, 5]
+PAGE_SHA256 = "ddeced0bfd8a2b92c049761904614072d39d09e4c439fe2795a66b02272dbf27"
+TITLED_PAGE_SHA256 = "399647f8ea91e06737ea7e64beeef688a5a8bfdf70b5276b9da7d8e59f985f88"
 
 ALLOWED = "".join(chr(c) for c in (0xE6, 0xF8, 0xE5, 0xC6, 0xD8, 0xC5, 0xE9, 0xC9, 0xFC, 0xDC, 0xF6, 0xD6))
 PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
@@ -560,3 +597,961 @@ class TestTheExample(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ------------------------------------------------------------------ the script
+
+
+def load_script():
+    spec = importlib.util.spec_from_file_location("bench_files_s", str(SCRIPT))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+B = load_script() if SCRIPT.is_file() else None
+AE, OE, AA = chr(0xE6), chr(0xF8), chr(0xE5)
+
+# ------------------------------------------------------------------ a stand-in text file: invented, neutral, whole
+
+BANK_WORDS = {
+    "en": (("The office", "The service desk", "Our team", "The archive", "The workshop", "The front desk"),
+           ("opens", "checks", "updates", "reviews", "sorts", "stores", "prints", "labels"),
+           ("the letters", "the forms", "the boxes", "the records", "the folders", "the parcels"),
+           ("every week.", "in the morning.", "after lunch.", "before the weekend.", "on request.", "by hand.")),
+    "no": (("Kontoret", "Arkivet", "Verkstedet", "Resepsjonen", "Teamet v" + AA + "rt", "Lageret"),
+           (AA + "pner", "sjekker", "oppdaterer", "sorterer", "lagrer", "merker", "skriver ut", "leser"),
+           ("brevene", "skjemaene", "boksene", "mappene", "pakkene", "arkene"),
+           ("hver uke.", "om morgenen.", "etter lunsj.", "f" + OE + "r helgen.", "p" + AA + " foresp" + OE + "rsel.",
+            "for h" + AA + "nd.")),
+}
+FAMILY_PERIODS = (
+    {"every": "month", "first": "2024-01", "count": 12, "issue_day": 5},
+    {"every": "quarter", "first": "2021-Q2", "count": 12, "issue_day": 10},
+    {"every": "year", "first": "2012", "count": 12, "issue_month": 2, "issue_day": 3},
+    {"every": "dates", "dates": ["2025-%02d-%02d" % (m, 3 + 2 * m) for m in range(1, 13)]},
+)
+FAMILY_WORDS = {"en": {"bill": "Invoice", "total": "Total to pay", "used": "Used this period", "due": "Pay by",
+                       "ref": "Reference", "fee": "Fixed fee", "item": "Item", "cust": "Customer", "date": "Date"},
+                "no": {"bill": "Faktura", "total": AA + " betale", "used": "Brukt denne perioden", "due": "Forfall",
+                       "ref": "Referanse", "fee": "Fastledd", "item": "Post", "cust": "Kunde", "date": "Dato"}}
+FAMILY_IDS = {"no": ("F-BANK", "F-NET", "F-PAY", "F-POWER"), "en": ("F-ENERGY", "F-INS", "F-PHONE", "F-PRINT")}
+LONG_IDS = {"no": ("L-COOP", "L-HEAT", "L-PLAN"), "en": ("L-BREAD", "L-PUMP", "L-TRUST")}
+
+
+def bank_lines(lang, first, n=40):
+    """n distinct sentences in `lang`, no digit, each starting with `first`."""
+    subj, verb, obj, tail = BANK_WORDS[lang]
+    out, i = [], 0
+    while len(out) < n:
+        s = "%s %s %s %s %s" % (first, subj[i % 6].lower(), verb[(i // 6) % 8], obj[(i // 48 + i) % 6],
+                                tail[(i * 5) % 6])
+        if s not in out:
+            out.append(s)
+        i += 1
+    return out
+
+
+def family_entry(k, lang, period, title_style):
+    w = FAMILY_WORDS[lang]
+    fid = FAMILY_IDS[lang][k]
+    path = ("bills/%s/%s-{n}.pdf" % (fid.lower(), lang) if period["every"] == "dates"
+            else "bills/%s/%s-{yyyy}-{mm}.pdf" % (fid.lower(), lang))
+    title = {"none": None, "specific": "%s {period}" % w["bill"], "generic": w["bill"]}[title_style]
+    return {
+        "id": fid, "lang": lang, "format": "pdf",
+        "sender": "Sample Utility %d %s" % (k, "AS" if lang == "no" else "Ltd"),
+        "about": "A regular bill from a made-up utility company.", "header": "{sender}",
+        "name_style": "opaque" if period["every"] == "dates" else "dated", "title": title, "title_style": title_style,
+        "pages": [2, 3], "path": path, "period": period,
+        "slots": {"customer": {"type": "id", "pattern": "C-######", "same_in_family": True},
+                  "total": {"type": "amount", "lo": 31000, "hi": 980000, "currency": "NOK"},
+                  "usage": {"type": "number", "lo": 1000, "hi": 99999, "unit": "kWh"},
+                  "due": {"type": "date", "offset_days": [14, 21]},
+                  "ref": {"type": "id", "pattern": "R-@@####-@"},
+                  "fee": {"type": "amount", "lo": 18000, "hi": 18000, "currency": "NOK"},
+                  "item": {"type": "amount", "lo": 100, "hi": 999, "currency": "NOK"}},
+        "lines": [{"h": "%s {period}" % w["bill"]}, "%s: {customer}" % w["cust"], "%s: {doc_date}" % w["date"],
+                  "%s: {usage} kWh" % w["used"], {"row": [w["fee"], "{fee} kr"]},
+                  {"row": [w["item"], "{item} kr"], "repeat": [1, 3]},
+                  "%s: {total} kr" % w["total"], "%s: {due}" % w["due"], "%s: {ref}" % w["ref"], {"page": True},
+                  {"bank": "b-%s" % lang, "n": [3, 5]}],
+        "facts": [{"slot": "total", "type": "amount", "kinds": ["lookalike"], "want": "the sum for {period_en}"},
+                  {"slot": "usage", "type": "number", "kinds": ["lookalike"], "want": "the use in {period_en}"},
+                  {"slot": "due", "type": "date", "kinds": ["lookalike"], "want": "the last day for {period_en}"},
+                  {"slot": "ref", "type": "id", "kinds": ["literal"], "want": "the code of {period_en}"}]}
+
+
+def long_entry(k, lang, pages):
+    slots, facts = {}, []
+    kinds = (("number", {"type": "number", "lo": 10000, "hi": 99999, "unit": "units"}, "Part %d holds {s%d} units."),
+             ("amount", {"type": "amount", "lo": 100000, "hi": 9999999, "currency": "NOK"}, "Part %d costs {s%d} kr."),
+             ("duration", {"type": "duration", "lo": 100, "hi": 999, "unit": "minutes"}, "Part %d runs {s%d}."),
+             ("number", {"type": "number", "lo": 10000, "hi": 99999}, "Part %d weighs {s%d} grams."))
+    for i in range(10):
+        t, spec, line = kinds[i % 4]
+        slots["s%d" % i] = dict(spec)
+        facts.append({"slot": "s%d" % i, "type": t, "kinds": ["deep"], "line": line % (i + 1, i),
+                      "want": "a figure of block %s" % "abcdefghij"[i]})
+    slots["d0"] = {"type": "date", "offset_days": [30, 900]}
+    facts.append({"slot": "d0", "type": "date", "kinds": ["deep"], "line": "Service is due on {d0}.",
+                  "want": "the next maintenance day"})
+    slots["m0"] = {"type": "month", "offset_months": [6, 60]}
+    facts.append({"slot": "m0", "type": "month", "kinds": ["deep"], "line": "Support ends in {m0}.",
+                  "want": "the last month of help"})
+    for i in range(2):
+        slots["p%d" % i] = {"type": "id", "pattern": "PN-%d-#####" % (i + 1)}
+        facts.append({"slot": "p%d" % i, "type": "id", "kinds": ["literal"], "line": "Spare code: {p%d}" % i,
+                      "want": "the replacement item number"})
+    return {"id": LONG_IDS[lang][k], "lang": lang, "format": "pdf", "date": "2024-0%d-1%d" % (k + 1, k),
+            "about": "A long manual for a made-up machine.", "header": "Sample Machine %s%d" % (lang.upper(), k),
+            "name_style": "descriptive", "title": "Sample Machine %d" % k if k % 2 else None,
+            "title_style": "specific" if k % 2 else "none", "pages": pages,
+            "path": "manuals/%s-machine-%d.pdf" % (lang, k), "slots": slots, "facts": facts,
+            "front": [{"h": "Sample Machine %d" % k}, "Manual", ""],
+            "chapters": [{"h": "Part one", "bank": "b-%s" % lang}, {"h": "Part two", "bank": "c-%s" % lang},
+                         {"h": "Part three", "bank": "b-%s" % lang}]}
+
+
+def oneoff_entry(k, lang):
+    return {"id": "O-%s-%02d" % (lang.upper(), k), "group": "O-%s" % lang.upper(), "lang": lang, "format": "pdf",
+            "date": "2025-%02d-%02d" % (k % 12 + 1, k % 27 + 1), "sender": "Sample Shop %d" % k,
+            "about": "A receipt from a made-up shop.", "header": "{sender}", "name_style": "descriptive",
+            "title": "Receipt %d" % k if k % 3 == 0 else None, "title_style": "generic" if k % 3 == 0 else "none",
+            "pages": [1, 1], "path": "receipts/%s/receipt-%02d.pdf" % (lang, k),
+            "slots": {"paid": {"type": "amount", "lo": 1000, "hi": 999999, "currency": "NOK"},
+                      "order": {"type": "id", "pattern": "OR-%02d-####" % k},
+                      "point": {"type": "choice", "options": ["North Gate", "East Hall", "West Yard"]}},
+            "lines": ["Receipt from {sender}", "Bought on {doc_date}", "Paid: {paid} kr", "Order: {order}",
+                      "Pickup: {point}", "", {"bank": "b-%s" % lang, "n": [2, 3]}],
+            "facts": [{"slot": "paid" if k % 2 else "point", "type": "amount" if k % 2 else "name",
+                       "kinds": ["other"], "want": "the money handed over" if k % 2 else "where to collect it"},
+                      {"slot": "order", "type": "id", "kinds": ["literal"], "want": "the purchase reference"}]}
+
+
+def file_entry(group, k, lang, fmt):
+    return {"id": "%s-%02d" % (group, k), "group": group, "lang": lang, "format": fmt,
+            "date": "2025-%02d-%02d" % (k % 12 + 1, k % 28 + 1), "about": "A short note.",
+            "name_style": "descriptive", "path": "%s/note-%02d.%s" % (group.lower(), k, fmt),
+            "slots": {"walk": {"type": "duration", "lo": 2, "hi": 9, "unit": "hours"},
+                      "key": {"type": "id", "pattern": "key_%02d_@@@" % k}},
+            "lines": ["Note %d" % k, "", "The trip takes {walk}.", "Set {key} to change it.",
+                      {"bank": "b-%s" % lang, "n": [2, 4]}],
+            "facts": [{"slot": "walk", "type": "duration", "kinds": ["other"], "want": "the travel time"},
+                      {"slot": "key", "type": "id", "kinds": ["literal"], "want": "which option to edit"}]}
+
+
+def filler_entry(group, k, lang, fmt):
+    return {"id": "%s-%02d" % (group, k), "group": group, "lang": lang, "format": fmt,
+            "path": "other/%s-%02d.%s" % (group.lower(), k, fmt), "slots": {},
+            "lines": ["Notes %d" % k, "", {"bank": "c-%s" % lang, "n": [3, 6]}]}
+
+
+def fixture_bank(full=True, long_pages=60):
+    """A text file the schema takes (strict when `full`): section 4's 392 documents, or a few of each kind."""
+    banks = {"%s-%s" % (b, lang): {"lang": lang, "lines": bank_lines(lang, "Alpha" if b == "b" else "Beta")}
+             for b in ("b", "c") for lang in ("no", "en")}
+    styles = ("specific", "generic", "none", "specific")
+    nfam = 4 if full else 1
+    fams = [family_entry(k, lang, FAMILY_PERIODS[(k + j) % 4], styles[(k + 2 * j) % 4])
+            for j, lang in enumerate(("no", "en")) for k in range(nfam)]
+    longs = [long_entry(k, lang, long_pages) for lang in ("no", "en") for k in range(3 if full else 1)]
+    ones = [oneoff_entry(k, lang) for lang in ("no", "en") for k in range(1, 31 if full else 4)]
+    groups = (("N-NO", "no", "md", 40), ("N-EN", "en", "md", 40), ("T-EN", "en", "md", 40), ("T-NO", "no", "md", 10),
+              ("X-EN", "en", "txt", 20), ("X-NO", "no", "txt", 20))
+    files = [file_entry(g, k, lang, fmt) for g, lang, fmt, n in groups for k in range(1, (n if full else 2) + 1)]
+    fill = [filler_entry(g, k, lang, ("md", "txt")[k % 2]) for g, lang in (("FILL-NO", "no"), ("FILL-EN", "en"))
+            for k in range(1, 31 if full else 2)]
+    return {"contract": "hayfind-bench-files-text", "version": 1, "banks": banks, "families": fams, "long": longs,
+            "oneoffs": ones, "files": files, "filler": fill}
+
+
+SMALL_PLAN = {
+    "quotas": {"lookalike": {"no>no": 2, "en>en": 2, "no>en": 1, "en>no": 1},
+               "deep": {"no>no": 1, "en>en": 1, "no>en": 1, "en>no": 1},
+               "other": {"no>no": 2, "en>en": 2, "no>en": 1, "en>no": 1},
+               "literal": {"no>no": 1, "en>en": 1, "no>en": 1, "en>no": 1}},
+    "formats": {"lookalike": {"pdf": 6}, "deep": {"pdf": 4}, "other": {"pdf": 2, "md": 2, "txt": 2},
+                "literal": {"pdf": 2, "md": 1, "txt": 1}},
+    "bands": {"mid": 2, "late": 2},
+    "chat": {"lookalike": {"no": 1, "en": 1}, "deep": {"no": 1, "en": 1}, "other": {"no": 1, "en": 1},
+             "literal": {"no": 1, "en": 0}}}
+
+# section 5's table, written out again here (not read from the script): questions per kind and pair, per kind and
+# format, the deep questions' bands, and the chat questions per kind and question language
+SECTION_5 = {"lookalike": {"no>no": 36, "en>en": 36, "no>en": 9, "en>no": 9},
+             "deep": {"no>no": 15, "en>en": 15, "no>en": 8, "en>no": 7},
+             "other": {"no>no": 33, "en>en": 33, "no>en": 20, "en>no": 19},
+             "literal": {"no>no": 21, "en>en": 21, "no>en": 8, "en>no": 10}}
+SECTION_5_FORMATS = {"lookalike": {"pdf": 90}, "deep": {"pdf": 45}, "other": {"pdf": 60, "md": 30, "txt": 15},
+                     "literal": {"pdf": 30, "md": 20, "txt": 10}}
+SECTION_5_CHAT = {"lookalike": {"no": 5, "en": 4}, "deep": {"no": 2, "en": 3}, "other": {"no": 5, "en": 5},
+                  "literal": {"no": 3, "en": 3}}
+
+_SETS = {}
+
+
+def fixture_set():
+    """The whole stand-in set, made once."""
+    if "full" not in _SETS:
+        _SETS["full"] = B.build_set(fixture_bank())
+    return _SETS["full"]
+
+
+def have(tool):
+    return shutil.which(tool, path=os.pathsep.join([os.environ.get("PATH", ""), "/opt/homebrew/bin",
+                                                     "/usr/local/bin"]))
+
+
+def write_data(folder, bank=None, questions=None):
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "bench_files_text.json").write_text(json.dumps(bank or fixture_bank(full=False), ensure_ascii=False),
+                                                 encoding="utf-8")
+    if questions is not None:
+        (folder / "bench_files_questions.json").write_text(json.dumps({"questions": questions}), encoding="utf-8")
+    return folder
+
+
+def boundary_count(text, forms):
+    """How often any of `forms` occurs in `text` with no letter or digit beside it: this test's own count, NFC and
+    lower case, the separators inside a number's groups of three digits taken out."""
+    def norm(s):
+        s = " ".join(unicodedata.normalize("NFC", s).casefold().split())
+        return re.sub("(?<=[0-9])[,. ](?=[0-9]{3}(?![0-9]))", "", s)
+    t = norm(text)
+    n = 0
+    for f in set(norm(f) for f in forms):
+        n += len(re.findall(r"(?<![^\W_])" + re.escape(f) + r"(?![^\W_])", t))
+    return n
+
+
+@unittest.skipUnless((ROOT / "scripts").is_dir(), "scripts/ is only in a work tree")
+class Script(unittest.TestCase):
+    def setUp(self):
+        self.assertIsNotNone(B, "scripts/bench_files.py isn't there")
+
+    def tmpdir(self):
+        d = Path(os.path.realpath(tempfile.mkdtemp(prefix="hf-bf-", dir="/tmp")))
+        self.addCleanup(shutil.rmtree, str(d), True)
+        return d
+
+
+class TestKeyedChoice(Script):
+    def test_fixed_vectors(self):
+        self.assertEqual(B.SET_NAME, "hayfind-files-1")
+        for key in ("a", "q001", "F-POWER/03/total", "plan/deep/L-COOP/s3"):
+            want = int.from_bytes(hashlib.sha256(("hayfind-files-1/" + key).encode("utf-8")).digest()[:8], "big")
+            self.assertEqual(B.keyed(key), want, key)
+        self.assertEqual(B.keyed("a"), KEYED_A)
+        self.assertEqual(B.pick("x", "abcdefg"), PICK_X)
+        self.assertEqual(B.num("y", 10, 20), NUM_Y)
+        self.assertEqual(B.share("z"), B.keyed("z") / 2.0 ** 64)
+        self.assertEqual([B.num("n/%d" % i, 1, 6) for i in range(8)], NUMS_1_6)
+        with self.assertRaises(ValueError):
+            B.num("y", 3, 2)
+        with self.assertRaises(ValueError):
+            B.pick("x", [])
+
+    def test_a_new_entry_leaves_every_other_document_as_it_was(self):
+        before = {d.path: d.data for d in fixture_set().docs}
+        bank = fixture_bank()
+        bank["filler"].append(filler_entry("FILL-EN", 31, "en", "txt"))
+        bank["files"].append(file_entry("N-EN", 41, "en", "md"))
+        after = {d.path: d.data for d in B.build_set(bank).docs}
+        self.assertEqual(sorted(set(after) - set(before)), ["n-en/note-41.md", "other/fill-en-31.txt"])
+        for path, data in before.items():
+            self.assertEqual(after[path], data, path)
+
+
+class TestFormats(Script):
+    def test_amounts(self):
+        self.assertEqual((B.fmt_amount(231840, "no"), B.fmt_amount(231840, "en")), ("2 318,40", "2,318.40"))
+        self.assertEqual((B.fmt_amount(5, "no"), B.fmt_amount(5, "en")), ("0,05", "0.05"))
+        self.assertEqual((B.fmt_amount(123456789, "no"), B.fmt_amount(123456789, "en")),
+                         ("1 234 567,89", "1,234,567.89"))
+        self.assertEqual(B.amount_forms(231840), ["2 318,40", "2318,40", "2 318.40", "2318.40", "2,318.40"])
+        self.assertEqual(B.amount_forms(98765), ["987,65", "987.65"])
+
+    def test_numbers(self):
+        self.assertEqual((B.fmt_number(1482, "no"), B.fmt_number(1482, "en")), ("1 482", "1,482"))
+        self.assertEqual((B.fmt_number(12, "no"), B.fmt_number(1000000, "en")), ("12", "1,000,000"))
+        self.assertEqual(B.number_forms(1482), ["1 482", "1482", "1,482"])
+        self.assertEqual(B.number_forms(750), ["750"])
+
+    def test_dates_and_months(self):
+        d = dt.date(2025, 3, 14)
+        self.assertEqual((B.fmt_date(d, "no"), B.fmt_date(d, "en")), ("14. mars 2025", "14 March 2025"))
+        self.assertEqual((B.fmt_date(d, "no", "numeric"), B.fmt_date(d, "en", "numeric")), ("14.03.2025", "2025-03-14"))
+        self.assertEqual(B.date_forms(d), ["14.03.2025", "14. mars 2025", "14 March 2025", "March 14, 2025",
+                                           "2025-03-14"])
+        self.assertEqual((B.fmt_month(2028, 3, "no"), B.fmt_month(2028, 3, "en")), ("mars 2028", "March 2028"))
+        self.assertEqual(B.month_forms(2028, 3), ["March 2028", "mars 2028", "2028-03", "03.2028"])
+        self.assertEqual([B.MONTHS["no"][i] for i in (0, 4, 11)], ["januar", "mai", "desember"])
+
+    def test_durations(self):
+        self.assertEqual((B.fmt_duration(1, "minutes", "no"), B.fmt_duration(52, "minutes", "en")),
+                         ("1 minutt", "52 minutes"))
+        self.assertEqual((B.fmt_duration(3, "hours", "no"), B.fmt_duration(1, "hours", "en")), ("3 timer", "1 hour"))
+        self.assertEqual((B.fmt_duration(1, "days", "no"), B.fmt_duration(9, "days", "en")), ("1 dag", "9 days"))
+        self.assertEqual(B.duration_forms(52, "minutes"), ["52 min", "52 minutes", "52 minutter"])
+        self.assertEqual(B.duration_forms(3, "hours"), ["3 hours", "3 timer"])
+
+    def test_periods(self):
+        q = ("quarter", 2024, 1, dt.date(2024, 4, 10))
+        self.assertEqual(B._period_places(q, "no")[:2], ("1. kvartal 2024", "Q1 2024"))
+        self.assertEqual(B._period_places(q, "en")[:2], ("Q1 2024", "Q1 2024"))
+        self.assertEqual(B._period_places(("month", 2025, 3, dt.date(2025, 4, 5)), "no")[:2],
+                         ("mars 2025", "March 2025"))
+        self.assertEqual(B._period_places(("year", 2019, None, dt.date(2019, 2, 3)), "no")[:2], ("2019", "2019"))
+
+
+class TestThePdfWriter(Script):
+    def page(self, title=None):
+        ops = B.page_ops("Example header", [("text", "First line (one)", 10, False), ("row", ["Cell one", "Cell two"]),
+                                            ("blank",), ("text", "A heading", 12, True)], "Page 1 of 1")
+        return B.pdf_bytes([ops], title)
+
+    def test_a_fixed_page(self):
+        self.assertEqual(hashlib.sha256(self.page()).hexdigest(), PAGE_SHA256)
+        self.assertEqual(hashlib.sha256(self.page("Example title")).hexdigest(), TITLED_PAGE_SHA256)
+
+    def test_nothing_that_differs_between_runs_or_macs(self):
+        for data in (self.page(), self.page("Example title")):
+            self.assertTrue(data.startswith(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n"))
+            for word in (b"/ID", b"FlateDecode", b"/CreationDate", b"/ModDate", b"/Producer", b"/Creator"):
+                self.assertNotIn(word, data)
+            data[15:].decode("ascii")
+        self.assertNotIn(b"/Info", self.page())
+        self.assertIn(b"/Info", self.page("Example title"))
+
+    def test_the_cross_reference_table(self):
+        data = self.page("Example title")
+        start = int(data.rsplit(b"startxref\n", 1)[1].split(b"\n")[0])
+        self.assertTrue(data[start:].startswith(b"xref\n0 "))
+        lines = data[start:].split(b"\n")
+        n = int(lines[1].split()[1])
+        for i in range(1, n):
+            off = int(lines[2 + i][:10])
+            self.assertTrue(data[off:].startswith(b"%d 0 obj\n" % i), i)
+
+    def test_text_in_winansi(self):
+        self.assertEqual(B.pdf_string("bl" + AA + " (x) \\"), "bl\\345 \\(x\\) \\\\")
+        with self.assertRaises(UnicodeEncodeError):
+            B.pdf_string("snow " + chr(0x2603))
+        self.assertEqual(B.pdf_title("Str" + OE + "m"), "Str\\370m")
+        with self.assertRaises(ValueError):
+            B.pdf_title("it" + chr(0x2019) + "s")
+
+    @unittest.skipUnless(have("pdftotext"), "needs poppler's pdftotext")
+    def test_pdftotext_reads_each_line(self):
+        d = self.tmpdir()
+        (d / "p.pdf").write_bytes(self.page("Example title"))
+        out = subprocess.run([have("pdftotext"), "-enc", "UTF-8", str(d / "p.pdf"), "-"], capture_output=True,
+                             timeout=60, check=True).stdout.decode("utf-8")
+        for line in ("Example header", "First line (one)", "A heading", "Page 1 of 1"):
+            self.assertIn(line, out)
+        info = subprocess.run([have("pdfinfo"), str(d / "p.pdf")], capture_output=True, timeout=60)
+        self.assertEqual((info.returncode, info.stderr), (0, b""))
+        self.assertIn(b"Example title", info.stdout)
+
+
+class SetChecks(object):
+    """The checks every set must pass: the stand-in's here, the published one's in TestThePublishedSet."""
+
+    def the_set(self):
+        return fixture_set()
+
+    def test_counts(self):
+        self.assertEqual(self.the_set().counts(), {"documents": 392, "pdfs": 162, "files": 230, "questions": 300})
+
+    def test_every_fact_once_in_its_document_and_in_no_sibling(self):
+        for c in self.the_set().slots:
+            at = c.doc.fact_at[c.fact[0]]
+            forms = at["value"].accept
+            text = c.doc.text + ("\n" + c.doc.title if c.doc.title else "")
+            self.assertEqual(boundary_count(text, forms), 1, c.id)
+            self.assertIn(at["line"], c.doc.text.split("\n"), c.id)
+            self.assertEqual(c.doc.text[at["offset"]:at["offset"] + len(at["line"])], at["line"], c.id)
+            for s in c.doc.siblings:
+                self.assertEqual(boundary_count(s.text + "\n" + (s.title or ""), forms), 0, c.id)
+
+    def test_every_text_distinct_and_every_path_once(self):
+        docs = self.the_set().docs
+        self.assertEqual(len({d.text for d in docs}), len(docs))
+        self.assertEqual(len({d.path for d in docs}), len(docs))
+        for d in docs:
+            self.assertTrue(d.path.isascii() and d.path.endswith("." + d.format), d.path)
+
+    def test_no_card_shaped_digit_run(self):
+        for d in self.the_set().docs:
+            for t in (d.text, d.title or "", d.path):
+                self.assertIsNone(redact._CARD.search(t), d.path)
+
+    @unittest.skipUnless(os.path.isabs(redact.GITLEAKS) and os.access(redact.GITLEAKS, os.X_OK), "needs gitleaks")
+    def test_hayfinds_redaction_finds_nothing(self):
+        staging = Path(os.path.realpath(tempfile.mkdtemp(prefix="hf-bf-st-", dir="/tmp")))
+        self.addCleanup(shutil.rmtree, str(staging), True)
+        items = [(d.path, d.text) for d in self.the_set().docs]
+        items += [(d.path + "#title", d.title) for d in self.the_set().docs if d.title]
+        got = redact.scan_and_redact(items, staging)
+        found = sorted(k for k, (red, n, ids) in got.items() if n or red is None or ids)
+        self.assertEqual(found, [])
+
+    def test_the_plan_is_section_5s(self):
+        slots = self.the_set().slots
+        for kind in SECTION_5:
+            pairs = {p: sum(1 for c in slots if c.kind == kind and c.pair == p) for p in SECTION_5[kind]}
+            self.assertEqual(pairs, SECTION_5[kind], kind)
+            formats = {f: sum(1 for c in slots if c.kind == kind and c.doc.format == f)
+                       for f in SECTION_5_FORMATS[kind]}
+            self.assertEqual(formats, SECTION_5_FORMATS[kind], kind)
+            chat = {lang: sum(1 for c in slots if c.kind == kind and c.chat and c.pair.startswith(lang))
+                    for lang in ("no", "en")}
+            self.assertEqual(chat, SECTION_5_CHAT[kind], kind)
+        self.assertEqual(sum(1 for c in slots if c.chat), 30)
+        self.assertEqual([c.id for c in slots], ["q%03d" % i for i in range(1, 301)])
+        for c in slots:
+            self.assertEqual(c.pair.split(">")[1], c.doc.lang, c.id)
+        others = [c.doc.path for c in slots if c.kind == "other" and c.doc.format == "pdf"]
+        self.assertEqual(len(others), len(set(others)))                 # one question per one-off
+
+    def test_deep_facts_lie_in_their_bands(self):
+        deep = [c for c in self.the_set().slots if c.kind == "deep"]
+        self.assertEqual(sorted(c.band for c in deep).count("mid"), 15)
+        self.assertEqual(sorted(c.band for c in deep).count("late"), 30)
+        for c in deep:
+            depth = c.doc.fact_at[c.fact[0]]["depth"]
+            if c.band == "mid":
+                self.assertTrue(0.50 <= depth < 0.75, (c.id, depth))
+            else:
+                self.assertTrue(0.75 <= depth <= 1.0, (c.id, depth))
+            self.assertEqual(c.doc.kind, "long")
+
+    def test_the_key_and_the_cards(self):
+        s = self.the_set()
+        key, cards = s.key(), s.cards()["cards"]
+        self.assertEqual(key["rule"], B.RULE)
+        self.assertEqual(sorted(key["questions"]), sorted(cards))
+        for qid, k in key["questions"].items():
+            self.assertEqual(set(k) - {"siblings", "band"},
+                             {"kind", "pair", "format", "path", "name_style", "title_style", "page", "offset", "depth",
+                              "line", "fact", "question", "copy_run", "chat"})
+            self.assertEqual("siblings" in k, k["kind"] == "lookalike")
+            self.assertEqual(len(k.get("siblings", [None] * 11)), 11)
+            self.assertEqual(set(k["fact"]), {"type", "value", "accept"})
+            self.assertEqual(k["page"] is None, k["format"] != "pdf")
+            card = cards[qid]
+            self.assertEqual(set(card) - {"literal"}, {"kind", "language", "card"})
+            self.assertEqual(card["language"], k["pair"].split(">")[0])
+            self.assertIn(" You want: ", card["card"])
+            self.assertNotIn(k["line"], card["card"])
+            self.assertNotIn(k["path"], card["card"])
+            self.assertEqual(card.get("literal"), k["fact"]["value"] if k["kind"] == "literal" else None)
+
+
+class TestTheGenerator(SetChecks, Script):
+    def test_the_stand_in_meets_the_schema(self):
+        self.assertEqual(TextCheck(load_schema(), fixture_bank(), strict=True).run(), [])
+        self.assertEqual(TextCheck(load_schema(), fixture_bank(full=False)).run(), [])
+
+    def test_long_pdfs_have_their_page_count_and_files_their_dates(self):
+        s = self.the_set()
+        self.assertEqual([d.pages for d in s.docs if d.kind == "long"], [60] * 6)
+        self.assertEqual({d.date for d in s.docs if d.kind == "filler"}, {dt.date(2025, 6, 15)})
+        fam = [d for d in s.docs if d.entry["id"] == "F-BANK"]
+        self.assertEqual(len(fam), 12)
+        self.assertEqual(len({d.text.split("\n")[0] for d in fam}), 1)        # one sender's header on each
+
+    def test_a_data_error_names_the_place_never_the_text(self):
+        bank = fixture_bank(full=False)
+        bank["oneoffs"][0]["lines"].append("Paid again: {paid} kr")
+        with self.assertRaises(B.CheckFailed) as cm:
+            B.build_set(bank, plan=SMALL_PLAN)
+        self.assertEqual(str(cm.exception),
+                         "bench_files_text.json can't be read as the set's data (oneoffs[0].facts[0])")
+        bank = fixture_bank(full=False)
+        bank["files"][0]["lines"][0] = "Note {when}"
+        with self.assertRaises(B.CheckFailed) as cm:
+            B.build_set(bank, plan=SMALL_PLAN)
+        self.assertIn("(files[0].lines[0]: {when})", str(cm.exception))
+        bank = fixture_bank(full=False)
+        bank["version"] = 2
+        d = write_data(self.tmpdir(), bank)
+        with self.assertRaises(B.CheckFailed) as cm:
+            B.load_set(d, SMALL_PLAN)
+        self.assertEqual(str(cm.exception), "bench_files_text.json can't be read as the set's data (contract, version)")
+        (d / "bench_files_text.json").write_text("{", encoding="utf-8")
+        with self.assertRaises(B.CheckFailed) as cm:
+            B.load_set(d, SMALL_PLAN)
+        self.assertEqual(str(cm.exception), "bench_files_text.json can't be read as the set's data (JSONDecodeError)")
+
+    def test_a_plan_the_facts_cant_meet(self):
+        plan = copy.deepcopy(SMALL_PLAN)
+        plan["quotas"]["deep"]["no>no"] = 40
+        plan["formats"]["deep"]["pdf"] = 43
+        with self.assertRaises(B.CheckFailed) as cm:
+            B.build_set(fixture_bank(full=False), plan=plan)
+        self.assertIn("(plan: deep", str(cm.exception))
+
+
+@unittest.skipUnless((ROOT / "scripts" / "bench_files_text.json").is_file(), "the set's text file isn't written yet")
+class TestThePublishedSet(SetChecks, Script):
+    def the_set(self):
+        if "published" not in _SETS:
+            _SETS["published"] = B.load_set()
+        return _SETS["published"]
+
+
+class TestGenerate(Script):
+    def test_twice_the_same_bytes(self):
+        data = write_data(self.tmpdir())
+        a, b = self.tmpdir() / "a", self.tmpdir() / "b"
+        la, lb = B.generate(a, data, SMALL_PLAN), B.generate(b, data, SMALL_PLAN)
+        self.assertEqual(la, lb)
+        for name in ("MANIFEST.json", "key.json", "cards.json"):
+            self.assertEqual((a / name).read_bytes(), (b / name).read_bytes(), name)
+        man = (a / "MANIFEST.json").read_bytes()
+        self.assertEqual(la["corpus_sha256"], hashlib.sha256(man).hexdigest())
+        self.assertFalse(la["matches"])                     # nothing is pinned yet
+        doc = json.loads(man)
+        self.assertEqual(doc["set"], "hayfind-files-1")
+        self.assertEqual([d["path"] for d in doc["documents"]], sorted(d["path"] for d in doc["documents"]))
+        for d in doc["documents"]:
+            blob = (a / "corpus" / d["path"]).read_bytes()
+            self.assertEqual((len(blob), hashlib.sha256(blob).hexdigest()), (d["size"], d["sha256"]))
+        self.assertEqual(la["documents"], len(doc["documents"]))
+        with mock.patch.object(B, "CORPUS_SHA256", la["corpus_sha256"]):
+            self.assertTrue(B.generate(self.tmpdir() / "c", data, SMALL_PLAN)["matches"])
+        with mock.patch.object(B, "CORPUS_SHA256", "0" * 64):
+            with self.assertRaises(B.CheckFailed) as cm:
+                B.generate(self.tmpdir() / "d", data, SMALL_PLAN)
+        self.assertEqual(str(cm.exception), "the set came out with other bytes than the published ones (its "
+                                            "manifest's SHA-256 differs)")
+
+    def test_file_times_and_modes(self):
+        out = self.tmpdir() / "out"
+        B.generate(out, write_data(self.tmpdir()), SMALL_PLAN)
+        dates = {}
+        for e in fixture_bank(full=False)["oneoffs"] + fixture_bank(full=False)["files"]:
+            dates[e["path"]] = e["date"]
+        seen = 0
+        for p in sorted((out / "corpus").rglob("*")):
+            mode = stat.S_IMODE(os.lstat(str(p)).st_mode)
+            self.assertEqual(mode, 0o700 if p.is_dir() else 0o600, p.name)
+            if p.is_file():
+                when = dt.datetime.fromtimestamp(p.stat().st_mtime, dt.timezone.utc)
+                self.assertEqual((when.hour, when.minute, when.second), (12, 0, 0), p.name)
+                rel = p.relative_to(out / "corpus").as_posix()
+                if rel in dates:
+                    self.assertEqual(when.date().isoformat(), dates[rel], rel)
+                    seen += 1
+                if rel.startswith("other/"):
+                    self.assertEqual(when.date(), dt.date(2025, 6, 15))
+        self.assertEqual(seen, 18)                         # the stand-in's six one-offs and twelve files
+        for name in ("key.json", "cards.json", "MANIFEST.json"):
+            self.assertEqual(stat.S_IMODE(os.lstat(str(out / name)).st_mode), 0o600)
+
+    def test_refuses_a_folder_that_isnt_empty(self):
+        out = self.tmpdir()
+        (out / "x").write_text("x", encoding="utf-8")
+        with self.assertRaises(B.Refused) as cm:
+            B.generate(out, write_data(self.tmpdir()), SMALL_PLAN)
+        self.assertEqual(str(cm.exception), "%s isn't empty: generate writes only into a new or empty folder" % out)
+        self.assertEqual(os.listdir(str(out)), ["x"])
+
+    def test_the_command_line_on_the_whole_stand_in(self):
+        data = write_data(self.tmpdir(), fixture_bank())
+        out = self.tmpdir() / "set"
+        buf = io.StringIO()
+        with mock.patch.object(B, "script_dir", lambda: data), contextlib.redirect_stdout(buf):
+            self.assertEqual(B.main(["generate", "--out", str(out)]), 0)
+        line = json.loads(buf.getvalue().strip().splitlines()[-1])
+        sha = hashlib.sha256((out / "MANIFEST.json").read_bytes()).hexdigest()
+        self.assertEqual(line, {"corpus_sha256": sha, "documents": 392, "files": 230, "matches": False, "pdfs": 162,
+                                "questions": 300})
+        self.assertEqual(buf.getvalue().strip(), json.dumps(line, sort_keys=True))
+        err = io.StringIO()
+        with mock.patch.object(B, "script_dir", lambda: data), contextlib.redirect_stderr(err):
+            self.assertEqual(B.main(["generate", "--out", str(out)]), 3)
+        self.assertEqual(err.getvalue(), "bench: refused: %s isn't empty: generate writes only into a new or empty "
+                                         "folder\n" % out)
+
+    def test_pinned_data_files(self):
+        data = write_data(self.tmpdir())
+        sha = hashlib.sha256((data / "bench_files_text.json").read_bytes()).hexdigest()
+        with mock.patch.object(B, "TEXT_SHA256", "0" * 64):
+            with self.assertRaises(B.CheckFailed) as cm:
+                B.generate(self.tmpdir() / "o", data, SMALL_PLAN)
+        self.assertEqual(str(cm.exception), "bench_files_text.json isn't the published one (its SHA-256 differs), so "
+                                            "the set isn't the published set")
+        with mock.patch.object(B, "TEXT_SHA256", sha), mock.patch.object(B, "QUESTIONS_SHA256", "0" * 64):
+            with self.assertRaises(B.CheckFailed) as cm:
+                B.generate(self.tmpdir() / "o", data, SMALL_PLAN)
+        self.assertEqual(str(cm.exception), "bench_files_questions.json isn't the published one (its SHA-256 "
+                                            "differs), so the set isn't the published set")
+        self.assertEqual(B.data_hashes(B.load_set(data, SMALL_PLAN))[0], "unset")
+
+    def test_questions_go_into_the_key(self):
+        ids = B.load_set(write_data(self.tmpdir()), SMALL_PLAN).ids
+        qs = [{"id": i, "question": "What was the figure in case %s?" % i} for i in ids]
+        data = write_data(self.tmpdir(), questions=qs)
+        out = self.tmpdir() / "o"
+        B.generate(out, data, SMALL_PLAN)
+        key = json.loads((out / "key.json").read_text(encoding="utf-8"))["questions"]
+        self.assertEqual({i: k["question"] for i, k in key.items()}, {q["id"]: q["question"] for q in qs})
+        self.assertTrue(all(isinstance(k["copy_run"], int) for k in key.values()))
+        data = write_data(self.tmpdir(), questions=qs + [{"id": "q999", "question": "And this?"}])
+        with self.assertRaises(B.CheckFailed) as cm:
+            B.generate(self.tmpdir() / "o", data, SMALL_PLAN)
+        self.assertEqual(str(cm.exception), "bench_files_questions.json can't be read as the set's data (q999)")
+
+    def test_copy_run(self):
+        doc = "The trip takes 4 hours from the car park to the cabin."
+        self.assertEqual(B.copy_run("How long does the trip take from the car park?", doc), 4)   # from the car park
+        self.assertEqual(B.copy_run("Nothing here matches", doc), 0)
+        self.assertEqual(B.copy_run("THE TRIP TAKES", doc), 3)
+        self.assertEqual(B.copy_run('Order "OR-07-1234" is set?', "Order: OR-07-1234 is set", "OR-07-1234"), 4)
+        self.assertEqual(B.copy_run('Order "OR-07-1234" is set?', "Order: OR-07-1234 is set"), 6)
+        self.assertEqual(B.copy_run('Where is "OR-07-1234" set?', "Order: OR-07-1234 is set", "OR-07-1234"), 1)
+
+
+def run_result(label, **kw):
+    """A finished run's result as run writes it, invented, with real models on the published set."""
+    groups = {"kind": ["lookalike", "deep", "other", "literal"], "pair": ["no>no", "en>en", "no>en", "en>no"],
+              "format": ["pdf", "pdf", "file", "file"]}
+    ranks = {"fast": [1, 2, 0, 5], "exact": [3, 1, 1, 0], "fused": [1, 1, 2, 7], "full": None}
+    quality = {ph: B.quality_of(ranks[ph], groups) for ph in ("fast", "exact", "fused")}
+    r = {"contract": "hayfind-bench-files", "version": 1, "run": label, "fake_models": False,
+         "started_utc": "2026-12-10T08:00:00Z", "ended_utc": "2026-12-10T09:00:00Z", "wall_s": 3600.0,
+         "machine": {"model": "Mac16,7", "chip": "Apple M4 Pro", "memory_gb": 48, "macos": "27.1",
+                     "macos_build": "27B1", "arch": "arm64"},
+         "hayfind": {"wheel_sha256": "a" * 64, "version": "0.1.5"},
+         "tools": {"pdftotext": "26.01.0", "pdfinfo": "26.01.0"},
+         "dataset": {"set": "hayfind-files-1", "corpus_sha256": "c" * 64, "text_sha256": "d" * 64,
+                     "questions_sha256": "e" * 64, "ids_sha256": "f" * 64, "hashes_match": "match", "documents": 392,
+                     "pdfs": 162, "files": 230, "questions": 4},
+         "profile": {"tier": "small", "embedder": "f2llm-v2-0.6b", "reranker": None, "gpu_lock": "the test home's own"},
+         "install": {"measured": None, "sizes_kib": None}, "index": {}, "groups": groups,
+         "search": {"fast": {"mode": "fast", "queries": 4, "per_query": [{"id": "q001", "client_ms": 10.0,
+                                                                         "server_ms": 8.0}]}},
+         "ranks": ranks, "quality": quality, "notes": [], "script_sha256": "b" * 64}
+    r.update(kw)
+    return r
+
+
+class TestMeasures(Script):
+    def test_ranks_on_canned_lists(self):
+        self.assertEqual(B.rank_of(["a", "b", "c"], "b"), 2)
+        self.assertEqual(B.rank_of(["a", "b"], "z"), 0)
+        m = B.measures([1, 2, 0, 11, 5])
+        self.assertEqual(m, {"mrr": round((1 + 0.5 + 1 / 11.0 + 0.2) / 5, 4), "mrr@10": round(1.7 / 5, 4),
+                             "recall@1": 0.2, "recall@5": 0.6, "recall@10": 0.6})
+        self.assertEqual(B.measures([]), {k: None for k in ("mrr", "mrr@10", "recall@1", "recall@5", "recall@10")})
+        q = B.quality_of([1, 0, 3, 2], {"kind": ["deep", "deep", "other", "literal"],
+                                        "pair": ["no>no", "en>no", "no>no", "en>en"],
+                                        "format": ["pdf", "pdf", "file", "file"]})
+        self.assertEqual(q["kind"]["deep"]["mrr"], 0.5)
+        self.assertIsNone(q["kind"]["lookalike"]["mrr"])
+        self.assertEqual(q["format"]["file"]["recall@1"], 0.0)
+        self.assertEqual(q["pair"]["no>no"]["mrr"], round((1 + 1 / 3.0) / 2, 4))
+
+    def test_fuse(self):
+        self.assertEqual(B.fuse(["a", "b", "c"], ["c", "d"]), ["c", "a", "b", "d"])
+        self.assertEqual(B.fuse(["x", "y"], ["y", "x"]), ["x", "y"])           # a tie: the better fast rank first
+        self.assertEqual(B.fuse([], ["b", "a"]), ["b", "a"])
+        self.assertEqual(B.fuse([], []), [])
+        many = ["d%02d" % i for i in range(50)]
+        self.assertEqual(len(B.fuse(many, ["e%02d" % i for i in range(50)])), 100)
+
+
+class TestCompare(Script):
+    LISTS = {"A better": ([1.0] * 30, [0.5] * 30), "B better": ([0.25] * 20 + [1.0], [1.0] * 20 + [0.5]),
+             "no measurable difference": ([1.0, 0.5, 0.2, 0.0] * 5, [0.5, 1.0, 0.2, 0.1] * 5),
+             "all ties": ([0.5, 1.0, 0.0] * 4, [0.5, 1.0, 0.0] * 4), "an empty group": ([], [])}
+
+    def test_the_same_as_hayfind_report(self):
+        for name, (a, b) in self.LISTS.items():
+            self.assertEqual(B.compare(a, b), report.compare(a, b), name)
+        self.assertEqual(B.compare(*self.LISTS["A better"])["verdict"], "A better")
+        self.assertEqual(B.compare(*self.LISTS["B better"])["verdict"], "B better")
+        self.assertEqual(B.compare(*self.LISTS["all ties"])["verdict"], "no measurable difference")
+        self.assertEqual(B.compare(*self.LISTS["an empty group"])["verdict"], "no data")
+
+    def test_two_runs(self):
+        a = run_result("run-a")
+        b = run_result("run-b", profile={"tier": "small", "embedder": "voyage-4-nano", "reranker": None,
+                                         "gpu_lock": "the test home's own"},
+                       ranks={"fast": [2, 2, 1, 0], "exact": [1, 1, 1, 1], "fused": [1, 1, 1, 1], "full": None})
+        lines = B.compare_runs([a, b]).split("\n")
+        self.assertEqual(lines[0], "Paired by question, fast mode: run-a (f2llm-v2-0.6b) against run-b "
+                                   "(voyage-4-nano), 4 questions. Difference is run-a's MRR minus run-b's.")
+        self.assertEqual(lines[1], "")
+        self.assertEqual(lines[2], "| Questions | n | MRR, run-a | MRR, run-b | Difference | 95% interval | Better for "
+                                   "run-a | Better for run-b | Sign test p | Verdict |")
+        self.assertEqual(lines[3], "|---|---|---|---|---|---|---|---|---|---|")
+        self.assertEqual([ln.split(" | ")[0][2:] for ln in lines[4:]],
+                         ["All", "PDF answers", "File answers", "Look-alikes", "Deep in a long PDF", "Other words",
+                          "Exact string", "Norwegian, Norwegian", "English, English", "Norwegian, English",
+                          "English, Norwegian"])
+        c = report.compare([1.0, 0.5, 0.0, 0.2], [0.5, 0.5, 1.0, 0.0])
+        self.assertEqual(lines[4], "| All | 4 | 0.425 | 0.500 | %+.3f | [%+.3f, %+.3f] | 2 | 1 | %.3f | no measurable "
+                                   "difference |" % (c["d_mrr"], c["lo"], c["hi"], c["p"]))
+        one = B.compare_runs([a, run_result("run-c", groups={"kind": ["deep"] * 4, "pair": ["no>no"] * 4,
+                                                             "format": ["pdf"] * 4})])
+        self.assertIn("| Look-alikes | 1 |", one)                      # the groups are the first run's
+
+    def test_refusals(self):
+        a = run_result("run-a")
+        for runs in ([a], [a, a, a]):
+            with self.assertRaises(B.CheckFailed) as cm:
+                B.compare_runs(runs)
+            self.assertEqual(str(cm.exception), "give compare two runs: two result files, or set files that hold two "
+                                                "runs between them")
+        other = run_result("run-b")
+        other["dataset"] = dict(other["dataset"], corpus_sha256="9" * 64)
+        with self.assertRaises(B.CheckFailed) as cm:
+            B.compare_runs([a, other])
+        self.assertEqual(str(cm.exception), "run-a and run-b ran on other questions or another set, so they don't "
+                                            "compare")
+        exact_only = run_result("run-b", ranks={"fast": None, "exact": [1, 1, 1, 1], "fused": None, "full": None})
+        with self.assertRaises(B.CheckFailed) as cm:
+            B.compare_runs([a, exact_only])
+        self.assertEqual(str(cm.exception), "run-b has no fast phase to compare")
+
+    def test_the_command_line(self):
+        d = self.tmpdir()
+        (d / "a.json").write_text(json.dumps(run_result("run-a")), encoding="utf-8")
+        (d / "set.json").write_text(json.dumps({"contract": "hayfind-bench-files-set", "version": 1,
+                                                "runs": [run_result("run-b"), run_result("run-c")]}), encoding="utf-8")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(B.main(["compare", str(d / "set.json")]), 0)
+        self.assertTrue(out.getvalue().startswith("Paired by question, fast mode: run-b (f2llm-v2-0.6b) against run-c"))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(B.main(["compare", str(d / "a.json"), str(d / "set.json")]), 1)
+        self.assertEqual(err.getvalue(), "bench: failed: give compare two runs: two result files, or set files that "
+                                         "hold two runs between them\n")
+
+
+class TestGrade(Script):
+    def test_the_rule(self):
+        forms = B.amount_forms(231840)
+        for answer in ("It was 2,318.40 kr.", "2 318.40", "2318.40", "kr 2 318,40", "NOK 2" + chr(0xA0) + "318,40",
+                       "2" + chr(0x202F) + "318,40"):
+            self.assertTrue(B.holds(answer, forms), answer)
+        self.assertFalse(B.holds("1750", ["750"]))
+        self.assertFalse(B.holds("120 %", ["20 %"]))
+        self.assertTrue(B.holds("about 20 % of it", ["20 %"]))
+        self.assertFalse(B.holds("2318,401", forms))
+        self.assertFalse(B.holds("x2318,40", forms))
+        self.assertTrue(B.holds("(2318,40)", forms))
+        decomposed = unicodedata.normalize("NFD", "Forfall " + AA + "PEN")
+        self.assertTrue(B.holds(decomposed, ["forfall " + AA + "pen"]))
+        self.assertTrue(B.holds("Strasse 4", ["Stra" + chr(0xDF) + "e 4"]))
+        self.assertTrue(B.holds("the code is OR-07-1234.", ["OR-07-1234"]))
+        self.assertFalse(B.holds("the code is OR-07-12345", ["OR-07-1234"]))
+        self.assertEqual(B.normalise("  2,318.40   KR "), "2318.40 kr")
+        self.assertEqual(B.normalise("14.03.2025"), "14.03.2025")
+        self.assertEqual(B.normalise("1 234 567,89"), "1234567,89")
+
+    def setUp(self):
+        super().setUp()
+        self.out = self.tmpdir() / "set"
+        B.generate(self.out, write_data(self.tmpdir()), SMALL_PLAN)
+        self.key = json.loads((self.out / "key.json").read_text(encoding="utf-8"))["questions"]
+
+    def answers(self, rows, raw=None):
+        p = self.tmpdir() / "answers.jsonl"
+        p.write_text(raw if raw is not None else "".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+        return p
+
+    def test_facts_kept(self):
+        ids = sorted(self.key)
+        rows = [{"id": i, "answer": "It says %s." % self.key[i]["fact"]["accept"][-1]} for i in ids[:10]]
+        rows.append({"id": ids[10], "answer": "I can't tell."})
+        lines = B.grade(self.out, self.answers(rows)).split("\n")
+        self.assertEqual(lines[:4], ["Facts kept, of the answers in answers.jsonl (an answer missing counts as not "
+                                     "kept):", "", "| Questions | n | Kept | Share |", "|---|---|---|---|"])
+        self.assertEqual(lines[4], "| All | 20 | 10 | 0.500 |")
+        chat = [i for i in ids if self.key[i]["chat"]]
+        kept_chat = sum(1 for i in chat if i in ids[:10])
+        self.assertEqual(lines[5], "| Chat questions | %d | %d | %.3f |" % (len(chat), kept_chat,
+                                                                          kept_chat / float(len(chat))))
+        labels = [ln.split(" | ")[0][2:] for ln in lines[6:]]
+        self.assertEqual(labels, ["PDF answers", "File answers", "Look-alikes", "Deep in a long PDF", "Other words",
+                                  "Exact string", "Norwegian, Norwegian", "English, English", "Norwegian, English",
+                                  "English, Norwegian"])
+
+    def test_refusals(self):
+        with self.assertRaises(B.CheckFailed) as cm:
+            B.grade(self.out, self.answers([{"id": "q001", "answer": "x"}, {"id": "q777", "answer": "y"}]))
+        self.assertEqual(str(cm.exception), "answers.jsonl answers 1 questions the set doesn't have, such as q777")
+        for raw in ('{"id": "q001"}\n', "not json\n", '["q001", "x"]\n', '{"id": 1, "answer": "x"}\n'):
+            with self.assertRaises(B.CheckFailed) as cm:
+                B.grade(self.out, self.answers(None, raw='\n{"id": "q002", "answer": "x"}\n' + raw))
+            self.assertEqual(str(cm.exception), 'line 3 of answers.jsonl isn\'t a JSON object with an "id" and an '
+                                                '"answer"')
+        empty = self.tmpdir()
+        with self.assertRaises(B.CheckFailed) as cm:
+            B.grade(empty, self.answers([]))
+        self.assertEqual(str(cm.exception), "%s holds no key.json: give grade the folder generate wrote" % empty)
+        self.assertEqual(sorted(os.listdir(str(self.out))), ["MANIFEST.json", "cards.json", "corpus", "key.json"])
+
+
+class TestCombine(Script):
+    """combine: the one published file of several runs (refusals as test_s_bench_scifact's), and table reading it."""
+
+    def setUp(self):
+        super().setUp()
+        self.tmp = self.tmpdir()
+        self.home = str(self.tmp / "acct")
+        os.makedirs(self.home)
+
+    def put(self, folder, result):
+        d = self.tmp / folder
+        d.mkdir()
+        (d / "result.json").write_text(json.dumps(result, indent=1, sort_keys=True), encoding="utf-8")
+        return str(d / "result.json")
+
+    def combine(self, paths, names=(), refuse=()):
+        return B.combine(paths, self.tmp / "set.json", refuse=refuse, home=self.home, names=list(names))
+
+    def refused(self, result, names=(), refuse=(), says=None):
+        with self.assertRaises(B.CheckFailed) as cm:
+            self.combine([self.put("out-%d" % len(os.listdir(str(self.tmp))), result)], names, refuse)
+        self.assertFalse((self.tmp / "set.json").exists())
+        if says:
+            self.assertIn(says, str(cm.exception))
+        return str(cm.exception)
+
+    def test_one_set_in_label_order_with_sorted_keys(self):
+        paths = [self.put("o1", run_result("pro-small")), self.put("o2", run_result("pro-large"))]
+        self.assertEqual(self.combine(paths), ["pro-large", "pro-small"])
+        text = (self.tmp / "set.json").read_text(encoding="utf-8")
+        doc = json.loads(text)
+        self.assertEqual((doc["contract"], doc["version"]), ("hayfind-bench-files-set", 1))
+        self.assertEqual(doc["runs"][0], run_result("pro-large", started_utc="2026-12-10", ended_utc="2026-12-10"))
+        self.assertEqual(text, json.dumps(doc, ensure_ascii=False, indent=1, sort_keys=True) + "\n")
+        self.assertIsNone(B.TIME_OF_DAY.search(text))
+
+    def test_refusals(self):
+        self.refused(run_result("x", fake_models=True), says="is a run with fake models (or doesn't say)")
+        self.refused(run_result("x", contract="hayfind-bench-other"), says="contract")
+        self.refused(run_result("x", version=2), says="is version 2 of the result, not 1")
+        self.refused(run_result("x", failed="CheckFailed: embed exited 1"), says="is a run that failed")
+        self.refused(run_result(""), says="has no run label")
+        msg = self.refused(run_result("x", dataset=dict(run_result("x")["dataset"], hashes_match="unset")))
+        self.assertTrue(msg.endswith("/result.json ran on another set than the published one"), msg)
+        self.refused(run_result("x", notes=["ran 2026-01-02 09:15"]), says="names a time of day")
+        self.refused(run_result("x", notes=["in %s/bench" % self.home]), says="names a path")
+        self.refused(run_result("x", notes=["by standinacct"]), names=["standinacct"], says="names a name")
+        self.refused(run_result("x", notes=["on other-mac-9"]), refuse=["Other-Mac-9"], says="names a name")
+        r = run_result("x")
+        r["search"]["fast"]["per_query"][0]["question"] = "a question"
+        self.assertIn('under the key "question"', self.refused(r, says="query's text"))
+        paths = [self.put("a", run_result("same")), self.put("b", run_result("same"))]
+        with self.assertRaises(B.CheckFailed) as cm:
+            self.combine(paths)
+        self.assertIn("both labelled same", str(cm.exception))
+        paths = [self.put("m1", run_result("one")),
+                 self.put("m2", run_result("two", machine=dict(run_result("x")["machine"], chip="Apple M2")))]
+        with self.assertRaises(B.CheckFailed) as cm:
+            self.combine(paths)
+        self.assertEqual(str(cm.exception), "the runs come from more than one Mac: give combine the runs of one Mac")
+        self.assertFalse((self.tmp / "set.json").exists())
+        (self.tmp / "set.json").write_text("{}", encoding="utf-8")
+        with self.assertRaises(B.Refused):
+            self.combine([self.put("ok", run_result("ok"))])
+
+    def test_table(self):
+        lines = B.table([run_result("pro-small", notes=["the set or its data files aren't the published ones "
+                                                         "(--accept-other-data)"])]).split("\n")
+        self.assertEqual(lines[0], "pro-small: Apple M4 Pro, 48 GB, Mac16,7, macOS 27.1; hayfind 0.1.5; "
+                                   "pdftotext 26.01.0; f2llm-v2-0.6b")
+        self.assertEqual(lines[1:4], ["", "| Mode | MRR | MRR@10 | Recall@1 | Recall@5 | Recall@10 |",
+                                      "|---|---|---|---|---|---|"])
+        self.assertEqual(lines[4], "| fast | 0.425 | 0.425 | 0.250 | 0.750 | 0.750 |")
+        self.assertEqual([ln.split(" |")[0] for ln in lines[5:7]], ["| exact", "| fused"])
+        self.assertEqual(lines[7:10], ["", "| Questions | n | fast | exact | fused |", "|---|---|---|---|---|"])
+        self.assertEqual(lines[10], "| All | 4 | 0.425 | 0.583 | 0.661 |")
+        self.assertEqual(lines[11], "| PDF answers | 2 | 0.750 | 0.667 | 1.000 |")
+        self.assertEqual(len(lines), 10 + 11 + 2)
+        self.assertEqual(lines[-1], "the set or its data files aren't the published ones (--accept-other-data)")
+        full = run_result("pro-large", profile={"tier": "large", "embedder": "nemotron3-8b",
+                                                "reranker": "nemotron35-rerank-8b", "gpu_lock": "shared"})
+        full["ranks"]["full"] = [1, 1, 1, 1]
+        full["quality"]["full"] = B.quality_of([1, 1, 1, 1], full["groups"])
+        text = B.table([full])
+        self.assertIn("| full | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |", text)
+        self.assertIn("| Questions | n | fast | exact | fused | full |", text)
+        self.assertIn("nemotron3-8b + nemotron35-rerank-8b", text)
+        self.assertIn("pro\\_x", B.table([run_result("pro_x")]))
+
+
+@unittest.skipUnless(have("pdftotext"), "needs poppler's pdftotext")
+class TestPdftotextReadsEveryFact(Script):
+    def test_every_pdf_fact_line(self):
+        s = fixture_set()
+        corpus = self.tmpdir() / "corpus"
+        B.write_set(s, corpus)
+        self.assertEqual(B.pdf_facts_read(s, have("pdftotext"), corpus), (0, 225))
+        for d in s.docs:
+            if d.format != "pdf" or not d.fact_at:
+                continue
+            out = subprocess.run([have("pdftotext"), "-enc", "UTF-8", str(corpus / d.path), "-"], capture_output=True,
+                                 timeout=120, check=True).stdout.decode("utf-8")
+            text = " ".join(unicodedata.normalize("NFC", out).split())
+            for at in d.fact_at.values():
+                self.assertIn(" ".join(at["line"].split()), text, d.path)
+
+
+class TestCommandLine(Script):
+    def test_run_keeps_its_options_and_defaults(self):
+        ap = B.build_parser()
+        sub = next(a for a in ap._actions if isinstance(a, argparse._SubParsersAction))
+        self.assertEqual(sorted(sub.choices), ["combine", "compare", "generate", "grade", "run", "table"])
+        run = sub.choices["run"]
+        opts = sorted(o for a in run._actions for o in a.option_strings if o.startswith("--"))
+        self.assertEqual(opts, ["--accept-other-data", "--embedder", "--fake-models", "--gpu-lock-dir",
+                                "--hayfind-src", "--help", "--hub-from", "--label", "--no-sandbox", "--out",
+                                "--python-from", "--share-gpu-lock", "--test-home", "--tier", "--uv", "--uv-cache-from",
+                                "--venv-python", "--wheel"])
+        a = run.parse_args(["--test-home", "/tmp/x", "--tier", "small", "--label", "l", "--out", "/tmp/o"])
+        self.assertEqual((a.sandbox, a.accept_other_data, a.embedder, a.fake_models, a.share_gpu_lock),
+                         (True, False, None, False, False))
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                run.parse_args(["--test-home", "/tmp/x", "--tier", "exact", "--label", "l", "--out", "/tmp/o"])
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as cm:
+            B.main(["run", "--test-home", "/tmp/x", "--tier", "small", "--label", "l", "--out", "/tmp/o"])
+        self.assertEqual(cm.exception.code, 2)
+        self.assertIn("give --wheel (a real install) or --fake-models (with --hayfind-src and --venv-python)",
+                      err.getvalue())
+
+    def test_no_command_prints_the_help(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(B.main([]), 2)
+        self.assertIn("hayfind on a set of files and PDFs this script makes", out.getvalue())
+
+    def test_the_tier_and_its_models(self):
+        src = str(PKG.parent)
+        self.assertEqual(B.tier_models("small", src=src)[:2], ("f2llm-v2-0.6b", None))
+        self.assertEqual(B.tier_models("small", "voyage-4-nano", src=src)[:2], ("voyage-4-nano", None))
+        emb, rr, repos = B.tier_models("large", src=src)
+        self.assertEqual((emb, rr), ("nemotron3-8b", "nemotron35-rerank-8b"))
+        self.assertEqual(sorted(repos), ["nemotron3-8b", "nemotron35-rerank-8b"])
+        with self.assertRaises(B.CheckFailed) as cm:
+            B.tier_models("medium", "voyage-4-nano", src=src)
+        self.assertEqual(str(cm.exception), "tier medium runs f2llm-v2-4b, not voyage-4-nano")
+        with self.assertRaises(B.CheckFailed) as cm:
+            B.tier_models("small", src=self.tmpdir())
+        self.assertIn("(its hayfind/tiers.json can't be read)", str(cm.exception))
+        self.assertEqual(B.moved_from_of("f2llm-v2-0.6b", "no/such-repo", src=src), None)
+
+    def test_the_module_says_what_it_is(self):
+        self.assertTrue(B.__doc__.startswith("bench_files.py: how well hayfind finds the right file or PDF"))
+        self.assertTrue(SCRIPT.read_bytes().isascii())
