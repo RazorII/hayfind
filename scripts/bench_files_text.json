@@ -7107,7 +7107,7 @@
      "options": [
       "Nettkjøp Bokhylla Forlag",
       "Nettkjøp Tindeutstyr",
-      "Nettkjøp Sjøsprøyt Sport",
+      "Nettkjøp Brenningsvik Sport",
       "Nettkjøp Hyssing Hobby"
      ],
      "type": "choice"
@@ -7168,7 +7168,7 @@
      "options": [
       "Nettkjøp Bokhylla Forlag",
       "Nettkjøp Tindeutstyr",
-      "Nettkjøp Sjøsprøyt Sport",
+      "Nettkjøp Brenningsvik Sport",
       "Nettkjøp Hyssing Hobby"
      ],
      "type": "choice"
@@ -11925,7 +11925,7 @@
      "options": [
       "Delelageret Hvitevarer AS",
       "Reservedelsbua AS",
-      "Maskindeler Nord AS"
+      "Delekroken Nord AS"
      ],
      "type": "choice"
     },
@@ -12158,7 +12158,7 @@
     },
     "rorlegger": {
      "options": [
-      "Rørkompaniet Sør AS",
+      "Rørlosen Sør AS",
       "Vannveien VVS AS",
       "Lekkasjegutta AS"
      ],
@@ -13088,7 +13088,7 @@
     },
     "venue": {
      "options": [
-      "Hollybrook Arts Centre",
+      "Sallowfold Arts Centre",
       "Wexcombe Assembly Rooms",
       "Marlpit Chapel Hall"
      ],
@@ -14061,7 +14061,7 @@
     "cafe": {
      "options": [
       "The Salt Loft",
-      "Kittiwake Kitchen",
+      "Larkhythe Kitchen",
       "The Tidewrack"
      ],
      "type": "choice"
@@ -15705,9 +15705,9 @@
    "slots": {
     "cabin": {
      "options": [
-      "Hazelgarth Cabin",
+      "Larchgill Cabin",
       "Pinewhistle Lodge",
-      "Birchcroft Cabin"
+      "Rowanscar Cabin"
      ],
      "type": "choice"
     },
@@ -16170,7 +16170,7 @@
     },
     "gutterfirm": {
      "options": [
-      "Kittle Roofing",
+      "Tilecombe Roofing",
       "Eavesbright Gutters",
       "Cobweather Roof Repairs"
      ],
@@ -16265,7 +16265,7 @@
     "garage": {
      "options": [
       "Pellow Lane Garage",
-      "Ashcombe Motor Works",
+      "Hessmoor Motor Works",
       "Ferngate Autos"
      ],
      "type": "choice"
@@ -22805,7 +22805,7 @@
     },
     "routermodel": {
      "options": [
-      "Fjordlinje Pro",
+      "Skjærnett Pro",
       "Havgap Max",
       "Skjergard Plus"
      ],
@@ -27072,7 +27072,7 @@
    "id": "X-EN-12",
    "lang": "en",
    "lines": [
-    "From: Deliveries, Oakhaven Furniture <deliveries@example.com>",
+    "From: Deliveries, Beechmond Furniture <deliveries@example.com>",
     "To: home@example.com",
     "Date: {doc_date}",
     "Subject: Your delivery is booked",
@@ -27098,7 +27098,7 @@
     "",
     "Thanks,",
     "The Delivery Team",
-    "Oakhaven Furniture"
+    "Beechmond Furniture"
    ],
    "name_style": "descriptive",
    "path": "mail/sofa-delivery.txt",
@@ -27120,7 +27120,7 @@
      "options": [
       "Brackwold",
       "Quillmere",
-      "Tallowmere"
+      "Pellowmere"
      ],
      "type": "choice"
     },
@@ -27272,7 +27272,7 @@
    "id": "X-EN-14",
    "lang": "en",
    "lines": [
-    "From: Maintenance, Harbourline Lettings <maintenance@example.com>",
+    "From: Maintenance, Quaywell Lettings <maintenance@example.com>",
     "To: home@example.com",
     "Date: {doc_date}",
     "Subject: Repair request received",
@@ -27761,7 +27761,7 @@
     },
     "shop": {
      "options": [
-      "Coral Cove Aquatics",
+      "Minnowmere Aquatics",
       "Reedbank Pets",
       "Bluefin Corner"
      ],
@@ -32792,7 +32792,7 @@
     1
    ],
    "path": "reiser/togbillett-2025-04-11.pdf",
-   "sender": "Fjordbanen AS",
+   "sender": "Morvikbanen AS",
    "slots": {
     "dest": {
      "options": [
@@ -32833,7 +32833,7 @@
      "type": "date"
     }
    },
-   "title": "Togbillett Fjordbanen",
+   "title": "Togbillett Morvikbanen",
    "title_style": "specific"
   },
   {
@@ -33340,7 +33340,7 @@
     1
    ],
    "path": "reiser/ferje-2024-07-19.pdf",
-   "sender": "Sundferja AS",
+   "sender": "Tjeldferja AS",
    "slots": {
     "crossing": {
      "hi": 70,
@@ -33839,7 +33839,7 @@
    "slots": {
     "band": {
      "options": [
-      "Kvartetten Nordavind",
+      "Kvartetten Tindegry",
       "Skarvbandet",
       "Lyngheim Strykeorkester"
      ],
@@ -34433,7 +34433,7 @@
     2
    ],
    "path": "fritid/trening-medlemsavtale.pdf",
-   "sender": "Kraftverket Trening AS",
+   "sender": "Jernloftet Trening AS",
    "slots": {
     "joining": {
      "hi": 299,
@@ -35233,7 +35233,7 @@
     "shop": {
      "options": [
       "Kaibrinken",
-      "Torvhjørnet",
+      "Pumpehjørnet",
       "Stasjonsplassen"
      ],
      "type": "choice"
@@ -35310,7 +35310,7 @@
     1
    ],
    "path": "hus/flytting/faktura-flytting-2024.pdf",
-   "sender": "Flyttekompaniet Nordlys AS",
+   "sender": "Flyttelosen Nordlys AS",
    "slots": {
     "dist": {
      "hi": 180,
@@ -36208,8 +36208,8 @@
     },
     "frame": {
      "options": [
-      "Vesper Square",
-      "Nimbus Oval",
+      "Fieldfare Square",
+      "Brambling Oval",
       "Kestrel Slim",
       "Harbour Round"
      ],
@@ -36556,7 +36556,7 @@
      "options": [
       "Bastion Three Star",
       "Wardline Plus",
-      "Ironclad Snapsafe",
+      "Ironclad Tumblehold",
       "Tumbler Guard"
      ],
      "type": "choice"
@@ -37586,7 +37586,7 @@
     1
    ],
    "path": "scans/scan0063.pdf",
-   "sender": "Lantern Picturehouse",
+   "sender": "Lantern Picturehall",
    "slots": {
     "code": {
      "pattern": "LP-@@##-@@##",
@@ -37692,7 +37692,7 @@
     3
    ],
    "path": "contracts/storage-unit.pdf",
-   "sender": "Boxwell Self Storage",
+   "sender": "Binsworth Self Storage",
    "slots": {
     "fee": {
      "currency": "GBP",
@@ -37711,7 +37711,7 @@
      "type": "id"
     }
    },
-   "title": "Boxwell self storage licence",
+   "title": "Binsworth self storage licence",
    "title_style": "specific"
   },
   {
