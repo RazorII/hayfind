@@ -1,9 +1,12 @@
 """searchlog.py: the real-use log.
 
 Every search is a row in ~/.hayfind/log.db: the question, who asked and why, the scope, the vector
-order, the reranked order, what was shown. Outcomes come from `mark`, reads from `show`. A re-ask from the
-same session within 15 minutes that means nearly the same thing is marked `reworded` automatically, as a count
-only: an inferred mark never carries an answer, so only explicit marks enter the scored set replay and report use.
+order, the reranked order, what was shown. Outcomes come from `mark`; reads come from record_open: a show or
+an app's read, by the same asker and session within 15 minutes, of a document a full or fast search showed,
+kept in the opens table as the document's id and the time.
+A re-ask from the same session within
+15 minutes that means nearly the same thing is marked `reworded` automatically, as a count only: an
+inferred mark never carries an answer, so only explicit marks enter the scored set replay and report use.
 
 stdlib only (the server, the client and replay all call it); runs on /usr/bin/python3 3.9.6 and the venv.
 The log is private: nothing here prints a query except to the person who asked, and only the owner reads it

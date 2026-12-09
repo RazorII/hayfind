@@ -11,8 +11,7 @@ connection has --read-timeout seconds to send its request line, so a stuck clien
     {"v":1,"op":"ping"} · {"v":1,"op":"status"} · {"v":1,"op":"shutdown"}
     {"v":1,"op":"search","query":"…","mode":"full|fast|exact","scope":{…Scope…},"k":8,
      "asker":"claude-session","initiator":"owner","session_id":"…","log":true,"fallback_exact":false}
-    {"v":1,"op":"show","doc_id":"…","chunk":null,"asker":"cli","session_id":"…","log":true}
-    {"v":1,"op":"forget","doc_id":"…"}
+    {"v":1,"op":"show","doc_id":"…","chunk":null} · {"v":1,"op":"forget","doc_id":"…"}
     {"v":1,"op":"mark","search_id":12|"last","outcome":"used","docs":["1"],"found":null,"note":null,
      "asker":"cli","session_id":"…"} · {"v":1,"op":"history","limit":20}
 
