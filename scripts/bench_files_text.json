@@ -26851,7 +26851,7 @@
    "id": "X-EN-10",
    "lang": "en",
    "lines": [
-    "From: Waste Services, Ashcombe District Council <waste@example.com>",
+    "From: Waste Services, Dunstraith District Council <waste@example.com>",
     "To: home@example.com",
     "Date: {doc_date}",
     "Subject: Garden waste collections",
@@ -27120,7 +27120,7 @@
      "options": [
       "Brackwold",
       "Quillmere",
-      "Pellowmere"
+      "Morlenby"
      ],
      "type": "choice"
     },
@@ -36208,8 +36208,8 @@
     },
     "frame": {
      "options": [
-      "Fieldfare Square",
-      "Brambling Oval",
+      "Corlewin Square",
+      "Tavelby Oval",
       "Kestrel Slim",
       "Harbour Round"
      ],
