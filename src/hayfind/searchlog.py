@@ -131,14 +131,14 @@ COLUMNS = ("search_id", "ts", "asker", "initiator", "session_id", "query", "mode
            "timings", "notes", "prev_search_id", "prev_sim")
 
 
-def open_log(readonly=False):
+def open_log(readonly=False, busy_ms=30000):
     """log.db with WAL, busy_timeout 30000 and foreign keys on; creates the log schema. Like index.db, it
     never creates HOME (`hayfind setup` does, with the Time Machine exclusion, before private text lands)."""
     path = C.P.log_db
     if readonly:
         if not path.exists():
             raise FileNotFoundError("no search log at %s yet" % path)
-        db = sqlite3.connect("file:%s?mode=ro" % urllib.parse.quote(str(path)), uri=True, timeout=30)
+        db = sqlite3.connect("file:%s?mode=ro" % urllib.parse.quote(str(path)), uri=True, timeout=busy_ms / 1000.0)
         try:
             db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchall()
         except sqlite3.OperationalError:
@@ -147,16 +147,16 @@ def open_log(readonly=False):
             # (the server after every search), and a `.backup` copy put back by restore or cutover arrives
             # without them. A plain open recreates the -shm; nothing is migrated or written by a reader.
             db.close()
-            db = sqlite3.connect(str(path), timeout=30)
+            db = sqlite3.connect(str(path), timeout=busy_ms / 1000.0)
     else:
         if not C.HOME.is_dir():
             raise FileNotFoundError("%s doesn't exist: `hayfind setup` creates it, with its Time Machine exclusion"
                                     % C.HOME)
         if not path.exists():
             os.close(os.open(str(path), os.O_CREAT | os.O_WRONLY, 0o600))
-        db = sqlite3.connect(str(path), timeout=30)
+        db = sqlite3.connect(str(path), timeout=busy_ms / 1000.0)
         db.execute("PRAGMA journal_mode=WAL")
-    db.execute("PRAGMA busy_timeout=30000")
+    db.execute("PRAGMA busy_timeout=%d" % int(busy_ms))
     db.execute("PRAGMA foreign_keys=ON")
     if not readonly:
         have = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").fetchone()
@@ -418,10 +418,8 @@ def record_open(doc_id, asker, session_id, db=None):
     if own and not C.P.log_db.exists():
         return None
     ts = C.now_iso()
-    db = db or open_log()
+    db = db or open_log(busy_ms=1000)          # a busy log, even one to migrate, drops the read: never hold the server
     try:
-        if own:
-            db.execute("PRAGMA busy_timeout=1000")                # a busy log drops the read: never hold the server
         hit = None
         for sid, shown in db.execute(                          # seconds between the two times, offsets read
                 "SELECT search_id, shown FROM searches WHERE asker=? AND session_id IS ? AND mode IN ('full','fast') "

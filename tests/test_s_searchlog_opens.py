@@ -529,6 +529,33 @@ class TestBrokenLog(_Base):
         self.assertEqual(len(events("server_log_failed")), n + 1)
         self.assertEqual(opens(), [])
 
+    def test_a_busy_version_1_log_drops_the_read_rather_than_hold_the_server(self):
+        """A log still at version 1 (before its first writable open after the upgrade) that another writer holds:
+        the read gives up within about a second as for a version 2 log, before the log moves to version 2, and
+        once the log is free the next read moves it and is kept."""
+        make_v1_log([{"ts": ago(60), "asker": "cli", "query": "an old invented question", "mode": "full",
+                      "shown": [SHED]}])
+        plain = self.ask({"v": 1, "op": "show", "doc_id": SHED, "log": False})
+        n = len(events("server_log_failed"))
+        hold = sqlite3.connect(str(C.P.log_db), timeout=0)
+        try:
+            hold.execute("BEGIN IMMEDIATE")                       # another writer holds the log
+            t0 = time.monotonic()
+            with contextlib.redirect_stderr(io.StringIO()):
+                r = self.show(SHED)
+            took = time.monotonic() - t0
+        finally:
+            hold.rollback()
+            hold.close()
+        self.assertEqual(r, plain)
+        self.assertLess(took, 10, "a read waited %.1f s on a busy version 1 log" % took)
+        self.assertEqual(len(events("server_log_failed")), n + 1)
+        self.assertEqual(log_meta("schema_version"), "1")
+        self.assertEqual(opens(), [])
+        self.show(SHED)
+        self.assertEqual(log_meta("schema_version"), "2")
+        self.assertEqual(opens(), [(1, SHED)])
+
 
 class TestFrontEnds(_Base):
     def requests_of(self, argv, env):
