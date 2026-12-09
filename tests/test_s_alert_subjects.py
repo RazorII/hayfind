@@ -153,7 +153,7 @@ class TestEveryBackend(unittest.TestCase):
         prof = self.w.with_roots(*roots, notify=notify)
         r = self.w.hf("collect", "--json", HAYFIND_PROFILE=prof, HAYFIND_DRY_MAIL=None, _REC=self.rec,
                       _HAYFIND_OSASCRIPT=self.osascript)
-        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(r.returncode, 6, r.stdout + r.stderr)
         out = []
         for n in sorted(os.listdir(os.path.join(self.w.state, "logs"))):
             if n.startswith("events-"):
