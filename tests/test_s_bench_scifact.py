@@ -1,13 +1,14 @@
 """test_s_bench_scifact.py - scripts/bench_scifact.py, the SciFact benchmark: its metrics on hand-computed rankings
-(MRR@10 and the fused list among them), whole runs on a stand-in for hayfind's command line (the exact phase over
-300 queries, the fused list beside the search, --embedder and its refusal), the fetch on canned answers (no network; the cards' licence tag check and the data's own licences in the manifest),
-the corpus files and their id check on a three-abstract invented corpus, run's wheel path made absolute,
-the profile it writes (read back by hayfind's own config), the parsing of a canned search answer, the Mac readings'
-parsers, the result's privacy check, the table, every refusal, its collect step through the real command line
-with fake models (HAYFIND_FAKE_MODELS=1) on a stand-in corpus, the set file combine publishes (its refusals, the
-names it refuses, query texts against a stand-in data folder, its runs' dates and no time of day, the table it
-gives, no search-log shape), the script's own SHA-256 in every result, and run's
-options, which keep their names and defaults.
+(MRR@10 and the fused list among them), whole runs on a stand-in for hayfind's command line (the exact phase over 300
+queries and with no wait for the GPU lock, the fused list beside the search, --embedder and its refusal), the install
+sizes of the embedder given, the fetch on canned answers (no network; the cards' licence tag check and the data's own
+licences in the manifest), the corpus files and their id check on a three-abstract invented corpus, run's wheel path
+made absolute, the profile it writes (read back by hayfind's own config), the parsing of a canned search answer, the
+Mac readings' parsers, the result's privacy check, the table, every refusal, its collect step through the real command
+line with fake models (HAYFIND_FAKE_MODELS=1) on a stand-in corpus, the set file combine publishes (its refusals, the
+names it refuses, query texts against a stand-in data folder, its runs' dates and no time of day, the table it gives,
+no search-log shape), the script's own SHA-256 in every result, and run's options, which keep their names and
+defaults, and the help of --embedder and score.
 
     scripts/run-tests.sh test_s_bench_scifact
 
@@ -133,6 +134,13 @@ class TestMetrics(unittest.TestCase):
         self.assertEqual(B.mrr_at(["x9"] + ranked, {"a"}, 11), 1 / 11)
         self.assertEqual(B.mrr_at([], {"a"}), 0.0)
         self.assertEqual(B.mrr_at(["a"], set()), 0.0)
+
+    def test_score_rankings_counts_mrr_to_rank_10(self):
+        ten = ["x%d" % i for i in range(9)] + ["a"]
+        _means, per = B.score_rankings({"1": ten, "2": ["y"] + ten}, {"1": {"a"}, "2": {"a"}})
+        self.assertEqual(per["1"]["mrr@10"], 0.1)                              # rank 10 counts
+        self.assertEqual(per["2"]["mrr@10"], 0.0)                              # rank 11 doesn't
+        self.assertEqual(per["2"]["recall@50"], 1.0)
 
     def test_percentile_and_summary(self):
         self.assertEqual(B.percentile([1, 2, 3, 4], 50), 2.5)
@@ -342,6 +350,52 @@ class TestProfile(Temp):
         for p in (medium, other):
             got = config.effective(config.loads(json.dumps(p), source="bench"))     # hayfind's own reading
             self.assertEqual((got["tier"], got["models.embedder"]), (p["tier"], p["models"]["embedder"]))
+
+    def test_an_unknown_tier_is_refused_in_the_tiers_words(self):
+        with self.assertRaises(ValueError) as cm:
+            B.make_profile(str(self.tmp), "tiny")
+        self.assertEqual(str(cm.exception), "tier is small, medium or large")
+
+
+@needs_script
+class TestInstallSizes(Temp):
+    """install_sizes measures the models the run's profile names: the embedder given with --embedder, not the tier's
+    own. The installed package's tiers.json and the model snapshots are invented stand-ins in a temp test home."""
+
+    MODELS = {"f2llm-v2-0.6b": ("example-org/model-one", "1" * 40, 3, 1000),
+              "voyage-4-nano": ("example-org/model-two", "2" * 40, 4, 2000),
+              "nemotron3-8b": ("example-org/model-three", "3" * 40, 5, 3000),
+              "nemotron35-rerank-8b": ("example-org/model-four", "4" * 40, 6, 4000)}
+
+    def sizes(self, tier, embedder):
+        th = self.tmp / ("th-%s-%s" % (tier, embedder))
+        pkg = th / ".local" / "share" / "uv" / "tools" / "hayfind" / "lib" / "python3.9" / "site-packages" / "hayfind"
+        pkg.mkdir(parents=True)
+        (pkg / "tiers.json").write_text(json.dumps({"models": {
+            k: {"download": {"repo": r, "revision": rev, "files": f, "bytes": b}}
+            for k, (r, rev, f, b) in self.MODELS.items()}}), encoding="utf-8")
+        hub = th / ".cache" / "huggingface" / "hub"
+        for n, (repo, rev, _f, _b) in enumerate(sorted(self.MODELS.values())):
+            snap = hub / ("models--" + repo.replace("/", "--")) / "snapshots" / rev
+            snap.mkdir(parents=True)
+            (snap / "weights.bin").write_bytes(b"w" * 8192 * (n + 1))
+        state = th / ".hayfind"
+        state.mkdir()
+        runner = SimpleNamespace(th=str(th), state=str(state), embedder=embedder, a=SimpleNamespace(tier=tier))
+        runner.download_fact = lambda key: B.Runner.download_fact(runner, key)
+        return B.Runner.install_sizes(runner)
+
+    def test_the_models_are_the_profiles(self):
+        for tier, embedder, want in (("small", "voyage-4-nano", ["voyage-4-nano"]),
+                                     ("small", "f2llm-v2-0.6b", ["f2llm-v2-0.6b"]),
+                                     ("large", "nemotron3-8b", ["nemotron3-8b", "nemotron35-rerank-8b"])):
+            with self.subTest(tier=tier, embedder=embedder):
+                got = self.sizes(tier, embedder)["models"]
+                self.assertEqual(sorted(got), want)
+                for key in want:
+                    _repo, _rev, files, size = self.MODELS[key]
+                    self.assertEqual((got[key]["download_files"], got[key]["download_bytes"]), (files, size))
+                    self.assertGreater(got[key]["snapshot_kib"], 0)
 
     def test_the_tiers_are_the_packages(self):
         tiers = {t["name"]: t for t in json.loads((PKG / "tiers.json").read_text(encoding="utf-8"))["tiers"]}
@@ -845,8 +899,8 @@ class TestTheExactPhaseAndTheFusedList(unittest.TestCase):
         self.assertEqual(len(searches), 600)                  # the full phase's 300, then the exact phase's
         self.assertEqual(searches[300:], exact)
         before = r.calls[:r.calls.index(exact[0])]
-        self.assertEqual(before[-3:], [["server", "status"], ["server", "stop"], ["gpu", "wait-free", "--timeout",
-                                                                                  str(B.GPU_WAIT_S)]])
+        self.assertEqual(before[-2:], [["server", "status"], ["server", "stop"]])     # cold, and no GPU wait
+        self.assertEqual([c for c in r.calls[r.calls.index(searches[299]):] if c[:1] == ["gpu"]], [])
         phase = r.result["search"]["exact"]
         self.assertEqual((phase["mode"], phase["queries"], phase["modes_used"]), ("exact", 300, {"exact": 300}))
         lines = self.out("small", "answers-exact.jsonl").read_text(encoding="utf-8").splitlines()
@@ -918,6 +972,49 @@ class TestTheExactPhaseAndTheFusedList(unittest.TestCase):
             self.assertEqual(got, [{"answers": "answers-fused.jsonl", "quality": r.result["fused"]["quality"]},
                                    {"answers": "answers-exact.jsonl",
                                     "quality": r.result["search"]["exact"]["quality"]}])
+
+
+class HeldDuringExact(InProcess):
+    """InProcess, with the GPU lock held by another process all through the exact phase: hayfind's `gpu wait-free`
+    gives up (exit 1) then. Every command is recorded with the phase it ran in."""
+
+    def call(self, argv, name, env=None, timeout=None, on_line=None):
+        args = [str(x) for x in argv[4:]]
+        self.phased.append((self.phase, args))
+        if args[:2] == ["gpu", "wait-free"] and self.phase == "search-exact":
+            self.calls.append(args)
+            pr = B.Proc()
+            pr.rc, pr.wall_s, pr.max_rss_mb = 1, 0.001, 1.0
+            return pr
+        return InProcess.call(self, argv, name, env, timeout, on_line)
+
+
+@needs_script
+class TestTheExactPhaseTakesNoGpuLock(Temp):
+    """hayfind's exact search takes no GPU lock and loads no model, so the exact phase never waits for the lock: a
+    lock another process holds through it doesn't fail the run. The phases that search by meaning still wait."""
+
+    def test_a_lock_held_through_the_exact_phase(self):
+        for tier in ("small", "large"):
+            with self.subTest(tier=tier):
+                r = type("Run", (HeldDuringExact, B.Runner), {})(
+                    run_args(self.tmp, write_data(self.tmp / ("data-" + tier)), tier, label=tier))
+                r.calls, r.phased = [], []
+                with contextlib.redirect_stderr(io.StringIO()):
+                    result = r.run()
+                self.assertNotIn("failed", result)
+                self.assertTrue((Path(r.a.out) / "result.json").is_file())
+                self.assertFalse((Path(r.a.out) / "result-failed.json").exists())
+                self.assertEqual((result["search"]["exact"]["queries"], result["search"]["exact"]["busy_retries"]),
+                                 (2, 0))
+                self.assertIn("fused", result)
+                waits = [p for p, args in r.phased if args[:2] == ["gpu", "wait-free"]]
+                self.assertNotIn("search-exact", waits)
+                by_meaning = ["search-full", "search-fast"] if tier == "large" else ["search-full"]
+                self.assertEqual([p for p in waits if p.startswith("search-")], by_meaning)
+                exact = [args for p, args in r.phased if p == "search-exact"]
+                self.assertEqual([a for a in exact if a[:1] == ["gpu"]], [])
+                self.assertEqual(len([a for a in exact if a[:1] == ["search"]]), 2)
 
 
 @needs_script
@@ -1459,6 +1556,14 @@ class TestCommandLineOptions(unittest.TestCase):
         tier = [a.help for a in subs["run"]._actions if a.dest == "tier"][0]
         for t in B.TIERS.values():
             self.assertIn(t["embedder"], tier)
+
+    def test_the_embedder_and_score_help(self):
+        ap = B.build_parser()
+        sub = [a for a in ap._actions if isinstance(a, argparse._SubParsersAction)][0]
+        helps = {a.dest: a.help for a in sub._choices_actions}
+        self.assertEqual(helps["score"], "nDCG@10, Recall@10, Recall@50 and MRR@10 of answers files")
+        embedder = [a.help for a in sub.choices["run"]._actions if a.dest == "embedder"][0]
+        self.assertEqual(embedder, "another embedder the tier offers (small: voyage-4-nano)")
 
 
 if __name__ == "__main__":

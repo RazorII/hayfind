@@ -1246,14 +1246,15 @@ class Runner(object):
         self.server_stop(env)
         rankings, per, busy, modes, reranked = {}, [], 0, {}, 0
         qids = sorted(queries, key=_id_key)
+        gpu = mode != "exact"                       # an exact search loads no model and takes no GPU lock (exact.py)
         for i, qid in enumerate(qids):
-            if i == 0:
+            if i == 0 and gpu:
                 self.wait_gpu(env)
             argv = self.hayfind("search", "--json", "--no-log", "-k", str(K)) \
                 + {"fast": ["--fast"], "exact": ["--exact"]}.get(mode, []) + ["--", queries[qid]]
             for _try in range(SEARCH_BUSY_TRIES):
                 pr = self.call(argv, "search-%s-%s" % (phase, qid), env=env, timeout=1800)
-                if pr.rc == 4 and "busy" in pr.err:
+                if gpu and pr.rc == 4 and "busy" in pr.err:
                     busy += 1
                     self.wait_gpu(env)
                     continue
