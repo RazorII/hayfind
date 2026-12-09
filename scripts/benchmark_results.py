@@ -226,11 +226,9 @@ def _row(cells):
 
 
 def scifact_fused(r):
-    """A SciFact run's fused list (version 2): `fused` beside `search`, as the script's schema puts it, or inside
-    `search`; None when the run has none."""
+    """A SciFact run's fused list (version 2): `fused` beside `search`, where the script's schema puts it, and only
+    there; None when the run has none."""
     f = r.get("fused")
-    if not isinstance(f, dict):
-        f = _get(r, "search", "fused")
     return f if isinstance(f, dict) else None
 
 
@@ -485,12 +483,20 @@ def name_key(name):
     return (m.group(1), m.group(2), int(m.group(3))) if m else (name, "", 0)
 
 
+def reader_of(benchmark, contract, version):
+    """`benchmark`'s reader of the result `contract` at `version`, or None; a version is a whole number, never 2.0 or
+    true, which would read as 2 and 1."""
+    if not isinstance(version, int) or isinstance(version, bool):
+        return None
+    return BENCHMARKS[benchmark]["readers"].get((contract, version))
+
+
 def envelope_ok(benchmark, env):
     """Whether `env` is an envelope this copy reads, in `benchmark`'s folder."""
     mac = env.get("mac")
     source, issue, credit = env.get("source"), env.get("issue"), env.get("credit")
     return (env.get("benchmark") == benchmark
-            and (env.get("result_contract"), env.get("result_version")) in BENCHMARKS[benchmark]["readers"]
+            and reader_of(benchmark, env.get("result_contract"), env.get("result_version")) is not None
             and isinstance(env.get("date"), str) and DATE.fullmatch(env["date"]) is not None
             and isinstance(mac, dict) and isinstance(mac.get("model"), str) and MAC_MODEL.fullmatch(mac["model"])
             and ((source == "ours" and issue is None and credit is None)
@@ -776,7 +782,7 @@ def check(root, o, say=print):
     planned = []
     for result in results:
         version = result.get("version")
-        reader = spec["readers"].get((result.get("contract"), version))
+        reader = reader_of(benchmark, result.get("contract"), version)
         if reader is None:
             raise failed("%s is %s version %s, which this copy of benchmark_results.py doesn't take"
                          % (name, _shown(result.get("contract")), _shown(version)))

@@ -31,8 +31,10 @@ into docs/benchmarks/: the repository's own files and page, check, add, uncredit
   reads its fixture, one per result contract and version ever read.
 * **Version 2.** check reruns the combine of a SciFact and a Belebele set of version 2 runs, and fails one edited
   after combine. page gives version 2 and version 1 a table each, under each version's own line and head: SciFact's
-  version 2 adds MRR@10, an exact row and a fused row with no times; Belebele's adds the fused columns, on the
-  vectors' row only. Every version a reader reads has its table, and every fixture's rows fit its head.
+  version 2 adds MRR@10, an exact row and a fused row with no times, the fused list read beside the search only;
+  Belebele's adds the fused columns, on the vectors' row only. Every version a reader reads has its table, and every
+  fixture's rows fit its head. A result version that isn't a whole number (2.0, true) is refused by check and by
+  page. Each Belebele run the tests build has measures that follow from its ranks, a rank outside a list counting 0.
 * **Pinned.** The map of the kit's matched pairs has exactly the kit's keys and ids; the subcommands, options, help
   texts and exit codes are pinned; a date, a Mac's model and a file's name take ASCII digits only.
 
@@ -293,6 +295,10 @@ BELEBELE_STANDIN = SCIFACT_STANDIN.replace('prog="bench_scifact.py"', 'prog="ben
     '"hayfind-bench-scifact-set"', '"hayfind-bench-belebele-set"')
 
 MAC = {"model": "Mac14,2", "chip": "Apple M2", "memory_gb": 16, "macos": "26.6"}
+# A Belebele pair's version 2 parts in the runs the tests build: six questions, each measure from its ranks.
+BELEBELE_V2_PAIR = {"exact": {"mrr": 0.4167, "recall@1": 0.3333, "recall@5": 0.5},
+                    "fused": {"mrr": 0.9167, "recall@1": 0.8333, "recall@5": 1.0}}
+BELEBELE_V2_RANKS = {"exact": [1, None, 1, None, 2, None], "fused": [1, 1, 1, 1, 2, 1]}
 PAGE = """# Benchmarks
 
 Text above the tables.
@@ -451,9 +457,8 @@ class Repo(unittest.TestCase):
         if version > 1:
             r["models"]["embedder_class"] = "example.Embedder"
             r["vectors_sha256"] = {"en": {"passages": "a" * 64, "questions": "b" * 64}}
-            r["pairs"][0].update(exact={"mrr": 0.5, "recall@1": 0.5, "recall@5": 0.5},
-                                 fused={"mrr": 0.9, "recall@1": 0.8333, "recall@5": 1.0})
-            r["pairs"][0]["ranks"].update(exact=[1, None, 1, None, 2, None], fused=[1, 1, 1, 1, 2, 1])
+            r["pairs"][0].update(copy.deepcopy(BELEBELE_V2_PAIR))
+            r["pairs"][0]["ranks"].update(copy.deepcopy(BELEBELE_V2_RANKS))
         return r
 
     def belebele_set(self, *runs):
@@ -858,9 +863,8 @@ class TestAdd(Repo):
             if version == 2:
                 r["models"]["embedder_class"] = "example.Embedder"
                 r["vectors_sha256"] = {"en": {"passages": "c" * 64, "questions": "d" * 64}}
-                r["pairs"][0].update(exact={"mrr": 0.5, "recall@1": 0.5, "recall@5": 0.5},
-                                     fused={"mrr": 0.9, "recall@1": 0.8333, "recall@5": 1.0})
-                r["pairs"][0]["ranks"].update(exact=[1, None, 1, None, 2, None], fused=[1, 1, 1, 1, 2, 1])
+                r["pairs"][0].update(copy.deepcopy(BELEBELE_V2_PAIR))
+                r["pairs"][0]["ranks"].update(copy.deepcopy(BELEBELE_V2_RANKS))
             return r
         paths = []
         for i, r in enumerate((run("large", "nemotron3-8b", "nemotron35-rerank-8b"),
@@ -878,7 +882,7 @@ class TestAdd(Repo):
         self.assertEqual(self.files("belebele"), ["2026-12-04-mac16-1-1.json", "2026-12-04-mac16-1-2.json"])
         self.assertEqual(self.envelope("belebele", "2026-12-04-mac16-1-1.json")["script_sha256"], sha)
         page = self.page()
-        fused, none = ("", "") if version == 1 else (" 0.900 | 0.833 | 1.000 |", " - | - | - |")
+        fused, none = ("", "") if version == 1 else (" 0.917 | 0.833 | 1.000 |", " - | - | - |")
         self.assertIn("| [2026-12-04](benchmarks/belebele/2026-12-04-mac16-1-1.json) | Apple M4, 48 GB, Mac16,1 | "
                       "0.1.4 | `nemotron3-8b` and `nemotron35-rerank-8b` | English, English | 0.806 | 0.667 | 1.000 |"
                       "%s ours |" % none, page)
@@ -1172,7 +1176,7 @@ class TestVersionTwo(Repo):
             "Recall@1 | Fused Recall@5 | From |",
             "|---|---|---|---|---|---|---|---|---|---|---|---|",
             "| [2026-12-12](benchmarks/belebele/2026-12-12-mac16-1-1.json) %s 0.1.5 | `f2llm-v2-0.6b` | English, "
-            "English | 0.806 | 0.667 | 1.000 | 0.900 | 0.833 | 1.000 | ours |" % bb, "",
+            "English | 0.806 | 0.667 | 1.000 | 0.917 | 0.833 | 1.000 | ours |" % bb, "",
             "#### Version 1", "", BR.BENCHMARKS["belebele"]["tables"][1][0][0], "",
             BR.BELEBELE_HEAD[0], BR.BELEBELE_HEAD[1],
             "| [2026-12-04](benchmarks/belebele/2026-12-04-mac16-1-1.json) %s 0.1.4 | `f2llm-v2-0.6b` | English, "
@@ -1186,7 +1190,38 @@ class TestVersionTwo(Repo):
         path.write_text(dump(env), encoding="utf-8")
         self.assertEqual(self.run_br("page", check=True)[0], 1)
 
+    def test_a_result_version_that_isnt_a_whole_number_is_refused(self):
+        for v in (2.0, True):
+            with self.subTest(at="check", version=v):
+                run = self.scifact_run_2("b-t2")
+                run["version"] = v
+                s = self.scifact_set(run)
+                got = self.run_br("check", s, ours=True, data=self.data)
+                self.assertEqual((got[0], got[2]), (1, "failed: %s is hayfind-bench-scifact version %s, which this "
+                                                       "copy of benchmark_results.py doesn't take\n"
+                                                       % (s.name, json.dumps(v))))
+        s = self.scifact_set(self.scifact_run_2("b-t2"))
+        self.assertEqual(self.run_br("add", s, ours=True, data=self.data)[0], 0)
+        path = self.root / "docs" / "benchmarks" / "scifact" / "2026-12-12-mac14-2-1.json"
+        env = json.loads(path.read_text(encoding="utf-8"))
+        for v in (2.0, True, "2"):
+            with self.subTest(at="page", version=v):
+                path.write_text(dump(dict(env, result_version=v)), encoding="utf-8")
+                got = self.run_br("page")
+                self.assertEqual((got[0], got[2]), (1, "failed: docs/benchmarks/scifact/2026-12-12-mac14-2-1.json "
+                                                       "isn't a benchmark's file\n"))
+
 # ------------------------------------------------------------------ the readers and what is pinned
+
+
+def measures_of(ranks):
+    """{mrr, recall@1, recall@5} of a list of ranks, as bench_belebele.py rounds them; a rank outside a list (None)
+    counts 0."""
+    n = len(ranks)
+    out = {"mrr": round(sum(1.0 / r for r in ranks if r) / n, 4)}
+    for k in (1, 5):
+        out["recall@%d" % k] = round(sum(1 for r in ranks if r and r <= k) / float(n), 4)
+    return out
 
 
 # One fixture per result contract and version any copy of benchmark_results.py has read, with the facts and rows its
@@ -1266,26 +1301,27 @@ FIXTURES = {
                     "reranker": "nemotron35-rerank-8b"},
          "vectors_sha256": {"en": {"passages": "a" * 64, "questions": "b" * 64},
                             "nb": {"passages": None, "questions": "c" * 64}},
-         "pairs": [{"pair": "en>en", "q_lang": "en", "p_lang": "en", "vectors": {"mrr": 0.9421, "recall@1": 0.8911,
-                                                                                 "recall@5": 0.99},
-                    "reranked": {"mrr": 0.9612, "recall@1": 0.9333, "recall@5": 0.9944},
-                    "exact": {"mrr": 0.7012, "recall@1": 0.6233, "recall@5": 0.8111},
-                    "fused": {"mrr": 0.9512, "recall@1": 0.9122, "recall@5": 0.9944},
-                    "ranks": {"vectors": [1, 2], "reranked": [1, 1], "exact": [3, None], "fused": [1, 2]}},
-                   {"pair": "nb>en", "q_lang": "nb", "p_lang": "en", "vectors": {"mrr": 0.8814, "recall@1": 0.8389,
-                                                                                 "recall@5": 0.9344},
+         "pairs": [{"pair": "en>en", "q_lang": "en", "p_lang": "en", "n": 3,
+                    "vectors": {"mrr": 0.5556, "recall@1": 0.3333, "recall@5": 0.6667},
+                    "reranked": {"mrr": 0.6667, "recall@1": 0.3333, "recall@5": 1.0},
+                    "exact": {"mrr": 0.4444, "recall@1": 0.3333, "recall@5": 0.6667},
+                    "fused": {"mrr": 0.75, "recall@1": 0.6667, "recall@5": 1.0},
+                    "ranks": {"vectors": [1, 2, 6], "reranked": [1, 2, 2], "exact": [3, None, 1], "fused": [1, 1, 4]}},
+                   {"pair": "nb>en", "q_lang": "nb", "p_lang": "en", "n": 3,
+                    "vectors": {"mrr": 0.4537, "recall@1": 0.3333, "recall@5": 0.6667},
                     "reranked": None, "exact": {"mrr": 0.0, "recall@1": 0.0, "recall@5": 0.0},
-                    "fused": {"mrr": 0.8814, "recall@1": 0.8389, "recall@5": 0.9344},
-                    "ranks": {"vectors": [1, 4], "reranked": None, "exact": [None, None], "fused": [1, 4]}}]},
+                    "fused": {"mrr": 0.4537, "recall@1": 0.3333, "recall@5": 0.6667},
+                    "ranks": {"vectors": [1, 4, 9], "reranked": None, "exact": [None, None, None],
+                              "fused": [1, 4, 9]}}]},
         ("2026-12-12", {"model": "Mac15,3", "chip": "Apple M3", "memory_gb": 48, "macos": "26.6"}, "0.1.5"),
         ["| [2026-12-12](benchmarks/belebele/x.json) | Apple M3, 48 GB, Mac15,3 | 0.1.5 | `nemotron3-8b` | English, "
-         "English | 0.942 | 0.891 | 0.990 | 0.951 | 0.912 | 0.994 | "
+         "English | 0.556 | 0.333 | 0.667 | 0.750 | 0.667 | 1.000 | "
          "[#13](https://github.com/RazorII/hayfind/issues/13) |",
          "| [2026-12-12](benchmarks/belebele/x.json) | Apple M3, 48 GB, Mac15,3 | 0.1.5 | `nemotron3-8b` and "
-         "`nemotron35-rerank-8b` | English, English | 0.961 | 0.933 | 0.994 | - | - | - | "
+         "`nemotron35-rerank-8b` | English, English | 0.667 | 0.333 | 1.000 | - | - | - | "
          "[#13](https://github.com/RazorII/hayfind/issues/13) |",
          "| [2026-12-12](benchmarks/belebele/x.json) | Apple M3, 48 GB, Mac15,3 | 0.1.5 | `nemotron3-8b` | Norwegian "
-         "Bokmal, English | 0.881 | 0.839 | 0.934 | 0.881 | 0.839 | 0.934 | "
+         "Bokmal, English | 0.454 | 0.333 | 0.667 | 0.454 | 0.333 | 0.667 | "
          "[#13](https://github.com/RazorII/hayfind/issues/13) |"]),
     ("hayfind-bench-runner-speed-pair", 1): (
         {"contract": "hayfind-bench-runner-speed-pair", "version": 1,
@@ -1355,12 +1391,22 @@ class TestTheReaders(unittest.TestCase):
             "Each row is one model, or a model and its reranker, on one pair of languages: the questions in the "
             "first, the passages in the second."])
 
-    def test_a_scifact_fused_list_inside_the_search_gives_the_same_rows(self):
+    def test_a_scifact_fused_list_is_read_beside_the_search_only(self):
         result, facts, rows = copy.deepcopy(FIXTURES[("hayfind-bench-scifact", 2)])
         result["search"]["fused"] = result.pop("fused")
         env = {"result": result, "date": facts[0], "mac": facts[1], "hayfind": facts[2], "source": "ours",
                "issue": None, "credit": None}
-        self.assertEqual(BR.scifact_rows_2("benchmarks/scifact/x.json", env), rows)
+        self.assertEqual(BR.scifact_rows_2("benchmarks/scifact/x.json", env), rows[:3])
+
+    def test_every_belebele_runs_measures_follow_from_its_ranks(self):
+        runs = [Repo.belebele_run(SimpleNamespace(belebele_sha="0" * 64), "x", v) for v in (1, 2)]
+        runs.append(FIXTURES[("hayfind-bench-belebele", 2)][0])
+        for i, r in enumerate(runs):
+            for e in r["pairs"]:
+                for side, ranks in e["ranks"].items():
+                    if ranks is not None:
+                        with self.subTest(run=i, pair=e["pair"], side=side):
+                            self.assertEqual(e[side], measures_of(ranks))
 
     def test_a_version_2_run_without_its_new_parts_shows_dashes(self):
         result, facts, rows = copy.deepcopy(FIXTURES[("hayfind-bench-scifact", 2)])
