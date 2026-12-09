@@ -10,7 +10,8 @@ What they hold the code to:
     repository name, and the reranker;
   * no load runs a model repository's own code: every loader passes trust_remote_code False for every model;
     the one row with own_class (voyage-4-nano) loads through sentence-transformers' module_classes with
-    voyage_model's Transformer module, which builds voyage_model.model_class(), and no other row does; a load
+    voyage_model's Transformer module, which builds voyage_model.model_class() (with the torch backend and no
+    adapter only: another stops with a ValueError before anything is built), and no other row does; a load
     that ends with another class, a head of another width or a causal attention layer stops with a RuntimeError,
     and so does any load during which a transformers_modules module appeared;
   * sanity() fails vectors whose width isn't the lock's, even when the row's dim is;
@@ -305,6 +306,29 @@ class ModelFolderChecks(object):
                     M.Embedder("voyage-4-nano")
         self.own = type("OwnClass", (_OwnClass,), {})
         M.Embedder("voyage-4-nano")                       # and the class itself loads
+
+    def test_hayfinds_module_refuses_another_backend_or_an_adapter_before_it_builds(self):
+        built = []
+
+        class Counted(_OwnClass):
+            @classmethod
+            def from_pretrained(cls, name, **kw):
+                built.append(name)
+                return super(Counted, cls).from_pretrained(name, **kw)
+
+        self.own = Counted
+        module = voyage_model.transformer_module()
+        for backend, adapter in (("onnx", False), ("openvino", False), ("torch", True), ("onnx", True)):
+            with self.subTest(backend=backend, adapter=adapter):
+                with self.assertRaises(ValueError):
+                    module.__new__(module)._load_model("folder", "feature-extraction", "config-stand-in", backend,
+                                                       adapter, dtype="dtype-stand-in")
+        self.assertEqual(built, [], "a refused load built a model")
+        got = module.__new__(module)._load_model("folder", "feature-extraction", "config-stand-in", "torch", False,
+                                                 dtype="dtype-stand-in")
+        self.assertIs(type(got), Counted)
+        self.assertEqual(built, ["folder"])
+        self.assertEqual((got.name, got.kw), ("folder", {"config": "config-stand-in", "dtype": "dtype-stand-in"}))
 
     def test_repository_code_imported_during_a_load_stops_it(self):
         for what, key, row, load in self.loaders():
