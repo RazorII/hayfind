@@ -45,6 +45,8 @@ from unittest import mock
 from _harness import PKG, require_temp_home, temp_tree     # noqa: E402  (puts the package on sys.path)
 
 _T = temp_tree("hf-bf-")         # a temp tree for every folder, unless the runner gave one
+os.environ.setdefault("HAYFIND_FAKE_MODELS", "1")
+os.environ.setdefault("HAYFIND_DRY_MAIL", "1")
 require_temp_home("test_s_bench_files")
 
 from hayfind import redact           # noqa: E402
