@@ -8,7 +8,9 @@ moves `meta.index_gen` past the counts. Each write must name the gen read before
 write time. Here `referenced` is wrapped: it notes the gen when a count starts and, after counting, commits a
 bump on its own connection (what a collect beside the embed does). Every coverage.json the run, its cleanup,
 a run with nothing to embed and gc write must name the gen noted at the start of the latest count. Without the
-bump the gen is the index's own, as before; `write_coverage` without `gen` reads the gen at write time.
+bump the gen is the index's own, as before; `write_coverage` without `gen` reads the gen at write time. A run
+with more texts than one slice holds also commits a bump after every slice's vectors: each slice's write still
+names the gen read before the run's count.
 
 Fake models only (HAYFIND_FAKE_MODELS=1); each test builds its own tree under /tmp (a notes folder, a state
 home, a profile), collects on /usr/bin/python3 and runs embed in a venv child. Runs on the venv (numpy,
@@ -33,17 +35,18 @@ os.environ.setdefault("HAYFIND_FAKE_MODELS", "1")
 PY39 = "/usr/bin/python3"
 VPY = sys.executable
 
-# The child: wraps referenced and write_coverage in hayfind.embed, runs one step, prints what it saw as JSON.
+# The child: wraps referenced, commit_vectors and write_coverage in hayfind.embed, runs one step, prints what it
+# saw as JSON.
 CHILD = r"""
 import json, sqlite3, sys
 sys.path.insert(0, sys.argv[1])
-step, bump, late = sys.argv[2], sys.argv[3] == "bump", sys.argv[4] == "late"
+step, bump, late, each = sys.argv[2], sys.argv[3] == "bump", sys.argv[4] == "late", sys.argv[5] == "each"
 from hayfind import common as C
 from hayfind import embed as E
 from hayfind import models as M
 
-counts, writes = [], []
-real_referenced, real_write = E.referenced, E.write_coverage
+counts, writes, slices = [], [], []
+real_referenced, real_write, real_commit = E.referenced, E.write_coverage, E.commit_vectors
 
 
 def gen_now():
@@ -76,6 +79,14 @@ def referenced(ix):
     return out
 
 
+def commit_vectors(*a, **k):
+    n = real_commit(*a, **k)
+    slices.append(len(a[1]))
+    if each:
+        commit_beside(False)
+    return n
+
+
 def write_coverage(*a, **k):
     data = real_write(*a, **k)
     writes.append({"stamped": data["index_gen"], "count_started_at": counts[-1] if counts else None,
@@ -83,7 +94,7 @@ def write_coverage(*a, **k):
     return data
 
 
-E.referenced, E.write_coverage = referenced, write_coverage
+E.referenced, E.write_coverage, E.commit_vectors = referenced, write_coverage, commit_vectors
 out = {}
 if step == "run":
     out["code"] = E.run("main")
@@ -105,7 +116,7 @@ elif step == "direct":
     finally:
         vdb.close()
         ix.close()
-out.update(counts=counts, writes=writes, final=gen_now())
+out.update(counts=counts, writes=writes, slices=slices, slice=C.SLICE, final=gen_now())
 cov = M.vec_folder(M.MAIN) / "coverage.json"
 out["file"] = json.loads(cov.read_text()) if cov.exists() else None
 print(json.dumps(out))
@@ -150,16 +161,18 @@ class World(object):
         return self.ok(subprocess.run([PY39, "-I", "-B", str(LIBEXEC / "hayfind"), "collect", "--source", "file",
                                        "--json"], env=self.env(), capture_output=True, text=True, timeout=180))
 
-    def child(self, step, bump=True, late=False):
+    def child(self, step, bump=True, late=False, each=False):
         r = self.ok(subprocess.run([VPY, "-I", "-B", "-c", CHILD, str(SRC), step, "bump" if bump else "no",
-                                    "late" if late else "no"], env=self.env(), capture_output=True, text=True,
-                                   timeout=180, cwd=str(self.home)))
+                                    "late" if late else "no", "each" if each else "no"], env=self.env(),
+                                   capture_output=True, text=True, timeout=180, cwd=str(self.home)))
         return json.loads(r.stdout.strip().splitlines()[-1])
 
 
 class Base(unittest.TestCase):
+    N_FILES = 30                                                  # one slice's worth of texts
+
     def setUp(self):
-        self.w = World()
+        self.w = World(self.N_FILES)
         self.addCleanup(self.w.close)
         self.w.collect()
 
@@ -233,6 +246,29 @@ class TestWithoutACommitBeside(Base):
         self.assertEqual(out["none_after"], out["after"], "gen=None: read when it writes, as before")
         self.assertEqual(out["given"], "41", "a given gen is the one written")
         self.assertEqual(out["file"]["index_gen"], "41")
+
+
+class TestARunOfSeveralSlices(Base):
+    N_FILES = 1200                                                # more distinct texts than two slices hold
+
+    def test_every_slice_s_write_names_the_gen_from_before_the_run_s_count(self):
+        out = self.w.child("run", each=True)
+        self.assertEqual(out["code"], 0, out)
+        self.assertEqual(len(out["counts"]), 2, "the run's count and the cleanup's")
+        slices = out["slices"]
+        self.assertGreaterEqual(len(slices), 3, "several slices: %r" % slices)
+        self.assertTrue(all(0 < n <= out["slice"] for n in slices), slices)
+        self.assertEqual(len(out["writes"]), len(slices) + 1, "a write after every slice and the cleanup's")
+        covered = [w["covered"] for w in out["writes"][:-1]]
+        self.assertEqual(covered, sorted(set(covered)), "each slice's write counts more vectors: %r" % covered)
+        self.assert_each_write_names_its_count(out)
+        first, last = int(out["counts"][0]), int(out["counts"][1])
+        self.assertEqual(last, first + 1 + len(slices), "a bump after the run's count and after every slice")
+        for i, w in enumerate(out["writes"][:-1]):
+            self.assertEqual(w["stamped"], str(first), "slice %d's write keeps the run's gen: %r" % (i, out["writes"]))
+        self.assertEqual(out["file"]["index_gen"], str(last), "the cleanup's write")
+        self.assertEqual(out["file"]["missing"], 0)
+        self.assertEqual(int(out["final"]), last + 1, "the index moved on past the file's gen")
 
 
 if __name__ == "__main__":
