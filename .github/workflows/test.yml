@@ -83,7 +83,7 @@ jobs:
         run: bash scripts/run-tests.sh --suite stdlib
 
   venv:
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -175,7 +175,7 @@ jobs:
   ci-ok:
     if: always()
     needs: [stdlib, venv, offline]
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Every test job passed
