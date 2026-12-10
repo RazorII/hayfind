@@ -119,6 +119,81 @@ def _as_given(values):
     return [s.strip().lower() for v in values or [] for s in str(v).split(",") if s.strip()]
 
 
+def _disk_spelling(base, parts):
+    """`parts` below the folder `base` as the volume spells them: each name is looked up in its folder's listing, an
+    exact match first, else the one that folds to the same name (a case-insensitive volume opens either). A name
+    the listing lacks, and every name after it, stays as given."""
+    from hayfind import guard as G
+    out = []
+    for i, name in enumerate(parts):
+        try:
+            names = [C.nfc(n) for n in os.listdir(base)]
+        except OSError:
+            return out + list(parts[i:])
+        name = C.nfc(name)
+        hit = name if name in names else next((n for n in names if G.folded(n) == G.folded(name)), None)
+        if hit is None:
+            return out + list(parts[i:])
+        out.append(hit)
+        base = os.path.join(base, hit)
+    return out
+
+
+def resolve_in(values):
+    """`--in FOLDER`s -> Scope.paths: each folder as documents.path spells the files under it. The folder is made
+    absolute, ~ expanded, normalised (NFC, no trailing slash) and its links resolved (guard._resolve, as exclude.paths
+    are), then placed against each profile root as the files reader names its documents: a folder in the first root
+    is its path relative to it ("." the whole root), one in a later root its absolute path. Names compare as the
+    volume does (guard.folded: letter case and Unicode form) and take the volume's spelling, so the stored path
+    compares as plain text. A folder in or above a root is accepted (above: that root, whole); a folder that is
+    none of these raises C.FolderRefused, so an empty answer is never silent."""
+    from hayfind import guard as G
+
+    def norm(p):
+        p = os.path.normpath(os.path.abspath(C.nfc(os.path.expanduser(p))))
+        return "/" + p.lstrip("/") if p.startswith("//") else p
+
+    def real(p):
+        try:
+            return C.nfc(G._resolve(p, is_dir=True))
+        except G.Refused:                              # inside a store the guard refuses: compared as written
+            return p
+
+    roots = []
+    for r in [C.FIRST_ROOT] + list(C.ROOT_PATHS[1:]):
+        r = norm(str(r))
+        if r not in [x for x, _ in roots]:
+            roots.append((r, real(r)))
+    out = []
+    for raw in values:
+        if not str(raw).strip():
+            raise ValueError("--in takes a folder")
+        spelled = norm(str(raw))
+        mine = [spelled] if real(spelled) == spelled else [spelled, real(spelled)]
+        forms = []
+        for i, (root, rroot) in enumerate(roots):
+            rels = []
+            for want in mine:                          # as written and with its links resolved: a folder link
+                for base in (root, rroot):             # inside a root names the real folder's documents
+                    if G._under_folded(want, base):
+                        below = want.split("/")[len(base.split("/")) if base != "/" else 1:]
+                        rel = "/".join(_disk_spelling(base, below))
+                        if rel not in rels:
+                            rels.append(rel)
+                        break
+            if not rels and any(G._under_folded(b, w) for b in (root, rroot) for w in mine):
+                rels = [""]                            # the folder holds this root: all of it
+            for rel in rels:
+                form = (rel or C.IN_FIRST_ROOT) if i == 0 else (root.rstrip("/") + "/" + rel if rel else root)
+                if form not in forms:
+                    forms.append(form)
+        if not forms:
+            raise C.FolderRefused("--in %s is not a root, not inside one and holds none (roots: %s)"
+                                  % (spelled, ", ".join(r for r, _ in roots) or "none in the profile"))
+        out += [f for f in forms if f not in out]
+    return out
+
+
 def build_scope(a):
     from hayfind import registry as R
     try:
@@ -130,6 +205,7 @@ def build_scope(a):
         for t in C.ws_resolve(name):
             if t not in ws:
                 ws.append(t)
+    paths = resolve_in(getattr(a, "in_folders", None) or [])
     session = os.environ.get("CLAUDE_CODE_SESSION_ID") or None
     excl = []
     for s in a.exclude_session or []:
@@ -141,7 +217,7 @@ def build_scope(a):
     if session and not a.include_self and session.lower() not in excl:
         excl.append(session.lower())
     return C.Scope(sources=sources, ws=ws, since=_date(a.since, "--since"), until=_date(a.until, "--until"),
-                   exclude_sessions=excl), session
+                   exclude_sessions=excl, paths=paths), session
 
 
 # The server's no-vectors detail before the first embed (Server.vectors_missing and ensure_matrix), and the next
@@ -191,7 +267,12 @@ def cmd_search(a):
     try:
         scope, session = build_scope(a)
     except ValueError as e:
-        return die(EXIT_REFUSED if "folder tag" in str(e) or "matches" in str(e) else EXIT_USAGE, str(e))
+        return die(EXIT_REFUSED if isinstance(e, C.FolderRefused) or "folder tag" in str(e) or "matches" in str(e)
+                   else EXIT_USAGE, str(e))
+    for folder in getattr(a, "in_folders", None) or []:
+        if not os.path.isdir(os.path.expanduser(str(folder))):     # accepted (its documents stay searchable), said
+            print("note: --in %s: no such folder now; searching what the index holds under it" % folder,
+                  file=sys.stderr)
     if not C.P.index_db.exists():
         return die(EXIT_NO_INDEX, "no index at %s yet: run collect" % C.P.index_db)
     asker = asker_now(a.asker)
@@ -232,6 +313,20 @@ def cmd_search(a):
         if why == "no-vectors" and NO_VECTORS_YET.fullmatch(str(resp.get("detail") or "")):
             return die(EXIT_SERVER, "%s. %s" % (_with_detail(why, resp), first_embed_next()))
         return die(EXIT_SERVER, _with_detail(why, resp))
+    if scope.paths and resp.get("paths") != scope.paths:
+        # A server on older code drops scope.paths and answers over every folder: its answer is not this search.
+        # Usually a warm server that answers once on the code before the deploy it is about to notice: wait for
+        # it to be gone and ask once more, as the client does for `restarting`.
+        client.wait_server_gone()
+        try:
+            resp = client.request("search", **fields)
+        except client.ServerError as e:
+            return die(EXIT_SERVER, str(e))
+        if resp.get("ok") and resp.get("paths") != scope.paths:
+            # Exit 4 like the other answers of a server that can't run the request (busy, no-vectors, restarting).
+            return die(EXIT_SERVER, "the running server doesn't apply --in: rerun; if it repeats, run `hayfind deploy`")
+        if not resp.get("ok"):
+            return die(EXIT_SERVER, _with_detail(resp.get("error") or "the server refused", resp))
     resp["query"] = query
     if unlogged:
         resp.setdefault("notes", []).append(unlogged)
@@ -332,6 +427,7 @@ def register(sub):
     m.add_argument("--exact", action="store_true")
     s.add_argument("--source", action="append")
     s.add_argument("--ws", action="append")
+    s.add_argument("--in", dest="in_folders", action="append", metavar="FOLDER")
     s.add_argument("--since")
     s.add_argument("--until")
     s.add_argument("--exclude-session", action="append")
