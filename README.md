@@ -187,4 +187,4 @@ To report a bug or a search that missed, or to tell us how hayfind ran on your M
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE), except `src/hayfind/voyage_model.py`, which is under the Apache License 2.0. [THIRD-PARTY.md](THIRD-PARTY.md) has its licence and the notice for the gitleaks rules hayfind adapts.
