@@ -7879,7 +7879,7 @@
     "first": "2025-01",
     "issue_day": 9
    },
-   "sender": "Darnovi Mobile",
+   "sender": "Kylvoby Mobile",
    "slots": {
     "abroad": {
      "hi": 25,
@@ -8192,7 +8192,7 @@
     "tariff": {
      "options": [
       "Standard Variable",
-      "Fixed Stillbarrow",
+      "Fixed Eskolva",
       "Verdlow Tracker"
      ],
      "type": "choice"
@@ -9845,7 +9845,7 @@
      "options": [
       "Hotell Kaispeilet",
       "Brudespore gjestehus",
-      "Hotell Fyrlykta"
+      "Hotell Islommen"
      ],
      "type": "choice"
     },
@@ -13090,7 +13090,7 @@
      "options": [
       "Ibrydale Arts Centre",
       "Wexcombe Assembly Rooms",
-      "Marlpit Chapel Hall"
+      "Druvnacote Chapel Hall"
      ],
      "type": "choice"
     }
@@ -14922,7 +14922,7 @@
     "paste": {
      "options": [
       "Mirchwala Kitchen",
-      "Kesterlow Spice",
+      "Yolvocombe Spice",
       "Ombercroft Kitchen"
      ],
      "type": "choice"
@@ -15707,7 +15707,7 @@
      "options": [
       "Gimmerdale Cabin",
       "Pinewhistle Lodge",
-      "Brannowdale Cabin"
+      "Dirwecombe Cabin"
      ],
      "type": "choice"
     },
@@ -24631,7 +24631,7 @@
     "hall": {
      "options": [
       "Lindeheim grendehus",
-      "Kvernstua",
+      "Einstapetunet",
       "Kusymreli samfunnshus"
      ],
      "type": "choice"
@@ -24808,7 +24808,7 @@
    "id": "X-NO-09",
    "lang": "no",
    "lines": [
-    "Fra: Reservasjon, Reinroseli Fjellhotell <booking@example.com>",
+    "Fra: Reservasjon, Tyrihjelmtun Fjellhotell <booking@example.com>",
     "Til: hjemme@example.com",
     "Dato: {doc_date}",
     "Emne: Bekreftelse på bestilling",
@@ -24835,7 +24835,7 @@
     "",
     "Vennlig hilsen",
     "Resepsjonen",
-    "Reinroseli Fjellhotell"
+    "Tyrihjelmtun Fjellhotell"
    ],
    "name_style": "descriptive",
    "path": "epost/bekreftelse-hotellopphold.txt",
@@ -26074,7 +26074,7 @@
     "spud": {
      "options": [
       "Ashby Earlies",
-      "Cadrevo Gold",
+      "Tavolko Gold",
       "Wexcombe Pink"
      ],
      "type": "choice"
@@ -27119,7 +27119,7 @@
     "model": {
      "options": [
       "Brackwold",
-      "Kollaine",
+      "Felvuen",
       "Morlenby"
      ],
      "type": "choice"
@@ -27232,7 +27232,7 @@
      "options": [
       "Pellingrove Assembly Rooms",
       "Hobbelcombe Barn",
-      "the Quayside Hall"
+      "the Pelnahurst Hall"
      ],
      "type": "choice"
     }
@@ -27582,7 +27582,7 @@
      "options": [
       "Roadcrest Tour",
       "Gravelline Pro",
-      "Cobbrin Plus"
+      "Graxvol Plus"
      ],
      "type": "choice"
     }
@@ -27667,7 +27667,7 @@
     },
     "mill": {
      "options": [
-      "Skelderby Mill",
+      "Tirnoford Mill",
       "Calderbrook Flour",
       "Westerby Mills"
      ],
@@ -32420,9 +32420,9 @@
     },
     "pumpmodel": {
      "options": [
-      "Cadrevo Kestrel",
-      "Cadrevo Osprey",
-      "Cadrevo Merlin"
+      "Tavolko Azolvik",
+      "Tavolko Jorvenka",
+      "Tavolko Lumvrek"
      ],
      "type": "choice"
     },
@@ -34433,7 +34433,7 @@
     2
    ],
    "path": "fritid/trening-medlemsavtale.pdf",
-   "sender": "Jernloftet Trening AS",
+   "sender": "Kneikbakken Trening AS",
    "slots": {
     "joining": {
      "hi": 299,
@@ -35426,7 +35426,7 @@
     "cabinet": {
      "options": [
       "Spenntun Hjem",
-      "Svartand Kompakt",
+      "Krikkand Kompakt",
       "Lynhjem Basis"
      ],
      "type": "choice"
@@ -36556,7 +36556,7 @@
      "options": [
       "Bastion Three Star",
       "Wardline Plus",
-      "Ironclad Tumblehold",
+      "Ironclad Kolvarn",
       "Tumbler Guard"
      ],
      "type": "choice"
@@ -37142,7 +37142,7 @@
     "Sold on behalf of the promoter",
     "Order placed {doc_date}",
     "",
-    "An evening of folk songs with the Shinglewell Strings",
+    "An evening of folk songs with the Wirnaholme Strings",
     "Venue: {venue}",
     "Performance date: {show}",
     "Doors open at 19:00; the music starts half an hour later.",
@@ -37199,7 +37199,7 @@
     "venue": {
      "options": [
       "Yelvacombe Hall",
-      "Old Ropeworks",
+      "Gorvathorpe Maltings",
       "Dyrnwick Pavilion",
       "Tapervale Rooms"
      ],
@@ -38408,7 +38408,7 @@
      "options": [
       "Lido Pool",
       "Tymmaford Baths",
-      "Glasshouse Pool",
+      "Velnaburn Pool",
       "Millrace Baths"
      ],
      "type": "choice"

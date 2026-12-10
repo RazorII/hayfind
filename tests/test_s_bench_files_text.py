@@ -81,7 +81,7 @@ ROWS = {
     "F-PRINT": {"lang": "en", "sender": "Wraxholme Print Ltd", "path": "invoices/{invoice}.pdf", "pages": [1, 2],
                 "name_style": "opaque", "title_style": "specific", "title_starts": "Invoice",
                 "period": {"every": "dates"}},
-    "F-PHONE": {"lang": "en", "sender": "Darnovi Mobile", "path": "phone/statement ({n}).pdf", "pages": [2, 2],
+    "F-PHONE": {"lang": "en", "sender": "Kylvoby Mobile", "path": "phone/statement ({n}).pdf", "pages": [2, 2],
                 "name_style": "opaque", "title_style": "generic", "title": "Your bill",
                 "period": {"every": "month", "first": "2025-01", "count": 12}},
     "F-ENERGY": {"lang": "en", "sender": "Fyddercombe Energy", "path": "home/energy/fyddercombe-{yyyy}-Q{q}.pdf",
