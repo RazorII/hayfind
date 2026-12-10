@@ -6253,7 +6253,7 @@
     "first": "2025-01",
     "issue_day": 10
    },
-   "sender": "Knausli Verksted AS",
+   "sender": "Tysbastmo Verksted AS",
    "slots": {
     "account": {
      "pattern": "####.##.#####",
@@ -6666,7 +6666,7 @@
     "first": "2025-01",
     "issue_day": 2
    },
-   "sender": "Brimvær Sparebank",
+   "sender": "Mjølbærvik Sparebank",
    "slots": {
     "a01": {
      "currency": "NOK",
@@ -7057,7 +7057,7 @@
       "Kortkjøp Torvbakken Mat",
       "Kortkjøp Skjærvik Kolonial",
       "Kortkjøp Lyngholmen Dagligvare",
-      "Kortkjøp Ospheim Matsenter"
+      "Kortkjøp Stikkelsbærtun Matsenter"
      ],
      "type": "choice"
     },
@@ -7074,16 +7074,16 @@
       "Kortkjøp Torvbakken Mat",
       "Kortkjøp Skjærvik Kolonial",
       "Kortkjøp Lyngholmen Dagligvare",
-      "Kortkjøp Ospheim Matsenter"
+      "Kortkjøp Stikkelsbærtun Matsenter"
      ],
      "type": "choice"
     },
     "t05": {
      "options": [
-      "Kortkjøp Havskvalp Kafé",
-      "Kortkjøp Rugstua Bakeri",
-      "Kortkjøp Lauvhelle Kaffebar",
-      "Kortkjøp Slippkanten Gatekjøkken"
+      "Kortkjøp Gåsemure Kafé",
+      "Kortkjøp Blokkebærtun Bakeri",
+      "Kortkjøp Jonsokkoll Kaffebar",
+      "Kortkjøp Hyllebærli Gatekjøkken"
      ],
      "type": "choice"
     },
@@ -7099,13 +7099,13 @@
       "Kortkjøp Torvbakken Mat",
       "Kortkjøp Skjærvik Kolonial",
       "Kortkjøp Lyngholmen Dagligvare",
-      "Kortkjøp Ospheim Matsenter"
+      "Kortkjøp Stikkelsbærtun Matsenter"
      ],
      "type": "choice"
     },
     "t10": {
      "options": [
-      "Nettkjøp Ordkvisten Forlag",
+      "Nettkjøp Kattefot Forlag",
       "Nettkjøp Tindeutstyr",
       "Nettkjøp Brenningsvik Sport",
       "Nettkjøp Hyssing Hobby"
@@ -7117,16 +7117,16 @@
       "Kortkjøp Torvbakken Mat",
       "Kortkjøp Skjærvik Kolonial",
       "Kortkjøp Lyngholmen Dagligvare",
-      "Kortkjøp Ospheim Matsenter"
+      "Kortkjøp Stikkelsbærtun Matsenter"
      ],
      "type": "choice"
     },
     "t12": {
      "options": [
-      "Kortkjøp Havskvalp Kafé",
-      "Kortkjøp Rugstua Bakeri",
-      "Kortkjøp Lauvhelle Kaffebar",
-      "Kortkjøp Slippkanten Gatekjøkken"
+      "Kortkjøp Gåsemure Kafé",
+      "Kortkjøp Blokkebærtun Bakeri",
+      "Kortkjøp Jonsokkoll Kaffebar",
+      "Kortkjøp Hyllebærli Gatekjøkken"
      ],
      "type": "choice"
     },
@@ -7143,7 +7143,7 @@
       "Kortkjøp Torvbakken Mat",
       "Kortkjøp Skjærvik Kolonial",
       "Kortkjøp Lyngholmen Dagligvare",
-      "Kortkjøp Ospheim Matsenter"
+      "Kortkjøp Stikkelsbærtun Matsenter"
      ],
      "type": "choice"
     },
@@ -7151,7 +7151,7 @@
      "options": [
       "Kortkjøp Spovebakken Jernvare",
       "Kortkjøp Kverntorget Blomster",
-      "Kortkjøp Strand Sko og Veske"
+      "Kortkjøp Lappspurv Sko og Veske"
      ],
      "type": "choice"
     },
@@ -7160,13 +7160,13 @@
       "Kortkjøp Torvbakken Mat",
       "Kortkjøp Skjærvik Kolonial",
       "Kortkjøp Lyngholmen Dagligvare",
-      "Kortkjøp Ospheim Matsenter"
+      "Kortkjøp Stikkelsbærtun Matsenter"
      ],
      "type": "choice"
     },
     "t19": {
      "options": [
-      "Nettkjøp Ordkvisten Forlag",
+      "Nettkjøp Kattefot Forlag",
       "Nettkjøp Tindeutstyr",
       "Nettkjøp Brenningsvik Sport",
       "Nettkjøp Hyssing Hobby"
@@ -7175,10 +7175,10 @@
     },
     "t20": {
      "options": [
-      "Kortkjøp Havskvalp Kafé",
-      "Kortkjøp Rugstua Bakeri",
-      "Kortkjøp Lauvhelle Kaffebar",
-      "Kortkjøp Slippkanten Gatekjøkken"
+      "Kortkjøp Gåsemure Kafé",
+      "Kortkjøp Blokkebærtun Bakeri",
+      "Kortkjøp Jonsokkoll Kaffebar",
+      "Kortkjøp Hyllebærli Gatekjøkken"
      ],
      "type": "choice"
     },
@@ -7194,7 +7194,7 @@
       "Kortkjøp Torvbakken Mat",
       "Kortkjøp Skjærvik Kolonial",
       "Kortkjøp Lyngholmen Dagligvare",
-      "Kortkjøp Ospheim Matsenter"
+      "Kortkjøp Stikkelsbærtun Matsenter"
      ],
      "type": "choice"
     },
@@ -7879,7 +7879,7 @@
     "first": "2025-01",
     "issue_day": 9
    },
-   "sender": "Corvelin Mobile",
+   "sender": "Darnovi Mobile",
    "slots": {
     "abroad": {
      "hi": 25,
@@ -8102,14 +8102,14 @@
     2,
     2
    ],
-   "path": "home/energy/holmbray-{yyyy}-Q{q}.pdf",
+   "path": "home/energy/fyddercombe-{yyyy}-Q{q}.pdf",
    "period": {
     "count": 12,
     "every": "quarter",
     "first": "2023-Q1",
     "issue_day": 9
    },
-   "sender": "Holmbray Energy",
+   "sender": "Fyddercombe Energy",
    "slots": {
     "account": {
      "pattern": "########",
@@ -8192,8 +8192,8 @@
     "tariff": {
      "options": [
       "Standard Variable",
-      "Fixed Saver",
-      "Green Tracker"
+      "Fixed Stillbarrow",
+      "Verdlow Tracker"
      ],
      "type": "choice"
     },
@@ -9002,8 +9002,8 @@
     },
     "lokale": {
      "options": [
-      "Lyngbrå samfunnshus",
-      "Kvernhuset kultursal",
+      "Spettmeismo samfunnshus",
+      "Mjødurthuset kultursal",
       "Bjørkeli grendehus"
      ],
      "type": "choice"
@@ -9844,7 +9844,7 @@
     "hotell": {
      "options": [
       "Hotell Kaispeilet",
-      "Strandkvila gjestehus",
+      "Brudespore gjestehus",
       "Hotell Fyrlykta"
      ],
      "type": "choice"
@@ -10280,9 +10280,9 @@
     },
     "slakter": {
      "options": [
-      "Kvitsetra gårdsutsalg",
+      "Rødrevli gårdsutsalg",
       "Lammeløkka gård",
-      "Rypetun gårdsbutikk"
+      "Gråspurvtun gårdsbutikk"
      ],
      "type": "choice"
     }
@@ -11493,7 +11493,7 @@
     "leirsted": {
      "options": [
       "Granlia leirsted",
-      "Skavlheia leirsted",
+      "Myrullvika leirsted",
       "Ospeneset leirplass"
      ],
      "type": "choice"
@@ -12158,7 +12158,7 @@
     },
     "rorlegger": {
      "options": [
-      "Rørlosen Sør AS",
+      "Kvinandvik Rør AS",
       "Vannveien VVS AS",
       "Lekkasjegutta AS"
      ],
@@ -13088,7 +13088,7 @@
     },
     "venue": {
      "options": [
-      "Sallowfold Arts Centre",
+      "Ibrydale Arts Centre",
       "Wexcombe Assembly Rooms",
       "Marlpit Chapel Hall"
      ],
@@ -13768,7 +13768,7 @@
      "options": [
       "Selkiehope Camping",
       "Gannet Bay Site",
-      "Duneholt View Campsite"
+      "Nevvigarth View Campsite"
      ],
      "type": "choice"
     },
@@ -14061,7 +14061,7 @@
     "cafe": {
      "options": [
       "The Salt Loft",
-      "Larkhythe Kitchen",
+      "Cleddowick Kitchen",
       "The Tidewrack"
      ],
      "type": "choice"
@@ -14922,8 +14922,8 @@
     "paste": {
      "options": [
       "Mirchwala Kitchen",
-      "Saffron Lane Spice",
-      "Masalgate Kitchen"
+      "Kesterlow Spice",
+      "Ombercroft Kitchen"
      ],
      "type": "choice"
     }
@@ -15506,7 +15506,7 @@
      "options": [
       "Skerryside Kayaks",
       "Seal Rock Paddling",
-      "Wavecrest Outdoors"
+      "Wyddacombe Outdoors"
      ],
      "type": "choice"
     },
@@ -15705,9 +15705,9 @@
    "slots": {
     "cabin": {
      "options": [
-      "Larchgill Cabin",
+      "Gimmerdale Cabin",
       "Pinewhistle Lodge",
-      "Rowanscar Cabin"
+      "Brannowdale Cabin"
      ],
      "type": "choice"
     },
@@ -16171,7 +16171,7 @@
     "gutterfirm": {
      "options": [
       "Tilecombe Roofing",
-      "Eavesbright Gutters",
+      "Pennowby Gutters",
       "Cobweather Roof Repairs"
      ],
      "type": "choice"
@@ -16265,7 +16265,7 @@
     "garage": {
      "options": [
       "Pellow Lane Garage",
-      "Hessmoor Motor Works",
+      "Vrennaford Motor Works",
       "Ferngate Autos"
      ],
      "type": "choice"
@@ -18528,8 +18528,8 @@
     "layout": {
      "options": [
       "Almanac",
-      "Ledgerline",
-      "Calendarium"
+      "Fulvori",
+      "Davulko"
      ],
      "type": "choice"
     },
@@ -18963,7 +18963,7 @@
      "options": [
       "Saltbox",
       "Cobble",
-      "Plainfold"
+      "Hivrusca"
      ],
      "type": "choice"
     },
@@ -19418,8 +19418,8 @@
     },
     "theme": {
      "options": [
-      "Emberglow",
-      "Fjordlight",
+      "Kilvrona",
+      "Molquezi",
       "Ashgrey"
      ],
      "type": "choice"
@@ -21004,7 +21004,7 @@
    "slots": {
     "export": {
      "options": [
-      "Hearthsheet",
+      "Wymrisca",
       "Tallyrow",
       "Ledgerkind"
      ],
@@ -22016,7 +22016,7 @@
     },
     "style": {
      "options": [
-      "Inkwash",
+      "Zilquori",
       "Pencilline",
       "Lowtide"
      ],
@@ -22300,8 +22300,8 @@
     "acme": {
      "options": [
       "Coppercert",
-      "Gatewarden",
-      "Sealwright"
+      "Rizmonda",
+      "Suvreldi"
      ],
      "type": "choice"
     },
@@ -22805,7 +22805,7 @@
     },
     "routermodel": {
      "options": [
-      "Skjærnett Pro",
+      "Kjovlix Pro",
       "Havgap Max",
       "Skjergard Plus"
      ],
@@ -24632,7 +24632,7 @@
      "options": [
       "Lindeheim grendehus",
       "Kvernstua",
-      "Ospheim samfunnshus"
+      "Kusymreli samfunnshus"
      ],
      "type": "choice"
     },
@@ -24694,7 +24694,7 @@
    "id": "X-NO-08",
    "lang": "no",
    "lines": [
-    "Fra: Tettfuge Nord AS <tilbud@example.com>",
+    "Fra: Fossekallvik VVS AS <tilbud@example.com>",
     "Til: hjemme@example.com",
     "Dato: {doc_date}",
     "Emne: Tilbud på oppussing av bad",
@@ -24720,7 +24720,7 @@
     "",
     "Med vennlig hilsen",
     "Tilbudsavdelingen",
-    "Tettfuge Nord AS"
+    "Fossekallvik VVS AS"
    ],
    "name_style": "descriptive",
    "path": "epost/tilbud-nytt-baderom.txt",
@@ -24808,7 +24808,7 @@
    "id": "X-NO-09",
    "lang": "no",
    "lines": [
-    "Fra: Reservasjon, Rypetun Fjellhotell <booking@example.com>",
+    "Fra: Reservasjon, Reinroseli Fjellhotell <booking@example.com>",
     "Til: hjemme@example.com",
     "Dato: {doc_date}",
     "Emne: Bekreftelse på bestilling",
@@ -24835,7 +24835,7 @@
     "",
     "Vennlig hilsen",
     "Resepsjonen",
-    "Rypetun Fjellhotell"
+    "Reinroseli Fjellhotell"
    ],
    "name_style": "descriptive",
    "path": "epost/bekreftelse-hotellopphold.txt",
@@ -24954,7 +24954,7 @@
     "camp": {
      "options": [
       "Skjærvika leirskole",
-      "Lomvineset leirsted",
+      "Isfuglvika leirsted",
       "Tjernli leirskole"
      ],
      "type": "choice"
@@ -25108,7 +25108,7 @@
    "id": "X-NO-12",
    "lang": "no",
    "lines": [
-    "Fra: Kundeservice, Turbua Nettbutikk <kundeservice@example.com>",
+    "Fra: Kundeservice, Heipiplerka Nettbutikk <kundeservice@example.com>",
     "Til: hjemme@example.com",
     "Dato: {doc_date}",
     "Emne: Vi har mottatt returen din",
@@ -25460,7 +25460,7 @@
      "options": [
       "Saltvik Båtservice",
       "Bryggekroken Marina",
-      "Naustkaia Båtopplag"
+      "Ærfuglvika Båtopplag"
      ],
      "type": "choice"
     }
@@ -25701,7 +25701,7 @@
     "wood": {
      "options": [
       "Skogtun Ved",
-      "Rypetun Gårdsved",
+      "Jerpemo Gårdsved",
       "Spovebakken Vedsalg"
      ],
      "type": "choice"
@@ -25781,7 +25781,7 @@
     "breeder": {
      "options": [
       "Lyngheia Birøkt",
-      "Solsida Bigård",
+      "Geitramsli Bigård",
       "Granlund Dronningavl"
      ],
      "type": "choice"
@@ -26074,7 +26074,7 @@
     "spud": {
      "options": [
       "Ashby Earlies",
-      "Fennholt Gold",
+      "Cadrevo Gold",
       "Wexcombe Pink"
      ],
      "type": "choice"
@@ -26188,7 +26188,7 @@
     "worktop": {
      "options": [
       "Carrow",
-      "Bramwell",
+      "Thrangley",
       "Ostley"
      ],
      "type": "choice"
@@ -26284,7 +26284,7 @@
     },
     "shop": {
      "options": [
-      "Tidewell Outdoors",
+      "Wennerby Outdoors",
       "Bramblecombe Outfitters",
       "Larchmere Watersports"
      ],
@@ -26467,8 +26467,8 @@
     "cottage": {
      "options": [
       "Scarnwick House",
-      "Ebbcombe Barn",
-      "Saltmallow Lodge"
+      "Dyrnwick Barn",
+      "Javerley Lodge"
      ],
      "type": "choice"
     },
@@ -26956,7 +26956,7 @@
    "id": "X-EN-11",
    "lang": "en",
    "lines": [
-    "From: Members, Ironvale Fitness <members@example.com>",
+    "From: Members, Pholvadene Fitness <members@example.com>",
     "To: home@example.com",
     "Date: {doc_date}",
     "Subject: Membership freeze confirmed",
@@ -27072,7 +27072,7 @@
    "id": "X-EN-12",
    "lang": "en",
    "lines": [
-    "From: Deliveries, Elmwyke Furniture <deliveries@example.com>",
+    "From: Deliveries, Gulverdale Furniture <deliveries@example.com>",
     "To: home@example.com",
     "Date: {doc_date}",
     "Subject: Your delivery is booked",
@@ -27098,7 +27098,7 @@
     "",
     "Thanks,",
     "The Delivery Team",
-    "Elmwyke Furniture"
+    "Gulverdale Furniture"
    ],
    "name_style": "descriptive",
    "path": "mail/sofa-delivery.txt",
@@ -27119,7 +27119,7 @@
     "model": {
      "options": [
       "Brackwold",
-      "Quillmere",
+      "Kollaine",
       "Morlenby"
      ],
      "type": "choice"
@@ -27231,7 +27231,7 @@
     "venue": {
      "options": [
       "Pellingrove Assembly Rooms",
-      "Hollin Barn",
+      "Hobbelcombe Barn",
       "the Quayside Hall"
      ],
      "type": "choice"
@@ -27272,7 +27272,7 @@
    "id": "X-EN-14",
    "lang": "en",
    "lines": [
-    "From: Maintenance, Quaywell Lettings <maintenance@example.com>",
+    "From: Maintenance, Tellowby Lettings <maintenance@example.com>",
     "To: home@example.com",
     "Date: {doc_date}",
     "Subject: Repair request received",
@@ -27582,7 +27582,7 @@
      "options": [
       "Roadcrest Tour",
       "Gravelline Pro",
-      "Cityflow Plus"
+      "Cobbrin Plus"
      ],
      "type": "choice"
     }
@@ -27667,7 +27667,7 @@
     },
     "mill": {
      "options": [
-      "Hollowmead Mill",
+      "Skelderby Mill",
       "Calderbrook Flour",
       "Westerby Mills"
      ],
@@ -27762,7 +27762,7 @@
     "shop": {
      "options": [
       "Minnowmere Aquatics",
-      "Reedbank Pets",
+      "Tibbleby Pets",
       "Bluefin Corner"
      ],
      "type": "choice"
@@ -30935,7 +30935,7 @@
     },
     "manager": {
      "options": [
-      "Sjøbutunet Forvaltning AS",
+      "Krossvedli Forvaltning AS",
       "Trostehaug Eiendomsdrift AS",
       "Tunstad Boligforvaltning AS"
      ],
@@ -32420,9 +32420,9 @@
     },
     "pumpmodel": {
      "options": [
-      "Fennholt Kestrel",
-      "Fennholt Osprey",
-      "Fennholt Merlin"
+      "Cadrevo Kestrel",
+      "Cadrevo Osprey",
+      "Cadrevo Merlin"
      ],
      "type": "choice"
     },
@@ -33053,7 +33053,7 @@
     1
    ],
    "path": "kurs/kursbevis-trearbeid.pdf",
-   "sender": "Einermo kurssenter",
+   "sender": "Dvergfalkli kurssenter",
    "slots": {
     "cert": {
      "pattern": "LK-####",
@@ -33340,7 +33340,7 @@
     1
    ],
    "path": "reiser/ferje-2024-07-19.pdf",
-   "sender": "Tjeldferja AS",
+   "sender": "Teistferja AS",
    "slots": {
     "crossing": {
      "hi": 70,
@@ -33482,9 +33482,9 @@
     },
     "model": {
      "options": [
-      "Arvika Tundra",
+      "Arvika Kalvent",
       "Morell Fjord",
-      "Kestrel Viva"
+      "Kestrel Novrisa"
      ],
      "type": "choice"
     },
@@ -33839,7 +33839,7 @@
    "slots": {
     "band": {
      "options": [
-      "Kvartetten Tindegry",
+      "Kvartetten Krykkje",
       "Skarvbandet",
       "Lyngheim Strykeorkester"
      ],
@@ -34215,7 +34215,7 @@
     1
    ],
    "path": "nedlastinger/kvittering (3).pdf",
-   "sender": "Glimtsyn Optikk",
+   "sender": "Blåtoppvik Optikk",
    "slots": {
     "frame": {
      "options": [
@@ -34914,7 +34914,7 @@
     3
    ],
    "path": "hus/terrasse-avtale.pdf",
-   "sender": "Lauvhelle Bygg AS",
+   "sender": "Kristtornmo Bygg AS",
    "slots": {
     "area": {
      "hi": 64,
@@ -35009,7 +35009,7 @@
     1
    ],
    "path": "kurs/bevis-{cert}.pdf",
-   "sender": "Fjærebadet Svømmeklubb",
+   "sender": "Ørekytvika Svømmeklubb",
    "slots": {
     "cert": {
      "pattern": "SS-#####",
@@ -35214,7 +35214,7 @@
     3
    ],
    "path": "jobb/arbeidsavtale-sommerjobb.pdf",
-   "sender": "Tjeldbakeriet AS",
+   "sender": "Slåpebakeriet AS",
    "slots": {
     "first": {
      "offset_days": [
@@ -35232,7 +35232,7 @@
     },
     "shop": {
      "options": [
-      "Kaibrinken",
+      "Sløketunet",
       "Pumpehjørnet",
       "Stasjonsplassen"
      ],
@@ -35310,7 +35310,7 @@
     1
    ],
    "path": "hus/flytting/faktura-flytting-2024.pdf",
-   "sender": "Flyttelosen Nordlys AS",
+   "sender": "Rødstilk Flytting AS",
    "slots": {
     "dist": {
      "hi": 180,
@@ -35426,7 +35426,7 @@
     "cabinet": {
      "options": [
       "Spenntun Hjem",
-      "Strømvakt Kompakt",
+      "Svartand Kompakt",
       "Lynhjem Basis"
      ],
      "type": "choice"
@@ -36934,7 +36934,7 @@
     1
    ],
    "path": "tickets/eticket (2).pdf",
-   "sender": "Larkline Railways",
+   "sender": "Tarrowby Railways",
    "slots": {
     "coach": {
      "options": [
@@ -37198,9 +37198,9 @@
     },
     "venue": {
      "options": [
-      "Barleystow Hall",
+      "Yelvacombe Hall",
       "Old Ropeworks",
-      "Ebbcombe Pavilion",
+      "Dyrnwick Pavilion",
       "Tapervale Rooms"
      ],
      "type": "choice"
@@ -37586,7 +37586,7 @@
     1
    ],
    "path": "scans/scan0063.pdf",
-   "sender": "Pellingrove Picturehall",
+   "sender": "Mulvadale Picturehall",
    "slots": {
     "code": {
      "pattern": "LP-@@##-@@##",
@@ -37692,7 +37692,7 @@
     3
    ],
    "path": "contracts/storage-unit.pdf",
-   "sender": "Boxholme Self Storage",
+   "sender": "Dorvenstoke Self Storage",
    "slots": {
     "fee": {
      "currency": "GBP",
@@ -37711,7 +37711,7 @@
      "type": "id"
     }
    },
-   "title": "Boxholme self storage licence",
+   "title": "Dorvenstoke self storage licence",
    "title_style": "specific"
   },
   {
@@ -38320,7 +38320,7 @@
     2
    ],
    "path": "home/boiler/2025-02-11 service.pdf",
-   "sender": "Hobstead Heating",
+   "sender": "Nivverham Heating",
    "slots": {
     "charge": {
      "currency": "GBP",
@@ -38407,7 +38407,7 @@
     "pool": {
      "options": [
       "Lido Pool",
-      "Skirwen Baths",
+      "Tymmaford Baths",
       "Glasshouse Pool",
       "Millrace Baths"
      ],
