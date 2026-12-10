@@ -66,6 +66,16 @@ def scope_sql(scope, doc_alias="d", chunk_alias="c", known=()):
         where.append("%s.doc_id IN (SELECT doc_id FROM doc_tags WHERE kind='ws' AND value IN (%s))"
                      % (d, ",".join("?" * len(scope.ws))))
         args += [C.nfc(t) for t in scope.ws]
+    if scope.paths:                                    # --in: a files document at or below a folder, whole parts only
+        ors = []
+        for f in scope.paths:
+            if f == C.IN_FIRST_ROOT:
+                ors.append("(substr(%s.path, 1, 1) NOT IN ('', '/'))" % d)
+            else:                                      # substr, not LIKE: no wildcards to escape, case as stored
+                ors.append("(%s.path = ? OR substr(%s.path, 1, ?) = ?)" % (d, d))
+                pre = f.rstrip("/") + "/"              # "/" (a later root that is the filesystem root) gives "/"
+                args += [f, len(pre), pre]
+        where.append("%s.source = 'file' AND (%s)" % (d, " OR ".join(ors)))
     if scope.since:
         where.append("COALESCE(%s.date, %s.date) >= ?" % (c, d))
         args.append(scope.since)

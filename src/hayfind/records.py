@@ -40,6 +40,7 @@ class Scope:
     since: str | None = None
     until: str | None = None
     exclude_sessions: list = field(default_factory=list)
+    paths: list = field(default_factory=list)         # --in folders as documents.path spells them; empty = any
 
     def to_json(self):
         return json.dumps(asdict(self), ensure_ascii=False, sort_keys=True)
@@ -49,7 +50,7 @@ class Scope:
         d = json.loads(s) if isinstance(s, (str, bytes)) else dict(s or {})
         return cls(sources=list(d.get("sources") or _all_sources()), ws=list(d.get("ws") or []),
                    since=d.get("since"), until=d.get("until"),
-                   exclude_sessions=list(d.get("exclude_sessions") or []))
+                   exclude_sessions=list(d.get("exclude_sessions") or []), paths=list(d.get("paths") or []))
 
 
 @dataclass

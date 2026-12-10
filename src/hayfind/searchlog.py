@@ -415,7 +415,7 @@ def _loads(s, default):
 def recent(limit=HISTORY_DEFAULT, db=None):
     """`history`: the newest `limit` searches (1 to HISTORY_MAX), newest first, each with what it showed and its
     outcomes, oldest first: [{search_id, ts, asker, initiator, session_id, query, mode, mode_used, k,
-    shown: [doc_id], notes: [...], outcomes: [{ts, outcome, doc_ids, ranks, inferred, by, note}]}]. No query
+    scope: {paths: [--in folders as logged]}, shown: [doc_id], notes: [...], outcomes: [{ts, outcome, doc_ids, ranks, inferred, by, note}]}]. No query
     vector and no rankings. [] before anyone has searched. The owner's alone: the server answers it to nobody
     else."""
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= HISTORY_MAX:
@@ -426,9 +426,11 @@ def recent(limit=HISTORY_DEFAULT, db=None):
     db = db or open_log(readonly=True)
     try:
         out = []
-        for r in db.execute("SELECT %s, shown, notes FROM searches ORDER BY search_id DESC LIMIT ?"
+        for r in db.execute("SELECT %s, scope, shown, notes FROM searches ORDER BY search_id DESC LIMIT ?"
                             % ",".join(HISTORY_KEYS), (limit,)).fetchall():
             s = dict(zip(HISTORY_KEYS, r[:len(HISTORY_KEYS)]))
+            paths = _loads(r[-3], {}).get("paths")
+            s["scope"] = {"paths": [p for p in paths if isinstance(p, str)] if isinstance(paths, list) else []}
             s["shown"] = _loads(r[-2], [])
             s["notes"] = _loads(r[-1], [])
             s["outcomes"] = []
