@@ -207,14 +207,32 @@ class HistoryChecks(_Base):
         self.assertEqual((first["query"], first["initiator"], first["asker"], first["mode"], first["k"]),
                          ("invented question 12", OWNER_INIT, "cli", "full", 8))
         self.assertEqual((first["shown"], first["notes"], first["outcomes"]), ([PLAN], ["a note 12"], []))
-        for hidden in ("qvec", "vec_top", "rr_top", "timings", "scope", "embed_model"):
+        for hidden in ("qvec", "vec_top", "rr_top", "timings", "embed_model"):
             self.assertNotIn(hidden, first)
+        self.assertEqual(first["scope"], {"paths": []})           # of the scope, only the --in folders
         rc, out, err = self.history("--limit", "5")
         self.assertEqual(rc, 0, err)
         lines = out.splitlines()
         self.assertEqual(len(lines), 5)
         self.assertEqual([l.split()[0] for l in lines], ["#12", "#11", "#10", "#9", "#8"])
         self.assertTrue(lines[0].endswith("invented question 12"), lines[0])
+
+    def test_the_in_folders_of_a_real_search_show_in_history_as_pasteable_folders(self):
+        build_index()
+        for folders in (["yard", "/x/other root", "."], []):
+            r = self.ask({"v": 1, "op": "search", "mode": "exact", "query": "heron lantern", "k": 3, "asker": "cli",
+                          "initiator": OWNER_INIT, "scope": {"sources": ["file"], "paths": folders}})
+            self.assertEqual((r["ok"], r["paths"]), (True, folders), r)
+        rc, out, err = self.history("--json")
+        self.assertEqual(rc, 0, err)
+        rows = json.loads(out)["searches"]
+        self.assertEqual([s["scope"]["paths"] for s in rows], [[], ["yard", "/x/other root", "."]])
+        rc, out, err = self.history()
+        first = str(C.FIRST_ROOT)
+        lines = {l.split()[0]: l for l in out.splitlines()}
+        self.assertTrue(lines["#1"].endswith("heron lantern  --in %s/yard  --in '/x/other root'  --in %s"
+                                             % (first, first)), lines["#1"])
+        self.assertNotIn("--in", lines["#2"])
 
     def test_the_default_limit_is_twenty(self):
         for i in range(1, 26):
