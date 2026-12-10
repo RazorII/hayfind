@@ -290,8 +290,7 @@ Hungarian ones. The hardest pair for every model is Thai or Hungarian questions 
 `f2llm-v2-0.6b` with Hungarian questions, 0.039 for `nemotron3-8b` with Thai ones. For text mostly not in English,
 tier 1's `voyage-4-nano` is the better choice: its MRR is higher than `f2llm-v2-0.6b`'s in all 16 pairs, English
 over English included, its largest drop is half the default's (0.059 against 0.118), and within one language it
-scores as high as tier 2's `f2llm-v2-4b` or higher. It runs its model repository's own Python code when it loads;
-the default doesn't. The reranker raises `nemotron3-8b`'s MRR in every pair, least for English over English (0.978
+scores as high as tier 2's `f2llm-v2-4b` or higher. The reranker raises `nemotron3-8b`'s MRR in every pair, least for English over English (0.978
 to 0.986) and most for Thai questions over English passages (0.939 to 0.966), and narrows every drop: those Thai
 questions cost 0.020 with it, not 0.039. It costs time. On this Mac it took 40,073 s to reorder the top 20 for 16
 pairs of 900 questions, about 2.8 s a search on passages this short; *Search speed*, above, has a search's time on
