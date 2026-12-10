@@ -4,7 +4,7 @@
 `hayfind` (the installed entry point), or the deployed copy, which the jobs and other programs call:
     /usr/bin/python3 <state>/code/hayfind/libexec/hayfind search "<question>"
 
-  search QUERY [--fast | --exact] [--source S[,S…]] [--ws NAME]… [--since D] [--until D]
+  search QUERY [--fast | --exact] [--source S[,S…]] [--ws NAME]… [--in FOLDER]… [--since D] [--until D]
                [--exclude-session ID]… [--include-self] [-k N] [--json] [--fallback-exact]
                [--asker A] [--initiator owner|claude] [--no-log]       (owner: the profile's log.owner_initiator)
   mark  SEARCH_ID|last  used N|DOC… | reworded | kept-prompting | not-it  [--found DOC|PATH|URL|SESSION] [--note T]

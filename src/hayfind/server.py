@@ -659,6 +659,14 @@ class Server(object):
         the scope names must be an installed reader's name or alias, or a source the index holds whose reader
         is gone (its documents stay searchable); an alias is given as its reader's name."""
         scope = req.get("scope")
+        if isinstance(scope, (str, bytes)):            # Scope.from_json takes a JSON string too: check what it holds
+            try:
+                scope = json.loads(scope)
+            except ValueError:
+                scope = None
+            if not isinstance(scope, dict):
+                return {"ok": False, "error": "bad-request", "detail": "scope is a JSON object"}
+            req["scope"] = scope
         if isinstance(scope, dict) and "tags" in scope:
             tags, ws = scope.get("tags"), scope.get("ws")
             if tags is not None and (not isinstance(tags, list) or not all(isinstance(t, str) for t in tags)):
@@ -669,6 +677,13 @@ class Server(object):
             if tags and not ws:
                 scope["ws"] = list(tags)
             req["scope"] = scope
+        paths = scope.get("paths") if isinstance(scope, dict) else None
+        if paths is not None:
+            if not isinstance(paths, list) or not all(isinstance(p, str) and p != "" for p in paths):
+                return {"ok": False, "error": "bad-request",
+                        "detail": "scope.paths is a list of folders, none empty"}
+            if paths != [C.nfc(p) for p in paths]:
+                req["scope"] = dict(scope, paths=[C.nfc(p) for p in paths])
         return self._check_sources(req)
 
     def _check_sources(self, req):
@@ -933,6 +948,7 @@ class Server(object):
                 notes.append("not logged: %s" % type(e).__name__)
                 C.log_event("server_log_failed", error="%s: %s" % (type(e).__name__, e))
         return {"ok": True, "search_id": search_id, "mode_used": mode_used, "notes": notes, "timings": timings,
+                "paths": list(scope.paths),
                 "index": {"coverage": round(mx.coverage, 4), "index_gen": mx.index_gen, "vec_gen": mx.vec_gen},
                 "results": results}
 
@@ -964,7 +980,7 @@ class Server(object):
             notes.append("exact: no phrase matched; ranked by the query's words (bm25)")
         total_ms = int((time.time() - t0) * 1000)
         resp = {"ok": True, "search_id": None, "mode_used": "exact", "notes": notes, "timings": {"total_ms": total_ms},
-                "index": {"index_gen": index_gen}, "results": results}
+                "index": {"index_gen": index_gen}, "paths": list(scope.paths), "results": results}
         if req.get("log", True):
             try:                                                  # a log failure never hides the answer
                 from hayfind import searchlog

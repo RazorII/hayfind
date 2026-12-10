@@ -137,6 +137,17 @@
     },
     {
      "opts": [
+      "--in"
+     ],
+     "dest": "in_folders",
+     "nargs": "None",
+     "required": false,
+     "action": "_AppendAction",
+     "type": null,
+     "detail": "b5e708d49b9e"
+    },
+    {
+     "opts": [
       "--since"
      ],
      "dest": "since",
@@ -1235,7 +1246,7 @@
  "help": {
   "3.9": {
    "": "964bbe110e21",
-   "search": "f210a00f34c7",
+   "search": "8ee5050d3977",
    "mark": "2060456ab4f8",
    "show": "933fa1413a06",
    "status": "cfe9739e6928",
@@ -1264,7 +1275,7 @@
   },
   "3.14": {
    "": "f810f01bc3eb",
-   "search": "0a7dc9a7338e",
+   "search": "1fe380561ff8",
    "mark": "1cff3c544522",
    "show": "6a53929dfe47",
    "status": "76aeac18bffa",

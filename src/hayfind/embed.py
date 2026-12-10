@@ -576,6 +576,7 @@ class Matrix(object):
     chunk_date   int32 (n): YYYYMMDD of the chunk's date (the exchange's for convo), else the doc's; 0 = none
     chunk_cut    float64 (n): epoch seconds before which the chunk didn't exist (convo: its ts; else the
                  doc's born), +inf when unknown. Replay's cutoff
+    doc_paths    list[str|None]: a files document's path (documents.path), else None; for --in
     doc_ids      list[str]; doc_ws bool (n_docs, n_ws) over ws_tags
     total_chunks every chunk in the index (with or without a vector), for coverage
     index_gen, vec_gen, key, tag ("key@lock8")
@@ -600,6 +601,10 @@ class Matrix(object):
                 cols = [self.ws_index[t] for t in (C.nfc(w) for w in scope.ws) if t in self.ws_index]
                 doc_ok = self.doc_ws[:, cols].any(axis=1) if cols else np.zeros(len(self.doc_ids), dtype=bool)
                 m &= doc_ok[self.chunk_doc]
+            if scope.paths:                                 # --in: files documents at or below a folder
+                folders = tuple(scope.paths)
+                ok = np.array([C.in_folder_hit(p, folders) for p in self.doc_paths], dtype=bool)
+                m &= ok[self.chunk_doc]
             if scope.since:
                 m &= self.chunk_date >= _date_int(scope.since)
             if scope.until:
@@ -731,17 +736,17 @@ def load_matrix(key, index_db=None):
                 vid_row[vid] = i
                 i += 1
             V = np.vstack([V[:i]] + [x[None, :] for x in extra]) if (extra or i < len(V)) else V
-        docs, doc_index = [], {}
+        docs, doc_index, doc_paths = [], {}, []
         ids, rws, dcs, srcs, dates, cuts = [], [], [], [], [], []
         total = 0
-        q = ("SELECT c.chunk_id, c.text_hash, c.doc_id, c.date, c.ts, d.source, d.date, d.born "
+        q = ("SELECT c.chunk_id, c.text_hash, c.doc_id, c.date, c.ts, d.source, d.date, d.born, d.path "
              "FROM chunks c JOIN documents d ON d.doc_id = c.doc_id "
              "WHERE d.state IN ('live','evicted','missing') ORDER BY c.chunk_id")
         codes = S.code_order(r[0] for r in ix.execute("SELECT DISTINCT source FROM documents"))
         if len(codes) > 127:
             raise RuntimeError("%d sources: more than an int8 source code holds" % len(codes))
         code_of = {s: i for i, s in enumerate(codes)}
-        for cid, h, doc, cdate, ts, src, ddate, born in ix.execute(q):
+        for cid, h, doc, cdate, ts, src, ddate, born, dpath in ix.execute(q):
             total += 1
             vid = hash_vid.get(h)
             row = vid_row.get(vid) if vid is not None else None
@@ -751,6 +756,7 @@ def load_matrix(key, index_db=None):
             if di is None:
                 di = doc_index[doc] = len(docs)
                 docs.append(doc)
+                doc_paths.append(dpath if src == "file" and dpath else None)    # --in judges files documents only
             ids.append(cid)
             rws.append(row)
             dcs.append(di)
@@ -779,7 +785,7 @@ def load_matrix(key, index_db=None):
     mx.sources, mx.source_code = tuple(codes), code_of
     mx.chunk_date = np.array(dates, dtype=np.int32)
     mx.chunk_cut = np.array(cuts, dtype=np.float64)
-    mx.doc_ids, mx.doc_index = docs, doc_index
+    mx.doc_ids, mx.doc_index, mx.doc_paths = docs, doc_index, doc_paths
     mx.ws_tags, mx.ws_index, mx.doc_ws = ws_tags, ws_index, doc_ws
     mx.total_chunks, mx.index_gen, mx.vec_gen = total, index_gen, vec_gen
     return mx
