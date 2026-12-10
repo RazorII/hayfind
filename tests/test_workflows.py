@@ -576,7 +576,12 @@ class TestJobs(unittest.TestCase):
 
     def test_every_job_runs_on_macos(self):
         for job_id, job in self.jobs.items():
-            self.assertTrue(str(job.get("runs-on", "")).startswith("macos-"), job_id)
+            if job_id == "ci-ok":
+                # ci-ok only compares the other jobs' results: no checkout, no action, so any runner will do
+                self.assertEqual(job.get("runs-on"), "ubuntu-latest", job_id)
+                self.assertEqual([s for s in job.get("steps") or [] if "uses" in s], [], job_id)
+            else:
+                self.assertTrue(str(job.get("runs-on", "")).startswith("macos-"), job_id)
             self.assertTrue(str(job.get("timeout-minutes", "")).isdigit(), "%s has no timeout" % job_id)
 
     def test_the_stdlib_job_runs_the_stdlib_suite_on_the_system_python(self):
