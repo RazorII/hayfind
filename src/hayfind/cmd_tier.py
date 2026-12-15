@@ -153,9 +153,6 @@ def set_tier(word, embedder=None, dry_run=False, env=None):
            "dry_run": bool(dry_run), "pinned": None, "notes": []}
     if tier.get("why"):
         out["notes"].append(tier["why"])
-    info = tiers.model_info((new.get("models") or {}).get("embedder")) if tier["tier"] else None
-    if info and info.get("remote_code"):
-        out["notes"].append("%s runs its repository's own Python code when it loads" % new["models"]["embedder"])
     from hayfind import models as M
     record = tiers._READ
     if changes and dry_run:

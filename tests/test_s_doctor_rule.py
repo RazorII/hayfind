@@ -263,7 +263,7 @@ class TestRawCopy(unittest.TestCase):
                          % FDA)
         self.assertNotIn(INDEXED_TEXT, row["message"])
         rc, res = self.w.collect(self.prof, HAYFIND_APPLE_RAW="1")
-        self.assertEqual((rc, res["access.note"]), (1, "missing"))
+        self.assertEqual((rc, res["access.note"]), (6, "missing"))
         (kind, subject, body), = self.w.alerts()
         self.assertEqual((kind, subject.split(": ", 1)[-1]), ("permission", "collect couldn't read note"))
         self.assertIn("\n%s.\n" % FDA, body)                    # the same words as doctor's row

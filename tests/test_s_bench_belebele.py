@@ -17,9 +17,11 @@ import hashlib
 import importlib.util
 import io
 import errno
+import itertools
 import json
 import math
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -88,6 +90,7 @@ def write_data(d, langs=("en", "es"), rows=None):
 def run_result(label, chip="Apple M4", mrr=0.9, fake=False, hashes="match", model="Mac16,1"):
     """A finished run's result as run writes one, with invented values."""
     ranks = [1, 2, 1, 1, 3, 1]
+    exact, fused = [1, None, 2, None, 1, 4], [1, 1, 1, 2, 2, 1]
     return {"contract": B.CONTRACT, "version": B.SCRIPT_VERSION, "run": label, "fake_models": fake,
             "date": "2026-12-04", "wall_s": 12.5, "script_sha256": "e" * 64,
             "machine": {"model": model, "chip": chip, "memory_gb": 16, "macos": "26.6", "macos_build": "25G1",
@@ -96,11 +99,14 @@ def run_result(label, chip="Apple M4", mrr=0.9, fake=False, hashes="match", mode
             "dataset": {"repo": B.REPO, "revision": B.COMMIT, "licence": B.LICENCE, "files": {"en": "a" * 64},
                         "hashes_match": hashes, "questions": 6, "passages": 3, "questions_sha256": "b" * 64},
             "models": {"tier": "small", "embedder": "f2llm-v2-0.6b", "embedder_tag": "f2llm-v2-0.6b@12345678",
+                       "embedder_class": "transformers.models.qwen3.modeling_qwen3.Qwen3Model",
                        "dtype": "float16", "dim": 1024, "reranker": None, "reranker_tag": None, "depth": 20},
             "gpu_lock": "the test home's own",
+            "vectors_sha256": {"en": {"passages": "c" * 64, "questions": "d" * 64}},
             "pairs": [{"pair": "en>en", "q_lang": "en", "p_lang": "en", "n": 6,
-                       "vectors": {"mrr": mrr, "recall@1": 0.6667, "recall@5": 1.0}, "reranked": None, "drop": None,
-                       "ranks": {"vectors": ranks, "reranked": None}}],
+                       "vectors": {"mrr": mrr, "recall@1": 0.6667, "recall@5": 1.0}, "reranked": None,
+                       "exact": B.measures(exact), "fused": B.measures(fused), "drop": None,
+                       "ranks": {"vectors": ranks, "reranked": None, "exact": exact, "fused": fused}}],
             "timings": {"gpu_wait_s": 0.0, "load_s": 2.0, "embed_s": 3.0, "rerank_load_s": None, "rerank_s": None,
                         "model_process_s": 6.0, "peak_footprint_mb": 900.0},
             "notes": []}
@@ -120,6 +126,17 @@ class TestMeasures(unittest.TestCase):
         self.assertEqual(m["recall@1"], 0.25)
         self.assertEqual(m["recall@5"], 0.75)
         self.assertEqual(B.measures([]), {"mrr": None, "recall@1": None, "recall@5": None})
+
+    def test_a_rank_outside_the_list_counts_0(self):
+        m = B.measures([1, None, 4, None, 6])
+        self.assertEqual(m["mrr"], round((1 + 0.25 + 1 / 6.0) / 5, 4))
+        self.assertEqual((m["recall@1"], m["recall@5"]), (0.2, 0.4))
+        self.assertEqual(B.measures([None, None]), {"mrr": 0.0, "recall@1": 0.0, "recall@5": 0.0})
+        self.assertEqual(B.measures([1, None, 2, None, 1, 4]), {"mrr": 0.4583, "recall@1": 0.3333, "recall@5": 0.6667})
+
+    def test_rank_in(self):
+        self.assertEqual([B.rank_in([4, 2, 9], x) for x in (4, 2, 9, 7)], [1, 2, 3, None])
+        self.assertIsNone(B.rank_in([], 0))
 
     def test_sign_test_by_hand(self):
         self.assertEqual(B.sign_p(0, 5), 2.0 / 32)
@@ -277,6 +294,29 @@ class TestFetch(Temp):
         for _name, _size, sha in B.FILES.values():
             self.assertRegex(sha, r"^[0-9a-f]{64}$")
         self.assertEqual(B.EXPECT, {"questions": 900, "passages": 488})
+
+
+@needs_script
+class TestWhatFetchPrintsOfAHash(Temp):
+    """A file's SHA-256, as fetch prints it for a file it keeps and refuses one that differs: its first 12
+    characters, in the same words."""
+
+    def test_twelve_characters_of_the_kept_file_and_of_both_sides_of_a_refused_one(self):
+        name = B.FILES["nb"][0]
+        body = "".join(json.dumps(r) + "\n" for r in rows_of("en")).encode("utf-8")
+        sha = hashlib.sha256(body).hexdigest()
+        hub = FakeHub({name: body})
+        err = io.StringIO()
+        with mock.patch.dict(B.FILES, {"nb": (name, len(body), sha)}), contextlib.redirect_stderr(err):
+            B.fetch(self.tmp / "data", ("nb",), opener=hub, sleep=lambda s: None)
+        self.assertEqual(err.getvalue(), "bench: %s.jsonl: %d bytes, SHA-256 %s\n" % (name, len(body), sha[:12]))
+        self.assertRegex(err.getvalue(), r"^bench: nob_Latn\.jsonl: \d+ bytes, SHA-256 [0-9a-f]{12}\n$")
+        published = "0123456789ab" + "c" * 52
+        with mock.patch.dict(B.FILES, {"nb": (name, len(body) + 1, published)}):
+            with self.assertRaises(B.CheckFailed) as cm:
+                B.fetch(self.tmp / "data2", ("nb",), opener=hub, sleep=lambda s: None)
+        self.assertEqual(str(cm.exception), "%s.jsonl: %d bytes, SHA-256 %s; the published file is %d bytes, "
+                                            "0123456789ab; not kept" % (name, len(body), sha[:12], len(body) + 1))
 
 
 @needs_script
@@ -462,9 +502,12 @@ class TestFill(Temp):
         got = {"embedder_tag": "nemotron3-8b@0000abcd", "reranker_tag": "nemotron35-rerank-8b@f88f8d91",
                "dtype": "bfloat16", "dim": 4096, "depth": 20, "gpu_wait_s": 0.0, "load_s": 1.0, "embed_s": 2.0,
                "rerank_load_s": 1.0, "rerank_s": 3.0, "model_process_s": 7.0, "peak_footprint_mb": 10.0,
-               "ranks": {"en>en": {"vectors": [1, 1, 2, 1], "reranked": [1, 1, 1, 1]},
-                         "en>es": {"vectors": [2, 1, 3, 1], "reranked": [1, 1, 2, 1]},
-                         "es>es": {"vectors": [1, 3, 1, 1], "reranked": [1, 2, 1, 1]}}}
+               "ranks": {"en>en": {"vectors": [1, 1, 2, 1], "reranked": [1, 1, 1, 1], "exact": [1, 1, 1, 2],
+                                   "fused": [1, 1, 1, 1]},
+                         "en>es": {"vectors": [2, 1, 3, 1], "reranked": [1, 1, 2, 1], "exact": [None, 2, None, 1],
+                                   "fused": [3, 1, 3, 1]},
+                         "es>es": {"vectors": [1, 3, 1, 1], "reranked": [1, 2, 1, 1], "exact": [1, 3, 1, 1],
+                                   "fused": [1, 3, 1, 1]}}}
         result = {"models": {}}
         r.fill(result, got, 4, 3)
         self.assertEqual([e["pair"] for e in result["pairs"]], ["en>en", "en>es", "es>es"])
@@ -480,17 +523,53 @@ class TestFill(Temp):
 
     def test_refuses_ranks_that_dont_fit(self):
         r = B.Run(run_args(self.tmp))
-        good = {"vectors": [1, 1, 1], "reranked": [1, 1, 1]}
+        lists = {"exact": [1, None, 1], "fused": [1, 1, 1]}
+        good = dict(lists, vectors=[1, 1, 1], reranked=[1, 1, 1])
         for bad in ({"vectors": [1, 1], "reranked": [1, 1, 1]}, {"vectors": [1, 1, 4], "reranked": [1, 1, 1]},
                     {"vectors": [1, 1, 1], "reranked": None}, {"vectors": [1, True, 1], "reranked": [1, 1, 1]}):
             with self.assertRaises(B.CheckFailed):
-                r.fill({"models": {}}, {"ranks": {"en>en": good, "en>es": bad, "es>es": good}}, 3, 3)
+                r.fill({"models": {}}, {"ranks": {"en>en": good, "en>es": dict(lists, **bad), "es>es": good}}, 3, 3)
         small = B.Run(run_args(self.tmp, tier="small"))
         result = {"models": {}}
-        small.fill(result, {"ranks": {p: {"vectors": [1, 2, 1], "reranked": None}
+        small.fill(result, {"ranks": {p: dict(lists, vectors=[1, 2, 1], reranked=None)
                                       for p in ("en>en", "en>es", "es>es")}}, 3, 3)
         self.assertTrue(all(e["reranked"] is None and e["ranks"]["reranked"] is None for e in result["pairs"]))
         self.assertIsNone(result["pairs"][1]["drop"]["reranked"])
+
+    def test_the_exact_and_fused_blocks_the_fingerprints_and_the_loaded_class(self):
+        r = B.Run(run_args(self.tmp, tier="small", pairs="en>en,es>en"))
+        prints = {"en": {"passages": "1" * 64, "questions": "2" * 64}, "es": {"passages": None, "questions": "3" * 64}}
+        got = {"embedder_class": "hayfind.models.FakeEmbedder", "vectors_sha256": prints,
+               "ranks": {"en>en": {"vectors": [1, 2, 60, 1], "reranked": None, "exact": [1, None, 50, 2],
+                                   "fused": [1, 2, 100, None]},
+                         "es>en": {"vectors": [3, 1, 1, 1], "reranked": None, "exact": [None, None, None, None],
+                                   "fused": [3, 1, 1, 1]}}}
+        result = {"models": {"tier": "small"}}
+        r.fill(result, got, 4, 120)
+        self.assertEqual(result["models"]["embedder_class"], "hayfind.models.FakeEmbedder")
+        self.assertEqual(result["vectors_sha256"], prints)
+        en, es = result["pairs"]
+        self.assertEqual(en["ranks"], dict(got["ranks"]["en>en"]))
+        self.assertEqual(en["exact"], B.measures([1, None, 50, 2]))
+        self.assertEqual(en["exact"], {"mrr": round((1 + 0.02 + 0.5) / 4, 4), "recall@1": 0.25, "recall@5": 0.5})
+        self.assertEqual(en["fused"], {"mrr": round((1 + 0.5 + 0.01) / 4, 4), "recall@1": 0.25, "recall@5": 0.5})
+        self.assertEqual(es["exact"], {"mrr": 0.0, "recall@1": 0.0, "recall@5": 0.0})
+        self.assertEqual(es["fused"], B.measures([3, 1, 1, 1]))
+        self.assertEqual(set(es["drop"]), {"vectors", "reranked"})              # no drop for exact or fused
+
+    def test_refuses_exact_and_fused_ranks_that_dont_fit(self):
+        r = B.Run(run_args(self.tmp, tier="small", pairs="en>en"))
+        ok = {"vectors": [1, 2, 3], "reranked": None, "exact": [None, 50, 1], "fused": [100, None, 1]}
+        r.fill({"models": {}}, {"ranks": {"en>en": ok}}, 3, 120)
+        for bad in ({"exact": [None, 51, 1]}, {"fused": [101, None, 1]}, {"exact": [1, 2]}, {"exact": None},
+                    {"fused": [1, False, 1]}, {"exact": [0, 1, 1]}, {"fused": [1, 1.0, 1]}, {"vectors": [1, None, 3]},
+                    {"fused": [1, 2, 4]}):
+            with self.subTest(bad=bad):
+                n_p = 3 if bad == {"fused": [1, 2, 4]} else 120                 # 4 is past 3 passages
+                with self.assertRaises(B.CheckFailed) as cm:
+                    r.fill({"models": {}}, {"ranks": {"en>en": dict(ok, **bad)}}, 3, n_p)
+                self.assertRegex(str(cm.exception),
+                                 r"^the model process gave no (vectors|exact|fused) ranks for en>en$")
 
 
 @needs_script
@@ -747,7 +826,7 @@ class TestCombine(Temp):
         self.refused(run_result("x", hashes="differ: en"), says="other data")
         self.refused(dict(run_result("x"), run=" "), says="no run label")
         self.refused(dict(run_result("x"), contract="hayfind-bench-scifact"), says="contract")
-        self.refused(dict(run_result("x"), version=2), says="version")
+        self.refused(dict(run_result("x"), version=1), says="version")
         self.refused(dict(run_result("x"), version=True), says="version")
         with self.assertRaises(B.CheckFailed):
             self.combine([self.put("o1", run_result("same")), self.put("o2", run_result("same"))])
@@ -773,6 +852,49 @@ class TestCombine(Temp):
         self.refused(dict(run_result("x"), notes=["at 03:10:22"]), says="a time of day")
         for key in ("query", "text", "question", "claim"):
             msg = self.refused(dict(run_result("x"), extra={key: "how far is the moon"}), says='"%s"' % key)
+            self.assertNotIn("moon", msg)
+
+    def test_takes_version_2_and_refuses_version_1(self):
+        self.assertEqual(B.SCRIPT_VERSION, 2)
+        self.assertEqual(self.combine([self.put("o1", run_result("a"))]), ["a"])
+        run = json.loads((self.tmp / "set.json").read_text(encoding="utf-8"))["runs"][0]
+        self.assertEqual(run["version"], 2)
+        self.assertEqual(run["pairs"][0]["ranks"]["exact"], [1, None, 2, None, 1, 4])
+        self.assertEqual(run["vectors_sha256"], {"en": {"passages": "c" * 64, "questions": "d" * 64}})
+        (self.tmp / "set.json").unlink()
+        old = run_result("b")
+        old["version"] = 1
+        for k in ("exact", "fused"):
+            del old["pairs"][0][k]
+            del old["pairs"][0]["ranks"][k]
+        msg = self.refused(old, says="version 1 of the result, not 2")
+        self.assertTrue(msg.startswith("out-"), msg)
+
+    def test_the_refusals_hold_on_the_new_fields(self):
+        def with_class(value):
+            r = run_result("x")
+            r["models"]["embedder_class"] = value
+            return r
+        msg = self.refused(with_class("loaded from /Users/example/models.Qwen3Model"), says="a path")
+        self.assertNotIn("example", msg)
+        msg = self.refused(with_class("quillmoor.Qwen3Model"), names=["Quillmoor"], says="a name")
+        self.assertNotIn("uillmoor", msg)
+        self.refused(with_class("Qwen3Model 2026-12-04T03:10"), says="a time of day")
+        r = run_result("x")
+        r["vectors_sha256"]["es"] = {"passages": "under %s" % self.home, "questions": None}
+        self.refused(r, says="a path")
+        r = run_result("x")
+        r["vectors_sha256"]["en"]["passages"] = "at 03:10:22"
+        self.refused(r, says="a time of day")
+        for block in ("exact", "fused"):
+            for key in ("query", "question"):
+                r = run_result("x")
+                r["pairs"][0][block] = dict(r["pairs"][0][block], **{key: "how far is the moon"})
+                msg = self.refused(r, says='"%s"' % key)
+                self.assertNotIn("moon", msg)
+            r = run_result("x")
+            r["pairs"][0]["ranks"][block] = [{"text": "the moon"}]
+            msg = self.refused(r, says='"text"')
             self.assertNotIn("moon", msg)
 
     def test_the_shared_folder_aside_only_as_a_bare_name(self):
@@ -903,6 +1025,195 @@ class TestTheDocstring(unittest.TestCase):
     def test_the_result_schema_names_the_hayfind_keys(self):
         self.assertIn("hayfind{wheel_sha256", self.paragraph("result.json (contract"))
 
+    def test_what_it_measures_names_the_exact_and_fused_lists_and_the_fingerprints(self):
+        self.assertEqual(self.paragraph("What it measures,"), WHAT_IT_MEASURES)
+
+    def test_the_result_schema_is_version_2(self):
+        self.assertIn("\n\n" + RESULT_SCHEMA_2 + "\n\nA pair's ranks are", B.__doc__)
+        self.assertIn('(contract "hayfind-bench-belebele", version 2, fake_models false, not failed,',
+                      self.paragraph("The published set."))
+        self.assertNotIn("version 1, fake_models", " ".join(B.__doc__.split()))
+
+
+# The docstring's texts, as approved.
+WHAT_IT_MEASURES = (
+    "What it measures, for each pair of languages (the questions' language, then the passages'): MRR (the mean of one "
+    "over the rank of the right passage), Recall@1 and Recall@5; the same three for hayfind's exact search over the "
+    "pair's passages (each question's top 50) and for the two lists fused by reciprocal rank fusion (k 60, equal "
+    "weights; a passage in neither top 50 counts 0), which hayfind's own searches don't do; the pair's drop from "
+    "English questions over English passages on the same questions (the MRR difference, how many questions each side "
+    "ranked better, and the two-sided sign test's p); for each language, the SHA-256 of its passages' and of its "
+    "questions' vectors (float32), so two runs can be compared bit for bit, and the class that loaded the model; the "
+    "time to load the models, to embed and to rerank, and the model process's peak memory.")
+RESULT_SCHEMA_2 = """result.json (contract "hayfind-bench-belebele", version 2):
+    run, fake_models, date (the UTC day the run ended), wall_s, machine{model, chip, memory_gb, macos, macos_build,
+    arch}, hayfind{wheel_sha256, version}, dataset{repo, revision, licence, files{lang: sha256}, hashes_match,
+    questions, passages, questions_sha256}, models{tier, embedder, embedder_tag, embedder_class, dtype, dim, reranker,
+    reranker_tag, depth}, gpu_lock, vectors_sha256{lang: {passages, questions}},
+    pairs[{pair, q_lang, p_lang, n, vectors{mrr, recall@1, recall@5}, reranked{...} or null, exact{...}, fused{...},
+           drop{vectors{mrr, english_better, other_better, sign_p}, reranked{...} or null} or null,
+           ranks{vectors[...], reranked[...] or null, exact[...], fused[...]}}],
+    timings{gpu_wait_s, load_s, embed_s, rerank_load_s, rerank_s, model_process_s, peak_footprint_mb}, notes[],
+    script_sha256
+
+An exact or fused rank is null for a passage outside that list."""
+
+
+def gitleaks():
+    return shutil.which("gitleaks", path=os.pathsep.join([os.environ.get("PATH", ""), "/opt/homebrew/bin",
+                                                          "/usr/local/bin"]))
+
+
+# An invented vocabulary; every passage is 12 words long as the index counts them (index_length), so all have one
+# length and a file's header line (three words, the same in every file but its name) moves no bm25 score: bm25 reads
+# a row's length only against the mean.
+WORDS = ("amber heron lantern willow copper harbor meadow thistle granite orchard falcon pebble cedar marsh violet "
+         "kettle glacier bramble cobalt ferry saffron quarry beacon juniper tundra minnow rafter lichen sorrel basalt "
+         "nimbus canopy drizzle ember fjord gable hollow indigo jetty kestrel").split()
+NEVE = "n" + chr(233) + "v" + chr(233)        # a word with diacritics, which the index and the phrases both drop
+# Invented runs of Thai letters (consonants only, no word of the language). The index stores a Thai run as its
+# overlapping bigrams with a space on each side (fts_text), and only Thai changes there, so these are what tells the
+# bench's FTS rows from the raw passage text: 4 letters make 3 bigrams, 5 make 4, and 3 glued to an ID make 2 and
+# leave the ID a word of its own.
+THAI_4 = "".join(map(chr, (0x0E01, 0x0E14, 0x0E21, 0x0E19)))
+THAI_5 = THAI_4 + chr(0x0E07)
+THAI_3 = "".join(map(chr, (0x0E25, 0x0E2A, 0x0E1A)))
+
+
+def is_thai(ch):
+    return 0x0E00 <= ord(ch) <= 0x0E7F
+
+
+def index_length(text):
+    """How many words the index's FTS row of `text` holds: each word, a run of Thai letters inside one counted as its
+    bigrams (one fewer than its letters, at least one)."""
+    n = 0
+    for word in re.findall(r"\w+", text):
+        for thai, run in itertools.groupby(word, is_thai):
+            letters = len(list(run))
+            n += max(1, letters - 1) if thai else 1
+    return n
+
+
+def equal_length_corpus():
+    """30 passages (in their files' order, p00.txt to p29.txt) and the questions asked of them: questions with no
+    exact string (each word OR-ed and ranked by bm25 when the whole question isn't found), quoted phrases, IDs, a
+    phrase copied from a passage, a word with diacritics, one that matches nothing, and three in Thai letters (a run
+    alone, an ID that a passage glues to a Thai run, and a question that mixes the two scripts). No question holds a
+    word of a file's header (file, txt, a pNN)."""
+    rnd = random.Random(20261209)
+    words = [[rnd.choice(WORDS[:8]) if rnd.random() < 0.4 else rnd.choice(WORDS) for _ in range(12)]
+             for _ in range(30)]
+    for i in (3, 11, 25):
+        words[i][4:6] = ["copper", "kettle"]
+    for i in (8, 14, 19):
+        words[i][7] = "K7Q42"
+    words[14][2] = "ZX9T81"
+    for i in (5, 6):
+        words[i][9] = NEVE
+    words[27][3:6] = [THAI_4]                  # 9 words and 3 bigrams
+    words[28][7:10] = [THAI_3 + "P3W77"]       # 9 words, 2 bigrams and the ID
+    words[29][0:4] = [THAI_5]                  # 4 bigrams, the first 3 THAI_4's, and 8 words
+    passages = [" ".join(w).capitalize() + "." for w in words]
+    questions = ["Where does the amber heron rest?", 'Which one mentions "copper kettle"?', "Is K7Q42 near the harbor?",
+                 "K7Q42 and ZX9T81", '"copper kettle" with K7Q42', '"violet ember" or K7Q42', "glacier meadow falcon",
+                 " ".join(words[20][2:6]), "What about the %s?" % NEVE, "Nothing here is said at all",
+                 "amber willow lantern", "heron", "cedar marsh violet kettle", "Why is the lichen on basalt?",
+                 "WILLOW Thistle granite", "copper copper amber", THAI_4, "Where is P3W77?",
+                 "Is the %s amber?" % THAI_4[1:]]
+    return passages, questions
+
+
+# The child process: hayfind's own collect over the files and its server's exact mode (k 50, unlogged), then the
+# bench's exact side over the same passages, in one test home.
+CHILD = """
+import importlib.util, json, os, sqlite3, sys
+cfg = json.load(open(sys.argv[1], encoding="utf-8"))
+sys.path.insert(0, cfg["src"])
+from hayfind import collect, common as C, server
+stats = collect.run(sources=["file"])
+srv = server.Server("bind", None, None, 600, 5, 0, 0)
+theirs = []
+for q in cfg["questions"]:
+    resp = srv.dispatch({"v": 1, "op": "search", "query": q, "mode": "exact", "k": 50, "scope": {}, "log": False},
+                        os.geteuid())
+    theirs.append([r["doc_id"] for r in resp["results"]] if resp.get("ok") else resp)
+db = sqlite3.connect(str(C.P.index_db))
+order = [p for (p,) in db.execute("SELECT d.path FROM chunks c JOIN documents d ON d.doc_id = c.doc_id"
+                                   " ORDER BY c.chunk_id")]
+db.close()
+spec = importlib.util.spec_from_file_location("bench_belebele_child", cfg["script"])
+B = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(B)
+ours = B.exact_lists({"passages": {"xx": cfg["passages"]}, "questions": {"xx": cfg["questions"]},
+                      "pairs": [["xx", "xx"]]}, cfg["work"])["xx>xx"]
+with open(cfg["out"], "w", encoding="utf-8") as f:
+    json.dump({"ok": stats.get("ok"), "docs": stats.get("docs_changed"), "order": order, "theirs": theirs,
+               "ours": ours}, f)
+"""
+
+
+@needs_script
+@unittest.skipUnless(gitleaks(), "collect needs gitleaks")
+class TestTheExactSideIsHayfindsOwn(Temp):
+    """The bench's exact lists against hayfind's own: the 30 passages collected as files by hayfind's collect and
+    searched through its server's exact mode, and the same passages in the bench's own index, give each question
+    the same passages in the same order."""
+
+    def test_the_same_exact_order_as_collect_and_the_servers_exact_mode(self):
+        passages, questions = equal_length_corpus()
+        self.assertEqual(len(set(passages)), 30)
+        self.assertEqual({index_length(p) for p in passages}, {12})
+        self.assertEqual([i for i, p in enumerate(passages) if any(is_thai(ch) for ch in p)], [27, 28, 29])
+        self.assertEqual([len(passages[i].split()) for i in (27, 28, 29)], [10, 10, 9])     # unspaced, fewer
+        corpus = self.tmp / "corpus"
+        corpus.mkdir()
+        for i, text in enumerate(passages):
+            (corpus / ("p%02d.txt" % i)).write_text(text + "\n", encoding="utf-8")
+        home = self.tmp / "home"
+        state = home / ".hayfind"
+        for d in (home, state, self.tmp / "t", self.tmp / "work"):
+            d.mkdir(mode=0o700)
+        profile = self.tmp / "profile.json"
+        profile.write_text(json.dumps({
+            "contract": "profile", "contract_version": 1, "tier": "small", "roots": [str(corpus)],
+            "sources": {"claude_transcripts": False, "apple_notes": False, "apple_reminders": False},
+            "notify": {"backend": "log"}, "launchd": {"label_prefix": B.LABEL_PREFIX}, "schedule": {"policy": "off"},
+            "timezone": "UTC", "tools": {"gitleaks": gitleaks()}, "pages": {"fetch": False}}), encoding="utf-8")
+        cfg = self.tmp / "cfg.json"
+        cfg.write_text(json.dumps({"src": str(PKG.parent), "script": str(SCRIPT), "questions": questions,
+                                   "passages": passages, "work": str(self.tmp / "work"),
+                                   "out": str(self.tmp / "got.json")}), encoding="utf-8")
+        env = {"HOME": str(home), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8",
+               "TMPDIR": str(self.tmp / "t") + "/", "HAYFIND_HOME": str(state), "HAYFIND_PROFILE": str(profile),
+               "HAYFIND_FAKE_MODELS": "1", "HAYFIND_NO_AUTODEPLOY": "1", "HAYFIND_NO_LAUNCHD": "1"}
+        p = subprocess.run([sys.executable, "-I", "-B", "-c", CHILD, str(cfg)], env=env, cwd=str(home),
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           universal_newlines=True, timeout=300)
+        self.assertEqual(p.returncode, 0, p.stdout[-3000:])
+        got = json.loads((self.tmp / "got.json").read_text(encoding="utf-8"))
+        self.assertEqual((got["ok"], got["docs"]), (True, 30))
+        self.assertEqual(got["order"], ["p%02d.txt" % i for i in range(30)])     # stored in the bench's order
+        theirs = []
+        for q, docs in zip(questions, got["theirs"]):
+            self.assertIsInstance(docs, list, q)
+            self.assertTrue(all(re.fullmatch(r"file:p\d\d\.txt", d) for d in docs), docs)
+            theirs.append([int(d[6:8]) for d in docs])
+        for q, mine, hers in zip(questions, got["ours"], theirs):
+            self.assertEqual(mine, hers, q)
+        lists = got["ours"]
+        self.assertIn([], lists)                                          # a question that matches nothing
+        self.assertTrue(any(len(x) >= 10 for x in lists))                 # one that ranks many by their words
+        self.assertTrue(any(x != sorted(x) for x in lists))               # bm25's order, not the files'
+        self.assertEqual(lists[questions.index("K7Q42 and ZX9T81")], [14])
+        self.assertEqual(sorted(lists[questions.index("Is K7Q42 near the harbor?")]), [8, 14, 19])
+        self.assertEqual(sorted(lists[questions.index("What about the %s?" % NEVE)][:2]), [5, 6])
+        # Thai: found only through fts_text's bigrams, and the ID only once fts_text has spaced it from the Thai run.
+        self.assertEqual(sorted(lists[questions.index(THAI_4)]), [27, 29])
+        self.assertEqual(lists[questions.index("Where is P3W77?")], [28])
+        mixed = lists[questions.index("Is the %s amber?" % THAI_4[1:])]
+        self.assertTrue({27, 29} <= set(mixed) and len(mixed) > 2, mixed)
+
 
 class CannedAnswers(object):
     """An opener that answers each request with the next of `answers`: a body, or (an HTTP code, its headers)."""
@@ -966,6 +1277,53 @@ class TestTheTablesCellsArePlainText(unittest.TestCase):
             run + mac + embedder + reranker + " | en>en | 0.950 | 0.833 | 1.000 | - |"])
         self.assertEqual(B.table([run_result("x-t1")]).splitlines()[2],
                          "| x-t1 | Apple M4, 16 GB | f2llm-v2-0.6b | en>en | 0.900 | 0.667 | 1.000 | - |")
+
+
+class Weights(object):
+    pass
+
+
+class AutoWeights(object):
+    pass
+
+
+class First(object):
+    pass
+
+
+def first_module(**attrs):
+    first = First()
+    for name, value in attrs.items():
+        setattr(first, name, value)
+    return first
+
+
+def shaped(first):
+    """An embedder shaped as a SentenceTransformer whose first module is `first`."""
+    return SimpleNamespace(model=[first])
+
+
+def class_name(cls):
+    return "%s.%s" % (cls.__module__, cls.__qualname__)
+
+
+@unittest.skipUnless(B is not None, "scripts/ is only in a work tree")
+class TestTheLoadedClass(unittest.TestCase):
+    def test_the_first_modules_model(self):
+        self.assertEqual(B.loaded_class(shaped(first_module(model=Weights()))), class_name(Weights))
+
+    def test_the_first_modules_auto_model(self):
+        self.assertEqual(B.loaded_class(shaped(first_module(auto_model=AutoWeights()))), class_name(AutoWeights))
+
+    def test_model_before_auto_model(self):
+        both = first_module(model=Weights(), auto_model=AutoWeights())
+        self.assertEqual(B.loaded_class(shaped(both)), class_name(Weights))
+
+    def test_a_first_module_with_neither_is_named_itself(self):
+        self.assertEqual(B.loaded_class(shaped(first_module())), class_name(First))
+
+    def test_an_embedder_without_a_model_is_named_itself(self):
+        self.assertEqual(B.loaded_class(Weights()), class_name(Weights))
 
 
 if __name__ == "__main__":

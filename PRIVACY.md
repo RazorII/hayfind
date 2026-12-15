@@ -19,7 +19,7 @@ Everything stays in `~/.hayfind`, which setup makes private to your account (070
 
 - the index: the text of every document it read, split into passages, with its title, date and path;
 - the vectors the model made from that text;
-- a search log: what you searched for, when, which mode, and which results you marked as useful, so the ranking can be measured against your own use;
+- a search log: what you searched for, when, which mode, which results you marked as useful, and which of the results shown you or your assistant then read through hayfind, so the ranking can be measured against your own use;
 - logs of the background jobs, which hold counts, exit codes and paths, never document text.
 
 Before anything is stored, every document is scanned for secrets with gitleaks, and what it finds is replaced by a placeholder. Originals are never changed: hayfind writes nothing into your files, their metadata or their extended attributes.
