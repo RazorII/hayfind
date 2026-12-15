@@ -25,6 +25,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from _harness import PKG             # noqa: E402  (puts the package on sys.path; work tree or deploy)
 
@@ -84,6 +85,7 @@ class TestTheWholeRun(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = Path(tempfile.mkdtemp(prefix="bbv-", dir="/tmp"))
+        cls.addClassCleanup(shutil.rmtree, str(cls.tmp), ignore_errors=True)
         cls.data = write_data(cls.tmp / "data")
         cls.results = {}
         for tier in ("large", "small"):
@@ -92,10 +94,6 @@ class TestTheWholeRun(unittest.TestCase):
                                 hayfind_src=str(PKG.parent), venv_python=sys.executable, hub=None, fake_models=True,
                                 gpu_lock_dir=None, share_gpu_lock=False, sandbox=False, accept_other_data=True)
             cls.results[tier] = B.Run(a).run()
-
-    @classmethod
-    def tearDownClass(cls):
-        shutil.rmtree(str(cls.tmp), ignore_errors=True)
 
     def read(self, tier):
         return json.loads((self.tmp / ("out-" + tier) / "result.json").read_text(encoding="utf-8"))
@@ -210,6 +208,7 @@ class TestTwoRuns(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = Path(tempfile.mkdtemp(prefix="bb2-", dir="/tmp"))
+        cls.addClassCleanup(shutil.rmtree, str(cls.tmp), ignore_errors=True)
         data = write_data(cls.tmp / "data")
         cls.results = {}
         for label, pairs in (("a", "es>es,en>es,es>en"), ("b", "es>es,en>es,es>en"), ("c", "es>en")):
@@ -218,10 +217,6 @@ class TestTwoRuns(unittest.TestCase):
                                 hayfind_src=str(PKG.parent), venv_python=sys.executable, hub=None, fake_models=True,
                                 gpu_lock_dir=None, share_gpu_lock=False, sandbox=False, accept_other_data=True)
             cls.results[label] = B.Run(a).run()
-
-    @classmethod
-    def tearDownClass(cls):
-        shutil.rmtree(str(cls.tmp), ignore_errors=True)
 
     def test_two_runs_give_equal_hashes_and_ranks(self):
         a, b = self.results["a"], self.results["b"]
@@ -367,6 +362,7 @@ class TestTheRankingRules(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = Path(tempfile.mkdtemp(prefix="bbr-", dir="/tmp"))
+        cls.addClassCleanup(shutil.rmtree, str(cls.tmp), ignore_errors=True)
         texts = {x: "Passage %s tells of %s." % (x, ABOUT[x]) for x in LETTERS}     # each longer than RR_CHARS
         pids = sorted(B.pid_of(t) for t in texts.values())
         y, x = sorted("EF", key=lambda c: pids.index(B.pid_of(texts[c])))   # y's passage id sorts before x's
@@ -421,10 +417,6 @@ class TestTheRankingRules(unittest.TestCase):
                       (cls.tmp / "th" / "tmp" / "embed-calls.jsonl").read_text(encoding="utf-8").splitlines()]
         cls.exacts = [json.loads(line) for line in
                       (cls.tmp / "th" / "tmp" / "exact-calls.jsonl").read_text(encoding="utf-8").splitlines()]
-
-    @classmethod
-    def tearDownClass(cls):
-        shutil.rmtree(str(cls.tmp), ignore_errors=True)
 
     def test_the_exact_and_fused_ranks(self):
         (pair,) = self.result["pairs"]
@@ -508,6 +500,7 @@ class TestAPassagePastTheDepth(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = Path(tempfile.mkdtemp(prefix="bbd-", dir="/tmp"))
+        cls.addClassCleanup(shutil.rmtree, str(cls.tmp), ignore_errors=True)
         n = cls.N
         texts = ["Passage %02d tells of the %s." % (k, ("dunes", "keeper", "stones", "ferry", "bees")[k % 5])
                  for k in range(n)]
@@ -544,10 +537,6 @@ class TestAPassagePastTheDepth(unittest.TestCase):
         cls.result = B.Run(a).run()
         cls.calls = [json.loads(line) for line in
                      (cls.tmp / "th" / "tmp" / "reranker-calls.jsonl").read_text(encoding="utf-8").splitlines()]
-
-    @classmethod
-    def tearDownClass(cls):
-        shutil.rmtree(str(cls.tmp), ignore_errors=True)
 
     def test_a_passage_past_the_depth_keeps_the_vectors_rank(self):
         (pair,) = self.result["pairs"]
@@ -650,6 +639,45 @@ class TestTheClassThatHoldsTheWeights(unittest.TestCase):
 
     def test_the_first_modules_auto_model(self):
         self.assertEqual(self.run_shaped("auto_model")["models"]["embedder_class"], "hayfind.models.WeightsModel")
+
+
+@unittest.skipUnless(B is not None, "scripts/ is only in a work tree")
+@unittest.skipUnless(numpy_there(), "the model process needs numpy")
+class TestTheClassFoldersGoWhenARunFails(unittest.TestCase):
+    """Each whole runs' class above that makes one folder in /tmp for the class, its first run made to raise: that
+    folder is removed all the same."""
+
+    maxDiff = None
+    CLASSES = ((TestTheWholeRun, "bbv-", "test_the_result_file"),
+               (TestTwoRuns, "bb2-", "test_two_runs_give_equal_hashes_and_ranks"),
+               (TestTheRankingRules, "bbr-", "test_the_exact_and_fused_ranks"),
+               (TestAPassagePastTheDepth, "bbd-", "test_a_passage_past_the_depth_keeps_the_vectors_rank"),
+               (TestTheFastListGoesFirst, "bbf-", "test_a_tie_on_crossed_ranks_goes_to_the_better_vectors_rank"))
+
+    def test_a_run_that_raises_leaves_no_folder_behind(self):
+        made, real_mkdtemp = [], tempfile.mkdtemp
+
+        def mkdtemp(*a, **k):
+            made.append(real_mkdtemp(*a, **k))
+            return made[-1]
+
+        def run(self):
+            raise RuntimeError("an invented failure partway through a run")
+
+        self.addCleanup(lambda: [shutil.rmtree(p, ignore_errors=True) for p in made])
+        seen, want = {}, {}
+        for cls, prefix, name in self.CLASSES:
+            result = unittest.TestResult()
+            with mock.patch.object(tempfile, "mkdtemp", mkdtemp), mock.patch.object(B.Run, "run", run):
+                unittest.TestSuite([cls(name)]).run(result)
+            folders = [p for p in made if os.path.basename(p).startswith(prefix)]
+            seen[cls.__name__] = {"run": result.testsRun, "errors": len(result.errors),
+                                  "the run's own error": all("an invented failure partway through a run" in e[1]
+                                                             for e in result.errors),
+                                  "folders made": len(folders), "folders left": sum(os.path.exists(p) for p in folders)}
+            want[cls.__name__] = {"run": 0, "errors": 1, "the run's own error": True, "folders made": 1,
+                                  "folders left": 0}
+        self.assertEqual(seen, want, "a class's folder stayed in /tmp after a run raised")
 
 
 if __name__ == "__main__":
