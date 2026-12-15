@@ -83,7 +83,6 @@ import queue
 import re
 import select
 import shutil
-import subprocess
 import sys
 import threading
 import time
@@ -1528,21 +1527,7 @@ class _Switch(object):
         exit code, or the exception's class name."""
         env = dict(os.environ)
         env.pop(SWITCH_STATE, None)
-        try:
-            p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                 env=env)
-        except (OSError, ValueError, subprocess.SubprocessError) as e:
-            return type(e).__name__
-        with p:
-            try:
-                p.communicate(timeout=self.test_s)
-            except subprocess.TimeoutExpired:
-                p.kill()
-                p.wait()
-                return "TimeoutExpired"
-            finally:
-                _unmark_pid(p.pid)
-        return None if p.returncode == 0 else str(p.returncode)
+        return C.start_test(argv, env, self.test_s, after=_unmark_pid)
 
     def become(self, argv, ident):
         """Runs `argv` in this process's place, with what the new version takes over in SWITCH_STATE, when the
@@ -1563,7 +1548,7 @@ class _Switch(object):
             L.unmark(self.marker)                # atexit doesn't run on an exec, and the pid stays
             os.environ[SWITCH_STATE] = state
             try:
-                os.execv(argv[0], argv)
+                C.exec_in_place(argv)
             except OSError as e:
                 os.environ.pop(SWITCH_STATE, None)
                 _remark(self.marker)

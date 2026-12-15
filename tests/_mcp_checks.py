@@ -718,14 +718,17 @@ class ToolListChecks(_Base):
                                 and k.value.value is False]))
         self.assertEqual(sorted(asked), ["search", "show"])
         self.assertEqual(direct, [("op", ["spawn"]), ("op", ["spawn"])])    # both in ask(), both spawn=False
-        runs = set()                                    # the functions and methods that use subprocess
+        runs = set()                                    # the functions and methods that start a process
         for top in tree.body:
             fns = [top] if isinstance(top, ast.FunctionDef) else \
                 [n for n in top.body if isinstance(n, ast.FunctionDef)] if isinstance(top, ast.ClassDef) else []
             for fn in fns:
-                if any(isinstance(n, ast.Name) and n.id == "subprocess" for n in ast.walk(fn)):
+                if any(isinstance(n, ast.Name) and n.id == "subprocess" or isinstance(n, ast.Attribute)
+                       and isinstance(n.value, ast.Name) and n.value.id == "C" and n.attr in ("start_test",
+                                                                                              "exec_in_place")
+                       for n in ast.walk(fn)):
                     runs.add(fn.name)
-        self.assertEqual(runs, {"start_test"})          # the one process it starts: the switch's start test
+        self.assertEqual(runs, {"start_test", "become"})    # the switch's start test and its exec, through common
 
 # ------------------------------------------------------------------ search
 

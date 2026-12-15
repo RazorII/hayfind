@@ -658,6 +658,34 @@ def log_event(kind, **fields):
     except OSError:
         pass
 
+# ------------------------------------------------------------------ processes for hayfind mcp's switch
+
+def start_test(argv, env, timeout, after=None):
+    """None when `argv` started with empty input ends with exit 0 within `timeout` seconds; else why not: its exit
+    code, or the exception's class name. `after(pid)` runs once the process has ended, however it ended."""
+    import subprocess
+    try:
+        p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        return type(e).__name__
+    with p:
+        try:
+            p.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+            return "TimeoutExpired"
+        finally:
+            if after is not None:
+                after(p.pid)
+    return None if p.returncode == 0 else str(p.returncode)
+
+
+def exec_in_place(argv):
+    """Runs `argv` in this process's place (os.execv). Returns only by raising the exec's OSError."""
+    os.execv(argv[0], argv)
+
+
 # ------------------------------------------------------------------ power
 
 AC_POLL_S = 60
