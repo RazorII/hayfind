@@ -40,8 +40,10 @@ null for the set taken without one); hayfind (the version the run measured, or n
 memory_gb and macos); source (ours or issue), issue and credit; attachment_sha256 (the file as it came in); and
 result (the run, unchanged).
 
-page writes the tables between the two markers on docs/benchmarks.md from the files: a table per benchmark and
-version, the newest version first, and the rows in the order of the files' names. With --check it writes nothing
+page writes the tables and charts between the two markers on docs/benchmarks.md from the files: per benchmark a
+Mermaid chart of every version's runs, then a table per version, the newest version first, with the rows in the
+order of the files' names. A chart leaves out a point whose label holds anything but letters, digits, spaces and
+. ( ) + -, or whose value isn't a number from 0 to 10; its row stays in the table. With --check it writes nothing
 and fails when the page differs. tests/test_s_benchmark_results.py fails then too.
 
 Exit codes: 0 done; 1 a check failed; 2 usage; 3 refused for what the file holds. When the benchmark script's
@@ -340,6 +342,89 @@ def runner_speed_rows(rel, env):
         cell(_get(pair, "first", "runner", "version")), cell(_get(pair, "second", "runner", "version")), held,
         len(checks), _overall(pair, "prefill"), _overall(pair, "decode"), from_cell(env))]
 
+# Each reader's third function gives a file's points on its benchmark's chart: [(order, label, bar, line)], line
+# None where the chart has none. chart() takes a point only when its label and values are safe to draw, takes the
+# median of the points that share their order and label where the chart says so, and sorts them by order.
+
+TIERS = {"small": 1, "medium": 2, "large": 3}
+
+
+def _model_label(tier, embedder, reranked):
+    """`<embedder> (tier N)`, or `<embedder> reranked (tier N)`; None when the run names no tier 1 to 3 or no
+    embedder."""
+    if not (isinstance(tier, str) and tier in TIERS and isinstance(embedder, str) and embedder):
+        return None
+    return "%s%s (tier %d)" % (embedder, " reranked" if reranked else "", TIERS[tier])
+
+
+def scifact_points(env):
+    """A SciFact run's points: nDCG@10 per phase, full then fast, by its tier, embedder and whether the reranker ran
+    (profile.reranker set and the phase's modes_used holding full); a phase whose models an earlier phase of the run
+    measured gives none."""
+    r = env["result"]
+    profile = r.get("profile") if isinstance(r.get("profile"), dict) else {}
+    search = r.get("search") if isinstance(r.get("search"), dict) else {}
+    out, seen = [], set()
+    for phase in ("full", "fast"):
+        p = search.get(phase)
+        if not isinstance(p, dict):
+            continue
+        used = p.get("modes_used") if isinstance(p.get("modes_used"), dict) else {}
+        reranked = bool(profile.get("reranker")) and "full" in used
+        label = _model_label(profile.get("tier"), profile.get("embedder"), reranked)
+        if label is None or reranked in seen:
+            continue
+        seen.add(reranked)
+        out.append(((TIERS[profile["tier"]], reranked), label, _get(p, "quality", "ndcg@10"), None))
+    return out
+
+
+def belebele_points(env):
+    """A Belebele run's points: per mode, the vectors then the reranker, the mean of its pairs' drops in MRR and the
+    largest of them, over the pairs that have a drop for that mode; no number when one of those drops isn't a number
+    from -VALUE_MAX to VALUE_MAX (a mean of those can't overflow a float)."""
+    r = env["result"]
+    models = r.get("models") if isinstance(r.get("models"), dict) else {}
+    pairs = [e for e in r.get("pairs") if isinstance(e, dict)] if isinstance(r.get("pairs"), list) else []
+    out = []
+    for mode in ("vectors", "reranked"):
+        drops = [_get(e, "drop", mode, "mrr") for e in pairs if isinstance(_get(e, "drop", mode), dict)]
+        label = _model_label(models.get("tier"), models.get("embedder"), mode == "reranked")
+        if not drops or label is None:
+            continue
+        ok = all(_num(d) and -VALUE_MAX <= d <= VALUE_MAX for d in drops)
+        out.append(((TIERS[models["tier"]], mode == "reranked"), label, sum(drops) / len(drops) if ok else None,
+                    max(drops) if ok else None))
+    return out
+
+
+def _label_piece(v):
+    """A value as a chart's label shows it: a string as it is, a number as Python writes it; None for anything
+    else."""
+    if isinstance(v, str):
+        return v
+    return "%s" % v if _num(v) else None
+
+
+def runner_speed_points(env):
+    """A runner speed pair's points: per measure, prefill then decode, its Overall ratio, unless the measure's
+    verdict is "not comparable"; the line at 1. The label names the pair, the measure, the second run's Osaurus and
+    the file's Mac."""
+    pair, mac = env["result"], env["mac"]
+    chip = mac.get("chip")
+    if isinstance(chip, str) and chip.startswith("Apple "):
+        chip = chip[len("Apple "):]
+    pieces = tuple(_label_piece(v) for v in (_get(pair, "second", "runner", "version"), chip, mac.get("memory_gb")))
+    out = []
+    for measure in ("prefill", "decode"):
+        o = _get(pair, "results", "overall", measure)
+        o = o if isinstance(o, dict) else {}
+        if o.get("verdict") == "not comparable" or None in pieces:
+            continue
+        out.append(((), "%s %s (Osaurus %s on %s %s GB)" % ((pair_name(pair), measure) + pieces), o.get("ratio"),
+                    1.0))
+    return out
+
 
 SCIFACT_HEAD = ["| Date | Mac | macOS | hayfind | Models | Mode | nDCG@10 | Recall@10 | Index time | "
                 "First search (loads the model) | Later searches (median) | From |",
@@ -359,42 +444,141 @@ PRE_RELEASE = ("hayfind 0.0.0 is the pre-release of 0.1.0 that our runs of Novem
 
 # Each benchmark: its folder, its title in messages, its heading on the page, its script, the file its combine writes
 # (contract, the versions this copy takes, and the run files' contract), a reader per result contract and version
-# ever read: (the run's facts, its table's rows), and a table per result version: (the lines under its heading, its
-# head).
+# ever read: (the run's facts, its table's rows, its points on the chart), a table per result version: (the lines
+# under its heading, its head), and its chart: the caption, the value axis's title, the axis's top in thousandths
+# from the bars and the lines drawn, whether the runs that share a label give one bar, their median, and, for a fixed
+# axis, the largest value it shows ("most", VALUE_MAX when not given).
 BENCHMARKS = {
     "scifact": {
         "title": "SciFact", "heading": "SciFact", "script": "scripts/bench_scifact.py",
         "attachment": ("hayfind-bench-scifact-set", (1,)), "run": "hayfind-bench-scifact",
-        "readers": {("hayfind-bench-scifact", 1): (scifact_facts, scifact_rows),
-                    ("hayfind-bench-scifact", 2): (scifact_facts, scifact_rows_2)},
+        "readers": {("hayfind-bench-scifact", 1): (scifact_facts, scifact_rows, scifact_points),
+                    ("hayfind-bench-scifact", 2): (scifact_facts, scifact_rows_2, scifact_points)},
         "tables": {
             1: (["Each row is one search mode of one run. Index time is the first build's collect and embed."],
                 SCIFACT_HEAD),
             2: (["Each row is one search mode of one run. Index time is the first build's collect and embed. The "
                  "fused rows fuse the fast and exact lists, as Fused with exact search says; hayfind's searches don't "
-                 "fuse."], SCIFACT_HEAD_2)}},
+                 "fuse."], SCIFACT_HEAD_2)},
+        "chart": {"caption": "nDCG@10 for each tier's models, from the runs below: the median where the same models "
+                             "ran more than once.",
+                  "axis": "nDCG@10", "top": lambda bars, lines: 1000, "median": True, "most": 1}},
     "belebele": {
         "title": "Belebele", "heading": "Belebele", "script": "scripts/bench_belebele.py",
         "attachment": ("hayfind-bench-belebele-set", (1,)), "run": "hayfind-bench-belebele",
-        "readers": {("hayfind-bench-belebele", 1): (belebele_facts, belebele_rows),
-                    ("hayfind-bench-belebele", 2): (belebele_facts, belebele_rows_2)},
+        "readers": {("hayfind-bench-belebele", 1): (belebele_facts, belebele_rows, belebele_points),
+                    ("hayfind-bench-belebele", 2): (belebele_facts, belebele_rows_2, belebele_points)},
         "tables": {
             1: (["Each row is one model, or a model and its reranker, on one pair of languages: the questions in the "
                  "first, the passages in the second."], BELEBELE_HEAD),
             2: (["Each row is one model, or a model and its reranker, on one pair of languages: the questions in the "
                  "first, the passages in the second. The fused columns are measured, not shipped (Fused with exact "
-                 "search)."], BELEBELE_HEAD_2)}},
+                 "search)."], BELEBELE_HEAD_2)},
+        "chart": {"caption": "What the languages cost each model: the bar is its mean drop in MRR from English over "
+                             "English across the other 15 pairs, and the line its largest drop.",
+                  "axis": "Drop in MRR", "top": lambda bars, lines: _above(max(lines or bars), 50), "median": True}},
     "runner-speed": {
         "title": "runner speed", "heading": "Runner speed", "script": "scripts/bench_runner_speed.py",
         "attachment": ("hayfind-bench-runner-speed-pair", (1,)), "run": "hayfind-bench-runner-speed",
-        "readers": {("hayfind-bench-runner-speed-pair", 1): (runner_speed_facts, runner_speed_rows)},
+        "readers": {("hayfind-bench-runner-speed-pair", 1): (runner_speed_facts, runner_speed_rows,
+                                                             runner_speed_points)},
         "tables": {
             1: (["Each row is one pair. Prefill and Decode are its Overall rows: Osaurus's rate over Ollama's, then "
                  "the verdict, as", "[docs/runner-speed.md](runner-speed.md#reading-the-table) says."],
-                RUNNER_SPEED_HEAD)}},
+                RUNNER_SPEED_HEAD)},
+        "chart": {"caption": "Osaurus's rate over Ollama's for each pair below, from its Overall rows. The line is 1, "
+                             "the same speed: a bar past it means Osaurus was faster. A measure that wasn't comparable "
+                             "has no bar.",
+                  "axis": "Osaurus over Ollama", "top": lambda bars, lines: max(1500, _above(max(bars), 250)),
+                  "median": False}},
 }
 ORDER = ("scifact", "belebele", "runner-speed")
 NO_RESULT = "No result yet."
+
+# ------------------------------------------------------------------ the charts
+
+# A chart is a Mermaid block: horizontal bars, one bar series and maybe a line, a value axis from 0, values with three
+# decimals. Its first line gives the plot less of the chart's width, so labels of up to LABEL_MAX characters keep
+# their room: at Mermaid's default size a longer label hides every label on its axis.
+CHART_INIT = '%%{init: {"xyChart": {"plotReservedSpacePercent": 40}}}%%'
+LABEL = re.compile(r"[A-Za-z0-9 .()+-]+")                # all a label may hold: nothing ends the block or opens markup
+LABEL_MAX = 56
+VALUE_MAX = 10
+
+
+def _drawable(v, most=VALUE_MAX):
+    return _num(v) and 0 <= v <= most
+
+
+def _median(values):
+    s = sorted(values)
+    n = len(s)
+    return s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2.0
+
+
+def _thousandths(v):
+    """A value as the chart writes it, in thousandths."""
+    return int(_three(v).replace(".", ""))
+
+
+def _above(v, step):
+    """The next multiple of `step` above `v`, both in thousandths."""
+    return (v // step + 1) * step
+
+
+def _axis_number(m):
+    """A number of thousandths as the axis shows it: 1, 1.5, 0.15."""
+    return ("%d.%03d" % divmod(m, 1000)).rstrip("0").rstrip(".")
+
+
+def chart(benchmark, items):
+    """The lines of `benchmark`'s caption and chart, from its files `items` [(name, envelope)] in page order: a blank
+    line, the caption, a blank line and the block. [] when the benchmark has no chart or no point to draw.
+
+    A point is left out when a value isn't a number from 0 to VALUE_MAX (or to the chart's "most") or its label
+    holds anything but LABEL's characters or is longer than LABEL_MAX. Where the chart says so, the points that share
+    their order and label are one bar, the median of their values. The bars are sorted by order, then by first
+    appearance. A label another bar has already gets " 2" (" 3", ...) after the cap is checked, so no bar hides
+    another and a bar is left out only for its own label. A value of -0.0 is written 0.000."""
+    spec = BENCHMARKS[benchmark].get("chart")
+    if spec is None:
+        return []
+    most = spec.get("most", VALUE_MAX)
+    groups = []                                         # [(order, label, bars, lines)] in first appearance
+    by_key = {}
+    for _name, env in items:
+        reader = reader_of(benchmark, env["result_contract"], env["result_version"])
+        for order, label, bar, line in reader[2](env):
+            if not (isinstance(label, str) and LABEL.fullmatch(label) and len(label) <= LABEL_MAX
+                    and _drawable(bar, most) and (line is None or _drawable(line, most))):
+                continue
+            key = (order, label) if spec["median"] else len(groups)
+            if key not in by_key:
+                by_key[key] = (order, label, [], [])
+                groups.append(by_key[key])
+            by_key[key][2].append(bar)
+            by_key[key][3].append(line)
+    groups.sort(key=lambda g: g[0])                     # stable: first appearance within an order
+    drawn, taken = [], set()
+    for _order, label, bars, lines in groups:
+        name, n = label, 1
+        while name in taken:
+            n += 1
+            name = "%s %d" % (label, n)
+        taken.add(name)
+        drawn.append((name, _median(bars) + 0.0, None if None in lines else _median(lines) + 0.0))  # -0.0 is 0.0
+    if not drawn:
+        return []
+    bars = [b for _n, b, _l in drawn]
+    lines = [ln for _n, _b, ln in drawn] if all(ln is not None for _n, _b, ln in drawn) else []
+    top = spec["top"]([_thousandths(b) for b in bars], [_thousandths(ln) for ln in lines])
+    out = ["", spec["caption"], "", "```mermaid", CHART_INIT, "xychart-beta horizontal",
+           "    x-axis [%s]" % ", ".join('"%s"' % n for n, _b, _l in drawn),
+           '    y-axis "%s" 0 --> %s' % (spec["axis"], _axis_number(top)),
+           "    bar [%s]" % ", ".join(_three(b) for b in bars)]
+    if lines:
+        out.append("    line [%s]" % ", ".join(_three(ln) for ln in lines))
+    return out + ["```"]
 
 # ------------------------------------------------------------------ git
 
@@ -516,11 +700,18 @@ def render(root):
         # A table per version, the newest first, each under its own heading when there are two or more; with no
         # file, the newest version's lines and no table.
         versions = sorted({env["result_version"] for _n, env in files[b]}, reverse=True) or [max(spec["tables"])]
+        # The chart draws every version's files, in page order: under the heading, before the versions' own
+        # headings; with one version, after its lines.
+        drawn = chart(b, [(n, env) for v in versions for n, env in files[b] if env["result_version"] == v])
+        if len(versions) > 1:
+            lines += drawn
         for v in versions:
             intro, head = spec["tables"][v]
             if len(versions) > 1:
                 lines += ["", "#### Version %d" % v]
             lines += [""] + list(intro)
+            if len(versions) == 1:
+                lines += drawn
             if b == "scifact" and any(env.get("hayfind") == "0.0.0" for _n, env in files[b]
                                       if env["result_version"] == v):
                 lines += ["", PRE_RELEASE]            # a paragraph of its own
