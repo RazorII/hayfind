@@ -1303,10 +1303,13 @@ def add_asker(asker, env=None):
     """Adds `asker` to the profile's log.owner_askers when it isn't there yet, keeping every other key and the
     names already in the list (cli, the default, when the key is absent), through cmd_tier's profile_path,
     _read_raw and _write (one rename, the file's mode kept, 0600 for a new file), and says so on stderr. A profile
-    it can't read, one that wouldn't load, or one it can't write is left as it is, with the other line. True when
-    it was added, False when it was there already, None when it couldn't be added; never raises."""
+    it can't read, one hayfind wouldn't load (config.load: a key given twice, a link to a file that is gone,
+    HAYFIND_PROFILE set but empty), one whose text can't be written as UTF-8, or one it can't write is left as it
+    is, with the other line. True when it was added, False when it was there already, None when it couldn't be
+    added; never raises."""
     path, named = cmd_tier.profile_path(env)
     try:
+        config.load(env=env)                        # what hayfind refuses to load is left alone, in its own words
         raw = cmd_tier._read_raw(path, named)
         new = copy.deepcopy(raw)
         new.setdefault("contract", config.CONTRACT)              # as cmd_tier's writers do, for a new file
@@ -1318,6 +1321,7 @@ def add_asker(asker, env=None):
         log["owner_askers"] = list(have) + [asker]
         new["log"] = log
         config.loads(json.dumps(new), source=str(path), env=env)   # refuses what wouldn't load, before writing
+        json.dumps(new, ensure_ascii=False).encode("utf-8")       # a lone surrogate: refused before _write's temp file
         cmd_tier._write(path, new)
     except (ValueError, OSError, RecursionError) as e:                  # config.ProfileError is a ValueError
         line, added = ASKER_NOT_ADDED % (asker, path, _why(e)), None

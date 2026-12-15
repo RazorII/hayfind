@@ -41,7 +41,8 @@ What they hold the code to:
   * each connect form adds its app's asker to the profile's log.owner_askers once (cli kept when the key is
     absent), keeping every other key and the file's mode, in the profile HAYFIND_PROFILE names, else the default
     file; a profile it can't read, use or write is left as it is, with the other stderr line, and the settings
-    still print with exit 0; a refused connect leaves the profile alone.
+    still print with exit 0; one hayfind wouldn't load is left alone in config.load's own words, and one whose
+    text can't be written leaves no temp file beside it; a refused connect leaves the profile alone.
 Every question, document and path here is invented.
 
 stdlib only; runs on /usr/bin/python3 3.9 and the venv.
@@ -85,6 +86,7 @@ os.makedirs(os.environ["HAYFIND_HOME"], mode=0o700, exist_ok=True)
 import hayfind                             # noqa: E402
 from hayfind import cli                    # noqa: E402
 from hayfind import client                 # noqa: E402
+from hayfind import config                 # noqa: E402
 from hayfind import cmd_mcp as MCP         # noqa: E402
 from hayfind import cmd_search             # noqa: E402
 from hayfind import common as C            # noqa: E402
@@ -1634,7 +1636,7 @@ class ConnectChecks(_Base):
                 self.assertEqual(err.count("\n"), 1, err)
                 self.assertGreater(len(err), len(head) + len(tail), "the line says why")
                 if blob is None:
-                    self.assertEqual(err, ASKER_NOT_ADDED % ("osaurus", path, "%s doesn't exist" % path))
+                    self.assertEqual(err, ASKER_NOT_ADDED % ("osaurus", path, "no profile at %s" % path))
                     self.assertFalse(path.exists())
                 else:
                     self.assertEqual(path.read_bytes(), blob)
@@ -1663,3 +1665,50 @@ class ConnectChecks(_Base):
         self.assertTrue(link.is_symlink())
         self.assertEqual(json.loads(real.read_text(encoding="utf-8"))["log"],
                          {"owner_askers": ["cli", "claude-desktop"]})
+
+    def test_a_profile_hayfind_wont_load_is_left_alone_in_its_own_words(self):
+        want_out = self.printed("osaurus", self.APPS[1][1])
+        home = self.dir / "wont-load"
+        folder = home / ".config" / "hayfind"
+        folder.mkdir(parents=True)
+        default = folder / "profile.json"
+        gone = self.dir / "gone" / "profile.json"
+        os.symlink(str(gone), str(default))
+        twice = self.dir / "twice" / "profile.json"
+        twice.parent.mkdir()
+        blob = b'{"contract": "profile", "contract_version": 1, "tier": "large", "tier": "small"}\n'
+        twice.write_bytes(blob)
+        base = {k: v for k, v in os.environ.items() if k != "HAYFIND_PROFILE"}
+        cases = (("a key given twice", dict(base, HAYFIND_PROFILE=str(twice)), twice),
+                 ("a default link to a file that is gone", dict(base, HOME=str(home)), default),
+                 ("HAYFIND_PROFILE set but empty", dict(base, HOME=str(home), HAYFIND_PROFILE=""), Path("")))
+        for what, env, path in cases:
+            with self.subTest(profile=what):
+                with mock.patch.dict(os.environ, env, clear=True):
+                    with self.assertRaises(config.ProfileError) as refused:
+                        config.load()
+                    rc, out, err = self.connect(*(("osaurus",) + self.APPS[1][1]))
+                self.assertEqual((rc, out), (0, want_out))
+                self.assertEqual(err, ASKER_NOT_ADDED % ("osaurus", path, refused.exception.message))
+                self.assertEqual(twice.read_bytes(), blob)
+                self.assertEqual(sorted(p.name for p in twice.parent.iterdir()), ["profile.json"])
+                self.assertTrue(default.is_symlink())
+                self.assertFalse(gone.parent.exists())
+                self.assertEqual(list(folder.iterdir()), [default])
+
+    def test_a_profile_whose_text_cant_be_written_leaves_no_temp_file(self):
+        want_out = self.printed("claude-desktop", ())
+        path = self.dir / "surrogate" / "profile.json"
+        path.parent.mkdir()
+        blob = ('{"contract": "profile", "contract_version": 1, "zzz": "' + chr(92) + 'udcff"}\n').encode("ascii")
+        path.write_bytes(blob)
+        with mock.patch.dict(os.environ, {"HAYFIND_PROFILE": str(path)}):
+            config.load()                                    # hayfind loads it: an unknown key is a warning
+            rc, out, err = self.connect("claude-desktop")
+        self.assertEqual((rc, out), (0, want_out))
+        head, tail = (ASKER_NOT_ADDED % ("claude-desktop", path, "<why>")).split("<why>")
+        self.assertTrue(err.startswith(head) and err.endswith(tail), err)
+        self.assertIn("surrogates not allowed", err)
+        self.assertEqual(err.count("\n"), 1, err)
+        self.assertEqual(path.read_bytes(), blob)
+        self.assertEqual(sorted(p.name for p in path.parent.iterdir()), ["profile.json"])
