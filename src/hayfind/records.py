@@ -43,7 +43,10 @@ class Scope:
     paths: list = field(default_factory=list)         # --in folders as documents.path spells them; empty = any
 
     def to_json(self):
-        return json.dumps(asdict(self), ensure_ascii=False, sort_keys=True)
+        d = asdict(self)
+        if not d["paths"]:
+            del d["paths"]                     # a search without --in is logged as before 0.1.6
+        return json.dumps(d, ensure_ascii=False, sort_keys=True)
 
     @classmethod
     def from_json(cls, s):

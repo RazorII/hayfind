@@ -1,6 +1,6 @@
 # hayfind contracts, version 1
 
-The four contracts every hayfind module meets at: the **text record** an intake tool hands the index, the **source reader** a plug-in implements, the **query API** every front end calls, and the **profile** that says how one Mac runs it. Version 1 carries thirteen amendments, nine made before the first release and four since; they are folded into the text below and listed at the end.
+The four contracts every hayfind module meets at: the **text record** an intake tool hands the index, the **source reader** a plug-in implements, the **query API** every front end calls, and the **profile** that says how one Mac runs it. Version 1 carries fourteen amendments, nine made before the first release and five since; they are folded into the text below and listed at the end.
 
 Words used here: **must** is a rule the code enforces or a test checks; **should** is the default a module may depart from with a reason in its docs; *(planned)* marks a part that is specified now so that front ends don't need changing later, but is not built yet.
 
@@ -354,7 +354,7 @@ An existing index keeps its zone, recorded as `timezone`, and that recorded zone
 
 ## Amendments to version 1
 
-Amendments 1 to 9 were made before the first release, so the version stays 1. Amendment 10 came with 0.1.1 and adds a front end but nothing to the socket's protocol, so it changes no version either, and neither does amendment 11, which came with 0.1.2 and adds a plug-in hook that a front end asks, amendment 12, which came with 0.1.4 and adds an optional field a reader may fill, or amendment 13, which came with 0.1.5 and adds optional arguments to an op.
+Amendments 1 to 9 were made before the first release, so the version stays 1. Amendment 10 came with 0.1.1 and adds a front end but nothing to the socket's protocol, so it changes no version either, and neither does amendment 11, which came with 0.1.2 and adds a plug-in hook that a front end asks, amendment 12, which came with 0.1.4 and adds an optional field a reader may fill, amendment 13, which came with 0.1.5 and adds optional arguments to an op, or amendment 14, which came with 0.1.6 and adds an optional field to a search's scope and to its answer.
 
 1. **Optional trailing `ReaderSpec` fields** after `named_places`: `result`, `on_gone`, `meta_prefix`, `claims` and `stat_keys` (2.1), and the probe's call shape, `probe(source, fresh=False, stats=None)`.
 2. **Two `ctx` fields for particular readers** (2.2): `db`, a read-only index connection for a reader that builds on what the index holds, and `stores`, a folder for lasting copies a reader keeps between runs. `stats` is listed with the rest.
@@ -369,3 +369,4 @@ Amendments 1 to 9 were made before the first release, so the version stays 1. Am
 11. **Link hooks** (3.1, 4.2), with 0.1.2: a plug-in may declare `LINK_HOOK` or `LINK_HOOKS`, which give a result in `hayfind mcp` an open link and the place its document is; without one, `hayfind mcp` shows the path as text. `hayfind mcp` reads the plug-ins from the deploy's copies when the deploy copied them. Nothing changes in the socket's protocol or in a result's fields.
 12. **A `Doc`'s optional `gaps`** (2.2), with 0.1.4: `(seq, text)` pairs of text a reader read and put in no chunk, such as a short heading right above another. The secret scan reads them with the chunks around them, and nothing stores them. A reader that sets none behaves as before.
 13. **`show` takes `asker`, `session_id` and `log`** (3.2), with 0.1.5: for the owner, a read of a document that a logged full or fast search of the same asker and session showed in the last 15 minutes is added to that search in the search log, as the document's id and the time. A front end that sends none of them is answered as before.
+14. **A search's `scope` takes `paths`** (3.2), with 0.1.6: the folders `hayfind search --in` names, as `documents.path` spells the files under them. Every mode, and replay, keeps only the `file` documents at or below one of them, before ranking, and the answer carries `paths` back as the server applied them, `[]` for none; `history` shows each search's `scope` as `{paths}`. A front end that sends no `paths` gets the same results as before and is logged as before; replay on 0.1.5 reads a logged search's `paths` as none and replays it over every folder.

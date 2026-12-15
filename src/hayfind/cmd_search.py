@@ -162,6 +162,8 @@ def resolve_in(values):
     roots = []
     for r in [C.FIRST_ROOT] + list(C.ROOT_PATHS[1:]):
         r = norm(str(r))
+        if str(r) == str(C.NO_ROOT):
+            continue
         if r not in [x for x, _ in roots]:
             roots.append((r, real(r)))
     out = []
@@ -270,7 +272,7 @@ def cmd_search(a):
         return die(EXIT_REFUSED if isinstance(e, C.FolderRefused) or "folder tag" in str(e) or "matches" in str(e)
                    else EXIT_USAGE, str(e))
     for folder in getattr(a, "in_folders", None) or []:
-        if not os.path.isdir(os.path.expanduser(str(folder))):     # accepted (its documents stay searchable), said
+        if not os.path.exists(os.path.expanduser(str(folder))):     # accepted (its documents stay searchable), said
             print("note: --in %s: no such folder now; searching what the index holds under it" % folder,
                   file=sys.stderr)
     if not C.P.index_db.exists():

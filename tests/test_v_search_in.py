@@ -229,5 +229,24 @@ class BeforeRanking(V.Base):
             self.assertNotIn("file:Notes/a.md", [x["doc_id"] for x in r["results"]], mode)
 
 
+class OnlyFiles(V.Base):
+    """The server's matrix keeps a path only for files documents: a conversation whose stored path lies under the
+    folder stays out, in fast and full."""
+
+    def test_a_conversation_under_the_folder_stays_out(self):
+        w = self.w
+        w.index([("file:Notes/a.md", "file", "a.md", "2026-08-20", zoned("2026-08-20T00:00:00"), "Notes/a.md", "h-a",
+                  ["File: Notes/a.md › \nbeeswax"], [], {"ext": "md"}, None),
+                 ("convo:11111111", "convo", "A chat", "2026-08-20", zoned("2026-08-20T00:00:00"), "Notes/chat.jsonl",
+                  "h-c", ["Session: A chat · 2026-08-20\n" + QUERY], [], {"project": "-p"},
+                  [zoned("2026-08-20T00:00:00")])])
+        self.assertEqual(w.embed("--model", "main")[0], 0)
+        w.server()
+        for mode in ("fast", "full"):
+            r = w.search(QUERY, mode=mode, k=10, log=False, scope={"paths": ["Notes"]})
+            self.assertTrue(r["ok"], r)
+            self.assertEqual([x["doc_id"] for x in r["results"]], ["file:Notes/a.md"], mode)
+
+
 if __name__ == "__main__":
     unittest.main()
