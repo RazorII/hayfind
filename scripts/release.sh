@@ -12,11 +12,14 @@
 # PATH) is refused before anything is read, since it would otherwise release whatever repository it was started in.
 # Environment: PYTHON (default python3) is Python 3.11 or newer (the wheel check reads pyproject.toml with tomllib)
 # and has pytest and the store extra installed (pip install -e '.[store,test]');
-# HAYFIND_RELEASE_GPU_LOCK_DIR, when set, goes to the real-model gate as --gpu-lock-dir DIR --share-gpu-lock, so
-# its run shares the GPU lock of a hayfind install already on this Mac.
+# HAYFIND_RELEASE_GPU_LOCK_DIR, when set, goes to the real-model gate and Gate 2b's runs as --gpu-lock-dir DIR
+# --share-gpu-lock, so they share the GPU lock of a hayfind install already on this Mac;
+# HAYFIND_RELEASE_BELEBELE_DIR names the Belebele data Gate 2b runs on (the folder `scripts/bench_belebele.py fetch`
+# fills; the benchmark checks every file's SHA-256), and must be set.
 #
-# The checks come cheapest first, so a refusal late in a run never costs a second real-model run. Nothing is
-# tagged unless:
+# The checks come cheapest first, so a refusal late in a run never costs a second real-model run, but for the
+# two checks Gate 2b's benchmark makes inside its runs: its data's SHA-256 and voyage-4-nano's weights in the
+# account's Hugging Face hub. Nothing is tagged unless:
 #   1. HEAD says X.Y.Z everywhere it writes the version: src/hayfind/__init__.py's __version__ line (pyproject.toml
 #      reads the version from there), claude-plugin/.claude-plugin/plugin.json, and every hayfind install URL in
 #      README.md, claude-plugin/README.md and claude-plugin/skills/hayfind/SKILL.md, each either the release's
@@ -40,7 +43,9 @@
 #      and every SHA-256 the three documents give beside a hayfind wheel is this wheel's (the Claude plugin
 #      directory refuses a set-up step that fetches the publisher's code without pinning a version and a
 #      checksum). The pin is written after the version bump, in a commit of its own: the wheel holds nothing of
-#      claude-plugin/, so that commit builds the same wheel. scripts/models-local.sh is there;
+#      claude-plugin/, so that commit builds the same wheel. scripts/models-local.sh and scripts/bench_belebele.py
+#      are there, HAYFIND_RELEASE_BELEBELE_DIR names a folder, and a release tag below X.Y.Z is merged into HEAD
+#      and holds src/hayfind/;
 #   2. the tree is clean and on main, and the name and email git will put on the tag are RazorII's, with RazorII's
 #      GitHub noreply address. main itself reaches GitHub before this runs (Gate 4 below), so its commits'
 #      identity is checked where they are pushed; a commit here that GitHub's main lacks is checked as well, though
@@ -53,7 +58,17 @@
 #      skipped (a missing document, a left-over TBD marker or a module passed over fails instead of skipping);
 #   6. Gate 2: scripts/models-local.sh passes on this Mac with this wheel at tier small: the real models end to
 #      end, nothing skipped, a run with the network denied included. CI never runs real models, so this is the
-#      only place they are tested; it runs last before the tag because it is the costly one.
+#      only place they are tested; it and Gate 2b run last before the tag because they are the costly ones. Its
+#      test home is kept for Gate 2b (under /tmp: a server socket's path must stay short) and removed after it;
+#   7. Gate 2b: voyage-4-nano gives the same vectors with this release's code as with the last release's. The
+#      last release is the newest vX.Y.Z tag merged into HEAD below X.Y.Z; its src/ comes from `git archive`.
+#      scripts/bench_belebele.py runs Belebele twice on Gate 2's venv (this wheel's pins), at tier small, on the
+#      data HAYFIND_RELEASE_BELEBELE_DIR names, once with that src/ and once with this checkout's. Both runs must
+#      finish on real models with the same data, this one must load the model with hayfind's own class, and every
+#      language's vector hashes must be equal; when voyage-4-nano's lock changed since the last release, the two
+#      are a new space, and it says so and passes. Both runs share one venv, so a library's drift isn't caught
+#      here: this compares hayfind's code only. Each run takes voyage-4-nano's weights from the account's hub at
+#      the revision its own code pins, so after a lock change the hub must still hold the last release's revision.
 # Then it makes the annotated tag (a rerun accepts this release's own annotated tag at HEAD), checks the tagger,
 # pushes main and the tag in one --atomic push and checks the tag is on GitHub. Then the release: created as a
 # draft with the notes file, the wheel uploaded as its one asset, read back (a draft with exactly that asset: its
@@ -120,6 +135,8 @@ py="${PYTHON:-python3}"
 case "$py" in */*) py="$(absolute "$py")" ;; esac
 gpu_lock_dir="${HAYFIND_RELEASE_GPU_LOCK_DIR:-}"
 [ -z "$gpu_lock_dir" ] || gpu_lock_dir="$(absolute "$gpu_lock_dir")"
+belebele_dir="${HAYFIND_RELEASE_BELEBELE_DIR:-}"
+[ -z "$belebele_dir" ] || belebele_dir="$(absolute "$belebele_dir")"
 
 # Its own checkout: the one this script is scripts/release.sh of. Each step stops on its own, since a failed
 # command inside `cd "$(...)"` would leave cd an empty folder name, and bash's cd takes that as "stay here".
@@ -133,7 +150,8 @@ publisher="RazorII"
 noreply="1577315+RazorII@users.noreply.github.com"
 export PYTHONDONTWRITEBYTECODE=1
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+gate_home=""
+trap 'rm -rf "$work"; [ -z "$gate_home" ] || rm -rf "$gate_home"' EXIT
 
 cat > "$work/helper.py" <<'PY'
 """release.sh's helper: HEAD's versions and pins, the wheel and the notes, pytest's report and GitHub's answers.
@@ -764,6 +782,90 @@ def unchanged(path, checked_sha):
         die("%s changed since it was checked, so it isn't the file that passed the checks: run this again" % path)
 
 
+RELEASE_TAG = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+BENCH_CONTRACT = "hayfind-bench-belebele"
+GATE_2B_EMBEDDER = "voyage-4-nano"
+
+
+def prev_tag(v):
+    """The last release, whose code Gate 2b compares this release's with: the newest vX.Y.Z tag merged into HEAD
+    whose version is below v. A tag of another form (v1.2, v1.2.3-rc1) or on a branch HEAD doesn't hold is never
+    it, and neither is this release's own tag (a rerun finds that one at HEAD)."""
+    this = tuple(int(x) for x in v.split("."))
+    found = []
+    for name in git("tag", "--merged", "HEAD", "--list", "v*").decode("utf-8", "replace").split():
+        m = RELEASE_TAG.fullmatch(name)
+        if m and tuple(int(x) for x in m.groups()) < this:
+            found.append((tuple(int(x) for x in m.groups()), name))
+    if not found:
+        die("no release tag below v%s is merged into HEAD (git tag --merged HEAD): Gate 2b compares voyage-4-nano's "
+            "vectors with the last release's code, so this checkout needs the release tags (git fetch --tags)" % v)
+    print(max(found)[1])
+
+
+def account_hub():
+    """The account's Hugging Face hub cache, as the real-model gate reads it: the home folder from the password
+    database, never $HOME."""
+    import pwd
+    print(os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".cache", "huggingface", "hub"))
+
+
+def bench_run(path, side):
+    """A Belebele run's result.json, if it is a finished run with real models on Belebele's published files."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            run = json.load(f)
+    except (OSError, ValueError):
+        die("Gate 2b: %s left no result to compare (%s)" % (side, path))
+    if not isinstance(run, dict) or run.get("contract") != BENCH_CONTRACT or "failed" in run:
+        die("Gate 2b: %s isn't a finished Belebele run (%s)" % (side, path))
+    if run.get("fake_models") is not False:
+        die("Gate 2b: %s didn't run on real models" % side)
+    dataset = run.get("dataset") if isinstance(run.get("dataset"), dict) else {}
+    if dataset.get("hashes_match") != "match":
+        die("Gate 2b: %s didn't run on Belebele's published files" % side)
+    models = run.get("models") if isinstance(run.get("models"), dict) else {}
+    if models.get("embedder") != GATE_2B_EMBEDDER:
+        die("Gate 2b: %s ran %r, not %s" % (side, models.get("embedder"), GATE_2B_EMBEDDER))
+    if not isinstance(run.get("vectors_sha256"), dict) or not run["vectors_sha256"]:
+        die("Gate 2b: %s holds no vector hashes" % side)
+    return run, dataset, models
+
+
+def same_vectors(prev_path, this_path, prev):
+    """Gate 2b's verdict on the two Belebele runs: the last release's code (prev, its tag) and this release's, on
+    one venv. Both must be finished runs on real models with the same data; this one must have loaded voyage-4-nano
+    with hayfind's own class. When the two embedder tags differ, voyage-4-nano's lock changed since prev, so the
+    vectors are a new space and aren't compared; otherwise every language's passage and question hashes must be
+    equal."""
+    p_run, p_data, p_models = bench_run(prev_path, "the run on %s's code" % prev)
+    t_run, t_data, t_models = bench_run(this_path, "the run on this release's code")
+    if p_data.get("files") != t_data.get("files") or p_data.get("questions_sha256") != t_data.get("questions_sha256"):
+        die("Gate 2b: the two runs didn't read the same Belebele data")
+    cls = t_models.get("embedder_class")
+    if not (isinstance(cls, str) and cls.startswith("hayfind.")):
+        die("Gate 2b: this release's run loaded %s with %r, not hayfind's own class" % (GATE_2B_EMBEDDER, cls))
+    p_tag, t_tag = p_models.get("embedder_tag"), t_models.get("embedder_tag")
+    if not p_tag or not t_tag:
+        die("Gate 2b: a run doesn't name %s's lock (embedder_tag)" % GATE_2B_EMBEDDER)
+    if p_tag != t_tag:
+        print("Gate 2b: %s's lock changed since %s: a new space, not compared" % (GATE_2B_EMBEDDER, prev))
+        return
+    p_vec, t_vec = p_run["vectors_sha256"], t_run["vectors_sha256"]
+    differ = []
+    for lang in sorted(set(p_vec) | set(t_vec)):
+        a = p_vec.get(lang) if isinstance(p_vec.get(lang), dict) else {}
+        b = t_vec.get(lang) if isinstance(t_vec.get(lang), dict) else {}
+        sides = [k for k in ("passages", "questions") if not a.get(k) or a.get(k) != b.get(k)]
+        if sides:
+            differ.append("%s (%s)" % (lang, " and ".join(sides)))
+    if differ:
+        die("Gate 2b: %s's vectors with this release's code differ from %s's in %s"
+            % (GATE_2B_EMBEDDER, prev, ", ".join(differ)))
+    print("Gate 2b: %s gives the same vectors as %s's code in %d language%s (%s)"
+          % (GATE_2B_EMBEDDER, prev, len(p_vec), "" if len(p_vec) == 1 else "s", ", ".join(sorted(p_vec))))
+
+
 def release(tag, v, wheel_path, wheel_sha, notes_path, notes_sha, one, one_err, one_rc, listing, listing_err,
             listing_rc):
     """missing, draft-empty, draft-ours or published; anything else stops here.
@@ -830,17 +932,27 @@ def release(tag, v, wheel_path, wheel_sha, notes_path, notes_sha, one, one_err, 
 if __name__ == "__main__":
     cmd, args = sys.argv[1], sys.argv[2:]
     {"pins": pins, "skill-pin": skill_pin, "wheel": wheel, "notes": notes, "no-skips": no_skips,
-     "immutable": immutable, "ci-ok": ci_ok, "unchanged": unchanged, "release": release}[cmd](*args)
+     "immutable": immutable, "ci-ok": ci_ok, "unchanged": unchanged, "release": release, "prev-tag": prev_tag,
+     "account-hub": account_hub, "same-vectors": same_vectors}[cmd](*args)
 PY
 helper() { "$py" -I -B "$work/helper.py" "$@"; }
 
 # 1. The cheap checks: HEAD's versions and pins, the wheel against HEAD, the skill's SHA-256 pin against the wheel,
-# the notes, the real-model gate's script.
+# the notes, the real-model gate's script, and what Gate 2b needs: its benchmark, its data and the last release's
+# code.
 helper pins "$v"
 wheel_sha="$(helper wheel "$v" "$wheel")"
 helper skill-pin "$v" "$wheel_sha"
 notes_sha="$(helper notes "$notes")"
 [ -x scripts/models-local.sh ] || { echo "scripts/models-local.sh is missing or not executable: the real-model gate must pass before a release" >&2; exit 1; }
+[ -f scripts/bench_belebele.py ] || { echo "scripts/bench_belebele.py is missing: Gate 2b runs it" >&2; exit 1; }
+[ -n "$belebele_dir" ] || { echo "HAYFIND_RELEASE_BELEBELE_DIR isn't set: name the Belebele data folder Gate 2b runs on (scripts/bench_belebele.py fetch --data DIR fills one)" >&2; exit 1; }
+[ -d "$belebele_dir" ] || { echo "HAYFIND_RELEASE_BELEBELE_DIR ($belebele_dir) isn't a folder: name the Belebele data folder Gate 2b runs on" >&2; exit 1; }
+prev_tag="$(helper prev-tag "$v")"
+mkdir "$work/prev"
+git archive "refs/tags/$prev_tag" src | tar -x -C "$work/prev"
+[ -d "$work/prev/src/hayfind" ] || { echo "$prev_tag holds no src/hayfind: Gate 2b has no last release's code to run" >&2; exit 1; }
+hub="$(helper account-hub)"
 
 # 2. A clean tree on main, and the identity. A release is cut from main: pushing HEAD from another branch would
 # publish that branch and tag a commit main doesn't have.
@@ -896,13 +1008,32 @@ HAYFIND_RELEASE_STRICT=1 "$py" -B -m pytest -q -p no:cacheprovider -rs --junitxm
 [ -f "$work/repo.xml" ] || { echo "the repo-level tests didn't run (pytest exit $rc)" >&2; exit 1; }
 helper no-skips "$work/repo.xml" "$rc"
 
-# 6. Gate 2, last before the tag: the real models on this Mac with this wheel, nothing skipped, the
-# network-denied run included.
+# 6. Gate 2: the real models on this Mac with this wheel, nothing skipped, the network-denied run included. It
+# and Gate 2b come last before the tag. Its test home is kept for Gate 2b's venv. It lives under /tmp, not in
+# $work: the server's socket sits in it, and a socket's path may be at most 103 bytes, which $work's folder under
+# /var/folders leaves no room for.
+gate_home="$(mktemp -d /tmp/hfr.XXXXXX)"
 if [ -n "$gpu_lock_dir" ]; then
-  PYTHON="$py" scripts/models-local.sh --wheel "$wheel" --tier small --gpu-lock-dir "$gpu_lock_dir" --share-gpu-lock
+  PYTHON="$py" scripts/models-local.sh --wheel "$wheel" --tier small --keep --home "$gate_home" --gpu-lock-dir "$gpu_lock_dir" --share-gpu-lock
 else
-  PYTHON="$py" scripts/models-local.sh --wheel "$wheel" --tier small
+  PYTHON="$py" scripts/models-local.sh --wheel "$wheel" --tier small --keep --home "$gate_home"
 fi
+
+# 7. Gate 2b: voyage-4-nano's vectors on Belebele with the last release's code and with this checkout's, on Gate 2's
+# venv, so only hayfind's code differs between the two runs. The tree is clean (step 2), so src/ is HEAD's.
+venv_py="$gate_home/.hayfind/venv/bin/python"
+[ -x "$venv_py" ] || { echo "Gate 2 left no venv at $venv_py: Gate 2b runs the benchmark on it" >&2; exit 1; }
+for side in prev this; do
+  if [ "$side" = prev ]; then src="$work/prev/src"; else src="$top/src"; fi
+  if [ -n "$gpu_lock_dir" ]; then
+    /usr/bin/python3 -I scripts/bench_belebele.py run --data "$belebele_dir" --tier small --embedder voyage-4-nano --hub "$hub" --test-home "$work/bench-$side" --out "$work/out-$side" --label "$side" --hayfind-src "$src" --venv-python "$venv_py" --gpu-lock-dir "$gpu_lock_dir" --share-gpu-lock
+  else
+    /usr/bin/python3 -I scripts/bench_belebele.py run --data "$belebele_dir" --tier small --embedder voyage-4-nano --hub "$hub" --test-home "$work/bench-$side" --out "$work/out-$side" --label "$side" --hayfind-src "$src" --venv-python "$venv_py"
+  fi
+done
+helper same-vectors "$work/out-prev/result.json" "$work/out-this/result.json" "$prev_tag"
+rm -rf "$gate_home"
+gate_home=""
 # The wheel and the notes are still the files the cheap checks passed: nothing the gates ran changed them.
 helper unchanged "$wheel" "$wheel_sha"
 helper unchanged "$notes" "$notes_sha"
