@@ -35,6 +35,14 @@ into docs/benchmarks/: the repository's own files and page, check, add, uncredit
   Belebele's adds the fused columns, on the vectors' row only. Every version a reader reads has its table, and every
   fixture's rows fit its head. A result version that isn't a whole number (2.0, true) is refused by check and by
   page. Each Belebele run the tests build has measures that follow from its ranks, a rank outside a list counting 0.
+* **Charts.** page draws a Mermaid chart above each benchmark's tables, from every version's files: under the
+  heading with two or more versions, after the intro with one. Every reader has a points function. A chart for each
+  of the three, with its caption, the fixed first line and its value axis; the median across runs of the same
+  models; no bar for a measure that wasn't comparable or has no ratio; a label holding a quote, a bracket, a
+  backtick, a directive's opening or a non-ASCII letter, or longer than 56 characters, and a value that isn't a
+  number from 0 to 10, leave the point out while the table keeps the row; bars that would share a label are told
+  apart; no chart for a benchmark with no file or no point; page --check fails when a chart differs; the page stays
+  ASCII; and every label the repository's own files make fits the cap.
 * **Pinned.** The map of the kit's matched pairs has exactly the kit's keys and ids; the subcommands, options, help
   texts and exit codes are pinned; a date, a Mac's model and a file's name take ASCII digits only.
 
@@ -146,6 +154,17 @@ class TestTheRepositorysFiles(unittest.TestCase):
         for p in self.files() + [ROOT / "docs" / "benchmarks.md"]:
             data = p.read_bytes()
             self.assertEqual([c for c in data if c > 126 or (c < 32 and c not in (10,))], [], p.name)
+
+    def test_every_label_the_charts_make_from_these_files_fits_the_cap(self):
+        longest = {}
+        for b, items in BR.accepted(str(ROOT)).items():
+            for name, env in items:
+                for _order, label, _bar, _line in BR.reader_of(b, env["result_contract"], env["result_version"])[2](
+                        env):
+                    longest[b] = max(longest.get(b, 0), len(label))
+                    self.assertLessEqual(len(label), BR.LABEL_MAX, (b, name, label))
+        if any(items for items in BR.accepted(str(ROOT)).values()):
+            self.assertTrue(longest)
 
     def test_each_envelope_follows_from_its_result(self):
         for b, items in BR.accepted(str(ROOT)).items():
@@ -1016,13 +1035,16 @@ class TestPage(Repo):
         part = text[text.index(BR.BEGIN):text.index(BR.END) + len(BR.END)]
         self.assertEqual(part, "\n".join([
             BR.BEGIN, "", "### SciFact", "",
-            "Each row is one search mode of one run. Index time is the first build's collect and embed.", "",
+            "Each row is one search mode of one run. Index time is the first build's collect and embed."]
+            + block("scifact", ["f2llm-v2-0.6b (tier 1)"], "1", ["0.700"]) + ["",
             BR.SCIFACT_HEAD[0], BR.SCIFACT_HEAD[1],
             "| [2026-12-10](benchmarks/scifact/2026-12-10-mac14-2-1.json) | Apple M2, 16 GB, Mac14,2 | 26.6 | 0.1.4 | "
             "`f2llm-v2-0.6b` | fast | 0.700 | 0.800 | 5.0 min | 2.69 s | 0.11 s | ours |", "",
             "### Runner speed", "",
             "Each row is one pair. Prefill and Decode are its Overall rows: Osaurus's rate over Ollama's, then the "
-            "verdict, as", "[docs/runner-speed.md](runner-speed.md#reading-the-table) says.", "",
+            "verdict, as", "[docs/runner-speed.md](runner-speed.md#reading-the-table) says."]
+            + block("runner-speed", ["4B prefill (Osaurus 1.0.16 on M2 16 GB)", "4B decode (Osaurus 1.0.16 on M2 16 GB)"],
+                    "1.5", ["1.420", "0.970"], ["1.000", "1.000"]) + ["",
             BR.RUNNER_SPEED_HEAD[0], BR.RUNNER_SPEED_HEAD[1],
             "| [2026-12-14](benchmarks/runner-speed/2026-12-14-mac14-2-1.json) | Apple M2, 16 GB, Mac14,2 | 26.6 | 4B | "
             "0.40.19 | 1.0.16 | 3 of 3 | 1.42, faster | 0.97, about as fast | "
@@ -1048,8 +1070,9 @@ class TestPage(Repo):
     def test_the_pre_release_sentence_is_a_paragraph_of_its_own(self):
         run = self.scifact_run("a-t1", hayfind={"wheel_sha256": "e" * 64, "version": "0.0.0"})
         self.assertEqual(self.run_br("add", self.scifact_set(run), ours=True, data=self.data)[0], 0)
-        self.assertIn("\n".join(["### SciFact", "", BR.BENCHMARKS["scifact"]["tables"][1][0][0], "", BR.PRE_RELEASE,
-                                 "", BR.SCIFACT_HEAD[0]]), self.page())
+        self.assertIn("\n".join(["### SciFact", "", BR.BENCHMARKS["scifact"]["tables"][1][0][0]]
+                                + block("scifact", ["f2llm-v2-0.6b (tier 1)"], "1", ["0.700"])
+                                + ["", BR.PRE_RELEASE, "", BR.SCIFACT_HEAD[0]]), self.page())
 
     def test_no_result_yet_and_a_heading_only_with_its_script(self):
         self.assertEqual(self.run_br("page")[0], 0)
@@ -1153,7 +1176,8 @@ class TestVersionTwo(Repo):
         sf = "| Apple M2, 16 GB, Mac14,2 | 26.6 |"
         bb = "| Apple M4, 48 GB, Mac16,1 |"
         self.assertEqual(part, "\n".join([
-            BR.BEGIN, "", "### SciFact", "", "#### Version 2", "",
+            BR.BEGIN, "", "### SciFact"] + block("scifact", ["f2llm-v2-0.6b (tier 1)"], "1", ["0.700"]) + [
+            "", "#### Version 2", "",
             "Each row is one search mode of one run. Index time is the first build's collect and embed. The fused rows "
             "fuse the fast and exact lists, as Fused with exact search says; hayfind's searches don't fuse.", "",
             "| Date | Mac | macOS | hayfind | Models | Mode | nDCG@10 | Recall@10 | MRR@10 | Index time | First search "
@@ -1210,6 +1234,366 @@ class TestVersionTwo(Repo):
                 got = self.run_br("page")
                 self.assertEqual((got[0], got[2]), (1, "failed: docs/benchmarks/scifact/2026-12-12-mac14-2-1.json "
                                                        "isn't a benchmark's file\n"))
+
+# ------------------------------------------------------------------ the charts
+
+
+def block(benchmark, labels, top, bars, line=None):
+    """The lines page writes for `benchmark`'s chart: a blank line, the caption, a blank line and the block."""
+    spec = BR.BENCHMARKS[benchmark]["chart"]
+    out = ["", spec["caption"], "", "```mermaid", BR.CHART_INIT, "xychart-beta horizontal",
+           "    x-axis [%s]" % ", ".join('"%s"' % x for x in labels),
+           '    y-axis "%s" 0 --> %s' % (spec["axis"], top), "    bar [%s]" % ", ".join(bars)]
+    if line is not None:
+        out.append("    line [%s]" % ", ".join(line))
+    return out + ["```"]
+
+
+def sf_env(embedder="f2llm-v2-0.6b", tier="small", reranker=None, full=0.7, fast=None, version=1):
+    """A SciFact file's envelope as the chart reads it: the full phase (the reranker's when there is one), and the
+    fast phase when it has a value."""
+    search = {}
+    if full is not None:
+        search["full"] = {"modes_used": {"full" if reranker else "fast": 300}, "quality": {"ndcg@10": full}}
+    if fast is not None:
+        search["fast"] = {"modes_used": {"fast": 300}, "quality": {"ndcg@10": fast}}
+    return {"result_contract": "hayfind-bench-scifact", "result_version": version, "mac": dict(MAC),
+            "result": {"profile": {"tier": tier, "embedder": embedder, "reranker": reranker}, "search": search}}
+
+
+# The 15 pairs bench_belebele.py measures by default after English over English, in its order.
+BB_PAIRS = ("es>es", "th>th", "hu>hu", "de>de", "nb>nb", "en>es", "es>en", "en>th", "th>en", "en>hu", "hu>en", "en>de",
+            "de>en", "en>nb", "nb>en")
+
+
+def bb_env(drops, embedder="f2llm-v2-0.6b", tier="small", reranked=None, pairs=BB_PAIRS, version=1):
+    """A Belebele file's envelope: English over English with no drop, then the pairs `pairs` (by default the 15 a run
+    measures after it), the first with the drops in MRR given and the rest with a drop of 0 (with the reranker's drop
+    beside each when `reranked` is given, 0 past its list too)."""
+    def nth(values, i):
+        return values[i] if i < len(values) else 0.0
+    out = [{"pair": "en>en", "drop": None}]
+    for i, name in enumerate(pairs):
+        out.append({"pair": name, "drop": {"vectors": {"mrr": nth(drops, i)},
+                                           "reranked": None if reranked is None else {"mrr": nth(reranked, i)}}})
+    return {"result_contract": "hayfind-bench-belebele", "result_version": version, "mac": dict(MAC),
+            "result": {"models": {"tier": tier, "embedder": embedder,
+                                  "reranker": None if reranked is None else "rerank-1"}, "pairs": out}}
+
+
+def rs_env(prefill=1.42, decode=0.97, verdicts=("faster", "about as fast"), version="1.0.16",
+           models=("qwen3.5:4b-nvfp4", "mlx-community/Qwen3.5-4B-nvfp4"), mac=None):
+    """A runner speed file's envelope: the pair's Overall ratios and verdicts, the second run's version."""
+    overall = {m: {"ratio": r, "verdict": v} for m, r, v in zip(("prefill", "decode"), (prefill, decode), verdicts)}
+    return {"result_contract": PAIR_CONTRACT, "result_version": 1, "mac": dict(mac or MAC),
+            "result": {"first": {"model": {"id": models[0]}, "runner": {"name": "ollama", "version": "0.40.19"}},
+                       "second": {"model": {"id": models[1]}, "runner": {"name": "osaurus", "version": version}},
+                       "results": {"overall": overall}}}
+
+
+def chart_of(benchmark, *envs):
+    return BR.chart(benchmark, [("x%d.json" % i, e) for i, e in enumerate(envs)])
+
+
+def labels_of(lines):
+    """The labels of a chart's x-axis line."""
+    axis = [ln for ln in lines if ln.startswith("    x-axis [")]
+    return re.findall(r'"([^"]*)"', axis[0]) if axis else []
+
+
+def bars_of(lines):
+    return [ln for ln in lines if ln.startswith("    bar [")][0][len("    bar ["):-1].split(", ")
+
+
+RS_4B = ["4B prefill (Osaurus 1.0.16 on M2 16 GB)", "4B decode (Osaurus 1.0.16 on M2 16 GB)"]
+
+
+@needs_script
+class TestTheCharts(unittest.TestCase):
+    def test_the_captions_the_first_line_the_axes_and_the_limits_are_pinned(self):
+        self.assertEqual(BR.CHART_INIT, '%%{init: {"xyChart": {"plotReservedSpacePercent": 40}}}%%')
+        self.assertEqual((BR.LABEL_MAX, BR.VALUE_MAX), (56, 10))
+        self.assertEqual({b: BR.BENCHMARKS[b]["chart"].get("most") for b in BR.ORDER},
+                         {"scifact": 1, "belebele": None, "runner-speed": None})
+        want = {
+            "scifact": ("nDCG@10 for each tier's models, from the runs below: the median where the same models ran "
+                        "more than once.", "nDCG@10", True),
+            "belebele": ("What the languages cost each model: the bar is its mean drop in MRR from English over English "
+                         "across the other 15 pairs, and the line its largest drop.", "Drop in MRR", True),
+            "runner-speed": ("Osaurus's rate over Ollama's for each pair below, from its Overall rows. The line is 1, "
+                             "the same speed: a bar past it means Osaurus was faster. A measure that wasn't "
+                             "comparable has no bar.", "Osaurus over Ollama", False)}
+        for b in BR.ORDER:
+            spec = BR.BENCHMARKS[b]["chart"]
+            self.assertEqual((spec["caption"], spec["axis"], spec["median"]), want[b], b)
+
+    def test_every_reader_has_a_points_function(self):
+        for b in BR.ORDER:
+            for key, reader in BR.BENCHMARKS[b]["readers"].items():
+                with self.subTest(reader=key):
+                    self.assertEqual(len(reader), 3)
+                    self.assertTrue(callable(reader[2]))
+        for key, (result, facts, _rows) in FIXTURES.items():
+            b = [b for b in BR.ORDER if key in BR.BENCHMARKS[b]["readers"]][0]
+            result = copy.deepcopy(result)
+            for part in ("profile", "models"):
+                if isinstance(result.get(part), dict):
+                    result[part]["tier"] = "large"
+            env = {"result": result, "mac": facts[1], "result_contract": key[0], "result_version": key[1]}
+            with self.subTest(fixture=key):
+                got = BR.BENCHMARKS[b]["readers"][key][2](env)
+                self.assertTrue(isinstance(got, list) and all(isinstance(p, tuple) and len(p) == 4 for p in got), got)
+        sf = FIXTURES[("hayfind-bench-scifact", 2)][0]
+        env = {"result": dict(sf, profile=dict(sf["profile"], tier="large")), "mac": {}}
+        self.assertEqual(BR.scifact_points(env), [((3, True), "nemotron3-8b reranked (tier 3)", 0.8351, None),
+                                                  ((3, False), "nemotron3-8b (tier 3)", 0.8259, None)])
+        result, facts, _rows = FIXTURES[(PAIR_CONTRACT, 1)]
+        self.assertEqual(BR.runner_speed_points({"result": result, "mac": facts[1]}),
+                         [((), "27B DFlash 2 prefill (Osaurus 1.0.16 on M2 16 GB)", 0.914, 1.0)])
+
+    def test_a_chart_for_each_of_the_three(self):
+        self.assertEqual(chart_of("scifact", sf_env("nemotron3-8b", "large", "nemotron35-rerank-8b", 0.8351, 0.8264),
+                                  sf_env(full=0.6988), sf_env(full=0.6987)),
+                         block("scifact", ["f2llm-v2-0.6b (tier 1)", "nemotron3-8b (tier 3)",
+                                           "nemotron3-8b reranked (tier 3)"], "1", ["0.699", "0.826", "0.835"]))
+        self.assertEqual(chart_of("belebele", bb_env([0.01, 0.03], "nemotron3-8b", "large", reranked=[0.004, 0.008]),
+                                  bb_env([0.05, 0.118]), bb_env([0.02, 0.04], "f2llm-v2-4b", "medium")),
+                         block("belebele", ["f2llm-v2-0.6b (tier 1)", "f2llm-v2-4b (tier 2)", "nemotron3-8b (tier 3)",
+                                            "nemotron3-8b reranked (tier 3)"], "0.15",
+                               ["0.011", "0.004", "0.003", "0.001"], ["0.118", "0.040", "0.030", "0.008"]))
+        self.assertEqual(chart_of("runner-speed", rs_env()),
+                         block("runner-speed", RS_4B, "1.5", ["1.420", "0.970"], ["1.000", "1.000"]))
+
+    def test_the_median_across_runs_of_the_same_models(self):
+        got = chart_of("scifact", sf_env(full=0.5), sf_env("other-1", full=0.4), sf_env(full=0.9), sf_env(full=0.6))
+        self.assertEqual((labels_of(got), bars_of(got)), (["f2llm-v2-0.6b (tier 1)", "other-1 (tier 1)"],
+                                                         ["0.600", "0.400"]))
+        got = chart_of("belebele", bb_env([0.02, 0.04]), bb_env([0.06, 0.12]))
+        self.assertEqual(got[-3:], ["    bar [0.008]", "    line [0.080]", "```"])
+        got = chart_of("runner-speed", rs_env(), rs_env(prefill=1.2, decode=0.9))
+        self.assertEqual(bars_of(got), ["1.420", "0.970", "1.200", "0.900"])
+
+    def test_a_run_gives_its_models_one_point_and_the_exact_and_fused_lists_none(self):
+        self.assertEqual(BR.scifact_points(sf_env(full=0.7, fast=0.6)),
+                         [((1, False), "f2llm-v2-0.6b (tier 1)", 0.7, None)])
+        env = sf_env("nemotron3-8b", "large", "nemotron35-rerank-8b", 0.8351, 0.8264, version=2)
+        env["result"]["search"]["exact"] = {"modes_used": {"exact": 300}, "quality": {"ndcg@10": 0.6}}
+        env["result"]["fused"] = {"quality": {"ndcg@10": 0.85}}
+        self.assertEqual([p[1:3] for p in BR.scifact_points(env)], [("nemotron3-8b reranked (tier 3)", 0.8351),
+                                                                    ("nemotron3-8b (tier 3)", 0.8264)])
+        for tier in ("tiny", None, 2, ["small"]):
+            self.assertEqual(BR.scifact_points(sf_env(tier=tier)), [], tier)
+        for embedder in (None, ""):
+            self.assertEqual(BR.scifact_points(sf_env(embedder=embedder)), [], embedder)
+            self.assertEqual(BR.belebele_points(bb_env([0.05], embedder=embedder)), [], embedder)
+
+    def test_a_belebele_bar_is_drawn_only_from_a_run_of_the_15_pairs(self):
+        self.assertEqual(BR.BELEBELE_PAIRS, BB_PAIRS)
+        one = bb_env([0.3], pairs=("es>en",))           # a run of bench_belebele.py's run --pairs 'es>en'
+        self.assertEqual(BR.belebele_points(one), [((1, False), "f2llm-v2-0.6b (tier 1)", None, None)])
+        self.assertEqual(chart_of("belebele", one), [])
+        got = chart_of("belebele", bb_env([0.05] * 15), one)
+        self.assertEqual((labels_of(got), got[-3:-1]), (["f2llm-v2-0.6b (tier 1)"], ["    bar [0.050]",
+                                                                                     "    line [0.050]"]))
+        for pairs in (BB_PAIRS + ("es>th",), BB_PAIRS[:-1] + ("es>es",), BB_PAIRS[:-1], BB_PAIRS[:-1] + (None,),
+                      BB_PAIRS[:-1] + (["nb>en"],)):
+            with self.subTest(pairs=pairs[-1]):
+                self.assertEqual(chart_of("belebele", bb_env([0.05] * 16, pairs=pairs)), [])
+        self.assertEqual(bars_of(chart_of("belebele", bb_env([0.05] * 15, pairs=BB_PAIRS[::-1]))), ["0.050"])
+        env = bb_env([0.05] * 15, "nemotron3-8b", "large", reranked=[0.01] * 15)
+        env["result"]["pairs"][-1]["drop"]["reranked"] = None      # the reranker's drops on 14 of the 15
+        self.assertEqual(labels_of(chart_of("belebele", env)), ["nemotron3-8b (tier 3)"])
+
+    def test_a_belebele_run_of_either_version_is_drawn(self):
+        two = bb_env([0.02, 0.06], "b-2", version=2)
+        for e in two["result"]["pairs"]:
+            e.update(copy.deepcopy(BELEBELE_V2_PAIR))
+        got = chart_of("belebele", bb_env([0.05, 0.1], "a-1"), two)
+        self.assertEqual((labels_of(got), bars_of(got), got[-2]), (["a-1 (tier 1)", "b-2 (tier 1)"],
+                                                                   ["0.010", "0.005"], "    line [0.100, 0.060]"))
+
+    @unittest.skipUnless((ROOT / "scripts" / "bench_belebele.py").is_file(), "the Belebele script is in a work tree")
+    def test_the_15_pairs_are_the_belebele_scripts(self):
+        script = load(ROOT / "scripts" / "bench_belebele.py", "bench_belebele_for_pairs")
+        self.assertEqual(tuple(p for p in script.DEFAULT_PAIRS.split(",") if p != "en>en"), BR.BELEBELE_PAIRS)
+
+    def test_a_measure_that_wasnt_comparable_or_has_no_ratio_has_no_bar(self):
+        got = chart_of("runner-speed", rs_env(verdicts=("faster", "not comparable")), rs_env(prefill=None))
+        self.assertEqual((labels_of(got), bars_of(got)), (RS_4B, ["1.420", "0.970"]))
+        self.assertEqual(chart_of("runner-speed", rs_env(verdicts=("not comparable", "not comparable"))), [])
+
+    def test_a_label_a_chart_cant_show_safely_leaves_its_point_out(self):
+        for bad in ('f2llm "x"', "f2llm [x]", "f2llm `x`", "f2llm %%{init}", "f2llm caf" + chr(0xE9),
+                    "f2llm" + chr(0x0660), "f2llm, x", "f2llm\nx", "f2llm <b>", "f2llm_x"):
+            with self.subTest(embedder=bad):
+                got = chart_of("scifact", sf_env(bad, full=0.5), sf_env("ok-1", full=0.6))
+                self.assertEqual((labels_of(got), bars_of(got)), (["ok-1 (tier 1)"], ["0.600"]))
+        pieces = {"version": '1.0"]', "mac": dict(MAC, chip="Apple M2 %%{x}")}
+        for k, v in pieces.items():
+            with self.subTest(piece=k):
+                self.assertEqual(chart_of("runner-speed", rs_env(**{k: v})), [])
+        self.assertEqual(chart_of("runner-speed", rs_env(version=None)), [])
+        self.assertEqual(labels_of(chart_of("runner-speed", rs_env(version=1.5, mac=dict(MAC, chip="M3",
+                                                                                         memory_gb=24.0)))),
+                         ["4B prefill (Osaurus 1.5 on M3 24.0 GB)", "4B decode (Osaurus 1.5 on M3 24.0 GB)"])
+        self.assertEqual(labels_of(chart_of("runner-speed", rs_env(models=("llama3:8b", "llama-3-8b")))),
+                         ["another model prefill (Osaurus 1.0.16 on M2 16 GB)",
+                          "another model decode (Osaurus 1.0.16 on M2 16 GB)"])
+
+    def test_a_value_that_isnt_a_number_from_0_to_10_leaves_its_point_out(self):
+        for bad in (float("nan"), float("inf"), 11, 10.001, -0.001, True, "0.5", None, [0.5]):
+            with self.subTest(value=bad):
+                got = chart_of("scifact", sf_env(full=bad), sf_env("ok-1", full=0.6))
+                self.assertEqual(labels_of(got), ["ok-1 (tier 1)"])
+                got = chart_of("runner-speed", rs_env(prefill=bad))
+                self.assertEqual(labels_of(got), [RS_4B[1]])
+        for good in (0, 1, 0.0):
+            self.assertEqual(labels_of(chart_of("scifact", sf_env(full=good))), ["f2llm-v2-0.6b (tier 1)"])
+        for good in (0, 10, 0.0):
+            self.assertEqual(labels_of(chart_of("runner-speed", rs_env(prefill=good))), RS_4B)
+        for drops in ([0.05, "x"], [0.05, float("nan")], [0.05, None], [-0.02, 0.01], [0.05, 12]):
+            with self.subTest(drops=drops):
+                self.assertEqual(chart_of("belebele", bb_env(drops)), [])
+
+    def test_a_scifact_value_past_its_fixed_axis_leaves_its_point_out(self):
+        for bad in (1.001, 5.0, 10):
+            with self.subTest(value=bad):
+                got = chart_of("scifact", sf_env(full=bad), sf_env("ok-1", full=0.6))
+                self.assertEqual((labels_of(got), bars_of(got)), (["ok-1 (tier 1)"], ["0.600"]))
+                self.assertIn('    y-axis "nDCG@10" 0 --> 1', got)
+        got = chart_of("scifact", sf_env(full=1.0))
+        self.assertEqual((bars_of(got), got[-3]), (["1.000"], '    y-axis "nDCG@10" 0 --> 1'))
+
+    def test_a_value_of_minus_zero_is_written_as_zero(self):
+        got = chart_of("runner-speed", rs_env(prefill=-0.0, decode=0.5))
+        self.assertEqual(bars_of(got), ["0.000", "0.500"])
+        got = chart_of("belebele", bb_env([-0.0, -0.0]))
+        self.assertEqual(got[-4:], ['    y-axis "Drop in MRR" 0 --> 0.05', "    bar [0.000]", "    line [0.000]",
+                                    "```"])
+
+    def test_a_drop_too_large_for_a_float_leaves_its_point_out(self):
+        for big in (10 ** 400, -(10 ** 400), 11, -11):
+            with self.subTest(drop=big):
+                self.assertEqual(BR.belebele_points({"result": bb_env([big, 0.01, 0.02])["result"]}),
+                                 [((1, False), "f2llm-v2-0.6b (tier 1)", None, None)])
+                got = chart_of("belebele", bb_env([big, 0.01]), bb_env([0.02, 0.04], "ok-1"))
+                self.assertEqual((labels_of(got), bars_of(got)), (["ok-1 (tier 1)"], ["0.004"]))
+        self.assertEqual(BR.belebele_points({"result": bb_env([-10, 10, 0.5])["result"]}),
+                         [((1, False), "f2llm-v2-0.6b (tier 1)", 0.5 / 15, 10)])
+
+    def test_a_label_longer_than_the_cap_leaves_its_point_out(self):
+        fits, over = "e" * 47, "e" * 48                 # " (tier 1)" makes 56 and 57 characters
+        got = chart_of("scifact", sf_env(fits, full=0.5), sf_env(over, full=0.6), sf_env("ok-1", full=0.7))
+        self.assertEqual(labels_of(got), ["%s (tier 1)" % fits, "ok-1 (tier 1)"])
+        self.assertEqual(len(labels_of(got)[0]), 56)
+        self.assertEqual(chart_of("scifact", sf_env(over)), [])
+
+    def test_bars_that_would_share_a_label_are_told_apart(self):
+        got = chart_of("runner-speed", rs_env(), rs_env(prefill=1.1), rs_env(decode=0.5))
+        self.assertEqual(labels_of(got), RS_4B + [x + " 2" for x in RS_4B] + [x + " 3" for x in RS_4B])
+        self.assertEqual(bars_of(got), ["1.420", "0.970", "1.100", "0.970", "1.420", "0.500"])
+        got = chart_of("scifact", sf_env("x reranked", full=0.5), sf_env("x", reranker="rerank-1", full=0.6))
+        self.assertEqual(labels_of(got), ["x reranked (tier 1)", "x reranked (tier 1) 2"])
+        x = "e" * 38                                   # 56 characters: the cap is the label's, before its " 2"
+        got = chart_of("scifact", sf_env(x, reranker="rerank-1", full=0.5), sf_env(x + " reranked", full=0.6))
+        self.assertEqual((labels_of(got), bars_of(got)), (["%s reranked (tier 1)" % x, "%s reranked (tier 1) 2" % x],
+                                                         ["0.600", "0.500"]))
+        self.assertEqual([len(x) for x in labels_of(got)], [56, 58])
+        self.assertEqual(chart_of("scifact", sf_env(x + "e", reranker="rerank-1", full=0.5),
+                                  sf_env(x + "e reranked", full=0.6)), [])
+
+    def test_both_measures_of_a_pair_run_twice_are_drawn_when_their_labels_fit(self):
+        mac = dict(MAC, memory_gb="1" * 18)            # prefill's label 55 characters, decode's 54
+        got = chart_of("runner-speed", rs_env(1.1, 0.9, mac=mac), rs_env(1.3, 0.8, mac=mac))
+        first = labels_of(chart_of("runner-speed", rs_env(mac=mac)))
+        self.assertEqual([len(x) for x in first], [55, 54])
+        self.assertEqual((labels_of(got), bars_of(got)), (first + [x + " 2" for x in first],
+                                                         ["1.100", "0.900", "1.300", "0.800"]))
+
+    def test_the_value_axis_ends_past_the_largest_value(self):
+        for line, top in ((0.118, "0.15"), (0.15, "0.2"), (0.0, "0.05"), (0.0494, "0.05"), (1.0, "1.05")):
+            with self.subTest(line=line):
+                got = chart_of("belebele", bb_env([0, line]))
+                self.assertIn('    y-axis "Drop in MRR" 0 --> %s' % top, got)
+        for bar, top in ((1.22, "1.5"), (0.5, "1.5"), (1.5, "1.75"), (1.6, "1.75"), (9.99, "10"), (10, "10.25")):
+            with self.subTest(bar=bar):
+                got = chart_of("runner-speed", rs_env(prefill=bar, decode=0.5))
+                self.assertIn('    y-axis "Osaurus over Ollama" 0 --> %s' % top, got)
+        self.assertIn('    y-axis "nDCG@10" 0 --> 1', chart_of("scifact", sf_env(full=0.9)))
+
+    def test_no_chart_without_a_file_or_a_point(self):
+        for b in BR.ORDER:
+            self.assertEqual(BR.chart(b, []), [], b)
+        self.assertEqual(chart_of("scifact", sf_env(full=None)), [])
+        self.assertEqual(chart_of("belebele", bb_env([], pairs=())), [])
+
+
+class TestTheChartsOnThePage(Repo):
+    def test_a_chart_draws_both_versions_in_page_order(self):
+        old = self.scifact_run("a-t1")
+        old["profile"]["embedder"] = "a-1"
+        new = self.scifact_run_2("b-t2")
+        new["profile"]["embedder"] = "b-2"
+        for run in (old, new):
+            code, _out, err = self.run_br("add", self.scifact_set(run), ours=True, data=self.data)
+            self.assertEqual(code, 0, err)
+        text = self.page()
+        self.assertIn("\n".join(["### SciFact"] + block("scifact", ["b-2 (tier 1)", "a-1 (tier 1)"], "1",
+                                                         ["0.700", "0.700"]) + ["", "#### Version 2"]), text)
+
+    def test_a_point_left_out_keeps_its_row_and_the_page_stays_ascii(self):
+        bad = self.scifact_run("b-t1", ended="2026-12-11")
+        bad["profile"]["embedder"] = 'f2llm "x"'
+        for run in (self.scifact_run("a-t1"), bad):
+            code, _out, err = self.run_br("add", self.scifact_set(run), ours=True, data=self.data)
+            self.assertEqual(code, 0, err)
+        text = self.page()
+        self.assertIn('    x-axis ["f2llm-v2-0.6b (tier 1)"]', text)
+        self.assertEqual(text.count("```mermaid"), 1)
+        self.assertIn('| `f2llm "x"` | fast | 0.700 |', text)
+        self.assertEqual([c for c in text.encode("utf-8") if c > 126], [])
+        self.assertEqual(self.run_br("page", check=True)[0], 0)
+
+    def test_a_drop_too_large_for_a_float_keeps_its_row_and_page_runs(self):
+        env = dict(bb_env([10 ** 400, 0.01]), contract=BR.CONTRACT, version=BR.VERSION, benchmark="belebele",
+                   date="2026-12-14", source="ours", issue=None, credit=None, hayfind="0.1.4")
+        for e in env["result"]["pairs"]:
+            e["vectors"] = {"mrr": 0.5, "recall@1": 0.5, "recall@5": 1.0}
+        d = self.root / "docs" / "benchmarks" / "belebele"
+        d.mkdir(parents=True)
+        (d / "2026-12-14-mac14-2-1.json").write_text(json.dumps(env), encoding="utf-8")
+        code, _out, err = self.run_br("page")
+        self.assertEqual(code, 0, err)
+        text = self.page()
+        self.assertNotIn("```mermaid", text)
+        self.assertEqual(text.count("| [2026-12-14](benchmarks/belebele/2026-12-14-mac14-2-1.json) |"), 16)
+        self.assertEqual(self.run_br("page", check=True)[0], 0)
+
+    def test_no_chart_when_a_benchmark_has_no_file(self):
+        self.assertEqual(self.run_br("page")[0], 0)
+        self.assertNotIn("```mermaid", self.page())
+        self.assertEqual(self.run_br("add", self.pair(), ours=True)[0], 0)
+        text = self.page()
+        self.assertEqual(text.count("```mermaid"), 1)
+        self.assertLess(text.index("### Runner speed"), text.index("```mermaid"))
+        self.assertEqual([c for c in text.encode("utf-8") if c > 126], [])
+
+    def test_check_fails_when_a_chart_differs(self):
+        self.assertEqual(self.run_br("add", self.pair(), ours=True)[0], 0)
+        self.assertEqual(self.run_br("page", check=True)[0], 0)
+        text = self.page()
+        self.assertEqual(text.count("    bar [1.420, 0.970]"), 1)
+        want = (1, "failed: docs/benchmarks.md doesn't show what docs/benchmarks/ holds; run python3 "
+                   "scripts/benchmark_results.py page\n")
+        for old, new in (("    bar [1.420, 0.970]", "    bar [1.420, 0.971]"), (BR.CHART_INIT + "\n", ""),
+                         ("0 --> 1.5", "0 --> 2")):
+            with self.subTest(edit=old):
+                (self.root / "docs" / "benchmarks.md").write_text(text.replace(old, new), encoding="utf-8")
+                got = self.run_br("page", check=True)
+                self.assertEqual((got[0], got[2]), want)
+        (self.root / "docs" / "benchmarks.md").write_text(text, encoding="utf-8")
+        self.assertEqual(self.run_br("page", check=True)[0], 0)
+
 
 # ------------------------------------------------------------------ the readers and what is pinned
 
@@ -1348,7 +1732,7 @@ class TestTheReaders(unittest.TestCase):
         self.assertEqual(set(readers), set(FIXTURES))
         for key, (result, facts, rows) in FIXTURES.items():
             with self.subTest(reader=key):
-                facts_of, rows_of = readers[key]
+                facts_of, rows_of, _points_of = readers[key]
                 self.assertEqual(facts_of(copy.deepcopy(result)), facts)
                 b = [b for b in BR.ORDER if key in BR.BENCHMARKS[b]["readers"]][0]
                 env = {"result": result, "date": facts[0], "mac": facts[1], "hayfind": facts[2],
@@ -1511,7 +1895,7 @@ class TestTheCommandLine(unittest.TestCase):
         "check": "check a file a benchmark script's combine wrote, and change nothing",
         "add": "check a file, then add each run of a set, or the pair, to docs/benchmarks/ and write the page",
         "uncredit": "take the author's username out of a file, as its author asked, and write the page",
-        "page": "write the tables on docs/benchmarks.md from the files in docs/benchmarks/",
+        "page": "write the tables and charts on docs/benchmarks.md from the files in docs/benchmarks/",
         "FILE": "the file a benchmark script's combine wrote (for uncredit, a file in docs/benchmarks/)",
         "--ours": "the file is one of our own runs",
         "--issue": "the number of the issue the file came from",
