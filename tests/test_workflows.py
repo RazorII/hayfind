@@ -14,13 +14,13 @@
   or is one of the lines listed here with the reason it is right; a ``&&`` line is its script's last.
 * **A read-only token.** Every workflow's token is ``contents: read`` and no job asks for more; no workflow runs on
   ``pull_request_target``, reads a stored secret, or keeps the checkout's credentials.
-* **macOS only, both ends of the Python range.** Every job runs on a macOS runner. The ``stdlib`` job runs the
+* **macOS, both ends of the Python range.** Every test job runs on a macOS runner. The ``stdlib`` job runs the
   standard-library suite on ``/usr/bin/python3``, the interpreter the collector runs on; the ``venv`` job runs
   the venv suite on the newest Python ``pyproject.toml`` lists, as uv's own CPython build at the exact version
   ``hayfind setup`` gives the model venv (``setup.VENV_PYTHON_VERSION``), made with ``uv venv --managed-python``
   by a uv pinned to an exact version and filled with ``uv pip install`` under the constraints; the ``offline``
   job runs both suites under ``sandbox-exec`` with the network denied; ``ci-ok`` passes only when all three
-  passed.
+  passed; it runs on ``ubuntu-latest``, as it checks nothing out and only compares their results.
 * **The store check.** A venv test skips when the store extension can't load, and the runner counts a skip as a
   pass, so the ``venv`` and ``offline`` jobs prove right after their install that the venv loads sqlite-vec into
   SQLite, and on the exact version, before any test runs; the step is the two lines pinned here and nothing else.
