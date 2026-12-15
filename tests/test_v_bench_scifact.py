@@ -22,6 +22,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from _harness import PKG             # noqa: E402  (puts the package on sys.path; work tree or deploy)
 
@@ -61,6 +62,7 @@ class TestTheWholeRun(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = Path(tempfile.mkdtemp(prefix="bv-", dir="/tmp"))
+        cls.addClassCleanup(shutil.rmtree, str(cls.tmp), ignore_errors=True)
         data = cls.tmp / "data"
         data.mkdir()
         files = {"corpus.jsonl": "".join(B.canonical_line(r) for r in CORPUS).encode("utf-8"),
@@ -91,10 +93,6 @@ class TestTheWholeRun(unittest.TestCase):
     def stop_server(cls):
         env = cls.runner.env()
         subprocess.run(cls.runner.hayfind("server", "stop"), env=env, capture_output=True, timeout=60, cwd=str(cls.tmp))
-
-    @classmethod
-    def tearDownClass(cls):
-        shutil.rmtree(str(cls.tmp), ignore_errors=True)
 
     def test_the_result_file(self):
         r = json.loads((self.out / "result.json").read_text(encoding="utf-8"))
@@ -165,6 +163,35 @@ class TestTheWholeRun(unittest.TestCase):
         _c, _q, qrels, _m = B.load_data(self.a.data)
         means, _per = B.score_rankings(B.read_answers(self.out / "answers-fast.jsonl"), qrels)
         self.assertEqual(means, self.result["search"]["fast"]["quality"])
+
+
+@unittest.skipUnless(B is not None, "scripts/ is only in a work tree")
+@unittest.skipUnless(store_extra(), "the run's embed and server need the store extra")
+@unittest.skipUnless(gitleaks(), "collect needs gitleaks")
+class TestTheClassFolderGoesWhenARunFails(unittest.TestCase):
+    """The whole run's class above, its run made to raise: its folder in /tmp is removed all the same."""
+
+    def test_a_run_that_raises_leaves_no_folder_behind(self):
+        made, real_mkdtemp = [], tempfile.mkdtemp
+
+        def mkdtemp(*a, **k):
+            made.append(real_mkdtemp(*a, **k))
+            return made[-1]
+
+        def run(self):
+            raise RuntimeError("an invented failure partway through a run")
+
+        self.addCleanup(lambda: [shutil.rmtree(p, ignore_errors=True) for p in made])
+        result = unittest.TestResult()
+        suite = unittest.TestSuite([TestTheWholeRun("test_the_result_file")])
+        with mock.patch.object(tempfile, "mkdtemp", mkdtemp), mock.patch.object(B.Runner, "run", run):
+            suite.run(result)
+        self.assertEqual(result.testsRun, 0)
+        self.assertEqual(len(result.errors), 1)
+        self.assertIn("an invented failure partway through a run", result.errors[0][1])
+        folders = [p for p in made if os.path.basename(p).startswith("bv-")]
+        self.assertEqual(len(folders), 1, made)
+        self.assertFalse(os.path.exists(folders[0]), "the class's folder stayed in /tmp after a run raised")
 
 
 if __name__ == "__main__":
