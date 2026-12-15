@@ -260,7 +260,7 @@ class ProtocolChecks(_Base):
                                                      "clientInfo": {"name": "an-invented-client", "version": "1"}}))
                 res = r["result"]
                 self.assertEqual(res["protocolVersion"], v)
-                self.assertEqual(res["capabilities"], {"tools": {"listChanged": False}})
+                self.assertEqual(res["capabilities"], {"tools": {"listChanged": True}})
                 self.assertEqual((res["serverInfo"]["name"], res["serverInfo"]["version"]),
                                  ("hayfind", hayfind.__version__))
                 self.assertEqual("instructions" in res, v >= "2025-03-26")
@@ -712,7 +712,14 @@ class ToolListChecks(_Base):
                                 and k.value.value is False]))
         self.assertEqual(sorted(asked), ["search", "show"])
         self.assertEqual(direct, [("op", ["spawn"]), ("op", ["spawn"])])    # both in ask(), both spawn=False
-        self.assertNotIn("subprocess", (PKG / "cmd_mcp.py").read_text(encoding="utf-8"))
+        runs = set()                                    # the functions and methods that use subprocess
+        for top in tree.body:
+            fns = [top] if isinstance(top, ast.FunctionDef) else \
+                [n for n in top.body if isinstance(n, ast.FunctionDef)] if isinstance(top, ast.ClassDef) else []
+            for fn in fns:
+                if any(isinstance(n, ast.Name) and n.id == "subprocess" for n in ast.walk(fn)):
+                    runs.add(fn.name)
+        self.assertEqual(runs, {"start_test"})          # the one process it starts: the switch's start test
 
 # ------------------------------------------------------------------ search
 

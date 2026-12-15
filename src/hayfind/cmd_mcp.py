@@ -50,6 +50,18 @@ the milliseconds and the kind of failure, and with a link hook installed how man
 for what went wrong with the links (links.PROBLEMS), never the question, an id, a link, a path or any text.
 Anything else that would print to stdout while it serves goes nowhere, so stdout carries only protocol messages.
 
+After an upgrade it switches to the new version in the same process. Each time its input is ready, and every
+SWITCH_POLL_S seconds while it isn't, it checks whether the hayfind package it runs from was installed again: its
+__init__.py is gone or another file now, and has stayed so for SWITCH_SETTLE_S seconds. When it was, and no message
+or call is still being answered, it starts the command its app runs (command_line(), with this process's arguments)
+with empty input, which must end with exit 0 within SWITCH_TEST_S seconds, and then runs that command in its own
+place (os.execv): the app keeps the same process and pipes, and the new version reads the next message. The new
+version takes over the protocol version agreed at initialize, says on stderr that it switched, and sends
+notifications/tools/list_changed when its tools differ from the old version's. A process switches at most once in
+SWITCH_GAP_S seconds. Until it switches, this one answers, with every module its tools use loaded at its start, so it
+never runs two versions at once. When the new version doesn't start, it says so once on stderr and tries again
+SWITCH_GAP_S seconds later.
+
 `hayfind mcp connect claude-desktop` prints the `mcpServers` block for Claude Desktop's configuration file, and
 `hayfind mcp connect osaurus --model ID` a document for `osaurus config plan` and `apply` with one stdio MCP
 server and one agent, both named hayfind. Each holds the full path of the `hayfind` command that ran it (an app
@@ -61,12 +73,16 @@ stdlib only; runs on /usr/bin/python3 3.9.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
+import importlib
 import io
 import json
 import os
 import queue
 import re
+import select
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -106,6 +122,22 @@ AGENT_PROMPT = ("You search what hayfind has indexed on this Mac: files, notes a
 INSTRUCTIONS = ("Read-only search over what hayfind has indexed on this Mac. Search first, then read the results "
                 "you need in full, and say which document each answer comes from.")
 
+# The switch after an upgrade (the module doc). SWITCH_STATE is what a switching process hands the new one in its
+# environment; SWITCH_TIMES is a test hook, honoured only with HAYFIND_FAKE_MODELS=1, that sets the four times as
+# "poll,settle,test,gap" in seconds.
+SWITCH_POLL_S = 2                        # how often a server whose input is quiet checks its package
+SWITCH_SETTLE_S = 5                      # how long a new install must stay the same before it is tried
+SWITCH_TEST_S = 20                       # how long the new install's start test may take
+SWITCH_GAP_S = 60                        # the least time between two switches, and between two tries of an install
+SWITCH_STATE = "_HAYFIND_MCP_STATE"
+TOOLS_LIST_CHANGED = True                # initialize's tools.listChanged, and the notification after a switch whose
+                                         # tools differ: one switch for both, should an app not take the notification
+SWITCH_TIMES = "_HAYFIND_SWITCH_S"
+READ_CHUNK = 65536                       # bytes the reader takes from its input at a time
+# The modules a search or a read imports on its way (the handover tests' import check finds them), imported before
+# serving: a process that answers then runs one version throughout, even while a new install replaces its files.
+PRELOAD = ("hayfind.client", "hayfind.cmd_search", "hayfind.registry", "hayfind.labels", "hayfind.searchlog")
+
 # JSON-RPC error codes
 PARSE_ERROR, INVALID_REQUEST, METHOD_NOT_FOUND, INVALID_PARAMS, INTERNAL_ERROR = -32700, -32600, -32601, -32602, -32603
 # Methods answered with an empty list: some clients ask for them whatever the server's capabilities say.
@@ -140,11 +172,11 @@ def source_names():
     return L.shared().names()
 
 
-def tool_list():
-    """The two tools, with this install's sources in the search tool's description, or the words saying they
-    can't be listed right now when the loader has no names in time (initialize says the list never changes, so
-    a client keeps this one for its session)."""
-    names = source_names()
+def tool_list(names=None):
+    """The two tools, with this install's sources in the search tool's description (`names`, else the loader's),
+    or the words saying they can't be listed right now when there are none (the loader had no names in time; a
+    client keeps this list until a switch says the list changed)."""
+    names = source_names() if names is None else names
     listed = (", ".join(names) if names else "they can't be listed right now")
     search = {
         "name": "search",
@@ -815,7 +847,7 @@ class Server(object):
         info = {"name": SERVER_NAME, "version": __version__}
         if self.protocol >= "2025-06-18":
             info["title"] = "hayfind"
-        out = {"protocolVersion": self.protocol, "capabilities": {"tools": {"listChanged": False}},
+        out = {"protocolVersion": self.protocol, "capabilities": {"tools": {"listChanged": TOOLS_LIST_CHANGED}},
                "serverInfo": info}
         if self.protocol >= "2025-03-26":
             out["instructions"] = INSTRUCTIONS
@@ -917,15 +949,19 @@ class Server(object):
 
     # --- the loop
 
-    def serve(self, inp, out):
+    def serve(self, inp, out, switch=None):
         """Read messages from `inp` (binary, one per line) until it ends; answer each on `out`. A reader thread
         takes the lines in, answers a ping or a cancellation at once, and admits each tools/call in the order it
         came (admit), so a cancellation finds it however long it waits; each call is then answered from a thread
         of its own, and the calls take their turns at the server one at a time (take_turn). When the input ends,
-        every call that came is answered before this returns."""
+        every call that came is answered before this returns. An input with a file descriptor is read from the
+        descriptor (select, os.read), so no byte past a line waits in a buffer, and each time select returns while
+        nothing is pending, `switch` (a _Switch) may run a new install in this process's place; an input without
+        one (a BytesIO) is read line by line and never switches."""
         self.out = out
         todo = queue.Queue()
         end = object()
+        taken = [0]                                      # messages taken in that the loop hasn't answered yet
 
         def admitted(msg):
             if (isinstance(msg, dict) and msg.get("jsonrpc") == "2.0" and msg.get("method") == "tools/call"
@@ -933,30 +969,86 @@ class Server(object):
                 return self.admit(msg["id"], msg.get("params"))
             return None
 
+        def take(raw):
+            line = bytes(raw).strip()
+            if not line:
+                return
+            try:
+                msg = json.loads(line.decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                self.write(_error(None, PARSE_ERROR, "Parse error"))
+                return
+            if isinstance(msg, dict) and msg.get("method") in ("ping", "notifications/cancelled"):
+                resp = self.safe_handle(msg)
+                if resp is not None:
+                    self.write(resp)
+                return
+            with self.turn:
+                taken[0] += 1
+            if isinstance(msg, list):
+                todo.put((msg, [admitted(m) for m in msg]))
+            else:
+                todo.put((msg, admitted(msg)))
+
+        def answered():
+            with self.turn:
+                taken[0] -= 1
+
+        def idle():
+            """Nothing pending: nothing taken in and unanswered, no call admitted, running, or holding the slot,
+            and no place given up that the turns haven't passed yet (passed here as take_turn passes them)."""
+            with self.turn:
+                while self.serving in self.gave_up:
+                    self.gave_up.discard(self.serving)
+                    self.serving += 1
+                return (not self.closed and taken[0] == 0 and not self.calls and self.holder is None
+                        and not self.gave_up)
+
+        fd = _descriptor(inp)
+
         def reader():
             try:
-                for raw in iter(inp.readline, b""):
-                    line = raw.strip()
-                    if not line:
+                if fd is None:
+                    for raw in iter(inp.readline, b""):
+                        take(raw)
+                    return
+                buf = bytearray()
+                wait = switch.poll if switch is not None else None
+                while True:
+                    ready = select.select([fd], [], [], wait)[0]
+                    if switch is not None and not buf and idle():
+                        try:
+                            switch.check()                   # returns unless this process became the new version
+                        except Exception:                    # noqa: BLE001  (a failed check never ends the reading)
+                            pass
+                    if not ready:
                         continue
                     try:
-                        msg = json.loads(line.decode("utf-8"))
-                    except (ValueError, UnicodeDecodeError):
-                        self.write(_error(None, PARSE_ERROR, "Parse error"))
+                        chunk = os.read(fd, READ_CHUNK)
+                    except (BlockingIOError, InterruptedError):
                         continue
-                    if isinstance(msg, dict) and msg.get("method") in ("ping", "notifications/cancelled"):
-                        resp = self.safe_handle(msg)
-                        if resp is not None:
-                            self.write(resp)
+                    if not chunk:
+                        break
+                    seen = len(buf)
+                    buf.extend(chunk)
+                    if buf.find(b"\n", seen) < 0:
                         continue
-                    if isinstance(msg, list):
-                        todo.put((msg, [admitted(m) for m in msg]))
-                    else:
-                        todo.put((msg, admitted(msg)))
+                    lines = buf.split(b"\n")
+                    buf = bytearray(lines.pop())
+                    for raw in lines:
+                        take(raw)
+                if buf:
+                    take(buf)                                # the last line, without its line end
             except (OSError, ValueError):
                 pass
             finally:
                 todo.put(end)
+
+        def answer_call(msg, adm):
+            try:
+                self._answer_call(msg, adm)
+            finally:
+                answered()
 
         th = threading.Thread(target=reader, name="hayfind-mcp-reader")
         th.daemon = True
@@ -967,23 +1059,26 @@ class Server(object):
             if item is end:
                 break
             msg, adm = item
-            if isinstance(msg, list):                    # a batch (protocol 2025-03-26): one array back
-                if not msg:
-                    self.write(_error(None, INVALID_REQUEST, "Invalid Request"))
-                    continue
-                answers = [a for a in (self.answer(m, x) for m, x in zip(msg, adm)) if a is not None]
-                if answers:
-                    self.write(answers)
-                continue
-            if adm is not None:
-                t = threading.Thread(target=self._answer_call, args=(msg, adm), name="hayfind-mcp-answer")
+            if adm is not None and not isinstance(msg, list):
+                t = threading.Thread(target=answer_call, args=(msg, adm), name="hayfind-mcp-answer")
                 t.daemon = True
                 t.start()
                 calls = [c for c in calls if c.is_alive()] + [t]
                 continue
-            resp = self.safe_handle(msg)
-            if resp is not None:
-                self.write(resp)
+            try:
+                if isinstance(msg, list):                # a batch (protocol 2025-03-26): one array back
+                    if not msg:
+                        self.write(_error(None, INVALID_REQUEST, "Invalid Request"))
+                        continue
+                    answers = [a for a in (self.answer(m, x) for m, x in zip(msg, adm)) if a is not None]
+                    if answers:
+                        self.write(answers)
+                    continue
+                resp = self.safe_handle(msg)
+                if resp is not None:
+                    self.write(resp)
+            finally:
+                answered()
         if self.closed:                                  # nobody reads the answers: drop the pending calls
             with self.turn:
                 pending = list(self.calls)
@@ -1184,6 +1279,232 @@ def cmd_connect(a):
     sys.stdout.flush()
     return EXIT_OK
 
+# ------------------------------------------------------------------ the switch after an upgrade
+
+
+def _descriptor(inp):
+    """The file descriptor `inp` reads, when select can wait on it; else None (a BytesIO, or a descriptor past
+    select's range), and the input is read line by line as before."""
+    try:
+        fd = inp.fileno()
+        select.select([fd], [], [], 0)
+    except (AttributeError, OSError, ValueError):
+        return None
+    return fd
+
+
+def _identity(path):
+    """(device, inode, size, mtime in ns) of the file at `path`, or None when it can't be read (gone)."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+_VERSION_LINE = re.compile(r"""^__version__\s*=\s*["']([0-9A-Za-z.+!-]{1,64})["']\s*$""", re.M)
+_VERSION_WORD = re.compile(r"[0-9A-Za-z.+!-]{1,64}\Z")
+
+
+def _version_at(path):
+    """The __version__ the package file at `path` declares, read as text (a new install is never imported into
+    this process), or None when it can't be read."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            m = _VERSION_LINE.search(f.read(65536))
+    except (OSError, ValueError):
+        return None
+    return m.group(1) if m else None
+
+
+def tools_hash():
+    """A hash of this version's tool list without this Mac's sources (the loader may not have them yet), so two
+    versions with the same tools give the same hash."""
+    blob = json.dumps(tool_list(names=()), sort_keys=True, ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(blob).hexdigest()[:16]
+
+
+def switch_times():
+    """(poll, settle, test, gap) in seconds: the SWITCH_ constants, or with HAYFIND_FAKE_MODELS=1 the four numbers
+    SWITCH_TIMES holds, when it holds four between 0 and 3600 (a test hook)."""
+    times = (SWITCH_POLL_S, SWITCH_SETTLE_S, SWITCH_TEST_S, SWITCH_GAP_S)
+    raw = os.environ.get(SWITCH_TIMES) if C.FAKE_MODELS else None
+    if not raw:
+        return times
+    try:
+        got = tuple(float(x) for x in raw.split(","))
+    except ValueError:
+        return times
+    return got if len(got) == 4 and all(0 < x < 3600 for x in got) else times
+
+
+def preload():
+    """Imports PRELOAD now. A module that can't be imported is left: the call that needs it fails as it would
+    have without this."""
+    for name in PRELOAD:
+        try:
+            importlib.import_module(name)
+        except Exception:                                # noqa: BLE001
+            pass
+
+
+def _unmark_pid(pid):
+    """Takes away the in-use markers of a start test that has ended (run/code-inuse/<folder>.<pid>): one ended by
+    its time runs no atexit, so links.unmark never ran in it."""
+    inuse = os.path.join(str(C.P.run), "code-inuse")
+    try:
+        names = os.listdir(inuse)
+    except OSError:
+        return
+    for name in names:
+        if name.rsplit(".", 1)[-1] == str(pid):
+            L.unmark(os.path.join(inuse, name))
+
+
+def _remark(marker):
+    """Puts back an in-use marker the switch took away before an execv that failed."""
+    if marker:
+        try:
+            os.close(os.open(marker, os.O_WRONLY | os.O_CREAT, 0o600))
+        except OSError:
+            pass
+
+
+def take_over(srv, out, gap):
+    """When this process is the new version a switch started (SWITCH_STATE in its environment, taken out of it
+    here): the protocol agreed at initialize, if it is one of PROTOCOL_VERSIONS; T-mcp-08's first line on stderr;
+    notifications/tools/list_changed on `out` when its tools differ from the old version's. The wall-clock time
+    before which it doesn't switch again (`gap` after the switch); 0 when there was no switch."""
+    raw = os.environ.pop(SWITCH_STATE, None)
+    if not raw:
+        return 0.0
+    try:
+        st = json.loads(raw)
+    except ValueError:
+        return 0.0
+    if not isinstance(st, dict):
+        return 0.0
+    old, at, tools, pid = st.get("from"), st.get("at"), st.get("tools"), st.get("pid")
+    if not (isinstance(old, str) and _VERSION_WORD.match(old) and isinstance(at, (int, float))
+            and not isinstance(at, bool) and at == at and isinstance(tools, str)
+            and type(pid) is int and pid == os.getpid()):
+        return 0.0                               # not the state this process wrote before its exec
+    if st.get("protocol") in PROTOCOL_VERSIONS:
+        srv.protocol = st["protocol"]
+    from hayfind import __version__
+    try:
+        sys.stderr.write("hayfind mcp: switched to hayfind %s from %s, in the same process\n" % (__version__, old))
+        sys.stderr.flush()
+    except (OSError, ValueError):
+        pass
+    if TOOLS_LIST_CHANGED and tools != tools_hash():
+        srv.out = out
+        srv.write({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+    return min(float(at), time.time()) + gap
+
+
+class _Switch(object):
+    """The switch (the module doc) for one server. serve()'s reader calls check() each time select returns while
+    nothing is pending. check() returns when there is nothing to switch to yet, or the new install failed its start
+    test (T-mcp-08's second line, once for that install); otherwise this process becomes the new version
+    (os.execv) and it doesn't return."""
+
+    def __init__(self, srv, marker, not_before=0.0, times=None):
+        import hayfind
+        self.srv = srv
+        self.marker = marker                     # this process's in-use marker (links.use_deploy), or None
+        self.path = os.path.abspath(hayfind.__file__)
+        self.base = _identity(self.path)         # None: never switches (its package can't be read)
+        self.poll, self.settle, self.test_s, self.gap = times or switch_times()
+        self.not_before = not_before             # wall clock: no switch before it
+        self.changed = None                      # (the changed identity, when it was first seen)
+        self.failed_for = None                   # the identity whose start test failed last
+        self.retry_at = 0.0
+        self.clock, self.wall = time.monotonic, time.time
+
+    def check(self):
+        now = self.clock()
+        ident = _identity(self.path)
+        if self.base is None or ident == self.base:
+            self.changed = None
+            return
+        if self.changed is None or self.changed[0] != ident:
+            self.changed = (ident, now)
+            return
+        if now - self.changed[1] < self.settle or self.wall() < self.not_before:
+            return
+        if ident == self.failed_for and now < self.retry_at:
+            return
+        try:
+            command, lead = command_line()
+        except ConnectError:
+            why = "ConnectError"
+        else:
+            argv = [command] + list(lead) + sys.argv[1:]
+            why = self.start_test(argv)
+            if why is None and _identity(self.path) == ident:
+                why = self.become(argv, ident)   # returns only when it didn't run the command
+            if why is None:                      # installed again since it was tested: that one settles first
+                self.changed = (_identity(self.path), self.clock())
+                return
+        if ident != self.failed_for:
+            new = _version_at(self.path)
+            if new is not None:
+                from hayfind import __version__
+                try:
+                    sys.stderr.write("hayfind mcp: hayfind %s is installed but doesn't start (%s); hayfind %s "
+                                     "answers until it does\n" % (new, why, __version__))
+                    sys.stderr.flush()
+                except (OSError, ValueError):
+                    pass
+        self.failed_for, self.retry_at = ident, self.clock() + self.gap
+
+    def start_test(self, argv):
+        """None when `argv` started with empty input ends with exit 0 within the test's time; else why not: its
+        exit code, or the exception's class name."""
+        env = dict(os.environ)
+        env.pop(SWITCH_STATE, None)
+        try:
+            p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                 env=env)
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            return type(e).__name__
+        with p:
+            try:
+                p.communicate(timeout=self.test_s)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+                return "TimeoutExpired"
+            finally:
+                _unmark_pid(p.pid)
+        return None if p.returncode == 0 else str(p.returncode)
+
+    def become(self, argv, ident):
+        """Runs `argv` in this process's place, with what the new version takes over in SWITCH_STATE, when the
+        package is still the install `ident` that was tested. Returns None, running nothing, when it isn't; the
+        exception's class name when the execv fails, with the marker and the environment as they were."""
+        from hayfind import __version__
+        srv = self.srv
+        state = json.dumps({"protocol": srv.protocol, "from": __version__, "tools": tools_hash(), "at": time.time(),
+                            "pid": os.getpid()})
+        with srv.write_lock:
+            for f in (srv.out, sys.stderr):
+                try:
+                    f.flush()
+                except (AttributeError, OSError, ValueError):
+                    pass
+            if _identity(self.path) != ident:
+                return None
+            L.unmark(self.marker)                # atexit doesn't run on an exec, and the pid stays
+            os.environ[SWITCH_STATE] = state
+            try:
+                os.execv(argv[0], argv)
+            except OSError as e:
+                os.environ.pop(SWITCH_STATE, None)
+                _remark(self.marker)
+                return type(e).__name__
+
 # ------------------------------------------------------------------ the command
 
 
@@ -1204,9 +1525,12 @@ def cmd_mcp(a):
     saved = sys.stdout
     sys.stdout = io.TextIOWrapper(open(os.devnull, "wb"), encoding="utf-8")   # stdout carries only the protocol
     marker = L.use_deploy()                    # the deploy's copies of the plug-ins when it made them, kept in use
+    preload()                                  # every module a call imports, before any call (the switch)
+    times = switch_times()
+    switch = _Switch(srv, marker, take_over(srv, out, times[3]), times)
     L.shared().start()                         # the plug-ins load on their own thread while initialize is answered
     try:
-        return srv.serve(inp, out)
+        return srv.serve(inp, out, switch)
     except KeyboardInterrupt:
         return EXIT_OK
     finally:
