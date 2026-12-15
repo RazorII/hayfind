@@ -1353,6 +1353,8 @@ def _identity(path):
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
 
 
+_NO_FAILURE = object()                   # no start test has failed yet: unlike None, the identity of a package gone
+
 _VERSION_LINE = re.compile(r"""^__version__\s*=\s*["']([0-9A-Za-z.+!-]{1,64})["']\s*$""", re.M)
 _VERSION_WORD = re.compile(r"[0-9A-Za-z.+!-]{1,64}\Z")
 
@@ -1469,7 +1471,7 @@ class _Switch(object):
         self.poll, self.settle, self.test_s, self.gap = times or switch_times()
         self.not_before = not_before             # wall clock: no switch before it
         self.changed = None                      # (the changed identity, when it was first seen)
-        self.failed_for = None                   # the identity whose start test failed last
+        self.failed_for = _NO_FAILURE            # the identity whose start test failed last
         self.retry_at = 0.0
         self.clock, self.wall = time.monotonic, time.time
 
@@ -1499,15 +1501,19 @@ class _Switch(object):
                 self.changed = (_identity(self.path), self.clock())
                 return
         if ident != self.failed_for:
+            from hayfind import __version__
             new = _version_at(self.path)
             if new is not None:
-                from hayfind import __version__
-                try:
-                    sys.stderr.write("hayfind mcp: hayfind %s is installed but doesn't start (%s); hayfind %s "
-                                     "answers until it does\n" % (new, why, __version__))
-                    sys.stderr.flush()
-                except (OSError, ValueError):
-                    pass
+                line = ("hayfind mcp: hayfind %s is installed but doesn't start (%s); hayfind %s answers until it "
+                        "does\n" % (new, why, __version__))
+            else:                                # gone, or no __version__ line to name it by
+                line = ("hayfind mcp: the new hayfind install doesn't start (%s); hayfind %s answers until it "
+                        "does\n" % (why, __version__))
+            try:
+                sys.stderr.write(line)
+                sys.stderr.flush()
+            except (OSError, ValueError):
+                pass
         self.failed_for, self.retry_at = ident, self.clock() + self.gap
 
     def start_test(self, argv):

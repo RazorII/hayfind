@@ -23,8 +23,8 @@ What they hold the code to:
   * in this process: an input without a descriptor (a BytesIO) is read as before and never checked; with one, no
     check while a call is pending or a message taken in is being answered; take_over reads only a state it can
     trust, the one this process wrote; one constant turns listChanged and the notification off together; the
-    check's own rules (the settle time, the gap, one line per install, no line for an install it can't read, an
-    install replaced while it was tested settles and is tested again);
+    check's own rules (the settle time, the gap, one line per install, the line without a version for an install
+    whose version it can't read, an install replaced while it was tested settles and is tested again);
   * no import during calls: after start, searches and a read through the in-process server import no hayfind
     module in the threads of `hayfind mcp`; and in a process that never imports the search server, every hayfind
     module cmd_mcp imports inside a function, and each in PRELOAD, is loaded before it serves.
@@ -855,13 +855,36 @@ class CheckRuleChecks(object):
         with self.assertRaises(_Became):
             self.at(sw, 120)
 
-    def test_a_package_gone_counts_as_a_change_and_an_unreadable_one_writes_no_line(self):
+    def test_a_package_gone_counts_as_a_change_and_says_so_without_a_version(self):
         sw = self.switch(["FileNotFoundError"])
         os.unlink(self.path)
         self.at(sw, 101)
         self.at(sw, 106)
         self.assertEqual(sw.tested, [106])
-        self.assertEqual(self.err.getvalue(), "")
+        self.assertEqual(self.err.getvalue(), "hayfind mcp: the new hayfind install doesn't start (FileNotFoundError); "
+                                              "hayfind %s answers until it does\n" % version_now())
+        self.at(sw, 107)
+        self.at(sw, 166)
+        self.assertEqual(sw.tested, [106, 166])
+        self.assertEqual(self.err.getvalue().count("\n"), 1, "once for that install")
+
+    def test_an_install_without_a_version_line_says_so_once_in_the_other_form(self):
+        result = ["1"]
+        sw = self.switch(result)
+        self.write('"""an invented package, its version line gone."""\n')
+        self.at(sw, 101)
+        self.at(sw, 106)
+        self.at(sw, 166)
+        self.assertEqual(sw.tested, [106, 166])
+        self.assertEqual(self.err.getvalue(), "hayfind mcp: the new hayfind install doesn't start (1); hayfind %s "
+                                              "answers until it does\n" % version_now())
+        self.write('__version__ = "9.4.3"\n')                 # another install, with a version: the first form
+        result[0] = "TimeoutExpired"
+        self.at(sw, 167)
+        self.at(sw, 172)
+        self.assertEqual(self.err.getvalue().splitlines()[1], "hayfind mcp: hayfind 9.4.3 is installed but doesn't "
+                                                              "start (TimeoutExpired); hayfind %s answers until it "
+                                                              "does" % version_now())
 
     def test_back_to_the_same_file_is_no_change(self):
         sw = self.switch([None])
