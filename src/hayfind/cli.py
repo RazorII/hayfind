@@ -19,7 +19,7 @@
   gpu owner|wait-free [--timeout S]
   wait-ac [--deadline HH:MM]
   replay [--since D] [--deadline HH:MM] [--all]   → the venv's replay.py run
-  report [--min-found N] [--include-inferred] [--json] [--mail-once]
+  report [--min-found N] [--include-inferred] [--json] [--mail-once] [--pdf PATH] [--share FILE]
   deploy
   gc
   calibrate-reword --queries F --reword F [--write]   (without both, the default threshold stands)
