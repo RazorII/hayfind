@@ -1390,6 +1390,7 @@ def owners_profile(test, folder, askers=("cli", "claude-desktop", "osaurus")):
 ASKER_ADDED = "hayfind: searches through %s now count as yours in the search log (log.owner_askers in %s)\n"
 ASKER_NOT_ADDED = ("hayfind: couldn't add %s to log.owner_askers in %s (%s); its searches are logged as unknown "
                    "until it is there\n")
+NO_PROFILE_YET = "no profile there yet: run hayfind setup, then hayfind mcp connect again"
 
 
 class ConnectChecks(_Base):
@@ -1586,13 +1587,19 @@ class ConnectChecks(_Base):
         env = {k: v for k, v in os.environ.items() if k != "HAYFIND_PROFILE"}
         env["HOME"] = str(home)
         with mock.patch.dict(os.environ, env, clear=True):
+            rc, _, err = self.connect("claude-desktop")       # no default profile yet: setup writes it, not connect
+        self.assertEqual((rc, err), (0, ASKER_NOT_ADDED % ("claude-desktop", default, NO_PROFILE_YET)))
+        self.assertEqual(list(home.iterdir()), [])
+        default.parent.mkdir(mode=0o700, parents=True)
+        default.write_text('{"contract": "profile", "contract_version": 1, "tier": "large"}\n', encoding="utf-8")
+        os.chmod(str(default), 0o640)
+        with mock.patch.dict(os.environ, env, clear=True):
             rc, _, err = self.connect("claude-desktop")
         self.assertEqual((rc, err), (0, ASKER_ADDED % ("claude-desktop", default)))
         self.assertEqual(json.loads(default.read_text(encoding="utf-8")),
-                         {"contract": "profile", "contract_version": 1,
+                         {"contract": "profile", "contract_version": 1, "tier": "large",
                           "log": {"owner_askers": ["cli", "claude-desktop"]}})
-        self.assertEqual(os.stat(str(default)).st_mode & 0o777, 0o600)
-        self.assertEqual(os.stat(str(default.parent)).st_mode & 0o777, 0o700)
+        self.assertEqual(os.stat(str(default)).st_mode & 0o777, 0o640)
         self.assertEqual(json.loads(named.read_text(encoding="utf-8"))["log"], {"owner_askers": ["cli", "osaurus"]})
 
     def test_a_profile_it_cant_write_gives_the_other_line_and_the_settings_still_print(self):

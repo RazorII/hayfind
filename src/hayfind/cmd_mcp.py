@@ -1290,6 +1290,7 @@ def cmd_connect(a):
 ASKER_ADDED = "hayfind: searches through %s now count as yours in the search log (log.owner_askers in %s)\n"
 ASKER_NOT_ADDED = ("hayfind: couldn't add %s to log.owner_askers in %s (%s); its searches are logged as unknown "
                    "until it is there\n")
+NO_PROFILE_YET = "no profile there yet: run hayfind setup, then hayfind mcp connect again"
 
 
 def _why(e):
@@ -1302,14 +1303,16 @@ def _why(e):
 def add_asker(asker, env=None):
     """Adds `asker` to the profile's log.owner_askers when it isn't there yet, keeping every other key and the
     names already in the list (cli, the default, when the key is absent), through cmd_tier's profile_path,
-    _read_raw and _write (one rename, the file's mode kept, 0600 for a new file), and says so on stderr. A profile
-    it can't read, one hayfind wouldn't load (config.load: a key given twice, a link to a file that is gone,
-    HAYFIND_PROFILE set but empty), one whose text can't be written as UTF-8, or one it can't write is left as it
-    is, with the other line. True when it was added, False when it was there already, None when it couldn't be
-    added; never raises."""
+    _read_raw and _write (one rename, the file's mode kept), and says so on stderr. No profile at the default
+    path (setup writes the first one, with the Mac's tier), a profile it can't read, one hayfind wouldn't load
+    (config.load: a key given twice, a link to a file that is gone, HAYFIND_PROFILE set but empty), one whose text
+    can't be written as UTF-8, or one it can't write is left as it is, with the other line. True when it was
+    added, False when it was there already, None when it couldn't be added; never raises."""
     path, named = cmd_tier.profile_path(env)
     try:
         config.load(env=env)                        # what hayfind refuses to load is left alone, in its own words
+        if not named and not os.path.lexists(str(path)):    # setup writes the first profile, with the Mac's tier
+            raise config.ProfileError("unreadable", NO_PROFILE_YET, path=str(path))
         raw = cmd_tier._read_raw(path, named)
         new = copy.deepcopy(raw)
         new.setdefault("contract", config.CONTRACT)              # as cmd_tier's writers do, for a new file
