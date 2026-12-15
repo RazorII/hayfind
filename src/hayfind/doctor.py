@@ -73,7 +73,10 @@ check is one line: its level (ok, info, warn or fail), an id, what it found and,
                   Disk Access may have dropped. A files root the probe left out while it read the others warns
                   too (collect leaves it out and alerts, at most once a day), naming each such root by its place
                   in roots (its first entry there, duplicates counted) and its last path part, never the path
-                  (the reader rows name none, as collect's alerts don't).
+                  (the reader rows name none, as collect's alerts don't). When the index job's last collect (the newest
+                  runs row that names the job's run: job_run) got another answer for the source than this process, the
+                  row adds it: denied there, or missing where collect's rule counts the source as required, warns with the
+                  fix for that, and a source denied only here is ok when the job's collect read it.
                   While deny_lists fails, no reader is probed: each one switched on warns "not probed"
   index_read      info, only when the index has rows in its write-ahead log (index.db-wal) that doctor can't
                   read without writing the index's files: the zone and reader checks may miss the newest rows
@@ -589,6 +592,59 @@ FDA_FIX = "grant /bin/bash Full Disk Access, then prove it from launchd (launchd
 ROOT_FIXES = {"missing": "make the folder (or mount its volume), or take it out of roots",
               "denied": "let this account list it (Full Disk Access for /bin/bash, or the folder's permissions), "
                         "or take it out of roots"}
+# The contract's answers to a probe (ReaderSpec.probe, docs/contracts.md): the only ones doctor takes from the index
+# job's runs row.
+JOB_ANSWERS = ("ok", "evicted", "denied", "missing")
+# What a reader row adds before the permissions it needs when the index job's last collect got another answer than
+# this process's probe. It names no place, so --share keeps it (Sharer._reader_text).
+JOB_GOT = "; the index job's last collect got %s"
+
+
+def job_access(db):
+    """{source: answer} of the index job's last collect, through read_index's connection `db` (None: there is no
+    index): the newest collect runs row, ordered as status orders them (by julianday(started), then rowid), whose
+    stats name the job's run (job_run, which collect writes only for a run the index job started) and hold a
+    source's answer (access.<source>), so the page collect the job starts after it, which probes nothing, is passed
+    over. Only the contract's answers are kept (JOB_ANSWERS); {} when no row is the job's or the runs can't be
+    read."""
+    if db is None:
+        return {}
+    try:
+        for (raw,) in db.execute("SELECT stats FROM runs WHERE kind='collect' AND instr(stats, ?) > 0 "
+                                 "ORDER BY julianday(started) DESC, rowid DESC", ('"job_run"',)):
+            try:
+                stats = json.loads(raw)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(stats, dict) or "job_run" not in stats:
+                continue
+            got = dict((k[len("access."):], v) for k, v in stats.items() if k.startswith("access."))
+            if got:
+                return dict((k, v) for k, v in got.items() if isinstance(v, str) and v in JOB_ANSWERS)
+    except sqlite3.Error:
+        pass
+    return {}
+
+
+def _job_row(row, got, job, perms, required, L):
+    """A reader row (level, text before its permissions, fix) with what the index job's last collect got for the
+    source (`job`, JOB_ANSWERS, else None) beside this process's probe (`got`), when the two differ: the job denied
+    warns with the Full Disk Access fix when the reader needs it, else the row's own; the job missing warns with
+    collect's missing-source fix where collect's rule counts the source as required (`required`,
+    collect._required_reason's answer for it); the job ok or evicted while this process is denied is ok, with no
+    fix, since the job is what reads it; any other answer keeps the row's level and fix. The row as it is when they
+    are the same or the job's row holds no answer for the source."""
+    level, text, fix = row
+    if job not in JOB_ANSWERS or job == got:
+        return row
+    text += JOB_GOT % job
+    if job == "denied":
+        return "warn", text, FDA_FIX if "full_disk_access" in perms else fix
+    if job == "missing" and required is not None:
+        return "warn", text, L.MISSING_REQUIRED[required][1]
+    if job in ("ok", "evicted") and got == "denied":
+        return "ok", text, None
+    return level, text, fix
 
 
 class _Kept(object):
@@ -643,9 +699,12 @@ def check_readers(rep, C, probe=True, index_db=None):
     once every probe has run and closed at once; None: no index), so a reader warns whenever a collect would alert
     about it: a probe that finds nothing there warns when the rule counts the source as required, since every
     collect then fails, or names it as a copy the index job couldn't make, as the permission alert does; a files
-    probe that left roots out warns, naming them. probe=False (the deny-lists can't be put together, so collect
-    reads nothing): no probe runs, and each reader switched on warns that it wasn't probed, so no row reads as
-    healthy while every collect refuses to start. Returns whether the index read may have missed rows."""
+    probe that left roots out warns, naming them. Over the same connection it reads what the index job's last
+    collect got for each probed source (job_access), and a row whose answer there differs from this process's says
+    so and is judged by it too (_job_row), since a terminal can read a place the job can't, and the other way round.
+    probe=False (the deny-lists can't be put together, so collect reads nothing): no probe runs, and each reader
+    switched on warns that it wasn't probed, so no row reads as healthy while every collect refuses to start.
+    Returns whether the index read may have missed rows."""
     try:
         from hayfind import sources
         reg = sources.registry()
@@ -673,10 +732,18 @@ def check_readers(rep, C, probe=True, index_db=None):
         probed[name] = (got, stats, kept.events)
     judged = {n: v for n, v in probed.items() if v[0] in ("ok", "evicted", "denied", "missing")}
     L = None
-    if judged:
+    if probed:
         from hayfind import collect as L
-    why, lag = _with_index(index_db, lambda db: {n: L._alert_reason(db, n, got, stats)
-                                                 for n, (got, stats, _) in judged.items()}) if judged else ({}, False)
+
+    def read(db):
+        """collect's rule for each judged probe, what the index job's last collect got (job_access) and, for each
+        source the job found missing while this process didn't, whether collect's rule counts it as required."""
+        job = dict((n, v) for n, v in job_access(db).items() if n in probed)
+        return ({n: L._alert_reason(db, n, got, stats) for n, (got, stats, _) in judged.items()}, job,
+                {n: L._required_reason(db, n, "missing") for n, v in job.items()
+                 if v == "missing" and probed[n][0] != "missing"})
+
+    (why, job, required), lag = _with_index(index_db, read) if probed else (({}, {}, {}), False)
     for name in reg.names():
         spec = reg.get(name)
         perms = tuple(spec.permissions or ())
@@ -694,26 +761,27 @@ def check_readers(rep, C, probe=True, index_db=None):
         got, stats, events = probed[name]
         reason = why.get(name)
         if got == "denied" and "full_disk_access" in perms:
-            rep.add("warn", "reader." + name, "denied from this process (%s)" % need, FDA_FIX)
+            row = "warn", "denied from this process", FDA_FIX
         elif got == "missing" and reason == "denied":   # a raw-mode copy that isn't there: the permission alert
-            rep.add("warn", "reader." + name, "the copy the index job makes of it with /bin/cp isn't there "
-                    "(HAYFIND_APPLE_RAW=1): %s, so every collect fails until it is fixed (%s)"
-                    % (L.PERMISSION_DROPPED, need), FDA_FIX)
+            row = ("warn", "the copy the index job makes of it with /bin/cp isn't there (HAYFIND_APPLE_RAW=1): %s, so "
+                   "every collect fails until it is fixed" % L.PERMISSION_DROPPED, FDA_FIX)
         elif got == "missing" and reason is None:
-            rep.add("info", "reader." + name, "nothing there to read (%s)" % need)
+            row = "info", "nothing there to read", None
         elif got == "missing":
             what, fix = L.MISSING_REQUIRED[reason]
-            rep.add("warn", "reader." + name, "%s, so every collect fails until it is fixed (%s)" % (what, need), fix)
+            row = "warn", "%s, so every collect fails until it is fixed" % what, fix
         elif reason == "roots":
             what, fix, n = _left_out(events, _profile_roots(C), stats["roots_unreachable"])
-            rep.add("warn", "reader." + name, "%s, so collect leaves %s out, keeping %s documents, and alerts (at "
-                    "most once a day) until it is fixed; it reads the other roots%s (%s)"
-                    % (what, "it" if n == 1 else "them", "its" if n == 1 else "their",
-                       "" if got == "ok" else ", which answer %s" % got, need), fix)
+            row = ("warn", "%s, so collect leaves %s out, keeping %s documents, and alerts (at most once a day) until "
+                   "it is fixed; it reads the other roots%s" % (what, "it" if n == 1 else "them",
+                                                                "its" if n == 1 else "their",
+                                                                "" if got == "ok" else ", which answer %s" % got), fix)
         elif got == "ok":
-            rep.add("ok", "reader." + name, "ok from this process (%s)" % need)
+            row = "ok", "ok from this process", None
         else:
-            rep.add("warn", "reader." + name, "%s (%s)" % (got, need))
+            row = "warn", "%s" % (got,), None           # a plug-in's probe may answer anything
+        level, text, fix = _job_row(row, got, job.get(name), perms, required.get(name), L)
+        rep.add(level, "reader." + name, "%s (%s)" % (text, need), fix)
     for name in sorted(n for n, v in switch.items() if v == "missing" and n not in reg.names()):
         rep.add("warn", "reader." + name, "switched on in the profile, but no installed reader serves it",
                 "install the plug-in that reads it, or take its switch out of the profile's sources")
@@ -1210,6 +1278,9 @@ _ROOTS_HEAD_RE = re.compile("\\A(?:[0-9]+ of the folders the profile lists under
                             "(?:it|them) out, keeping (?:its|their) documents, and alerts \\(at most once a day\\) "
                             "until it is fixed; it reads the other roots(?:, which answer "
                             "(?:evicted|denied|missing))?\\Z")
+# What check_readers adds to a reader row when the index job's last collect got another answer (JOB_GOT), as the
+# last words before the permissions the row ends with.
+_JOB_GOT_RE = re.compile(re.escape(JOB_GOT.split("%s")[0]) + "(?:" + "|".join(JOB_ANSWERS) + ")\\Z")
 
 
 def _forms(*forms):
@@ -2282,13 +2353,17 @@ class Sharer(object):
     def _reader_text(self, msg):
         """A reader row's message: doctor's own words (READER_HEADS, collect's and the left-out roots' forms) with
         their (.../<name>) cleaned, or what the reader's probe answered (<text>) or raised (error: _error), each
-        followed by the permissions it needs, cleaned already (_needs)."""
+        followed by what the index job's last collect got when check_readers added it (JOB_GOT, kept: it names no
+        place) and the permissions it needs, cleaned already (_needs)."""
         if not isinstance(msg, str):
             return msg
         head, need = msg, ""
         i = msg.rfind(" (needs ")
         if i >= 0 and msg.endswith(")"):
             head, need = msg[:i], msg[i:]
+        m = _JOB_GOT_RE.search(head)
+        if m:
+            head, need = head[:m.start()], m.group(0) + need
         if head in self._reader_heads() or _ROOTS_HEAD_RE.match(head):
             return self.text(head) + need
         if head.startswith("error: "):
