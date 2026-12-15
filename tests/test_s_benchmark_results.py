@@ -1261,16 +1261,24 @@ def sf_env(embedder="f2llm-v2-0.6b", tier="small", reranker=None, full=0.7, fast
             "result": {"profile": {"tier": tier, "embedder": embedder, "reranker": reranker}, "search": search}}
 
 
-def bb_env(drops, embedder="f2llm-v2-0.6b", tier="small", reranked=None):
-    """A Belebele file's envelope: English over English with no drop, then a pair per drop in MRR (with the
-    reranker's drop beside it when `reranked` is given)."""
-    pairs = [{"pair": "en>en", "drop": None}]
-    for i, d in enumerate(drops):
-        pairs.append({"pair": "x%d>en" % i, "drop": {"vectors": {"mrr": d},
-                                                    "reranked": None if reranked is None else {"mrr": reranked[i]}}})
-    return {"result_contract": "hayfind-bench-belebele", "result_version": 1, "mac": dict(MAC),
+# The 15 pairs bench_belebele.py measures by default after English over English, in its order.
+BB_PAIRS = ("es>es", "th>th", "hu>hu", "de>de", "nb>nb", "en>es", "es>en", "en>th", "th>en", "en>hu", "hu>en", "en>de",
+            "de>en", "en>nb", "nb>en")
+
+
+def bb_env(drops, embedder="f2llm-v2-0.6b", tier="small", reranked=None, pairs=BB_PAIRS, version=1):
+    """A Belebele file's envelope: English over English with no drop, then the pairs `pairs` (by default the 15 a run
+    measures after it), the first with the drops in MRR given and the rest with a drop of 0 (with the reranker's drop
+    beside each when `reranked` is given, 0 past its list too)."""
+    def nth(values, i):
+        return values[i] if i < len(values) else 0.0
+    out = [{"pair": "en>en", "drop": None}]
+    for i, name in enumerate(pairs):
+        out.append({"pair": name, "drop": {"vectors": {"mrr": nth(drops, i)},
+                                           "reranked": None if reranked is None else {"mrr": nth(reranked, i)}}})
+    return {"result_contract": "hayfind-bench-belebele", "result_version": version, "mac": dict(MAC),
             "result": {"models": {"tier": tier, "embedder": embedder,
-                                  "reranker": None if reranked is None else "rerank-1"}, "pairs": pairs}}
+                                  "reranker": None if reranked is None else "rerank-1"}, "pairs": out}}
 
 
 def rs_env(prefill=1.42, decode=0.97, verdicts=("faster", "about as fast"), version="1.0.16",
@@ -1352,7 +1360,7 @@ class TestTheCharts(unittest.TestCase):
                                   bb_env([0.05, 0.118]), bb_env([0.02, 0.04], "f2llm-v2-4b", "medium")),
                          block("belebele", ["f2llm-v2-0.6b (tier 1)", "f2llm-v2-4b (tier 2)", "nemotron3-8b (tier 3)",
                                             "nemotron3-8b reranked (tier 3)"], "0.15",
-                               ["0.084", "0.030", "0.020", "0.006"], ["0.118", "0.040", "0.030", "0.008"]))
+                               ["0.011", "0.004", "0.003", "0.001"], ["0.118", "0.040", "0.030", "0.008"]))
         self.assertEqual(chart_of("runner-speed", rs_env()),
                          block("runner-speed", RS_4B, "1.5", ["1.420", "0.970"], ["1.000", "1.000"]))
 
@@ -1361,7 +1369,7 @@ class TestTheCharts(unittest.TestCase):
         self.assertEqual((labels_of(got), bars_of(got)), (["f2llm-v2-0.6b (tier 1)", "other-1 (tier 1)"],
                                                          ["0.600", "0.400"]))
         got = chart_of("belebele", bb_env([0.02, 0.04]), bb_env([0.06, 0.12]))
-        self.assertEqual(got[-3:], ["    bar [0.060]", "    line [0.080]", "```"])
+        self.assertEqual(got[-3:], ["    bar [0.008]", "    line [0.080]", "```"])
         got = chart_of("runner-speed", rs_env(), rs_env(prefill=1.2, decode=0.9))
         self.assertEqual(bars_of(got), ["1.420", "0.970", "1.200", "0.900"])
 
@@ -1375,7 +1383,39 @@ class TestTheCharts(unittest.TestCase):
                                                                     ("nemotron3-8b (tier 3)", 0.8264)])
         for tier in ("tiny", None, 2, ["small"]):
             self.assertEqual(BR.scifact_points(sf_env(tier=tier)), [], tier)
-        self.assertEqual(BR.scifact_points(sf_env(embedder=None)), [])
+        for embedder in (None, ""):
+            self.assertEqual(BR.scifact_points(sf_env(embedder=embedder)), [], embedder)
+            self.assertEqual(BR.belebele_points(bb_env([0.05], embedder=embedder)), [], embedder)
+
+    def test_a_belebele_bar_is_drawn_only_from_a_run_of_the_15_pairs(self):
+        self.assertEqual(BR.BELEBELE_PAIRS, BB_PAIRS)
+        one = bb_env([0.3], pairs=("es>en",))           # a run of bench_belebele.py's run --pairs 'es>en'
+        self.assertEqual(BR.belebele_points(one), [((1, False), "f2llm-v2-0.6b (tier 1)", None, None)])
+        self.assertEqual(chart_of("belebele", one), [])
+        got = chart_of("belebele", bb_env([0.05] * 15), one)
+        self.assertEqual((labels_of(got), got[-3:-1]), (["f2llm-v2-0.6b (tier 1)"], ["    bar [0.050]",
+                                                                                     "    line [0.050]"]))
+        for pairs in (BB_PAIRS + ("es>th",), BB_PAIRS[:-1] + ("es>es",), BB_PAIRS[:-1], BB_PAIRS[:-1] + (None,),
+                      BB_PAIRS[:-1] + (["nb>en"],)):
+            with self.subTest(pairs=pairs[-1]):
+                self.assertEqual(chart_of("belebele", bb_env([0.05] * 16, pairs=pairs)), [])
+        self.assertEqual(bars_of(chart_of("belebele", bb_env([0.05] * 15, pairs=BB_PAIRS[::-1]))), ["0.050"])
+        env = bb_env([0.05] * 15, "nemotron3-8b", "large", reranked=[0.01] * 15)
+        env["result"]["pairs"][-1]["drop"]["reranked"] = None      # the reranker's drops on 14 of the 15
+        self.assertEqual(labels_of(chart_of("belebele", env)), ["nemotron3-8b (tier 3)"])
+
+    def test_a_belebele_run_of_either_version_is_drawn(self):
+        two = bb_env([0.02, 0.06], "b-2", version=2)
+        for e in two["result"]["pairs"]:
+            e.update(copy.deepcopy(BELEBELE_V2_PAIR))
+        got = chart_of("belebele", bb_env([0.05, 0.1], "a-1"), two)
+        self.assertEqual((labels_of(got), bars_of(got), got[-2]), (["a-1 (tier 1)", "b-2 (tier 1)"],
+                                                                   ["0.010", "0.005"], "    line [0.100, 0.060]"))
+
+    @unittest.skipUnless((ROOT / "scripts" / "bench_belebele.py").is_file(), "the Belebele script is in a work tree")
+    def test_the_15_pairs_are_the_belebele_scripts(self):
+        script = load(ROOT / "scripts" / "bench_belebele.py", "bench_belebele_for_pairs")
+        self.assertEqual(tuple(p for p in script.DEFAULT_PAIRS.split(",") if p != "en>en"), BR.BELEBELE_PAIRS)
 
     def test_a_measure_that_wasnt_comparable_or_has_no_ratio_has_no_bar(self):
         got = chart_of("runner-speed", rs_env(verdicts=("faster", "not comparable")), rs_env(prefill=None))
@@ -1437,9 +1477,9 @@ class TestTheCharts(unittest.TestCase):
                 self.assertEqual(BR.belebele_points({"result": bb_env([big, 0.01, 0.02])["result"]}),
                                  [((1, False), "f2llm-v2-0.6b (tier 1)", None, None)])
                 got = chart_of("belebele", bb_env([big, 0.01]), bb_env([0.02, 0.04], "ok-1"))
-                self.assertEqual((labels_of(got), bars_of(got)), (["ok-1 (tier 1)"], ["0.030"]))
+                self.assertEqual((labels_of(got), bars_of(got)), (["ok-1 (tier 1)"], ["0.004"]))
         self.assertEqual(BR.belebele_points({"result": bb_env([-10, 10, 0.5])["result"]}),
-                         [((1, False), "f2llm-v2-0.6b (tier 1)", 0.5 / 3, 10)])
+                         [((1, False), "f2llm-v2-0.6b (tier 1)", 0.5 / 15, 10)])
 
     def test_a_label_longer_than_the_cap_leaves_its_point_out(self):
         fits, over = "e" * 47, "e" * 48                 # " (tier 1)" makes 56 and 57 characters
@@ -1485,7 +1525,7 @@ class TestTheCharts(unittest.TestCase):
         for b in BR.ORDER:
             self.assertEqual(BR.chart(b, []), [], b)
         self.assertEqual(chart_of("scifact", sf_env(full=None)), [])
-        self.assertEqual(chart_of("belebele", bb_env([])), [])
+        self.assertEqual(chart_of("belebele", bb_env([], pairs=())), [])
 
 
 class TestTheChartsOnThePage(Repo):
@@ -1526,7 +1566,7 @@ class TestTheChartsOnThePage(Repo):
         self.assertEqual(code, 0, err)
         text = self.page()
         self.assertNotIn("```mermaid", text)
-        self.assertEqual(text.count("| [2026-12-14](benchmarks/belebele/2026-12-14-mac14-2-1.json) |"), 3)
+        self.assertEqual(text.count("| [2026-12-14](benchmarks/belebele/2026-12-14-mac14-2-1.json) |"), 16)
         self.assertEqual(self.run_br("page", check=True)[0], 0)
 
     def test_no_chart_when_a_benchmark_has_no_file(self):

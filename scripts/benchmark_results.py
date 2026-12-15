@@ -379,20 +379,30 @@ def scifact_points(env):
     return out
 
 
+# The pairs bench_belebele.py measures by default (its DEFAULT_PAIRS) after English over English: the chart's caption
+# calls them the other 15 pairs. A test holds this to the script's.
+BELEBELE_PAIRS = ("es>es", "th>th", "hu>hu", "de>de", "nb>nb", "en>es", "es>en", "en>th", "th>en", "en>hu", "hu>en",
+                  "en>de", "de>en", "en>nb", "nb>en")
+
+
 def belebele_points(env):
     """A Belebele run's points: per mode, the vectors then the reranker, the mean of its pairs' drops in MRR and the
-    largest of them, over the pairs that have a drop for that mode; no number when one of those drops isn't a number
-    from -VALUE_MAX to VALUE_MAX (a mean of those can't overflow a float)."""
+    largest of them, over the pairs that have a drop for that mode; no number when those pairs aren't BELEBELE_PAIRS,
+    each once (a run of other pairs, which bench_belebele.py's --pairs makes, isn't what the caption's bar is), or
+    when one of those drops isn't a number from -VALUE_MAX to VALUE_MAX (a mean of those can't overflow a float)."""
     r = env["result"]
     models = r.get("models") if isinstance(r.get("models"), dict) else {}
     pairs = [e for e in r.get("pairs") if isinstance(e, dict)] if isinstance(r.get("pairs"), list) else []
     out = []
     for mode in ("vectors", "reranked"):
-        drops = [_get(e, "drop", mode, "mrr") for e in pairs if isinstance(_get(e, "drop", mode), dict)]
+        have = [e for e in pairs if isinstance(_get(e, "drop", mode), dict)]
+        drops = [_get(e, "drop", mode, "mrr") for e in have]
         label = _model_label(models.get("tier"), models.get("embedder"), mode == "reranked")
         if not drops or label is None:
             continue
-        ok = all(_num(d) and -VALUE_MAX <= d <= VALUE_MAX for d in drops)
+        names = [e.get("pair") for e in have]
+        ok = (all(isinstance(n, str) for n in names) and sorted(names) == sorted(BELEBELE_PAIRS)
+              and all(_num(d) and -VALUE_MAX <= d <= VALUE_MAX for d in drops))
         out.append(((TIERS[models["tier"]], mode == "reranked"), label, sum(drops) / len(drops) if ok else None,
                     max(drops) if ok else None))
     return out
