@@ -40,7 +40,7 @@ claude plugin install hayfind@razorii
 hayfind itself, if it isn't on the Mac yet (it needs [uv](https://docs.astral.sh/uv/)), pinned to the release this plugin belongs to and checked against its SHA-256 before uv installs it, with gitleaks and poppler, then set up with a folder to index (`~/Notes` stands for one of yours, and it must exist already):
 
 ```
-mkdir -p ~/.local/bin && curl -fsSL -o ~/.local/bin/hayfind-0.1.5-py3-none-any.whl https://github.com/RazorII/hayfind/releases/download/v0.1.5/hayfind-0.1.5-py3-none-any.whl && echo "f0ee2f1ae686bfd5e74dd3fa89b62a4944f4647f8b2e816ceca3cfa17b41e582  $HOME/.local/bin/hayfind-0.1.5-py3-none-any.whl" | shasum -a 256 -c - && uv tool install --python 3.14 ~/.local/bin/hayfind-0.1.5-py3-none-any.whl && { rm -f ~/.local/bin/hayfind-0.1.5-py3-none-any.whl; true; } || { rm -f ~/.local/bin/hayfind-0.1.5-py3-none-any.whl; echo "Nothing was installed."; false; }
+mkdir -p ~/.local/bin && curl -fsSL -o ~/.local/bin/hayfind-0.1.5-py3-none-any.whl https://github.com/RazorII/hayfind/releases/download/v0.1.5/hayfind-0.1.5-py3-none-any.whl && echo "46f4442471ea9f0625343a65ecd94d33a4e5db9bb09e960f5f9b12b3c6e09379  $HOME/.local/bin/hayfind-0.1.5-py3-none-any.whl" | shasum -a 256 -c - && uv tool install --python 3.14 ~/.local/bin/hayfind-0.1.5-py3-none-any.whl && { rm -f ~/.local/bin/hayfind-0.1.5-py3-none-any.whl; true; } || { rm -f ~/.local/bin/hayfind-0.1.5-py3-none-any.whl; echo "Nothing was installed."; false; }
 brew install gitleaks poppler
 uv tool update-shell
 ~/.local/bin/hayfind setup --root ~/Notes
