@@ -37,7 +37,11 @@ What they hold the code to:
   * the call log on stderr: one line per call with the tool, the mode, ok, the item count, the milliseconds and
     the kind of failure, never the question, an id, a mode a model made up or any text;
   * `hayfind mcp connect claude-desktop` and `hayfind mcp connect osaurus --model ID` print exactly their golden
-    texts, with the full path of the command that ran them, and osaurus refuses to run without a model.
+    texts, with the full path of the command that ran them, and osaurus refuses to run without a model;
+  * each connect form adds its app's asker to the profile's log.owner_askers once (cli kept when the key is
+    absent), keeping every other key and the file's mode, in the profile HAYFIND_PROFILE names, else the default
+    file; a profile it can't read, use or write is left as it is, with the other stderr line, and the settings
+    still print with exit 0; a refused connect leaves the profile alone.
 Every question, document and path here is invented.
 
 stdlib only; runs on /usr/bin/python3 3.9 and the venv.
@@ -1369,6 +1373,23 @@ searches."
 """
 
 
+def owners_profile(test, folder, askers=("cli", "claude-desktop", "osaurus")):
+    """A profile in `folder` whose log.owner_askers holds `askers` (both apps' by default, so connect changes
+    nothing in it and writes nothing on stderr), named by HAYFIND_PROFILE until the test ends."""
+    path = Path(folder) / "profile.json"
+    path.write_text(json.dumps({"contract": "profile", "contract_version": 1,
+                                "log": {"owner_askers": list(askers)}}) + "\n", encoding="utf-8")
+    p = mock.patch.dict(os.environ, {"HAYFIND_PROFILE": str(path)})
+    p.start()
+    test.addCleanup(p.stop)
+    return path
+
+
+ASKER_ADDED = "hayfind: searches through %s now count as yours in the search log (log.owner_askers in %s)\n"
+ASKER_NOT_ADDED = ("hayfind: couldn't add %s to log.owner_askers in %s (%s); its searches are logged as unknown "
+                   "until it is there\n")
+
+
 class ConnectChecks(_Base):
     def setUp(self):
         super(ConnectChecks, self).setUp()
@@ -1378,6 +1399,7 @@ class ConnectChecks(_Base):
         self.cmd.parent.mkdir()
         self.cmd.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         os.chmod(str(self.cmd), 0o755)
+        self.profile = owners_profile(self, self.dir)
 
     def connect(self, *args, argv0=None):
         with mock.patch.object(sys, "argv", [str(self.cmd) if argv0 is None else argv0, "mcp", "connect"]):
@@ -1495,3 +1517,149 @@ class ConnectChecks(_Base):
         self.assertEqual({o for a in apps.choices["osaurus"]._actions for o in a.option_strings},
                          {"-h", "--help", "--model"})
         self.assertEqual(cli.COMMAND_MODULES[-1], "hayfind.cmd_mcp")
+
+    # the app's asker in the profile
+
+    APPS = (("claude-desktop", ()), ("osaurus", ("--model", "Local/example-model:1b")))
+
+    def printed(self, app, args):
+        """What the connect form prints, with its asker in the profile already (setUp's profile)."""
+        with mock.patch.dict(os.environ, {"HAYFIND_PROFILE": str(self.profile)}):
+            rc, out, err = self.connect(app, *args)
+        self.assertEqual((rc, err), (0, ""))
+        self.assertTrue(out)
+        return out
+
+    def test_each_connect_form_adds_its_asker_once_keeping_the_rest(self):
+        for app, args in self.APPS:
+            with self.subTest(app=app):
+                want_out = self.printed(app, args)
+                folder = self.dir / app
+                folder.mkdir()
+                path = folder / "profile.json"
+                before = {"contract": "profile", "contract_version": 1, "pages": {"fetch": False},
+                          "exclude": {"dir_names": ["node_modules"]},
+                          "log": {"owner_initiator": "tester", "owner_askers": ["cli", "my-agent"]}}
+                path.write_text(json.dumps(before, indent=1) + "\n", encoding="utf-8")
+                os.chmod(str(path), 0o640)
+                with mock.patch.dict(os.environ, {"HAYFIND_PROFILE": str(path)}):
+                    rc, out, err = self.connect(app, *args)
+                    self.assertEqual((rc, out), (0, want_out))
+                    self.assertEqual(err, ASKER_ADDED % (app, path))
+                    want = json.loads(json.dumps(before))
+                    want["log"]["owner_askers"] = ["cli", "my-agent", app]
+                    self.assertEqual(json.loads(path.read_text(encoding="utf-8")), want)
+                    self.assertEqual(os.stat(str(path)).st_mode & 0o777, 0o640)
+                    st, blob = os.stat(str(path)), path.read_bytes()
+                    rc, out, err = self.connect(app, *args)          # there now: nothing written, nothing said
+                    self.assertEqual((rc, out, err), (0, want_out, ""))
+                    self.assertEqual((os.stat(str(path)).st_ino, path.read_bytes()), (st.st_ino, blob))
+                self.assertEqual(sorted(p.name for p in folder.iterdir()), ["profile.json"])
+
+    def test_without_the_key_cli_the_default_is_kept(self):
+        path = self.dir / "bare" / "profile.json"
+        path.parent.mkdir()
+        path.write_text('{"contract": "profile", "contract_version": 1, "pages": {"fetch": true}}\n',
+                        encoding="utf-8")
+        with mock.patch.dict(os.environ, {"HAYFIND_PROFILE": str(path)}):
+            for app, args in self.APPS:
+                rc, _, err = self.connect(app, *args)
+                self.assertEqual((rc, err), (0, ASKER_ADDED % (app, path)))
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8")),
+                         {"contract": "profile", "contract_version": 1, "pages": {"fetch": True},
+                          "log": {"owner_askers": ["cli", "claude-desktop", "osaurus"]}})
+
+    def test_hayfind_profile_names_the_file_else_the_default_one(self):
+        home = self.dir / "home"
+        home.mkdir()
+        default = home / ".config" / "hayfind" / "profile.json"
+        named = self.dir / "elsewhere" / "named.json"
+        named.parent.mkdir()
+        named.write_text('{"contract": "profile", "contract_version": 1}\n', encoding="utf-8")
+        with mock.patch.dict(os.environ, {"HOME": str(home), "HAYFIND_PROFILE": str(named)}):
+            rc, _, err = self.connect("osaurus", "--model", "Local/m")
+        self.assertEqual((rc, err), (0, ASKER_ADDED % ("osaurus", named)))
+        self.assertEqual(json.loads(named.read_text(encoding="utf-8"))["log"], {"owner_askers": ["cli", "osaurus"]})
+        self.assertEqual(list(home.iterdir()), [])
+        env = {k: v for k, v in os.environ.items() if k != "HAYFIND_PROFILE"}
+        env["HOME"] = str(home)
+        with mock.patch.dict(os.environ, env, clear=True):
+            rc, _, err = self.connect("claude-desktop")
+        self.assertEqual((rc, err), (0, ASKER_ADDED % ("claude-desktop", default)))
+        self.assertEqual(json.loads(default.read_text(encoding="utf-8")),
+                         {"contract": "profile", "contract_version": 1,
+                          "log": {"owner_askers": ["cli", "claude-desktop"]}})
+        self.assertEqual(os.stat(str(default)).st_mode & 0o777, 0o600)
+        self.assertEqual(os.stat(str(default.parent)).st_mode & 0o777, 0o700)
+        self.assertEqual(json.loads(named.read_text(encoding="utf-8"))["log"], {"owner_askers": ["cli", "osaurus"]})
+
+    def test_a_profile_it_cant_write_gives_the_other_line_and_the_settings_still_print(self):
+        folder = self.dir / "locked"
+        folder.mkdir()
+        path = folder / "profile.json"
+        blob = b'{"contract": "profile", "contract_version": 1}\n'
+        path.write_bytes(blob)
+        os.chmod(str(folder), 0o555)
+        self.addCleanup(os.chmod, str(folder), 0o700)
+        self.assertFalse(os.access(str(folder), os.W_OK), "the test needs a folder this user can't write")
+        for app, args in self.APPS:
+            with self.subTest(app=app):
+                want_out = self.printed(app, args)
+                with mock.patch.dict(os.environ, {"HAYFIND_PROFILE": str(path)}):
+                    rc, out, err = self.connect(app, *args)
+                self.assertEqual((rc, out), (0, want_out))
+                self.assertEqual(err, ASKER_NOT_ADDED % (app, path, "Permission denied"))
+                self.assertEqual(path.read_bytes(), blob)
+                self.assertEqual(sorted(p.name for p in folder.iterdir()), ["profile.json"])
+
+    def test_a_profile_it_cant_read_or_use_is_left_as_it_is(self):
+        want_out = self.printed("osaurus", self.APPS[1][1])
+        cases = (("not JSON", b'{"contract": "profile",\n'), ("a list", b"[]\n"),
+                 ("another contract", b'{"contract": "other", "contract_version": 1}\n'),
+                 ("a newer version", b'{"contract": "profile", "contract_version": 99}\n'),
+                 ("an empty asker", b'{"contract": "profile", "contract_version": 1, "log": {"owner_askers": [""]}}\n'),
+                 ("log not an object", b'{"contract": "profile", "contract_version": 1, "log": 5}\n'),
+                 ("named but not there", None))
+        for what, blob in cases:
+            with self.subTest(profile=what):
+                path = self.dir / "cant" / what.replace(" ", "-") / "profile.json"
+                path.parent.mkdir(parents=True)
+                if blob is not None:
+                    path.write_bytes(blob)
+                with mock.patch.dict(os.environ, {"HAYFIND_PROFILE": str(path)}):
+                    rc, out, err = self.connect(*(("osaurus",) + self.APPS[1][1]))
+                self.assertEqual((rc, out), (0, want_out))
+                head, tail = (ASKER_NOT_ADDED % ("osaurus", path, "<why>")).split("<why>")
+                self.assertTrue(err.startswith(head) and err.endswith(tail), err)
+                self.assertEqual(err.count("\n"), 1, err)
+                self.assertGreater(len(err), len(head) + len(tail), "the line says why")
+                if blob is None:
+                    self.assertEqual(err, ASKER_NOT_ADDED % ("osaurus", path, "%s doesn't exist" % path))
+                    self.assertFalse(path.exists())
+                else:
+                    self.assertEqual(path.read_bytes(), blob)
+                self.assertEqual(len(list(path.parent.iterdir())), 0 if blob is None else 1)
+
+    def test_a_refused_connect_leaves_the_profile_alone(self):
+        path = self.dir / "refused" / "profile.json"
+        path.parent.mkdir()
+        blob = b'{"contract": "profile", "contract_version": 1}\n'
+        path.write_bytes(blob)
+        with mock.patch.dict(os.environ, {"HAYFIND_PROFILE": str(path)}):
+            rc, out, err = self.connect("osaurus")
+        self.assertEqual((rc, out), (2, b""))
+        self.assertNotIn("owner_askers", err)
+        self.assertEqual(path.read_bytes(), blob)
+
+    def test_a_linked_profile_is_written_through_its_link(self):
+        real = self.dir / "real" / "profile.json"
+        real.parent.mkdir()
+        real.write_text('{"contract": "profile", "contract_version": 1}\n', encoding="utf-8")
+        link = self.dir / "link.json"
+        os.symlink(str(real), str(link))
+        with mock.patch.dict(os.environ, {"HAYFIND_PROFILE": str(link)}):
+            rc, _, err = self.connect("claude-desktop")
+        self.assertEqual((rc, err), (0, ASKER_ADDED % ("claude-desktop", link)))
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(json.loads(real.read_text(encoding="utf-8"))["log"],
+                         {"owner_askers": ["cli", "claude-desktop"]})

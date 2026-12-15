@@ -72,6 +72,7 @@ stdlib only; runs on /usr/bin/python3 3.9.
 """
 from __future__ import annotations
 
+import copy
 import dataclasses
 import hashlib
 import importlib
@@ -87,7 +88,9 @@ import sys
 import threading
 import time
 
+from hayfind import cmd_tier
 from hayfind import common as C
+from hayfind import config
 from hayfind import links as L
 from hayfind.cli import EXIT_OK, EXIT_USAGE, die
 
@@ -1279,7 +1282,53 @@ def cmd_connect(a):
         text = osaurus_document(command, a.model.strip(), lead)
     sys.stdout.write(text)
     sys.stdout.flush()
+    add_asker(a.mcp_app)                    # each app's settings start hayfind mcp with --asker <the app's name>
     return EXIT_OK
+
+# ------------------------------------------------------------------ the app's asker in the profile
+
+ASKER_ADDED = "hayfind: searches through %s now count as yours in the search log (log.owner_askers in %s)\n"
+ASKER_NOT_ADDED = ("hayfind: couldn't add %s to log.owner_askers in %s (%s); its searches are logged as unknown "
+                   "until it is there\n")
+
+
+def _why(e):
+    """A failure in its own words: a profile's sentence (config.ProfileError), an OSError's strerror."""
+    if isinstance(e, config.ProfileError):
+        return e.message
+    return getattr(e, "strerror", None) or str(e) or type(e).__name__
+
+
+def add_asker(asker, env=None):
+    """Adds `asker` to the profile's log.owner_askers when it isn't there yet, keeping every other key and the
+    names already in the list (cli, the default, when the key is absent), through cmd_tier's profile_path,
+    _read_raw and _write (one rename, the file's mode kept, 0600 for a new file), and says so on stderr. A profile
+    it can't read, one that wouldn't load, or one it can't write is left as it is, with the other line. True when
+    it was added, False when it was there already, None when it couldn't be added; never raises."""
+    path, named = cmd_tier.profile_path(env)
+    try:
+        raw = cmd_tier._read_raw(path, named)
+        new = copy.deepcopy(raw)
+        new.setdefault("contract", config.CONTRACT)              # as cmd_tier's writers do, for a new file
+        new.setdefault("contract_version", config.CONTRACT_VERSION)
+        have = config.loads(json.dumps(new), source=str(path), env=env).get("log.owner_askers")
+        if asker in have:
+            return False
+        log = dict(new.get("log") or {})
+        log["owner_askers"] = list(have) + [asker]
+        new["log"] = log
+        config.loads(json.dumps(new), source=str(path), env=env)   # refuses what wouldn't load, before writing
+        cmd_tier._write(path, new)
+    except (ValueError, OSError, RecursionError) as e:                  # config.ProfileError is a ValueError
+        line, added = ASKER_NOT_ADDED % (asker, path, _why(e)), None
+    else:
+        line, added = ASKER_ADDED % (asker, path), True
+    try:
+        sys.stderr.write(line)
+        sys.stderr.flush()
+    except (OSError, ValueError):
+        pass
+    return added
 
 # ------------------------------------------------------------------ the switch after an upgrade
 
