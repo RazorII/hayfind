@@ -54,6 +54,7 @@ RELEASED = {
     "0.1.1": "d907305ba4fb284e3fef39bc4dc5fe8339945c84b14f5fbe998873887db4f0fa",
     "0.1.2": "468716dddbf3dd46b404d6d4fb53a1d4635f1170f2edfb9577a257f7e74986e5",
     "0.1.3": "ef24561f2b7dd94ad6123f998fae3e4fdf7b2c953d792e4a5252452f992a58b7",
+    "0.1.4": "f0ee2f1ae686bfd5e74dd3fa89b62a4944f4647f8b2e816ceca3cfa17b41e582",
 }
 SHA256 = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{64}(?![0-9A-Fa-f])")
 WHEEL_NAMED = re.compile(r"hayfind-\d+\.\d+\.\d+-py3-none-any\.whl")

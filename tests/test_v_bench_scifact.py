@@ -1,7 +1,8 @@
 """test_v_bench_scifact.py - scripts/bench_scifact.py's whole run, end to end through hayfind's real command line with
 fake models (HAYFIND_FAKE_MODELS=1), on a three-abstract stand-in corpus in a temp test home: collect, embed twice
-(two builds), the full and fast search phases with their cold first search, the idle server's memory, the result
-file and the answers files, and no server left running afterwards.
+(two builds), the full, fast and exact search phases with their cold first search, the idle server's memory, the
+fused list of the fast and exact lists, the result file and the answers files, and no server left running
+afterwards.
 
     scripts/run-tests.sh test_v_bench_scifact
 
@@ -124,13 +125,14 @@ class TestTheWholeRun(unittest.TestCase):
 
     def test_the_search_phases(self):
         s = self.result["search"]
-        self.assertEqual(sorted(s), ["fast", "full"])
+        self.assertEqual(sorted(s), ["exact", "fast", "full"])
         self.assertEqual(s["full"]["queries"], 2)
         self.assertEqual(s["full"]["reranked_top20"], 2)
         self.assertEqual(s["full"]["modes_used"], {"full": 2})
         self.assertEqual(s["fast"]["modes_used"], {"fast": 2})
+        self.assertEqual(s["exact"]["modes_used"], {"exact": 2})
         for ph in s.values():
-            for k in ("ndcg@10", "recall@10", "recall@50"):
+            for k in ("ndcg@10", "recall@10", "recall@50", "mrr@10"):
                 self.assertGreaterEqual(ph["quality"][k], 0.0)
                 self.assertLessEqual(ph["quality"][k], 1.0)
             self.assertEqual(ph["quality"]["recall@50"], 1.0)            # three documents: every one comes back
@@ -141,6 +143,20 @@ class TestTheWholeRun(unittest.TestCase):
             self.assertIsNotNone(ph["idle"]["phys_footprint_mb"])
         answers = (self.out / "answers-full.jsonl").read_text(encoding="utf-8").splitlines()
         self.assertEqual(sorted(json.loads(answers[0])["ranked"]), ["11", "22", "33"])
+
+    def test_the_fused_list(self):
+        f = self.result["fused"]
+        self.assertNotIn("fused", self.result["search"])
+        self.assertEqual(f["of"], "fast")                                   # tier large has a reranker
+        fast = B.read_answers(self.out / "answers-fast.jsonl")
+        exact = B.read_answers(self.out / "answers-exact.jsonl")
+        fused = B.read_answers(self.out / "answers-fused.jsonl")
+        self.assertEqual(sorted(fused), ["1", "2"])
+        for qid, ranked in fused.items():
+            self.assertEqual(ranked, B.fuse(fast[qid], exact.get(qid, [])))
+        _c, _q, qrels, _m = B.load_data(self.a.data)
+        self.assertEqual(f, B.fused_result("fast", fused, qrels))
+        self.assertEqual(sorted(f["quality"]), ["mrr@10", "ndcg@10", "recall@10", "recall@50"])
 
     def test_no_server_is_left(self):
         self.assertIsNone(self.runner.server_pid(self.runner.env()))
