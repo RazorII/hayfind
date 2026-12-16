@@ -7,12 +7,13 @@
   SHA-256 it pins (test_release_pin.py), the notes are there and hold no placeholder, the tree is clean on
   main, the tag will carry RazorII's name and noreply address, immutable releases are on, HEAD is GitHub's main
   (whose commits were checked where they were pushed) and ci-ok passed on it, the strict repo-level tests ran with
-  nothing skipped, the real-model gate passed last, and the wheel and the notes are still the files checked. It
-  pushes main and the tag in one ``--atomic`` push, creates the release as a draft with the notes file, uploads
-  the wheel as its one asset, reads the draft back, publishes it with the approved title and notes, not as a
-  pre-release, and checks it again; a rerun takes the release as it finds it. These are run here, in a scratch
-  repository with stand-ins for the remote, GitHub's command line, pytest and the real-model gate: nothing here
-  reaches the network or a real remote.
+  nothing skipped, the real-model gate passed, voyage-4-nano gave the same Belebele vectors with this release's
+  code as with the last release's on that gate's venv (Gate 2b, last), and the wheel and the notes are still the
+  files checked. It pushes main and the tag in one ``--atomic`` push, creates the release as a draft with the notes
+  file, uploads the wheel as its one asset, reads the draft back, publishes it with the approved title and notes,
+  not as a pre-release, and checks it again; a rerun takes the release as it finds it. These are run here, in a
+  scratch repository with stand-ins for the remote, GitHub's command line, pytest, the real-model gate and the
+  Belebele benchmark: nothing here reaches the network, a real remote or a real model.
 * **The documents a stranger reads** are there (README, PRIVACY, SECURITY, CONTRIBUTING, SUPPORT, CLAUDE.md, LICENSE,
   the benchmark page and the other-apps page) and say what they must: how to install (this release's wheel with uv,
   the PATH step, then setup; never a checkout), the Full Disk Access choice, that nothing leaves the Mac, where to
@@ -255,9 +256,79 @@ exec "$REAL_PYTHON" "$@"
 """
 
 MODELS_STUB = """#!/bin/bash
+# The real-model gate. With --keep and --home it leaves a venv's Python in that home, as setup --venv does (none
+# under STUB_NO_VENV=1), and writes where the home was to $STUB_DIR/gate-home.
 echo "models-local $* PYTHON=${PYTHON:-}" >> "$STUB_DIR/calls.log"
+home=""
+keep=0
+prev=""
+for a in "$@"; do
+  if [ "$prev" = --home ]; then home="$a"; fi
+  if [ "$a" = --keep ]; then keep=1; fi
+  prev="$a"
+done
+if [ -n "$home" ] && [ "$keep" = 1 ]; then
+  echo "$home" > "$STUB_DIR/gate-home"
+  if [ -z "${STUB_NO_VENV:-}" ]; then
+    mkdir -p "$home/.hayfind/venv/bin"
+    printf '#!/bin/sh\\n' > "$home/.hayfind/venv/bin/python"
+    chmod +x "$home/.hayfind/venv/bin/python"
+  fi
+fi
 exit "${STUB_MODELS_RC:-0}"
 """
+
+BENCH_STUB = r'''"""The Belebele benchmark as Gate 2b meets it: each run is logged with the version its --hayfind-src says, and
+writes a finished run on real models with voyage-4-nano's vector hashes into --out/result.json, for six made-up
+languages xa to xf (Gate 2b never reads which they are). For the run labelled "this": STUB_BENCH_DIFFER (languages,
+comma-separated) gives those languages other passage hashes, STUB_BENCH_TAG another embedder_tag, STUB_BENCH_CLASS
+another embedder_class, STUB_BENCH_DATA other data files, STUB_BENCH_FAKE=1 fake models. STUB_BENCH_RC: every
+run's exit, with no result."""
+import json
+import os
+import re
+import sys
+
+args = sys.argv[1:]
+D = os.environ["STUB_DIR"]
+
+
+def option(name):
+    return args[args.index(name) + 1] if name in args else None
+
+
+try:
+    with open(os.path.join(option("--hayfind-src"), "hayfind", "__init__.py"), encoding="utf-8") as f:
+        code = re.search(r'__version__ = "([^"]*)"', f.read()).group(1)
+except (OSError, TypeError, AttributeError):
+    code = "none"
+with open(os.path.join(D, "calls.log"), "a", encoding="utf-8") as f:
+    f.write("bench %s code=%s\n" % (" ".join(args), code))
+if os.environ.get("STUB_BENCH_RC"):
+    sys.exit(int(os.environ["STUB_BENCH_RC"]))
+this = option("--label") == "this"
+
+
+def given(name, default):
+    return os.environ.get(name) or default if this else default
+
+
+langs = ("xa", "xb", "xc", "xd", "xe", "xf")
+differ = given("STUB_BENCH_DIFFER", "").split(",")
+result = {
+    "contract": "hayfind-bench-belebele", "version": 2, "run": option("--label"),
+    "fake_models": given("STUB_BENCH_FAKE", "") == "1",
+    "dataset": {"repo": "facebook/belebele", "hashes_match": "match", "questions": 900, "passages": 488,
+                "files": {x: given("STUB_BENCH_DATA", "f") + x for x in langs}, "questions_sha256": "q" * 64},
+    "models": {"tier": option("--tier"), "embedder": option("--embedder"),
+               "embedder_tag": given("STUB_BENCH_TAG", "voyage-4-nano@8b253594"), "dtype": "float16", "dim": 2048,
+               "embedder_class": given("STUB_BENCH_CLASS",
+                                       "hayfind.voyage_model.model_class.<locals>.Qwen3BidirectionalModel")},
+    "vectors_sha256": {x: {"passages": ("b" if x in differ else "a") * 64, "questions": "c" * 64} for x in langs}}
+os.makedirs(option("--out"))
+with open(os.path.join(option("--out"), "result.json"), "w", encoding="utf-8") as f:
+    json.dump(result, f)
+'''
 
 README_TEXT = """# hayfind
 
@@ -388,9 +459,11 @@ def write_wheel(path, version, files, metadata=None, extra=(), dist=None):
 
 class Repo(object):
     """A scratch repository holding the release script, a package at `version` with its plugin and install pins,
-    stand-ins on PATH, GitHub's main at HEAD, a wheel built from HEAD and approved notes."""
+    stand-ins on PATH, GitHub's main at HEAD, a wheel built from HEAD and approved notes. The last release, v<prev>,
+    is tagged on the commit before HEAD, where the package says `prev`; Gate 2b's data folder is in the scratch
+    folder."""
 
-    def __init__(self, version="1.2.3", models=True):
+    def __init__(self, version="1.2.3", models=True, prev="1.2.2", bench=True):
         self.version = version
         self.base = Path(os.path.realpath(tempfile.mkdtemp(prefix="hf-rel-", dir="/tmp")))
         self.repo = self.base / "repo"
@@ -399,6 +472,9 @@ class Repo(object):
         write_exec(self.repo / "scripts" / "release.sh", SCRIPT.read_text(encoding="utf-8"))
         if models:
             write_exec(self.repo / "scripts" / "models-local.sh", MODELS_STUB)
+        if bench:
+            (self.repo / "scripts" / "bench_belebele.py").write_text(BENCH_STUB, encoding="utf-8")
+        (self.base / "belebele").mkdir()
         pkg = self.repo / "src" / "hayfind"
         pkg.mkdir(parents=True)
         (pkg / "__init__.py").write_text('"""x"""\n__version__ = "%s"\n' % version)
@@ -423,9 +499,12 @@ class Repo(object):
         self.g("init", "-q", "-b", "main")
         self.g("config", "user.name", PUBLISHER)
         self.g("config", "user.email", NOREPLY)
+        if prev:
+            self.tag_release(prev, "the last release")
         self.g("add", "-A")
         self.g("commit", "-q", "-m", "first")
         self.pushed()
+        self.tags_made = self.g("tag", "-l")
         if tree_files(pkg) != self.head_files():
             raise AssertionError("the wheel wasn't built from what HEAD holds")
         self.notes = self.base / "notes.md"
@@ -443,10 +522,21 @@ class Repo(object):
         (plugin / "skills" / "hayfind").mkdir(parents=True, exist_ok=True)
         (plugin / "skills" / "hayfind" / "SKILL.md").write_text((SKILL_TEXT if skill is None else skill).format(**urls))
 
+    def tag_release(self, v, message, tag=None):
+        """A commit where the package says version v, tagged v<v> (or `tag`) as a release is; the package is put
+        back to this repository's version after it, uncommitted."""
+        init = self.repo / "src" / "hayfind" / "__init__.py"
+        init.write_text('"""x"""\n__version__ = "%s"\n' % v)
+        self.g("add", "-A")
+        self.g("commit", "-q", "-m", message)
+        self.g("tag", "-a", tag or "v" + v, "-m", "hayfind " + v)
+        init.write_text('"""x"""\n__version__ = "%s"\n' % self.version)
+
     def env(self, **kw):
         e = {"PATH": "%s:/usr/bin:/bin" % self.stubs, "HOME": str(self.base / "home"), "LANG": "en_US.UTF-8",
              "GIT_CONFIG_NOSYSTEM": "1", "STUB_DIR": str(self.base), "REAL_GIT": self.git,
-             "REAL_PYTHON": sys.executable, "PYTHON": str(self.stubs / "python"), "TMPDIR": str(self.base)}
+             "REAL_PYTHON": sys.executable, "PYTHON": str(self.stubs / "python"), "TMPDIR": str(self.base),
+             "HAYFIND_RELEASE_BELEBELE_DIR": str(self.base / "belebele")}
         e.update({k: str(v) for k, v in kw.items()})
         return e
 
@@ -510,6 +600,10 @@ class Repo(object):
         return self.run(["scripts/release.sh", version, "--wheel", wheel or self.wheel,
                          "--notes-file", notes or self.notes], **env)
 
+    def gate_home(self):
+        """The test home the last run gave the real-model gate."""
+        return (self.base / "gate-home").read_text(encoding="utf-8").strip()
+
     def calls(self):
         p = self.base / "calls.log"
         return p.read_text(encoding="utf-8").splitlines() if p.exists() else []
@@ -537,7 +631,7 @@ class Checks(unittest.TestCase):
         not_reached made."""
         self.assertNotEqual(res.returncode, 0, res.stdout)
         self.assertIn(said, res.stderr)
-        self.assertEqual(r.g("tag", "-l"), "")
+        self.assertEqual(r.g("tag", "-l"), r.tags_made)
         calls = r.calls()
         self.assertEqual([c for c in calls if c.startswith(("git push", "gh release"))], [])
         for prefix in not_reached:
@@ -744,8 +838,10 @@ class TestARelease(Checks):
         self.assertEqual(len(strict), 1)
         for f in ("tests/test_release.py", "tests/test_workflows.py", "tests/test_hygiene.py"):
             self.assertIn(f, strict[0])
+        home = self.r.gate_home()
         self.assertEqual([c for c in calls if c.startswith("models-local")],
-                         ["models-local --wheel %s --tier small PYTHON=%s" % (self.r.wheel, self.r.stubs / "python")])
+                         ["models-local --wheel %s --tier small --keep --home %s PYTHON=%s"
+                          % (self.r.wheel, home, self.r.stubs / "python")])
         rel = self.r.state()
         self.assertEqual((rel["draft"], rel["immutable"]), (False, True))
         self.assertEqual(rel["assets"], [dict(self.r.asset(), content_type="application/octet-stream")])
@@ -819,7 +915,7 @@ class TestARelease(Checks):
         self.r.g("-c", "user.name=Someone Else", "-c", "user.email=someone@example.com", "commit", "-q", "-m", "x")
         res = self.r.release()
         self.assertIn("must be by %s" % PUBLISHER, res.stderr)
-        self.assertEqual(self.r.g("tag", "-l"), "")
+        self.assertEqual(self.r.g("tag", "-l"), self.r.tags_made)
         self.assertEqual([c for c in self.r.calls() if c.startswith("git push")], [])
 
     def test_another_identity_for_the_tag_is_refused_with_head_on_githubs_main(self):
@@ -843,7 +939,7 @@ class TestARelease(Checks):
         self.addCleanup(r.close)
         res = r.release()
         self.assertIn("scripts/models-local.sh is missing", res.stderr)
-        self.assertEqual(r.g("tag", "-l"), "")
+        self.assertEqual(r.g("tag", "-l"), r.tags_made)
 
 
 class TestTheWheel(Checks):
@@ -1160,9 +1256,260 @@ class TestTheGates(Checks):
         res = self.r.release(HAYFIND_RELEASE_GPU_LOCK_DIR="gpu-lock")
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual([c for c in self.r.calls() if c.startswith("models-local")], [
-            "models-local --wheel %s --tier small --gpu-lock-dir %s --share-gpu-lock PYTHON=%s"
-            % (self.r.wheel, self.r.repo / "gpu-lock", self.r.stubs / "python")])
+            "models-local --wheel %s --tier small --keep --home %s --gpu-lock-dir %s --share-gpu-lock PYTHON=%s"
+            % (self.r.wheel, self.r.gate_home(), self.r.repo / "gpu-lock", self.r.stubs / "python")])
 
+
+class TestGate2b(Checks):
+    """Gate 2b: voyage-4-nano's Belebele vectors with the last release's code and with this checkout's, both on Gate
+    2's kept venv, must be the same, unless voyage-4-nano's lock changed since the last release."""
+
+    CHEAP = ("git status", "git ls-remote", "gh ", "pytest", "models-local", "bench ")
+    SAME = "Gate 2b: voyage-4-nano gives the same vectors as v1.2.2's code in 6 languages (xa, xb, xc, xd, xe, xf)"
+
+    def setUp(self):
+        self.r = Repo()
+        self.addCleanup(self.r.close)
+
+    def benches(self, r=None):
+        return [c for c in (r or self.r).calls() if c.startswith("bench ")]
+
+    def option(self, call, name):
+        words = call.split(" ")
+        return words[words.index(name) + 1]
+
+    def assertHomeGone(self, r=None):
+        home = (r or self.r).gate_home()
+        self.assertTrue(home.startswith("/tmp/hfr."), home)
+        self.assertFalse(os.path.lexists(home), "Gate 2's home was left: %s" % home)
+
+    def test_it_refuses_without_the_data_folder(self):
+        for what, value, said in (
+                ("unset", "", "HAYFIND_RELEASE_BELEBELE_DIR isn't set"),
+                ("no such folder", self.r.base / "nowhere", "HAYFIND_RELEASE_BELEBELE_DIR (%s) isn't a folder"
+                 % (self.r.base / "nowhere")),
+                ("a file", self.r.notes, "isn't a folder")):
+            with self.subTest(what):
+                self.r.forget_calls()
+                self.assertRefused(self.r, self.r.release(HAYFIND_RELEASE_BELEBELE_DIR=value), said,
+                                   not_reached=self.CHEAP)
+
+    def test_a_relative_data_folder_is_made_absolute_against_the_starting_folder(self):
+        elsewhere = self.r.base / "elsewhere"
+        elsewhere.mkdir()
+        res = self.r.run([self.r.repo / "scripts" / "release.sh", "1.2.3", "--wheel", self.r.wheel, "--notes-file",
+                          self.r.notes], cwd=elsewhere, HAYFIND_RELEASE_BELEBELE_DIR="../belebele")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(len(self.benches()), 2, self.r.calls())
+        for call in self.benches():
+            self.assertEqual(self.option(call, "--data"), "%s/../belebele" % elsewhere)
+
+    def test_it_needs_the_benchmark(self):
+        r = Repo(bench=False)
+        self.addCleanup(r.close)
+        self.assertRefused(r, r.release(), "scripts/bench_belebele.py is missing", not_reached=self.CHEAP)
+
+    def test_it_passes_on_equal_hashes_and_equal_tags(self):
+        res = self.r.release()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn(self.SAME, res.stdout)
+        self.assertEqual(self.r.g("cat-file", "-t", "refs/tags/v1.2.3"), "tag")
+        prev, this = self.benches()
+        venv = self.r.gate_home() + "/.hayfind/venv/bin/python"
+        import pwd
+        hub = os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".cache", "huggingface", "hub")
+        for call, label, code in ((prev, "prev", "1.2.2"), (this, "this", "1.2.3")):
+            self.assertTrue(call.startswith("bench run --data %s --tier small --embedder voyage-4-nano --hub %s "
+                                            % (self.r.base / "belebele", hub)), call)
+            self.assertEqual((self.option(call, "--label"), self.option(call, "--venv-python")), (label, venv))
+            self.assertTrue(call.endswith(" code=%s" % code), call)
+            self.assertNotIn("--gpu-lock-dir", call)
+        self.assertTrue(self.option(prev, "--hayfind-src").endswith("/prev/src"), prev)
+        self.assertTrue(os.path.isabs(self.option(prev, "--hayfind-src")), prev)
+        self.assertEqual(self.option(this, "--hayfind-src"), "%s/src" % self.r.repo)
+        homes = [self.option(c, "--test-home") for c in (prev, this)] + [self.option(c, "--out") for c in (prev, this)]
+        self.assertEqual(len(set(homes)), 4)
+        self.assertHomeGone()
+
+    def test_the_steps_come_in_this_order(self):
+        res = self.r.release()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        calls = self.r.calls()
+        at = -1
+        for step in ("helper pins", "helper notes", "git tag --merged HEAD --list v*", "git archive refs/tags/v1.2.2 src",
+                     "helper account-hub", "git status --porcelain", "pytest strict=1", "models-local --wheel",
+                     "bench run", "bench run", "helper same-vectors", "helper unchanged", "git tag -a v1.2.3"):
+            found = first(calls, step, at)
+            self.assertGreater(found, at, "%s is missing or out of order in:\n%s" % (step, "\n".join(calls)))
+            at = found
+        self.assertEqual([self.option(c, "--label") for c in self.benches()], ["prev", "this"])
+
+    def test_it_fails_on_one_differing_language_naming_it(self):
+        self.assertRefused(self.r, self.r.release(STUB_BENCH_DIFFER="xf"),
+                           "Gate 2b: voyage-4-nano's vectors with this release's code differ from v1.2.2's in xf "
+                           "(passages)")
+        self.assertHomeGone()
+        self.r.forget_calls()
+        self.assertRefused(self.r, self.r.release(STUB_BENCH_DIFFER="xa,xe"), "differ from v1.2.2's in xa (passages), "
+                           "xe (passages)")
+
+    def test_it_passes_with_a_message_on_a_different_embedder_tag(self):
+        # A changed lock makes a new space: its vectors aren't compared, even when every one differs.
+        res = self.r.release(STUB_BENCH_TAG="voyage-4-nano@0123abcd", STUB_BENCH_DIFFER="xa,xb,xc,xd,xe,xf")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("Gate 2b: voyage-4-nano's lock changed since v1.2.2: a new space, not compared", res.stdout)
+        self.assertNotIn(self.SAME, res.stdout)
+        self.assertEqual(self.r.g("cat-file", "-t", "refs/tags/v1.2.3"), "tag")
+        self.assertHomeGone()
+
+    def test_it_fails_when_this_runs_class_isnt_hayfinds(self):
+        cls = "transformers_modules._433ece5e.d3947215.modeling_qwen3_bidirectional.Qwen3BidirectionalModel"
+        self.assertRefused(self.r, self.r.release(STUB_BENCH_CLASS=cls),
+                           "Gate 2b: this release's run loaded voyage-4-nano with '%s', not hayfind's own class" % cls)
+        self.assertHomeGone()
+
+    def test_it_refuses_runs_that_arent_finished_on_real_models_with_the_same_data(self):
+        for what, env, said in (
+                ("fake models", {"STUB_BENCH_FAKE": "1"}, "Gate 2b: the run on this release's code didn't run on "
+                                                           "real models"),
+                ("other data", {"STUB_BENCH_DATA": "g"}, "Gate 2b: the two runs didn't read the same Belebele data"),
+                ("a failed run", {"STUB_BENCH_RC": "1"}, ""),
+                ("the lock stayed held", {"STUB_BENCH_RC": "5"}, ""),
+                ("no venv", {"STUB_NO_VENV": "1"}, "Gate 2 left no venv at ")):
+            with self.subTest(what):
+                self.r.forget_calls()
+                self.assertRefused(self.r, self.r.release(**env), said)
+                self.assertHomeGone()
+
+    def test_gate_2s_failure_never_runs_gate_2b_and_its_home_goes(self):
+        self.assertRefused(self.r, self.r.release(STUB_MODELS_RC=1), "", not_reached=("bench ",))
+        self.assertHomeGone()
+
+    def test_it_picks_the_newest_earlier_v_tag(self):
+        r = Repo(prev=None)
+        self.addCleanup(r.close)
+        # Merged into HEAD: v1.1.9 and v1.2.1, the newest below 1.2.3; v1.2.10 and v1.10.0, above it; three tags of
+        # another form. On a branch HEAD doesn't hold: v1.2.2.
+        for v, tag in (("1.1.9", None), ("1.2.10", None), ("1.2.1", None), ("1.10.0", None), ("1.2.2", "v1.2.2-rc1"),
+                       ("1.2.2", "v01.2.2"), ("1.2.2", "v1.2")):
+            r.tag_release(v, "release %s" % v, tag)
+            r.commit("back to 1.2.3")
+        r.g("checkout", "-q", "-b", "side")
+        r.tag_release("1.2.2", "a release on another branch")
+        r.g("checkout", "-q", "-f", "main")
+        res = r.release()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        prev, this = self.benches(r)
+        self.assertTrue(prev.endswith(" code=1.2.1"), prev)
+        self.assertIn("as v1.2.1's code", res.stdout)
+        self.assertIn("git archive refs/tags/v1.2.1 src", r.calls())
+        # A rerun finds this release's own tag at HEAD and still compares with the last release.
+        r.forget_calls()
+        res = r.release()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertTrue(self.benches(r)[0].endswith(" code=1.2.1"), self.benches(r))
+
+    def test_without_an_earlier_release_it_refuses_before_the_costly_gates(self):
+        r = Repo(prev=None)
+        self.addCleanup(r.close)
+        self.assertRefused(r, r.release(), "no release tag below v1.2.3 is merged into HEAD", not_reached=self.CHEAP)
+        # This release's own tag is never the last release.
+        r.g("tag", "-a", "v1.2.3", "-m", "hayfind 1.2.3")
+        r.tags_made = r.g("tag", "-l")
+        r.forget_calls()
+        self.assertRefused(r, r.release(), "no release tag below v1.2.3 is merged into HEAD", not_reached=self.CHEAP)
+
+    def test_a_last_release_without_its_package_is_refused_before_the_costly_gates(self):
+        # The last release's tag holds src/, but no src/hayfind: there is no code of it to run.
+        r = Repo(prev=None)
+        self.addCleanup(r.close)
+        pkg, moved = r.repo / "src" / "hayfind", r.repo / "src" / "elsewhere"
+        pkg.rename(moved)
+        r.commit("the package elsewhere")
+        r.g("tag", "-a", "v1.2.2", "-m", "hayfind 1.2.2")
+        moved.rename(pkg)
+        r.commit("the package back")
+        r.tags_made = r.g("tag", "-l")
+        self.assertRefused(r, r.release(), "v1.2.2 holds no src/hayfind: Gate 2b has no last release's code to run",
+                           not_reached=self.CHEAP)
+
+    def test_the_gpu_lock_reaches_both_runs(self):
+        res = self.r.release(HAYFIND_RELEASE_GPU_LOCK_DIR="gpu-lock")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(len(self.benches()), 2, self.r.calls())
+        for call in self.benches():
+            self.assertIn(" --gpu-lock-dir %s --share-gpu-lock " % (self.r.repo / "gpu-lock"), call)
+
+    def test_the_helper_reads_the_runs_as_the_bench_writes_them(self):
+        # same-vectors on result files written directly: a hash missing on either side or on both is a difference,
+        # a language one side lacks is named, a run without vector hashes or a tag is refused, and so is a class
+        # outside hayfind's package, even one whose name starts with or holds "hayfind".
+        out = self.r.base / "direct"
+        out.mkdir()
+        base = json.loads(json.dumps({
+            "contract": "hayfind-bench-belebele", "version": 2, "run": "x", "fake_models": False,
+            "dataset": {"hashes_match": "match", "files": {"xa": "f"}, "questions_sha256": "q"},
+            "models": {"embedder": "voyage-4-nano", "embedder_tag": "voyage-4-nano@8b253594",
+                       "embedder_class": "hayfind.voyage_model.X"},
+            "vectors_sha256": {"xa": {"passages": "a", "questions": "c"}, "xb": {"passages": "a", "questions": "c"}}}))
+
+        def helper(prev, this):
+            for name, run in (("prev.json", prev), ("this.json", this)):
+                (out / name).write_text(json.dumps(run))
+            script = SCRIPT.read_text(encoding="utf-8")
+            start = script.index("<<'PY'\n") + len("<<'PY'\n")
+            (out / "helper.py").write_text(script[start:script.index("\nPY\n", start) + 1])
+            return subprocess.run([sys.executable, "-I", "-B", str(out / "helper.py"), "same-vectors",
+                                   str(out / "prev.json"), str(out / "this.json"), "v1.2.2"],
+                                  capture_output=True, text=True, timeout=60)
+
+        null = object()
+
+        def changed(**kw):
+            """base with each key path (parts joined by __) set to its value: None removes it, null makes it null."""
+            run = json.loads(json.dumps(base))
+            for path, value in kw.items():
+                node = run
+                keys = path.split("__")
+                for k in keys[:-1]:
+                    node = node[k]
+                if value is None:
+                    del node[keys[-1]]
+                else:
+                    node[keys[-1]] = None if value is null else value
+            return run
+
+        res = helper(base, base)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("Gate 2b: voyage-4-nano gives the same vectors as v1.2.2's code in 2 languages (xa, xb)",
+                      res.stdout)
+        one = changed(vectors_sha256__xb=None)
+        res = helper(one, one)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("Gate 2b: voyage-4-nano gives the same vectors as v1.2.2's code in 1 language (xa)", res.stdout)
+        gone, nulled = changed(vectors_sha256__xb__questions=None), changed(vectors_sha256__xb__passages=null)
+        for what, prev, this, said in (
+                ("a hash missing", base, gone, "in xb (questions)"),
+                ("a hash missing before", changed(vectors_sha256__xa__passages=None), base, "in xa (passages)"),
+                ("a hash missing on both sides", gone, gone, "in xb (questions)"),
+                ("a hash null on both sides", nulled, nulled, "in xb (passages)"),
+                ("a language missing", base, changed(vectors_sha256__xb=None), "in xb (passages and questions)"),
+                ("no hashes", base, changed(vectors_sha256={}), "holds no vector hashes"),
+                ("no tag", base, changed(models__embedder_tag=None), "doesn't name voyage-4-nano's lock"),
+                ("another model", base, changed(models__embedder="f2llm-v2-0.6b"),
+                 "ran 'f2llm-v2-0.6b', not voyage-4-nano"),
+                ("a class beside hayfind's package", base, changed(models__embedder_class="hayfindx.voyage_model.X"),
+                 "loaded voyage-4-nano with 'hayfindx.voyage_model.X', not hayfind's own class"),
+                ("a class holding hayfind", base, changed(models__embedder_class="other.hayfind.voyage_model.X"),
+                 "loaded voyage-4-nano with 'other.hayfind.voyage_model.X', not hayfind's own class"),
+                ("a failed run", base, changed(failed="x"), "isn't a finished Belebele run"),
+                ("other data", base, changed(dataset__hashes_match="mismatch"),
+                 "didn't run on Belebele's published files"),
+                ("other questions", base, changed(dataset__questions_sha256="r"), "didn't read the same Belebele data")):
+            with self.subTest(what):
+                res = helper(prev, this)
+                self.assertEqual(res.returncode, 1, res.stdout)
+                self.assertIn(said, res.stderr)
 
 class TestARerun(Checks):
     """A rerun takes the release as it finds it on GitHub."""

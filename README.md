@@ -17,7 +17,7 @@ hayfind is tested with gitleaks 8.30.1, and `hayfind doctor` warns when yours is
 ## Install
 
 ```
-uv tool install --python 3.14 https://github.com/RazorII/hayfind/releases/download/v0.1.4/hayfind-0.1.4-py3-none-any.whl
+uv tool install --python 3.14 https://github.com/RazorII/hayfind/releases/download/v0.1.5/hayfind-0.1.5-py3-none-any.whl
 uv tool update-shell
 ```
 
@@ -187,4 +187,4 @@ To report a bug or a search that missed, or to tell us how hayfind ran on your M
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE), except `src/hayfind/voyage_model.py`, which is under the Apache License 2.0. [THIRD-PARTY.md](THIRD-PARTY.md) has its licence and the notice for the gitleaks rules hayfind adapts.

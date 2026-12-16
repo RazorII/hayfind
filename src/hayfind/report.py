@@ -1,6 +1,6 @@
 """report.py: how the owner's real searches judge the models.
 
-    hayfind report [--min-found N] [--include-inferred] [--json] [--mail-once] [--pdf PATH]
+    hayfind report [--min-found N] [--include-inferred] [--json] [--mail-once] [--pdf PATH] [--share FILE]
 
 compare() is a verbatim port of eval_a2.cmd_compare's arithmetic: per-search reciprocal-rank differences,
 wins and losses, a two-sided sign test, 5,000 bootstrap means with random.Random(64), the 95 % interval
@@ -13,6 +13,12 @@ group named after the profile's log.owner_initiator), and per answer source:
   3. keep the reranker? rr20:nemotron3-8b+…  (A)  vs  vec:nemotron3-8b     (B)
 It recommends; it changes nothing. The decision goes into RESULTS.md through a session.
 
+It also counts what the reranker did on full searches: where it had put the first result that was read (a show or an
+app's read soon after, searchlog.record_open) or marked used, before and after reranking, and what it cost in time.
+--share FILE writes those counts to FILE as JSON, for a test report, with hayfind's version, the tier, and the
+embedder and reranker keys: never a question, a document, a path, a person's or a Mac's name, or a time of day, and
+nothing is sent.
+
 stdlib only; runs on /usr/bin/python3 3.9.6. The report prints counts and model names, never a query.
 """
 from __future__ import annotations
@@ -21,6 +27,8 @@ import argparse
 import json
 import math
 import random
+import re
+import sqlite3
 import statistics
 import sys
 
@@ -186,6 +194,166 @@ def reword_cosines(db):
                 out.append(c)
     return sorted(out)
 
+# ------------------------------------------------------------------ what the reranker did
+
+BUCKETS = ("1", "2-3", "4-5", "6-20", "lower")      # a result's place (from 1); lower: past 20, or not in the list
+TOPS = ("1", "3", "5")                               # moved into or out of the top N
+SKIPPED_FOR_MEMORY = "reranker skipped: memory"      # the note server.ensure_reranker logs
+SHARE_CONTRACT = "hayfind-reranker-counts"
+SHARE_VERSION = 1
+# The shared file's counts as a fixed key list, never the report filtered: each key, with a nested one's keys.
+COUNT_KEYS = (("full_searches", None), ("reranked", None), ("skipped_for_memory", None),
+              ("opened", ("searches", "by_read", "by_mark")), ("before", BUCKETS), ("after", BUCKETS),
+              ("moved_into_top", TOPS), ("moved_out_of_top", TOPS), ("rerank_ms", ("median", "p90")))
+SHARE_KEYS = ("contract", "version", "hayfind", "tier", "embedder", "reranker") + tuple(k for k, _ in COUNT_KEYS)
+
+
+def _json_of(s, default):
+    """A log column's JSON, when it is of default's type; else default."""
+    try:
+        v = json.loads(s) if s else default
+    except (TypeError, ValueError):
+        return default
+    return v if isinstance(v, type(default)) else default
+
+
+def _place(doc_id, ids):
+    """doc_id's place in ids, from 1; None when it isn't there."""
+    return ids.index(doc_id) + 1 if doc_id in ids else None
+
+
+def _bucket(place):
+    if place is None or place > 20:
+        return "lower"
+    return "1" if place == 1 else "2-3" if place <= 3 else "4-5" if place <= 5 else "6-20"
+
+
+def _median_ms(ms):
+    """The median of whole milliseconds, rounded half up; 0 for none."""
+    return int(math.floor(statistics.median(ms) + 0.5)) if ms else 0
+
+
+def _p90_ms(ms):
+    """The 90th percentile of whole milliseconds, by nearest rank; 0 for none."""
+    return sorted(ms)[max(0, int(math.ceil(0.9 * len(ms))) - 1)] if ms else 0
+
+
+def reranker_counts(db):
+    """What the reranker did on the log's full searches, as counts (report --json's "reranker" and the shared file's
+    counts); it never reads a search's query or query vector.
+
+    A full search is one asked full and answered by meaning (mode_used full or fast): one answered exactly after a
+    fallback (mode_used exact) is left out. It was reranked when it has an rr_top (mode_used full), skipped for
+    memory when its notes say so; the rest ran on a profile with no reranker. For each reranked search, its first
+    opened result counts once: the earliest read the opens table holds for it, else the first document of its
+    earliest explicit `used` mark. Its place before reranking (in vec_top) and after (in shown) go in BUCKETS, and
+    it moved into the top N when it was below N before and within N after, out of it the other way round. A log
+    with no opens table yet (a version 1 log opened read-only) has no reads. rerank_ms: the median and the 90th
+    percentile of the reranked searches' timings."""
+    c = {"full_searches": 0, "reranked": 0, "skipped_for_memory": 0,
+         "opened": {"searches": 0, "by_read": 0, "by_mark": 0},
+         "before": dict.fromkeys(BUCKETS, 0), "after": dict.fromkeys(BUCKETS, 0),
+         "moved_into_top": dict.fromkeys(TOPS, 0), "moved_out_of_top": dict.fromkeys(TOPS, 0),
+         "rerank_ms": {"median": 0, "p90": 0}}
+    lists, ms = {}, []
+    for sid, used, vec_top, rr_top, shown, timings, notes in db.execute(
+            "SELECT search_id, mode_used, vec_top, rr_top, shown, timings, notes FROM searches "
+            "WHERE mode='full' AND mode_used IN ('full','fast') ORDER BY search_id"):
+        c["full_searches"] += 1
+        if used == "full" and rr_top is not None:
+            c["reranked"] += 1
+            lists[sid] = ([v[0] for v in _json_of(vec_top, []) if isinstance(v, list) and v],
+                          _json_of(shown, []))
+            t = _json_of(timings, {}).get("rerank_ms")
+            if isinstance(t, (int, float)) and not isinstance(t, bool):
+                ms.append(int(t))
+        elif rr_top is None and SKIPPED_FOR_MEMORY in _json_of(notes, []):
+            c["skipped_for_memory"] += 1
+    first = {}
+    try:
+        for sid, doc in db.execute("SELECT search_id, doc_id FROM opens ORDER BY julianday(ts), rowid"):
+            if sid in lists and sid not in first:
+                first[sid] = (doc, "by_read")
+    except sqlite3.OperationalError as e:
+        if "no such table" not in str(e):
+            raise
+    for sid, ids in db.execute("SELECT search_id, doc_ids FROM outcomes WHERE inferred=0 AND outcome='used' "
+                               "AND doc_ids IS NOT NULL ORDER BY id"):
+        docs = _json_of(ids, [])
+        if sid in lists and sid not in first and docs:
+            first[sid] = (docs[0], "by_mark")
+    for sid, (doc, how) in first.items():
+        before, after = _place(doc, lists[sid][0]), _place(doc, lists[sid][1])
+        c["opened"]["searches"] += 1
+        c["opened"][how] += 1
+        c["before"][_bucket(before)] += 1
+        c["after"][_bucket(after)] += 1
+        for n in TOPS:
+            was, now = before is not None and before <= int(n), after is not None and after <= int(n)
+            if now and not was:
+                c["moved_into_top"][n] += 1
+            elif was and not now:
+                c["moved_out_of_top"][n] += 1
+    c["rerank_ms"] = {"median": _median_ms(ms), "p90": _p90_ms(ms)}
+    return c
+
+
+def reranker_lines(counts, rerank=None):
+    """The text report's reranker block, after the pairs and before the caveat: one line when this profile has no
+    reranker (rerank) and no search in the log was reranked, else the counts and the line on their bias."""
+    if not rerank and not counts["reranked"]:
+        return ["reranker on full searches: none ran (this profile has no reranker)"]
+
+    def places(d):
+        return "1st %d, 2nd-3rd %d, 4th-5th %d, 6th-20th %d, lower %d" % tuple(d[b] for b in BUCKETS)
+
+    into, out = counts["moved_into_top"], counts["moved_out_of_top"]
+    return ["reranker on full searches: %d reranked, %d skipped for memory; a result was read or marked used after "
+            "%d of them" % (counts["reranked"], counts["skipped_for_memory"], counts["opened"]["searches"]),
+            "  that result before reranking: " + places(counts["before"]),
+            "  and after:                    " + places(counts["after"]),
+            "  moved into the top 1, 3, 5: %d, %d, %d; out of it: %d, %d, %d"
+            % tuple([into[n] for n in TOPS] + [out[n] for n in TOPS]),
+            "  rerank time: median %d ms, 90th percentile %d ms" % (counts["rerank_ms"]["median"],
+                                                                   counts["rerank_ms"]["p90"]),
+            "  Results are read in the order shown, so these counts favour the reranker's order."]
+
+
+def share_profile():
+    """(tier name, embedder key, reranker key) as share_doc takes them: the tier's name as tiers.select reads the
+    profile, and the profile's models.embedder and models.reranker as written."""
+    from hayfind import tiers
+    return tiers.select(C.PROFILE)["tier_name"], C.SETTINGS.get("models.embedder"), C.SETTINGS.get("models.reranker")
+
+
+def share_doc(counts, version, tier, embedder, reranker):
+    """The document `--share FILE` writes, built from SHARE_KEYS and COUNT_KEYS alone: the contract and its version,
+    hayfind's version (X.Y.Z, else "other"), the tier's name (one of hayfind's, else "other"), the embedder and
+    reranker keys when they are hayfind's own models (else "other"; the reranker None for none), and every count
+    as a whole number. Nothing else of the log or the profile goes in."""
+    from hayfind import models as M
+    from hayfind import tiers
+
+    def own(key, rows):
+        return key if isinstance(key, str) and key in rows else "other"
+
+    doc = {"contract": SHARE_CONTRACT, "version": SHARE_VERSION,
+           "hayfind": version if isinstance(version, str) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
+           else "other",
+           "tier": own(tier, tiers.NAMES), "embedder": own(embedder, M.MODELS),
+           "reranker": None if reranker is None else own(reranker, M.RERANKERS)}
+    for key, inner in COUNT_KEYS:
+        doc[key] = int(counts[key]) if inner is None else {k: int(counts[key][k]) for k in inner}
+    return doc
+
+
+def write_share(doc, path):
+    """doc as JSON at path (ASCII, keys sorted, two-space indent), replacing a file that is there; OSError when it
+    can't be written (a missing folder, a folder)."""
+    text = json.dumps(doc, ensure_ascii=True, sort_keys=True, indent=2) + "\n"
+    with open(path, "w", encoding="ascii") as f:
+        f.write(text)
+
 
 def _sources_of(rows):
     """One group per installed source (sources.names()), then one per source the rows hold whose reader is
@@ -198,7 +366,7 @@ def build(db, min_found=C.MIN_FOUND, include_inferred=False, keep_rows=False):
     """keep_rows puts gather()'s per-search rows in rep["_rows"] for the PDF; main() drops it before storing."""
     cnt, rows = gather(db, include_inferred)
     rep = {"at": C.now_iso(), "counts": cnt, "min_found": min_found, "ready": cnt["replayed"] >= min_found,
-           "pairs": [], "verdicts": [], "reword_cosines": None}
+           "pairs": [], "verdicts": [], "reword_cosines": None, "reranker": reranker_counts(db)}
     groups = [("all", lambda r: True), (searchlog.OWNER_INITIATOR, lambda r: r["initiator"] == searchlog.OWNER_INITIATOR)]
     groups += [(s, (lambda s: lambda r: r["src"] == s)(s)) for s in _sources_of(rows)]
     for title, a, b, off in pairs():
@@ -327,6 +495,8 @@ def render(rep):
         lines += rep["verdicts"]
     else:
         lines.append("verdicts: not yet (below --min-found)")
+    if rep.get("reranker") is not None:
+        lines += [""] + reranker_lines(rep["reranker"], RERANK)
     lines += ["", caveat(rep)]
     if rep["reword_cosines"]:
         r = rep["reword_cosines"]
@@ -343,7 +513,12 @@ def main(argv=None):
     ap.add_argument("--mail-once", action="store_true", help="email once, the first time --min-found is reached "
                     "(the verdict, with the charts attached as a PDF)")
     ap.add_argument("--pdf", metavar="PATH", help="also write the charts as a PDF to PATH (a preview below --min-found)")
+    ap.add_argument("--share", metavar="FILE", help="write the reranker's counts to FILE for a test report, with "
+                    "hayfind's version, the tier and the model keys")
     a = ap.parse_args(argv)
+    if a.share == "-":                                  # a file only: stdout is the report's own
+        print("report: --share takes a file; stdout isn't offered", file=sys.stderr)
+        return 2
     try:
         db = searchlog.open_log()
     except FileNotFoundError as e:
@@ -353,6 +528,15 @@ def main(argv=None):
         rep = build(db, a.min_found, a.include_inferred, keep_rows=True)
         body = render(rep)
         mailed = 0
+        if a.share is not None:                         # written first: a FILE that can't be written stops the rest
+            from hayfind import __version__
+            try:
+                write_share(share_doc(rep["reranker"], __version__, *share_profile()), a.share)
+            except OSError as e:
+                print("report: --share %s can't be written (%s)" % (a.share, e.strerror or type(e).__name__),
+                      file=sys.stderr)
+                return 2
+            print("share: %s" % a.share, file=sys.stderr)
         if a.pdf:
             print("pdf: %s" % write_pdf(rep, a.pdf), file=sys.stderr)
         if a.mail_once and rep["ready"]:

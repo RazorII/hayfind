@@ -1046,7 +1046,8 @@ import json, os, sys
 H = os.environ["HAYFIND_HOME"]
 a = sys.argv[1:]
 with open(os.path.join(H, "calls.jsonl"), "a") as f:
-    f.write(json.dumps({"prog": "hayfind", "argv": a, "raw": os.environ.get("HAYFIND_APPLE_RAW")}) + "\n")
+    f.write(json.dumps({"prog": "hayfind", "argv": a, "raw": os.environ.get("HAYFIND_APPLE_RAW"),
+                        "job_run": os.environ.get("_HAYFIND_JOB_RUN")}) + "\n")
 if a[:1] == ["jobmeta"]:
     p = os.path.join(H, "jobmeta.json")
     d = json.load(open(p)) if os.path.exists(p) else {}

@@ -161,11 +161,15 @@ class TestSetTier(Base):
         self.assertEqual(out["tier_name"], "exact")
         self.assertIn("can't be read", out["notes"][0])
 
-    def test_the_embedder_option_and_its_note(self):
+    def test_the_embedder_option_and_no_note_about_code(self):
         p = self.w.write_profile({"contract": "profile", "contract_version": 1})
         out = self.w.json_cli(p, "profile", "set-tier", "small", "--embedder", "voyage-4-nano", "--json")
         self.assertEqual(json.loads(p.read_text())["models"]["embedder"], "voyage-4-nano")
-        self.assertEqual(out["notes"][0], "voyage-4-nano runs its repository's own Python code when it loads")
+        self.assertFalse([n for n in out["notes"] if "code" in n], out["notes"])
+        q = self.w.write_profile({"contract": "profile", "contract_version": 1}, name="q.json")
+        r = self.w.cli(q, "profile", "set-tier", "small", "--embedder", "voyage-4-nano")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse([x for x in (r.stdout + r.stderr).splitlines() if x.startswith("note:") and "code" in x])
         before = p.read_bytes()
         for args in (("large", "--embedder", "voyage-4-nano"), ("small", "--embedder", "nemotron3-8b"),
                      ("exact", "--embedder", "f2llm-v2-0.6b"), ("huge",), ("4",)):
