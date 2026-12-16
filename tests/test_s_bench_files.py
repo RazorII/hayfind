@@ -1144,8 +1144,35 @@ class TestThePublishedSet(SetChecks, Script):
             _SETS["published"] = B.load_set()
         return _SETS["published"]
 
+    def test_the_pins(self):
+        """The script pins this set: both data files are the pinned ones, generate writes the pinned documents, and
+        a stand-in is refused as another set."""
+        for pin in (B.TEXT_SHA256, B.QUESTIONS_SHA256, B.CORPUS_SHA256):
+            self.assertTrue(isinstance(pin, str) and re.fullmatch("[0-9a-f]{64}", pin), pin)
+        self.assertEqual(B.data_hashes(self.the_set()), ("match", None))
+        out = self.tmpdir() / "set"
+        line = B.generate(out)
+        self.assertEqual((line["corpus_sha256"], line["matches"]), (B.CORPUS_SHA256, True))
+        self.assertEqual(hashlib.sha256((out / "MANIFEST.json").read_bytes()).hexdigest(), B.CORPUS_SHA256)
+        with self.assertRaises(B.CheckFailed) as cm:
+            B.generate(self.tmpdir() / "o", write_data(self.tmpdir()), SMALL_PLAN)
+        self.assertEqual(str(cm.exception), "bench_files_text.json isn't the published one (its SHA-256 differs), so "
+                                            "the set isn't the published set")
+
+
+def set_pins_aside(case):
+    """For one test, the published set's pins as before they were set, so generate takes a stand-in."""
+    for name in ("TEXT_SHA256", "QUESTIONS_SHA256", "CORPUS_SHA256"):
+        patcher = mock.patch.object(B, name, None)
+        patcher.start()
+        case.addCleanup(patcher.stop)
+
 
 class TestGenerate(Script):
+    def setUp(self):
+        super().setUp()
+        set_pins_aside(self)
+
     def test_twice_the_same_bytes(self):
         data = write_data(self.tmpdir())
         a, b = self.tmpdir() / "a", self.tmpdir() / "b"
@@ -1155,7 +1182,7 @@ class TestGenerate(Script):
             self.assertEqual((a / name).read_bytes(), (b / name).read_bytes(), name)
         man = (a / "MANIFEST.json").read_bytes()
         self.assertEqual(la["corpus_sha256"], hashlib.sha256(man).hexdigest())
-        self.assertFalse(la["matches"])                     # nothing is pinned yet
+        self.assertFalse(la["matches"])                     # the pins are set aside here
         doc = json.loads(man)
         self.assertEqual(doc["set"], "hayfind-files-1")
         self.assertEqual([d["path"] for d in doc["documents"]], sorted(d["path"] for d in doc["documents"]))
@@ -1442,6 +1469,7 @@ class TestGrade(Script):
 
     def setUp(self):
         super().setUp()
+        set_pins_aside(self)
         self.out = self.tmpdir() / "set"
         B.generate(self.out, write_data(self.tmpdir()), SMALL_PLAN)
         self.key = json.loads((self.out / "key.json").read_text(encoding="utf-8"))["questions"]
