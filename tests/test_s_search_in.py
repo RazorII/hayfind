@@ -309,8 +309,21 @@ class TestServerChecksPaths(unittest.TestCase):
         self.assertEqual(self.srv._check_scope({"scope": b'{"paths": [""]}'})["error"], "bad-request")
 
     def test_a_scope_without_paths_or_with_none_passes(self):
-        for scope in ({}, {"paths": []}, {"paths": None}):
+        for scope in ({}, {"paths": []}, {"paths": None}, None):
             self.assertIsNone(self.srv._check_scope({"scope": scope}))
+        self.assertIsNone(self.srv._check_scope({}))
+
+    def test_a_scope_that_is_no_object_is_refused_never_read_as_every_source(self):
+        for bad in ([1], ["file"], 5, True, False, 0, [], 1.5):
+            err = self.srv._check_scope({"scope": bad})
+            self.assertEqual(err and err["error"], "bad-request", bad)
+            self.assertIn("scope is a JSON object", err["detail"], bad)
+
+    def test_the_search_ops_answer_bad_request_for_such_a_scope(self):
+        for bad in ([1], ["file"], 5, True, []):
+            for mode in ("exact", "full", "fast"):
+                r = self.srv._search({"v": 1, "op": "search", "query": "q", "mode": mode, "scope": bad})
+                self.assertEqual((r["ok"], r.get("error")), (False, "bad-request"), (bad, mode))
 
 
 class TestHistoryLine(unittest.TestCase):

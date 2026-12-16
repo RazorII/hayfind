@@ -282,6 +282,19 @@ def gpu_holder():
     return o
 
 
+def _folder_exists(folder):
+    """Whether the --in folder is there now, asked of the path resolve_in judged (as it normalises and resolves it:
+    guard._resolve), never of the string as typed: the kernel follows a link before a `..`, so `<root>/lnk/../x`
+    typed would stat inside whatever `lnk` points to, a credential store among them. A folder the guard refuses
+    has been refused by resolve_in already: nothing is stat'ed, nothing more is said."""
+    from hayfind import guard as G
+    p = os.path.normpath(os.path.abspath(C.nfc(os.path.expanduser(str(folder)))))
+    try:
+        return os.path.isdir(G._resolve(p, is_dir=True))
+    except G.Refused:
+        return True
+
+
 def cmd_search(a):
     query = C.nfc(" ".join(a.query)).strip()
     if not query:
@@ -294,7 +307,7 @@ def cmd_search(a):
         return die(EXIT_REFUSED if isinstance(e, C.FolderRefused) or "folder tag" in str(e) or "matches" in str(e)
                    else EXIT_USAGE, str(e))
     for folder in getattr(a, "in_folders", None) or []:
-        if not os.path.isdir(os.path.expanduser(str(folder))):     # accepted (its documents stay searchable), said
+        if not _folder_exists(folder):                 # accepted (its documents stay searchable), said
             print("note: --in %s: no such folder now; searching what the index holds under it" % folder,
                   file=sys.stderr)
     if not C.P.index_db.exists():

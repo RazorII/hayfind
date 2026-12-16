@@ -679,6 +679,8 @@ class Server(object):
             if not isinstance(scope, dict):
                 return {"ok": False, "error": "bad-request", "detail": "scope is a JSON object"}
             req["scope"] = scope
+        elif scope is not None and not isinstance(scope, dict):    # [1], 5, true, []: no object, never read as {}
+            return {"ok": False, "error": "bad-request", "detail": "scope is a JSON object"}
         if isinstance(scope, dict) and "tags" in scope:
             tags, ws = scope.get("tags"), scope.get("ws")
             if tags is not None and (not isinstance(tags, list) or not all(isinstance(t, str) for t in tags)):

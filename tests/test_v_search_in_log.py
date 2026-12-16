@@ -18,6 +18,8 @@ require_temp_home("test_v_search_in_log")
 import test_v_replay as RP               # noqa: E402  (its stubs, temp tree and index)
 from hayfind import common as C          # noqa: E402
 from hayfind import searchlog            # noqa: E402
+from hayfind import server               # noqa: E402
+import numpy as np                       # noqa: E402
 
 ROOT_THEN = "/Users/example/Then"
 
@@ -60,6 +62,27 @@ class ReplayLine(RP.Base):
             got, out = self.lines()
             want = ["replay: search %d keeps to --in a" % sid] if text == '{"paths": ["a", 1]}' else []
             self.assertEqual(got, want, text)
+
+
+class ByMeaningLogsFirstRoot(RP.Base):
+    """op_search's own log row (not the exact one's) records the first root a relative folder meant."""
+
+    def test_a_search_by_meaning_logs_the_first_root_with_a_relative_folder(self):
+        srv = server.Server("bind", None, None, 600, 5, 0, 0)
+        mx = mock.Mock(coverage=1.0, index_gen="3", vec_gen="1")
+        mx.top.return_value = ([], [])
+        srv.mx, srv.emb = mx, mock.Mock()
+        srv.emb.encode_queries.return_value = np.zeros((1, 4), dtype=np.float32)
+        with mock.patch.object(srv, "ensure_embedder", return_value=None), \
+                mock.patch.object(srv, "ensure_matrix", return_value=None), \
+                mock.patch.object(C, "FIRST_ROOT", Path(ROOT_THEN)):
+            for mode in ("fast", "full"):
+                r = srv.op_search({"query": "zebra crossing guide", "mode": mode, "initiator": "unknown",
+                                   "scope": {"sources": ["file"], "paths": ["Shared"]}})
+                self.assertTrue(r["ok"], r)
+                self.assertIsNotNone(r["search_id"], r)
+                row = [x for x in searchlog.recent(50) if x["search_id"] == r["search_id"]][0]
+                self.assertEqual(row["scope"], {"paths": ["Shared"], "first_root": ROOT_THEN}, mode)
 
 
 if __name__ == "__main__":
