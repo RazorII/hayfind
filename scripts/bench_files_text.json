@@ -1709,7 +1709,7 @@
     "Kriseledelsen i kommunen får jevnlig orientering om vannforsyningen.",
     "Leverandører av kjemikalier skal kunne levere også i en krise.",
     "Kommunen har oversikt over private brønner som kan brukes i en nødsituasjon.",
-    "Mattilsynet varsles ved hendelser som kan påvirke drikkevannet.",
+    "Tilsynsmyndigheten varsles ved hendelser som kan påvirke drikkevannet.",
     "Smitte gjennom drikkevann kan ramme mange mennesker samtidig.",
     "Godt vedlikehold er også god beredskap.",
     "Beredskapen skal dimensjoneres for hendelser som varer i flere døgn.",
@@ -1732,7 +1732,7 @@
     "Innbyggere, lag og foreninger har fått mulighet til å komme med innspill.",
     "Det ble holdt åpne møter i flere av bygdene.",
     "Innspillene fra høringen er oppsummert og kommentert i et eget vedlegg.",
-    "Statsforvalteren og Mattilsynet har gitt uttalelser til planforslaget.",
+    "Statlige og regionale myndigheter har gitt uttalelser til planforslaget.",
     "Planen skal sikre innbyggerne nok vann av god kvalitet.",
     "Planen skal bidra til god økologisk tilstand i vassdrag og sjø.",
     "Kommunen skal ha et robust og framtidsrettet ledningsnett.",
@@ -1942,7 +1942,7 @@
     "Flere små vannverk har ikke god nok vannbehandling.",
     "De minste vannverkene skal kobles til hovedvannverket der det er mulig.",
     "Private vannverk som forsyner mange husstander, må være registrert.",
-    "Mattilsynet fører tilsyn med vannverkene.",
+    "Vannverkene er underlagt statlig tilsyn.",
     "Kokevarsel sendes ut når det er fare for forurenset vann.",
     "Kokevarselet går som melding til alle som er registrert i området.",
     "Vannforbruket per innbygger har gått noe ned de siste årene.",
@@ -4482,8 +4482,8 @@
     "Strømprisen følger markedet og kan endre seg fra time til time.",
     "Måleren din leses av automatisk, så du trenger ikke sende inn målerstand.",
     "Nettleien betales til nettselskapet der du bor og kommer på en egen regning.",
-    "Med eFaktura får du regningen rett i nettbanken.",
-    "Med AvtaleGiro trekkes beløpet fra kontoen din på forfallsdagen.",
+    "Velger du elektronisk faktura, kommer regningen rett i nettbanken.",
+    "Med en fast betalingsavtale trekkes beløpet fra kontoen din på forfallsdagen.",
     "Husk å si fra i god tid hvis du skal flytte.",
     "På Min side kan du følge forbruket ditt time for time.",
     "Har du spørsmål om regningen, finner du svar på Min side.",
@@ -8192,7 +8192,7 @@
     "tariff": {
      "options": [
       "Standard Variable",
-      "Fixed Eskolva",
+      "Fixed Svevka",
       "Verdlow Tracker"
      ],
      "type": "choice"
@@ -9845,7 +9845,7 @@
      "options": [
       "Hotell Kaispeilet",
       "Brudespore gjestehus",
-      "Hotell Islommen"
+      "Hotell Haukugla"
      ],
      "type": "choice"
     },
@@ -14922,7 +14922,7 @@
     "paste": {
      "options": [
       "Mirchwala Kitchen",
-      "Yolvocombe Spice",
+      "Gevriwick Spice",
       "Ombercroft Kitchen"
      ],
      "type": "choice"
@@ -15707,7 +15707,7 @@
      "options": [
       "Gimmerdale Cabin",
       "Pinewhistle Lodge",
-      "Dirwecombe Cabin"
+      "Bivnathwaite Cabin"
      ],
      "type": "choice"
     },
@@ -24631,7 +24631,7 @@
     "hall": {
      "options": [
       "Lindeheim grendehus",
-      "Einstapetunet",
+      "Musøretunet",
       "Kusymreli samfunnshus"
      ],
      "type": "choice"
@@ -24694,7 +24694,7 @@
    "id": "X-NO-08",
    "lang": "no",
    "lines": [
-    "Fra: Fossekallvik VVS AS <tilbud@example.com>",
+    "Fra: Sothønevik VVS AS <tilbud@example.com>",
     "Til: hjemme@example.com",
     "Dato: {doc_date}",
     "Emne: Tilbud på oppussing av bad",
@@ -24720,7 +24720,7 @@
     "",
     "Med vennlig hilsen",
     "Tilbudsavdelingen",
-    "Fossekallvik VVS AS"
+    "Sothønevik VVS AS"
    ],
    "name_style": "descriptive",
    "path": "epost/tilbud-nytt-baderom.txt",
@@ -26074,7 +26074,7 @@
     "spud": {
      "options": [
       "Ashby Earlies",
-      "Tavolko Gold",
+      "Kvomik Gold",
       "Wexcombe Pink"
      ],
      "type": "choice"
@@ -27232,7 +27232,7 @@
      "options": [
       "Pellingrove Assembly Rooms",
       "Hobbelcombe Barn",
-      "the Pelnahurst Hall"
+      "the Nevrethorpe Hall"
      ],
      "type": "choice"
     }
@@ -27582,7 +27582,7 @@
      "options": [
       "Roadcrest Tour",
       "Gravelline Pro",
-      "Graxvol Plus"
+      "Tizven Plus"
      ],
      "type": "choice"
     }
@@ -32420,9 +32420,9 @@
     },
     "pumpmodel": {
      "options": [
-      "Tavolko Azolvik",
-      "Tavolko Jorvenka",
-      "Tavolko Lumvrek"
+      "Kvomik Azolvik",
+      "Kvomik Dutozin",
+      "Kvomik Lumvrek"
      ],
      "type": "choice"
     },
@@ -32658,7 +32658,7 @@
     "Årlig eiendomsskatt: {tax} kr",
     "Skatten deles i to like store terminer.",
     "Første termin forfaller {due1}, andre termin forfaller {due2}.",
-    "Giro med KID sendes for hver termin, eller du kan velge eFaktura i nettbanken.",
+    "Giro med KID sendes for hver termin, eller du kan velge elektronisk faktura i nettbanken.",
     {
      "page": true
     },
@@ -36556,7 +36556,7 @@
      "options": [
       "Bastion Three Star",
       "Wardline Plus",
-      "Ironclad Kolvarn",
+      "Sedvox Trovuk",
       "Tumbler Guard"
      ],
      "type": "choice"
