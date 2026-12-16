@@ -1531,6 +1531,37 @@ class TestGrade(Script):
         self.assertEqual(B.grade(self.out, p).split("\n")[4], "| All | 20 | 1 | 0.050 |")
 
 
+class TestTheRuleOnNumbers(Script):
+    """grade's rule on numbers: the separators come out only inside a number written in groups of three digits, two
+    numbers side by side stay two, and a form inside another number isn't kept."""
+
+    def test_normalise_joins_only_a_number_written_in_groups(self):
+        for text, want in (("2,318.40", "2318.40"), ("2 318.40", "2318.40"), ("2" + chr(0xA0) + "318,40", "2318,40"),
+                           ("1 234 567", "1234567"), ("1,234,567", "1234567"),
+                           ("In March 2025 750 kWh", "in march 2025 750 kwh"), ("Q3 750 kWh", "q3 750 kwh"),
+                           ("Model M4 318,40 kr", "model m4 318,40 kr")):
+            self.assertEqual(B.normalise(text), want, text)
+
+    def test_a_number_beside_another_number_is_kept(self):
+        d = dt.date
+        for text, forms in (("In March 2025 750 kWh were used", B.number_forms(750)),
+                            ("In March 2025, 750 kWh", B.number_forms(750)), ("Q3 750 kWh", B.number_forms(750)),
+                            ("Model M4 318,40 kr", B.amount_forms(31840)),
+                            ("Totalt 2 318,40 kr", B.amount_forms(231840)), ("2,318.40", B.amount_forms(231840)),
+                            ("1 234 567 kroner", B.number_forms(1234567)), ("It weighs 42 kg.", B.number_forms(42)),
+                            ("It was 42.", B.number_forms(42)), ("42, then 7", B.number_forms(42)),
+                            ("(42)", B.number_forms(42)), ("14.03.2025", B.date_forms(d(2025, 3, 14))),
+                            ("2025-03-14", B.date_forms(d(2025, 3, 14)))):
+            self.assertTrue(B.holds(text, forms), text)
+
+    def test_a_form_inside_another_number_is_not_kept(self):
+        for text, forms in (("Totalt 1 436,42 kr", B.number_forms(42)), ("42,50 kr", B.number_forms(42)),
+                            ("42.50", B.number_forms(42)), ("kl. 14.42", B.number_forms(42)),
+                            ("1 318,40", B.amount_forms(31840)), ("2025750", B.number_forms(750)),
+                            ("14.03.2025", B.month_forms(2025, 3))):
+            self.assertFalse(B.holds(text, forms), text)
+
+
 class TestCombine(Script):
     """combine: the one published file of several runs (refusals as test_s_bench_scifact's), and table reading it."""
 
