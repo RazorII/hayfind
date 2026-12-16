@@ -175,9 +175,9 @@ SET_NAME = "hayfind-files-1"  # every keyed choice hashes this first: a new set 
 TEXT_FILE, QUESTIONS_FILE = "bench_files_text.json", "bench_files_questions.json"
 # The published set, pinned once its texts and questions are frozen: the two data files' SHA-256 and the SHA-256 of
 # the manifest generate writes. None until then: a run is then never on the published set.
-TEXT_SHA256 = None
-QUESTIONS_SHA256 = None
-CORPUS_SHA256 = None
+TEXT_SHA256 = "8b5db41f580a8d5ebd11611b297b4d8fb8af14c15d2454b72a0ba38b6165e7a4"
+QUESTIONS_SHA256 = "0c0fd5e8aae80ec7732bb3ab035c5f2fadc8d6680df950ae8e75b8276ec5126e"
+CORPUS_SHA256 = "ac962ebdc99b435380b5144d3739d7259816d2818fd94fcdf3e1fa74414e8acd"
 
 # The plan (qset.md section 5): questions per kind and pair (the question's language, then the document's), per
 # kind and format, the deep questions' two depth bands, and the 30 chat questions per kind and question language.
