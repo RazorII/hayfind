@@ -36,7 +36,12 @@ from hayfind import redact as X            # noqa: E402
 RED = "[redacted: card-number]"
 COMPOUNDS = ("bankkort", "betalingskort", "betalkort", "dankort", "debetkort", "kortnummer", "kreditkort",
              "kredittkort")
-BEFORE = tuple(w for w in X.CARD_WORDS if w not in COMPOUNDS)
+# main's 17 words before 0.1.6, written out rather than read from the code under test, so a word dropped or one
+# not approved fails here
+MAIN_WORDS = ("card", "visa", "mastercard", "amex", "credit", "debit", "kreditkarte", "karte", "kártya",
+              "carte", "tarjeta", "carta", "cartão", "cartões", "cartoes", "kaart",
+              "\u0e1a\u0e31\u0e15\u0e23")
+BEFORE = MAIN_WORDS
 
 # The line a card's number is written on, for each compound: {} is the number.
 LINES = (
@@ -99,8 +104,8 @@ def has_card_word(text, words):
 
 class TestTheCompounds(unittest.TestCase):
     def test_the_compounds_are_card_words_and_kort_alone_is_not(self):
-        for w in COMPOUNDS:
-            self.assertIn(w, X.CARD_WORDS)
+        self.assertEqual(len(MAIN_WORDS), 17)
+        self.assertEqual(X.CARD_WORDS, MAIN_WORDS[:-1] + COMPOUNDS + MAIN_WORDS[-1:])   # nothing else added or dropped
         self.assertNotIn("kort", X.CARD_WORDS)
         self.assertEqual(len(set(X.CARD_WORDS)), len(X.CARD_WORDS))
         for w in X.CARD_WORDS:
