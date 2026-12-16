@@ -78,6 +78,7 @@ from pathlib import Path
 from hayfind import common as C  # noqa: E402
 from hayfind import gpu as gpu_lock  # noqa: E402
 from hayfind import models as M  # noqa: E402
+from hayfind import statefolder as SF  # noqa: E402
 
 PROTO = 1
 GPU_WAIT_S = 90
@@ -277,8 +278,9 @@ def exact_only_profile(models=None):
 
 def _try_lock(path):
     """The lock file at `path` held (an fd), or None while another process holds it: run/collect.lock (a
-    collect) or run/pages.lock (a page fetch)."""
-    C.P.run.mkdir(mode=0o700, parents=True, exist_ok=True)
+    collect) or run/pages.lock (a page fetch). Makes run/ as the other commands do, never the state folder itself:
+    without it, statefolder.Missing and nothing made."""
+    SF.make(C.P.run, C.HOME)
     fd = os.open(str(path), os.O_RDWR | os.O_CREAT, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -659,6 +661,14 @@ class Server(object):
         the scope names must be an installed reader's name or alias, or a source the index holds whose reader
         is gone (its documents stay searchable); an alias is given as its reader's name."""
         scope = req.get("scope")
+        if isinstance(scope, (str, bytes)):            # Scope.from_json takes a JSON string too: check what it holds
+            try:
+                scope = json.loads(scope)
+            except ValueError:
+                scope = None
+            if not isinstance(scope, dict):
+                return {"ok": False, "error": "bad-request", "detail": "scope is a JSON object"}
+            req["scope"] = scope
         if isinstance(scope, dict) and "tags" in scope:
             tags, ws = scope.get("tags"), scope.get("ws")
             if tags is not None and (not isinstance(tags, list) or not all(isinstance(t, str) for t in tags)):
@@ -669,6 +679,13 @@ class Server(object):
             if tags and not ws:
                 scope["ws"] = list(tags)
             req["scope"] = scope
+        paths = scope.get("paths") if isinstance(scope, dict) else None
+        if paths is not None:
+            if not isinstance(paths, list) or not all(isinstance(p, str) and p != "" for p in paths):
+                return {"ok": False, "error": "bad-request",
+                        "detail": "scope.paths is a list of folders, none empty"}
+            if paths != [C.nfc(p) for p in paths]:
+                req["scope"] = dict(scope, paths=[C.nfc(p) for p in paths])
         return self._check_sources(req)
 
     def _check_sources(self, req):
@@ -933,6 +950,7 @@ class Server(object):
                 notes.append("not logged: %s" % type(e).__name__)
                 C.log_event("server_log_failed", error="%s: %s" % (type(e).__name__, e))
         return {"ok": True, "search_id": search_id, "mode_used": mode_used, "notes": notes, "timings": timings,
+                "paths": list(scope.paths),
                 "index": {"coverage": round(mx.coverage, 4), "index_gen": mx.index_gen, "vec_gen": mx.vec_gen},
                 "results": results}
 
@@ -964,7 +982,7 @@ class Server(object):
             notes.append("exact: no phrase matched; ranked by the query's words (bm25)")
         total_ms = int((time.time() - t0) * 1000)
         resp = {"ok": True, "search_id": None, "mode_used": "exact", "notes": notes, "timings": {"total_ms": total_ms},
-                "index": {"index_gen": index_gen}, "results": results}
+                "index": {"index_gen": index_gen}, "paths": list(scope.paths), "results": results}
         if req.get("log", True):
             try:                                                  # a log failure never hides the answer
                 from hayfind import searchlog
@@ -985,7 +1003,9 @@ class Server(object):
         """One document: the documents row (extra parsed), its tags, its chunks (one, with `chunk`), its quality
         flags and its reader's source object. `doc_id` takes anything resolve_doc does (a doc id, a path, a URL, a
         session or its prefix). A document that doesn't match, or that the asker may not see, is {"ok": true,
-        "doc": null} alike."""
+        "doc": null} alike. For the owner, unless `log` is false, the read is kept with the search of the same
+        `asker` and `session_id` that showed the document (searchlog.record_open); a show that names no asker keeps
+        none, and a log that can't take it never fails the read."""
         ref = req.get("doc_id")
         if not isinstance(ref, str) or not ref.strip():
             return {"ok": False, "error": "bad-request", "detail": "show takes a doc_id"}
@@ -1019,6 +1039,13 @@ class Server(object):
                 d[field] = obj
         finally:
             db.close()
+        if owner and "asker" in req and req.get("log", True):
+            try:                                                  # a log failure never fails the read
+                from hayfind import searchlog
+                searchlog.record_open(doc, str(req.get("asker") or "cli"), req.get("session_id") or None)
+            except Exception as e:                                # noqa: BLE001
+                traceback.print_exc()
+                C.log_event("server_log_failed", error="%s: %s" % (type(e).__name__, e))
         return {"ok": True, "doc": d}
 
     def op_mark(self, req, owner=True):

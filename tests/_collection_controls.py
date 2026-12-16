@@ -402,14 +402,14 @@ class CollectionChecks(object):
         finally:
             db.close()
         rc, res, err = self.w.collect()
-        self.assertEqual((rc, res["ok"], res["access.convo"]), (1, False, "missing"))
+        self.assertEqual((rc, res["ok"], res["access.convo"]), (6, False, "missing"))
         self.assertEqual(self.w.alerts(), ["permission"])
         self.assertIn("convo:s-1", self.w.docs())       # nothing of it deleted
 
     def test_a_named_root_that_is_missing_fails_the_run(self):
         self.w.profile({"roots": [str(Path(self.tmp) / "not-there")]})
         rc, res, err = self.w.collect()
-        self.assertEqual((rc, res["ok"], res["access.file"]), (1, False, "missing"))
+        self.assertEqual((rc, res["ok"], res["access.file"]), (6, False, "missing"))
         self.assertEqual(self.w.alerts(), ["permission"])
 
     def test_no_root_reads_nothing_and_is_ok(self):
@@ -440,7 +440,7 @@ class CollectionChecks(object):
         os.chmod(str(deep), 0)                           # the read reached it: refused there, denied
         self.addCleanup(os.chmod, str(deep), 0o600)
         rc, res, err = self.w.collect()
-        self.assertEqual((rc, res["ok"], res["access.file"]), (1, False, "denied"))
+        self.assertEqual((rc, res["ok"], res["access.file"]), (6, False, "denied"))
         self.assertEqual(self.w.docs(), ["file:one/two/three/notes.txt"])
 
     def test_a_root_with_nothing_readable_is_ok(self):
@@ -459,7 +459,7 @@ class CollectionChecks(object):
         os.chmod(str(root / "MARK.md"), 0)               # the one real read is the marker's: refused, denied
         self.addCleanup(os.chmod, str(root / "MARK.md"), 0o600)
         rc, res, err = self.w.collect()
-        self.assertEqual((rc, res["ok"], res["access.file"]), (1, False, "denied"))
+        self.assertEqual((rc, res["ok"], res["access.file"]), (6, False, "denied"))
         self.assertEqual(len(self.w.docs()), 2)          # nothing deleted
         self.w.profile({"roots": [str(root)]})           # no marker named: the first file the walk finds
         os.chmod(str(root / "MARK.md"), 0o600)
@@ -683,7 +683,7 @@ class CollectionChecks(object):
             rc, res, err = self.w.collect()
         finally:
             os.chmod(str(one), 0o700)
-        self.assertEqual((rc, res["ok"], res["access.file"]), (1, False, "denied"), err[-2000:])
+        self.assertEqual((rc, res["ok"], res["access.file"]), (6, False, "denied"), err[-2000:])
         self.assertEqual(self.w.alerts(), ["permission"])
         shutil.rmtree(str(one))                                     # the first root missing: the others still read
         (two / "new.md").write_text(TEXT, encoding="utf-8")
@@ -695,7 +695,7 @@ class CollectionChecks(object):
         self.assertEqual(self.w.docs(), sorted(["file:a.md", "file:" + str(two / "new.md")]))
         shutil.rmtree(str(two))                                     # no root left: the source fails, as one root does
         rc, res, err = self.w.collect()
-        self.assertEqual((rc, res["ok"], res["access.file"]), (1, False, "missing"))
+        self.assertEqual((rc, res["ok"], res["access.file"]), (6, False, "missing"))
         self.assertEqual(len(self.w.docs()), 2)
 
     # ------------------------------------------------------------------ the zone and the runs

@@ -1,7 +1,8 @@
 """test_v_bench_scifact.py - scripts/bench_scifact.py's whole run, end to end through hayfind's real command line with
 fake models (HAYFIND_FAKE_MODELS=1), on a three-abstract stand-in corpus in a temp test home: collect, embed twice
-(two builds), the full and fast search phases with their cold first search, the idle server's memory, the result
-file and the answers files, and no server left running afterwards.
+(two builds), the full, fast and exact search phases with their cold first search, the idle server's memory, the
+fused list of the fast and exact lists, the result file and the answers files, and no server left running
+afterwards.
 
     scripts/run-tests.sh test_v_bench_scifact
 
@@ -21,6 +22,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from _harness import PKG             # noqa: E402  (puts the package on sys.path; work tree or deploy)
 
@@ -60,6 +62,7 @@ class TestTheWholeRun(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = Path(tempfile.mkdtemp(prefix="bv-", dir="/tmp"))
+        cls.addClassCleanup(shutil.rmtree, str(cls.tmp), ignore_errors=True)
         data = cls.tmp / "data"
         data.mkdir()
         files = {"corpus.jsonl": "".join(B.canonical_line(r) for r in CORPUS).encode("utf-8"),
@@ -91,10 +94,6 @@ class TestTheWholeRun(unittest.TestCase):
         env = cls.runner.env()
         subprocess.run(cls.runner.hayfind("server", "stop"), env=env, capture_output=True, timeout=60, cwd=str(cls.tmp))
 
-    @classmethod
-    def tearDownClass(cls):
-        shutil.rmtree(str(cls.tmp), ignore_errors=True)
-
     def test_the_result_file(self):
         r = json.loads((self.out / "result.json").read_text(encoding="utf-8"))
         self.assertEqual(r["contract"], "hayfind-bench-scifact")
@@ -124,13 +123,14 @@ class TestTheWholeRun(unittest.TestCase):
 
     def test_the_search_phases(self):
         s = self.result["search"]
-        self.assertEqual(sorted(s), ["fast", "full"])
+        self.assertEqual(sorted(s), ["exact", "fast", "full"])
         self.assertEqual(s["full"]["queries"], 2)
         self.assertEqual(s["full"]["reranked_top20"], 2)
         self.assertEqual(s["full"]["modes_used"], {"full": 2})
         self.assertEqual(s["fast"]["modes_used"], {"fast": 2})
+        self.assertEqual(s["exact"]["modes_used"], {"exact": 2})
         for ph in s.values():
-            for k in ("ndcg@10", "recall@10", "recall@50"):
+            for k in ("ndcg@10", "recall@10", "recall@50", "mrr@10"):
                 self.assertGreaterEqual(ph["quality"][k], 0.0)
                 self.assertLessEqual(ph["quality"][k], 1.0)
             self.assertEqual(ph["quality"]["recall@50"], 1.0)            # three documents: every one comes back
@@ -142,6 +142,20 @@ class TestTheWholeRun(unittest.TestCase):
         answers = (self.out / "answers-full.jsonl").read_text(encoding="utf-8").splitlines()
         self.assertEqual(sorted(json.loads(answers[0])["ranked"]), ["11", "22", "33"])
 
+    def test_the_fused_list(self):
+        f = self.result["fused"]
+        self.assertNotIn("fused", self.result["search"])
+        self.assertEqual(f["of"], "fast")                                   # tier large has a reranker
+        fast = B.read_answers(self.out / "answers-fast.jsonl")
+        exact = B.read_answers(self.out / "answers-exact.jsonl")
+        fused = B.read_answers(self.out / "answers-fused.jsonl")
+        self.assertEqual(sorted(fused), ["1", "2"])
+        for qid, ranked in fused.items():
+            self.assertEqual(ranked, B.fuse(fast[qid], exact.get(qid, [])))
+        _c, _q, qrels, _m = B.load_data(self.a.data)
+        self.assertEqual(f, B.fused_result("fast", fused, qrels))
+        self.assertEqual(sorted(f["quality"]), ["mrr@10", "ndcg@10", "recall@10", "recall@50"])
+
     def test_no_server_is_left(self):
         self.assertIsNone(self.runner.server_pid(self.runner.env()))
 
@@ -149,6 +163,35 @@ class TestTheWholeRun(unittest.TestCase):
         _c, _q, qrels, _m = B.load_data(self.a.data)
         means, _per = B.score_rankings(B.read_answers(self.out / "answers-fast.jsonl"), qrels)
         self.assertEqual(means, self.result["search"]["fast"]["quality"])
+
+
+@unittest.skipUnless(B is not None, "scripts/ is only in a work tree")
+@unittest.skipUnless(store_extra(), "the run's embed and server need the store extra")
+@unittest.skipUnless(gitleaks(), "collect needs gitleaks")
+class TestTheClassFolderGoesWhenARunFails(unittest.TestCase):
+    """The whole run's class above, its run made to raise: its folder in /tmp is removed all the same."""
+
+    def test_a_run_that_raises_leaves_no_folder_behind(self):
+        made, real_mkdtemp = [], tempfile.mkdtemp
+
+        def mkdtemp(*a, **k):
+            made.append(real_mkdtemp(*a, **k))
+            return made[-1]
+
+        def run(self):
+            raise RuntimeError("an invented failure partway through a run")
+
+        self.addCleanup(lambda: [shutil.rmtree(p, ignore_errors=True) for p in made])
+        result = unittest.TestResult()
+        suite = unittest.TestSuite([TestTheWholeRun("test_the_result_file")])
+        with mock.patch.object(tempfile, "mkdtemp", mkdtemp), mock.patch.object(B.Runner, "run", run):
+            suite.run(result)
+        self.assertEqual(result.testsRun, 0)
+        self.assertEqual(len(result.errors), 1)
+        self.assertIn("an invented failure partway through a run", result.errors[0][1])
+        folders = [p for p in made if os.path.basename(p).startswith("bv-")]
+        self.assertEqual(len(folders), 1, made)
+        self.assertFalse(os.path.exists(folders[0]), "the class's folder stayed in /tmp after a run raised")
 
 
 if __name__ == "__main__":

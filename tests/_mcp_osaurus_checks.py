@@ -92,6 +92,7 @@ class OsaurusKeysChecks(M._Base):
         self.cmd.parent.mkdir()
         self.cmd.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         os.chmod(str(self.cmd), 0o755)
+        M.owners_profile(self, self.dir)          # osaurus there already: connect writes nothing on stderr
 
     def documents(self):
         """[(what, text)]: osaurus_document's text, then what `hayfind mcp connect osaurus` prints."""

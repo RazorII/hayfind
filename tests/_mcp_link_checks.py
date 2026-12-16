@@ -978,7 +978,7 @@ class _Children(_Temp):
     def initialize(self, ch):
         ch.send(M.req("initialize", "init", {"protocolVersion": "2025-06-18"}))
         m, mono, _ = ch.answer("init", timeout=20)
-        self.assertEqual(m["result"]["capabilities"], {"tools": {"listChanged": False}})
+        self.assertEqual(m["result"]["capabilities"], {"tools": {"listChanged": True}})
         return mono - ch.started
 
 

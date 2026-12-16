@@ -35,6 +35,7 @@ from pathlib import Path
 
 from hayfind import common as C  # noqa: E402
 from hayfind import tiers as T  # noqa: E402
+from hayfind import voyage_model  # noqa: E402
 
 # A search never touches the network, and nothing here may download: the weights come only through
 # `hayfind setup --models` (setup's models step, which never imports this module).
@@ -51,10 +52,11 @@ F2_Q = "Instruct: Given a question, retrieve passages that can help answer the q
 VOYAGE_Q = "Represent the query for retrieving supporting documents: "
 VOYAGE_D = "Represent the document for retrieval: "
 
-# One row per embedder: repository, pinned revision, prompts, dimensions; remote_code=True when the model loads
-# with trust_remote_code (its repository's own Python code runs at load); moved_from, a repository id the hub now
-# redirects to `id` (the bench's rows keep the old one). The token cap and padding are C.MAX_TOKENS and
-# C.PAD_MULTIPLE, the dtype the profile's (dtype_for); all of them are in the lock.
+# One row per embedder: repository, pinned revision, prompts, dimensions; own_class=True when the model class is
+# hayfind's own copy (voyage_model.py) instead of the one its repository ships as code (no row loads with
+# trust_remote_code); moved_from, a repository id the hub now redirects to `id` (the bench's rows keep the old one).
+# The token cap and padding are C.MAX_TOKENS and C.PAD_MULTIPLE, the dtype the profile's (dtype_for); all of them
+# are in the lock.
 MODELS = {
     "nemotron3-8b": dict(id="nvidia/Nemotron-3-Embed-8B-BF16", rev="d1f2f25730bbd775b99b29185134bc86653bf2d1",
                          q="query: ", d="passage: ", dim=4096),
@@ -63,7 +65,7 @@ MODELS = {
     "f2llm-v2-0.6b": dict(id="codefuse-ai/F2LLM-v2-0.6B", rev="8786315a8711c242ee03ec67c74dd9ad0a61e2cf",
                           q=F2_Q, d="", dim=1024),
     "voyage-4-nano": dict(id="MongoDB/voyage-4-nano", rev="433ece5e27a1611e9360dd7134ecaaf79fb3681d",
-                          q=VOYAGE_Q, d=VOYAGE_D, dim=2048, remote_code=True, moved_from="voyageai/voyage-4-nano"),
+                          q=VOYAGE_Q, d=VOYAGE_D, dim=2048, own_class=True, moved_from="voyageai/voyage-4-nano"),
 }
 RERANKERS = {"nemotron35-rerank-8b": dict(id="nvidia/Nemotron-3.5-Rerank-8B-BF16",
                                           rev="f88f8d9104726747791283ab156d2fcdb29e90a7")}
@@ -779,7 +781,9 @@ class Embedder:
     """A pinned SentenceTransformer, loaded as bench.load_model does, from its space's lock (lock_row: the
     model, revision, prompts and dtype the space was built with; bf16, or fp16 where the profile's tier says
     so) on MPS, max_seq_length capped at the lock's token cap (1024), inputs padded to its multiple (64; caps
-    the MPS buffer shapes). A row with remote_code loads with trust_remote_code."""
+    the MPS buffer shapes). No load runs code from the model's repository: trust_remote_code is always off, a row
+    with own_class gets its model class from voyage_model through sentence-transformers' module_classes, and
+    _check_own_class and _no_repository_code check what loaded."""
 
     def __init__(self, key):
         from sentence_transformers import SentenceTransformer
@@ -793,9 +797,17 @@ class Embedder:
         self.dtype = lk["dtype"]
         folder, dtype = _pinned_folder(key), _torch_dtype(self.dtype)
         with _load_folder():
-            self.model = SentenceTransformer(folder, revision=self.row["rev"], device=self.device,
-                                             local_files_only=True, trust_remote_code=bool(self.row.get("remote_code")),
-                                             model_kwargs={"dtype": dtype})
+            if self.row.get("own_class"):
+                self.model = SentenceTransformer._load_with_module_classes(
+                    folder, {voyage_model.MODULE_TYPE: voyage_model.transformer_module()}, revision=self.row["rev"],
+                    device=self.device, local_files_only=True, trust_remote_code=False, model_kwargs={"dtype": dtype})
+            else:
+                self.model = SentenceTransformer(folder, revision=self.row["rev"], device=self.device,
+                                                 local_files_only=True, trust_remote_code=False,
+                                                 model_kwargs={"dtype": dtype})
+        if self.row.get("own_class"):
+            _check_own_class(self.model, self.row["dim"])
+        _no_repository_code()
         cap = int(lk["max_tokens"])
         self.model.max_seq_length = min(cap, self.model.max_seq_length or cap)
         mod = self.model[0]
@@ -852,9 +864,10 @@ class Reranker:
         folder, dtype = _pinned_folder(key), _torch_dtype(DTYPE)
         with _load_folder():
             self.model = CrossEncoder(folder, revision=self.row["rev"], device=self.device,
-                                      max_length=1024, trust_remote_code=self.row.get("remote_code", False),
+                                      max_length=1024, trust_remote_code=False,
                                       local_files_only=True,
                                       model_kwargs={"dtype": dtype})
+        _no_repository_code()
         self.load_s = time.time() - t0
 
     def score(self, query, passages, batch_size=C.ENCODE_BATCH):
@@ -868,6 +881,29 @@ class Reranker:
         self.model = None
         gc.collect()
         mps_flush()
+
+
+# What transformers imports a model repository's own code as (transformers_modules.<repository>.<file>).
+REPOSITORY_CODE = "transformers_modules."
+
+
+def _no_repository_code():
+    """RuntimeError, naming the module, when any of a model repository's own code is imported in this process.
+    Every Embedder and Reranker load ends with it, so no load runs repository code unseen."""
+    got = sorted(n for n in list(sys.modules) if n.startswith(REPOSITORY_CODE))
+    if got:
+        raise RuntimeError(got[0])
+
+
+def _check_own_class(model, dim):
+    """RuntimeError unless the SentenceTransformer `model` holds voyage_model.model_class() itself, with a head `dim`
+    wide and no layer's attention causal (the class's own post_init sets every one to False)."""
+    inner = getattr(model[0], "auto_model", None)
+    head = getattr(getattr(inner, "linear", None), "out_features", None)
+    layers = list(getattr(getattr(inner, "model", None), "layers", None) or [])
+    causal = sorted(set(repr(getattr(getattr(x, "self_attn", None), "is_causal", None)) for x in layers))
+    if type(inner) is not voyage_model.model_class() or head != int(dim) or causal != ["False"]:
+        raise RuntimeError("%s.%s" % (type(inner).__module__, type(inner).__qualname__), head, causal)
 
 
 def _encode_in_calls(encode, texts, dim, on_batch):
@@ -990,10 +1026,12 @@ def load_reranker(key=None):
 def sanity(emb):
     """(ok, scores): each SANITY_Q must rank its own SANITY_D first (in all four languages), and the vectors must have
     the lock's dim and token cap. A broken load fails here instead of filling an index with noise."""
-    s = emb.encode_queries(SANITY_Q) @ emb.encode_docs(SANITY_D).T
+    q = emb.encode_queries(SANITY_Q)
+    s = q @ emb.encode_docs(SANITY_D).T
     ok = all(int(s[i].argmax()) == i for i in range(len(SANITY_Q)))
     want = lock_row(emb.key)
-    if s.shape != (len(SANITY_Q), len(SANITY_D)) or emb.dim != want["dim"] or emb.max_tokens != want["max_tokens"]:
+    if s.shape != (len(SANITY_Q), len(SANITY_D)) or q.shape[1] != want["dim"] or emb.dim != want["dim"] \
+            or emb.max_tokens != want["max_tokens"]:
         ok = False
     return ok, [[round(float(x), 3) for x in row] for row in s]
 

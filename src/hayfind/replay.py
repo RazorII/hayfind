@@ -115,13 +115,17 @@ class Table:
         import numpy as np
         from hayfind import sources as S
         rows = idx.execute("SELECT c.chunk_id, c.text_hash, c.doc_id, d.source, c.ts, d.born, "
-                           "COALESCE(c.date, d.date) FROM chunks c JOIN documents d ON d.doc_id = c.doc_id").fetchall()
+                           "COALESCE(c.date, d.date), d.path FROM chunks c JOIN documents d ON d.doc_id = c.doc_id").fetchall()
         self.chunk_id = np.array([r[0] for r in rows], dtype=np.int64)
         self.text_hash = [r[1] for r in rows]
         docs = sorted({r[2] for r in rows})
         self.doc_index = {d: i for i, d in enumerate(docs)}
         self.docs = docs
         self.doc = np.array([self.doc_index[r[2]] for r in rows], dtype=np.int64)
+        first = {}
+        for r in rows:
+            first.setdefault(r[2], (r[3], r[7]))
+        self.doc_paths = [first[d][1] if first[d][0] == "file" and first[d][1] else None for d in docs]   # for --in
         self.sources = tuple(S.code_order(set(r[3] for r in rows)))
         self.source_code = {s: i for i, s in enumerate(self.sources)}
         self.source = np.array([self.source_code[r[3]] for r in rows], dtype=np.int64)
@@ -157,6 +161,10 @@ class Table:
             for t in scope.ws:
                 keep |= self.tags.get(C.nfc(t), set())
             m &= np.isin(self.doc, sorted(keep))
+        if scope.paths:
+            folders = tuple(scope.paths)
+            ok = np.array([C.in_folder_hit(p, folders) for p in self.doc_paths], dtype=bool)
+            m &= ok[self.doc]
         # The same semantics as the server's mask (embed.Matrix.mask): an undated chunk never passes
         # --until, and an excluded session may be given by its 8-character prefix.
         if scope.since:

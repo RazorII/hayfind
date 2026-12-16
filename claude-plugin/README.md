@@ -13,7 +13,7 @@ It searches by meaning, so you can describe what you remember rather than guess 
 ## What the plugin runs and connects to
 
 - **The plugin is one skill**: instructions that tell Claude how to use the `hayfind` command. It has no hooks, no MCP servers and no background processes of its own.
-- **It runs one command, `hayfind`**, MIT licensed, source at [github.com/RazorII/hayfind](https://github.com/RazorII/hayfind): `search`, `show`, `mark`, `history` and `doctor`. Claude installs or sets hayfind up only when you say yes.
+- **It runs one command, `hayfind`**, MIT licensed with one file under the Apache License 2.0, source at [github.com/RazorII/hayfind](https://github.com/RazorII/hayfind): `search`, `show`, `mark`, `history` and `doctor`. Claude installs or sets hayfind up only when you say yes.
 - **Searching never goes online.** The index, the model and the search log are on your Mac, and only your own user account can read the log back.
 - **Only installing and setting up hayfind downloads**, from these hosts and no others:
   - Installing hayfind: the release's wheel from `github.com`, which sends the file from `release-assets.githubusercontent.com`, checked against the SHA-256 written into the skill before uv installs it. When the Mac has no Python 3.14 uv can use, uv downloads one from `releases.astral.sh`, Astral's mirror of the Python builds, and only if that fails from `github.com` and `release-assets.githubusercontent.com`.
@@ -40,7 +40,7 @@ claude plugin install hayfind@razorii
 hayfind itself, if it isn't on the Mac yet (it needs [uv](https://docs.astral.sh/uv/)), pinned to the release this plugin belongs to and checked against its SHA-256 before uv installs it, with gitleaks and poppler, then set up with a folder to index (`~/Notes` stands for one of yours, and it must exist already):
 
 ```
-mkdir -p ~/.local/bin && curl -fsSL -o ~/.local/bin/hayfind-0.1.4-py3-none-any.whl https://github.com/RazorII/hayfind/releases/download/v0.1.4/hayfind-0.1.4-py3-none-any.whl && echo "f0ee2f1ae686bfd5e74dd3fa89b62a4944f4647f8b2e816ceca3cfa17b41e582  $HOME/.local/bin/hayfind-0.1.4-py3-none-any.whl" | shasum -a 256 -c - && uv tool install --python 3.14 ~/.local/bin/hayfind-0.1.4-py3-none-any.whl && { rm -f ~/.local/bin/hayfind-0.1.4-py3-none-any.whl; true; } || { rm -f ~/.local/bin/hayfind-0.1.4-py3-none-any.whl; echo "Nothing was installed."; false; }
+mkdir -p ~/.local/bin && curl -fsSL -o ~/.local/bin/hayfind-0.1.5-py3-none-any.whl https://github.com/RazorII/hayfind/releases/download/v0.1.5/hayfind-0.1.5-py3-none-any.whl && echo "46f4442471ea9f0625343a65ecd94d33a4e5db9bb09e960f5f9b12b3c6e09379  $HOME/.local/bin/hayfind-0.1.5-py3-none-any.whl" | shasum -a 256 -c - && uv tool install --python 3.14 ~/.local/bin/hayfind-0.1.5-py3-none-any.whl && { rm -f ~/.local/bin/hayfind-0.1.5-py3-none-any.whl; true; } || { rm -f ~/.local/bin/hayfind-0.1.5-py3-none-any.whl; echo "Nothing was installed."; false; }
 brew install gitleaks poppler
 uv tool update-shell
 ~/.local/bin/hayfind setup --root ~/Notes
@@ -79,4 +79,4 @@ Every other hayfind command stays on ask, so in Claude Code's default permission
 - "That second result was it." Claude records that result as the answer, so your searches can later judge the models.
 - "What have I searched for lately?" Claude shows your newest searches, newest first, with what answered each one.
 
-Source, issues and the full documentation: [github.com/RazorII/hayfind](https://github.com/RazorII/hayfind). MIT licensed.
+Source, issues and the full documentation: [github.com/RazorII/hayfind](https://github.com/RazorII/hayfind). MIT licensed, with one file under the Apache License 2.0.
