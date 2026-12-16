@@ -69,9 +69,10 @@ hayfind's own (`hayfind report`'s compare), copied here so the script runs alone
 `grade` scores answers to the questions, such as a chat model's, against their facts: ANSWERS.jsonl holds one
 {"id": ..., "answer": ...} a line, and DIR is the folder `generate` wrote. An answer keeps the fact if it holds one
 of the fact's forms, after both are put in Unicode NFC, in lower case, with runs of white space as one space and
-the separators inside a number's groups of three digits taken out ("2,318.40" and "2 318.40" read as "2318.40"),
-and with no letter or digit right before or after it. It prints the facts kept for all questions and by kind,
-pair, format and the 30 chat questions, and writes nothing.
+the separators inside a number's groups of three digits taken out ("2,318.40" and "2 318.40" read as "2318.40", but
+"2025 750" stays two numbers), and with no letter or digit right before or after it, and not as part of another
+number (42 isn't kept in "1 436,42" or "42,50"). It prints the facts kept for all questions and by kind, pair,
+format and the 30 chat questions, and writes nothing.
 
 What it writes: OUT/result.json (the schema below; a Mac is named by its model, chip, memory and macOS version
 only, never a host name, account or path, and the file is refused if any of those appear in it),
@@ -205,9 +206,10 @@ PHASES = ("fast", "exact", "fused", "full")
 FUSE_K = 60
 # The grading rule, as the module's docstring gives it; key.json carries it.
 RULE = ("An answer keeps the fact if it holds one of the fact's forms, after both are put in Unicode NFC, in lower "
-        "case, with runs of white space as one space and the separators inside a number's groups of three digits "
-        "taken out (\"2,318.40\" and \"2 318.40\" read as \"2318.40\"), and with no letter or digit right before or "
-        "after it.")
+        "case, with runs of white space as one space and the separators inside a number's groups of three digits taken "
+        "out (\"2,318.40\" and \"2 318.40\" read as \"2318.40\", but \"2025 750\" stays two numbers), and with no "
+        "letter or digit right before or after it, and not as part of another number (42 isn't kept in \"1 436,42\" or "
+        "\"42,50\").")
 REDRAWS = 60                  # how often a document's slots are drawn again before its facts count as not unique
 FILLER_DATE = dt.date(2025, 6, 15)
 
@@ -448,19 +450,28 @@ def _dedupe(items):
 # ------------------------------------------------------------------ the grading rule
 
 
-_GROUP_SEP = re.compile("(?<=[0-9])[,. " + chr(0xA0) + chr(0x202F) + "](?=[0-9]{3}(?![0-9]))")
+_SEPARATOR = re.compile("[,. " + chr(0xA0) + chr(0x202F) + "]")
+# A number written in groups: a first group of one to three digits with no letter or digit right before it, then one
+# or more groups of exactly three digits, each after one separator and with no digit right after it.
+_GROUPED = re.compile(r"(?<![^\W_])[0-9]{1,3}(?:" + _SEPARATOR.pattern + r"[0-9]{3}(?![0-9]))+")
 
 
 def normalise(s):
     """An answer or a fact's form as grade compares them: NFC, lower case, runs of white space as one space, and the
-    separators inside a number's groups of three digits taken out."""
+    separators taken out of a number written in groups of three digits (its first group one to three digits with no
+    letter or digit right before it, each later group exactly three digits after one separator, with no digit right
+    after it). "2 318.40" reads "2318.40" and "1 234 567" reads "1234567", but "2025 750", "q3 750" and "m4 318,40"
+    keep their separators."""
     s = unicodedata.normalize("NFC", unicodedata.normalize("NFC", s).casefold())
     s = " ".join(s.split())
-    return _GROUP_SEP.sub("", s)
+    return _GROUPED.sub(lambda m: _SEPARATOR.sub("", m.group()), s)
 
 
 def _form_pattern(form):
-    return re.compile(r"(?<![^\W_])" + re.escape(normalise(form)) + r"(?![^\W_])")
+    """A normalised form, counted only where it stands alone: no letter or digit right before or after it, and not
+    part of another number, so not right after a digit and a comma or period, nor right before a comma or period and
+    a digit ("42" isn't in "1436,42", "42,50" or "14.42")."""
+    return re.compile(r"(?<![^\W_])(?<![0-9][,.])" + re.escape(normalise(form)) + r"(?![^\W_])(?![,.][0-9])")
 
 
 def holds(text, forms):
