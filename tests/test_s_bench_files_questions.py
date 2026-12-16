@@ -53,6 +53,7 @@ AE, OE, AA = chr(0xE6), chr(0xF8), chr(0xE5)
 # the twelve letters allowed outside ASCII: ae, o-slash, a-ring in both cases, e-acute, u-umlaut, o-umlaut
 ALLOWED = "".join(chr(c) for c in (0xE6, 0xF8, 0xE5, 0xC6, 0xD8, 0xC5, 0xE9, 0xC9, 0xFC, 0xDC, 0xF6, 0xD6))
 WORD = re.compile(r"\w+")
+LETTERS = re.compile(r"[^\W\d_]+")   # a run of letters only: no digit, no underscore
 LITERAL_WORD = chr(0)            # an exact string, counted as one word; \w+ never makes it
 MOST_WORDS_IN_A_ROW = 4
 NAME_WORD = 4                    # a word of the path or title this long or longer is the document's own
@@ -81,16 +82,21 @@ NO_WORDS = frozenset(_nb(
     "si fikk f{aa}r f{aa} hver hvert hele sin sitt sine seg dette disse denne enn eller fordi da s{aa}").split())
 
 # Dates that only mean something from the day the question is asked.
-_EN_UNITS = "year|month|week|quarter|spring|summer|autumn|fall|winter"
+_EN_UNITS = "year|month|week|quarter|spring|summer|autumn|fall|winter|time"
 _NO_UNITS = _nb("uke|uka|uken|m{aa}ned|m{aa}neden|{aa}r|{aa}ret|kvartal|kvartalet|sommer|vinter|h{oe}st")
-# "the last quarter of 2024" names a date; "last quarter" alone doesn't.
+# "the last quarter of 2024" and "siste kvartal i 2024" name a date; "the last quarter" and "siste kvartal" alone
+# don't. A final "sist" is "last time"; "sist i dokumentet" isn't a date.
 RELATIVE_DATES = [re.compile(r"(?<!\w)%s(?!\w)" % p) for p in (
     r"(?:yesterday|today|tonight|tomorrow|ago|recently|lately|the other day)",
-    r"(?<!the )(?:last|next|previous) (?:%s)" % _EN_UNITS,
+    r"(?:last|next|previous|past) (?:%s)(?! of\b)" % _EN_UNITS,
     r"this (?:%s)" % _EN_UNITS,
     _nb(r"i (?:g{aa}r|forg{aa}rs|dag|morgen|overmorgen|fjor|forfjor|{aa}r|sommer|vinter|h{oe}st)"),
+    _nb(r"(?:i(?:for)?fjor|(?:for)?fjor{aa}r\w*|{aa}rets)"),
     _nb(r"(?:for )?nylig"),
     r"(?:forrige|neste|denne|dette) (?:%s)" % _NO_UNITS,
+    r"siste (?:%s)(?! (?:i|av)\b| \d)" % _NO_UNITS,
+    r"(?:forrige|neste|siste|sist) gang",
+    r"sist(?=[\s?.!]*$)",
     _nb(r"for \w+ (?:{aa}r|m{aa}neder|uker|dager) siden"),
 )]
 
@@ -162,8 +168,12 @@ def relative_dates(question):
 
 
 def name_words(row):
-    """The words of four letters or more in the document's path and PDF title."""
-    found = words(row["path"]) + (words(row["title"]) if row.get("title") else [])
+    """The words of four letters or more in the document's path and PDF title: its \\w+ words, and the runs of
+    letters inside them ("invoice" in invoice_7731, "scan" in scan0031)."""
+    found = []
+    for s in (row["path"], row.get("title") or ""):
+        t = unicodedata.normalize("NFC", s).casefold()
+        found += WORD.findall(t) + LETTERS.findall(t)
     return {w for w in found if len(w) >= NAME_WORD}
 
 
@@ -382,13 +392,32 @@ class TestEachRuleRefuses(unittest.TestCase):
             with self.subTest(rule=rule):
                 self.assertIn(rule, self.rules(question, r))
 
+    def test_name_words_inside_digits_and_underscores(self):
+        invoice, scan = row(path="downloads/invoice_7731.pdf"), row(path="scans/scan0031.pdf")
+        titled = row(path="misc/file-a.pdf", title="Ticket0042 for the concert")
+        for question, r in (("Which brand did the invoice name?", invoice), ("What did the scan say?", scan),
+                            ("Which ticket was it?", titled)):
+            with self.subTest(question=question):
+                self.assertIn("name_word", self.rules(question, r))
+        self.assertEqual(question_rules("Which brand did the bill name?", invoice), [])
+        self.assertEqual(question_rules("What did the copy say?", scan), [])
+
     def test_relative_dates_in_both_languages(self):
         for q in ("What did I pay yesterday?", "What was the bill this month?", "How much was it two years ago?",
+                  "What was the bill for the last month?", "What was the total for the last year?",
+                  "What did the previous year cost?", "What did I pay over the past year?",
+                  "What did I pay this past winter?", "What did I pay the last time?",
+                  "What did the last quarter cost?",
                   _nb("Hva betalte jeg i fjor?"), _nb("Hva kostet det forrige m{aa}ned?"),
-                  _nb("Hva sto det for tre {aa}r siden?")):
+                  _nb("Hva sto det for tre {aa}r siden?"), "Hva betalte jeg ifjor?",
+                  _nb("Hva var fjor{aa}rets str{oe}mregning?"), _nb("Hva var {aa}rets regning?"),
+                  "Hva betalte jeg forrige gang?", "Hva betalte jeg sist?",
+                  _nb("Hva betalte jeg den siste m{aa}neden?"), _nb("Hva kostet siste kvartal?")):
             with self.subTest(q=q):
                 self.assertNotEqual(relative_dates(q), [])
-        for q in ("What did the last quarter of the year cost?", _nb("Hva kostet siste kvartal?"),
+        for q in ("What did the last quarter of the year cost?", "What did the last quarter of 2024 cost?",
+                  _nb("Hva kostet siste kvartal i 2024?"), _nb("Hva kostet den siste m{aa}neden av avtalen?"),
+                  _nb("Hva sto sist i dokumentet?"), _nb("Hva kostet fjordturen?"),
                   _nb("Hva sto i v{aa}r avtale?")):
             with self.subTest(q=q):
                 self.assertEqual(relative_dates(q), [])
