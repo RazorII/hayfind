@@ -468,6 +468,13 @@ xychart-beta horizontal
 | [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-4.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `voyage-4-nano` | English, Norwegian Bokmal | 0.936 | 0.901 | 0.979 | ours |
 | [2026-12-05](benchmarks/belebele/2026-12-05-mac17-8-4.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.3 | `voyage-4-nano` | Norwegian Bokmal, English | 0.910 | 0.872 | 0.957 | ours |
 
+### Files and PDFs
+
+Each row is one search mode of one run, or its fused list: its fast and exact results joined, as
+[Files and PDFs](#files-and-pdfs) says.
+
+No result yet.
+
 ### Runner speed
 
 Each row is one pair. Prefill and Decode are its Overall rows: Osaurus's rate over Ollama's, then the verdict, as

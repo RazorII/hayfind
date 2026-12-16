@@ -35,6 +35,16 @@ into docs/benchmarks/: the repository's own files and page, check, add, uncredit
   Belebele's adds the fused columns, on the vectors' row only. Every version a reader reads has its table, and every
   fixture's rows fit its head. A result version that isn't a whole number (2.0, true) is refused by check and by
   page. Each Belebele run the tests build has measures that follow from its ranks, a rank outside a list counting 0.
+* **Files and PDFs.** A temporary repository holds the real scripts/bench_files.py, and sets its combine writes from
+  runs with real models on the published set (its pins, hashes_match "match"). check reruns that combine as the
+  history holds it, with --refuse reaching it, and refuses --data and an edited set; add writes a file per run in
+  docs/benchmarks/files/; page writes the heading, its two lines, the chart and the table after Belebele's and
+  before Runner speed's, a row per mode (fast, exact, the fused list, then full where the run has it), and "No
+  result yet." with no file; page --check fails on a changed table and on a changed file; a result of another
+  version gets a table of its own; a point left out keeps its row. A set's Mac is its model, chip and memory_gb.
+  The chart takes MRR over all questions, full then fast, labelled reranked where the reranker ran, the median of
+  runs of the same models, and no value that isn't a number from 0 to 1. Its texts, the benchmarks' order and the
+  module docstring's words are pinned.
 * **Charts.** page draws a Mermaid chart above each benchmark's tables, from every version's files: under the
   heading with two or more versions, after the intro with one. Every reader has a points function. A chart for each
   of the three, with its caption, the fixed first line and its value axis; the median across runs of the same
@@ -1235,6 +1245,398 @@ class TestVersionTwo(Repo):
                 self.assertEqual((got[0], got[2]), (1, "failed: docs/benchmarks/scifact/2026-12-12-mac14-2-1.json "
                                                        "isn't a benchmark's file\n"))
 
+# ------------------------------------------------------------------ the Files and PDFs benchmark
+
+FILES_SCRIPT = ROOT / "scripts" / "bench_files.py"
+needs_files_script = unittest.skipUnless(FILES_SCRIPT.is_file(), "the Files and PDFs script is in a work tree")
+# The approved texts: what the page shows for the benchmark before its first file (its heading and the two lines
+# under it), the table's head, and the chart's caption and value axis.
+FILES_PART = ["### Files and PDFs", "",
+              "Each row is one search mode of one run, or its fused list: its fast and exact results joined, as",
+              "[Files and PDFs](#files-and-pdfs) says."]
+FILES_HEAD = ["| Date | Mac | hayfind | pdftotext | Models | Mode | MRR | MRR@10 | Recall@1 | Recall@5 | Recall@10 | "
+              "From |", "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+FILES_CAPTION = ("MRR for each tier's models, from the runs below: the median where the same models ran more than "
+                 "once.")
+FILES_AXIS = "MRR"
+FILES_MAC = {"model": "Mac16,1", "chip": "Apple M4", "memory_gb": 48, "macos": "26.6", "macos_build": "25G100",
+             "arch": "arm64"}
+# The runs the tests build ask four questions, one of each kind and pair, two of each format; these are each search's
+# ranks for them in that order (0: the document isn't among the first 50), the fused list's too.
+FILES_GROUPS = {"kind": ["lookalike", "deep", "other", "literal"], "pair": ["no>no", "en>en", "no>en", "en>no"],
+                "format": ["pdf", "file", "pdf", "file"]}
+FILES_RANKS = {"fast": [1, 2, 0, 1], "exact": [1, 0, 0, 3], "fused": [1, 1, 0, 1], "full": [1, 1, 1, 2]}
+
+
+def files_measures(ranks):
+    """MRR, MRR@10 and Recall@1, @5 and @10 of a list of ranks (0: not among the first 50), as bench_files.py rounds
+    them."""
+    n = float(len(ranks))
+    out = {"mrr": round(sum(1.0 / r for r in ranks if r) / n, 4),
+           "mrr@10": round(sum(1.0 / r for r in ranks if 0 < r <= 10) / n, 4)}
+    for k in (1, 5, 10):
+        out["recall@%d" % k] = round(sum(1 for r in ranks if 0 < r <= k) / n, 4)
+    return out
+
+
+def files_quality(ranks):
+    """A search's quality as bench_files.py writes it: over all the questions, then per kind, pair and format."""
+    out = {"all": files_measures(ranks)}
+    for dim, values in FILES_GROUPS.items():
+        out[dim] = {v: files_measures([r for r, g in zip(ranks, values) if g == v]) for v in sorted(set(values))}
+    return out
+
+
+def files_env(embedder="f2llm-v2-0.6b", tier="small", reranker=None, fast=0.6, full=None, used=None, version=1):
+    """A Files and PDFs file's envelope as the chart reads it: the fast phase's MRR `fast`, the full phase's `full`
+    when given (with modes_used `used`, full's own by default), and an exact phase and a fused list whose MRR is
+    higher than any other, which no point may take."""
+    search = {"fast": {"mode": "fast", "modes_used": {"fast": 4}},
+              "exact": {"mode": "exact", "modes_used": {"exact": 4}}}
+    quality = {"fast": {"all": {"mrr": fast}}, "exact": {"all": {"mrr": 0.99}}, "fused": {"all": {"mrr": 0.98}}}
+    if full is not None:
+        search["full"] = {"mode": "full", "modes_used": used or {"full": 4}}
+        quality["full"] = {"all": {"mrr": full}}
+    return {"result_contract": "hayfind-bench-files", "result_version": version, "mac": dict(MAC),
+            "result": {"profile": {"tier": tier, "embedder": embedder, "reranker": reranker}, "search": search,
+                       "quality": quality}}
+
+
+def files_block(labels, bars):
+    """The lines page writes for the Files and PDFs chart, from the approved caption and axis: a blank line, the
+    caption, a blank line and the block, its axis from 0 to 1."""
+    return ["", FILES_CAPTION, "", "```mermaid", BR.CHART_INIT, "xychart-beta horizontal",
+            "    x-axis [%s]" % ", ".join('"%s"' % x for x in labels), '    y-axis "%s" 0 --> 1' % FILES_AXIS,
+            "    bar [%s]" % ", ".join(bars), "```"]
+
+
+@needs_files_script
+class TestFilesAndPDFs(Repo):
+    """Sets the real scripts/bench_files.py's combine writes, as the temporary repository's history holds it, through
+    check, add and page."""
+
+    def setUp(self):
+        super().setUp()
+        real = FILES_SCRIPT.read_text(encoding="utf-8")
+        self.files_sha = self.commit_script("bench_files.py", real, "the Files and PDFs script")
+        self.files_commit = self.head()
+        self.version = int(re.search(r"^SCRIPT_VERSION = (\d+)", real, re.M).group(1))
+        self.assertEqual(self.version, 1)          # the runs below are written as version 1's result is
+        self.pins = {k: re.search(r'^%s = "([^"]+)"' % k, real, re.M).group(1)
+                     for k in ("SET_NAME", "CORPUS_SHA256", "TEXT_SHA256", "QUESTIONS_SHA256")}
+
+    def files_run(self, label, tier="small", embedder="f2llm-v2-0.6b", reranker=None, day="2026-12-14", **over):
+        """A run's result.json as bench_files.py writes it: real models on the published set (its pins, hashes_match
+        "match"), the start and end with their time of day, which combine cuts. The full phase only with a
+        reranker."""
+        phases = ("fast", "exact", "full") if reranker else ("fast", "exact")
+        ranks = {ph: list(FILES_RANKS[ph]) if ph != "full" or reranker else None
+                 for ph in ("fast", "exact", "fused", "full")}
+        r = {"contract": "hayfind-bench-files", "version": self.version, "run": label, "fake_models": False,
+             "started_utc": day + "T05:10:00Z", "ended_utc": day + "T05:40:00Z", "wall_s": 1800.0,
+             "machine": dict(FILES_MAC), "notes": [], "script_sha256": self.files_sha,
+             "dataset": {"set": self.pins["SET_NAME"], "corpus_sha256": self.pins["CORPUS_SHA256"],
+                         "text_sha256": self.pins["TEXT_SHA256"], "questions_sha256": self.pins["QUESTIONS_SHA256"],
+                         "ids_sha256": "d" * 64, "hashes_match": "match", "documents": 3, "pdfs": 2, "files": 1,
+                         "questions": 4},
+             "profile": {"tier": tier, "embedder": embedder, "reranker": reranker, "gpu_lock": "shared"},
+             "install": {"measured": {"wheel_sha256": "e" * 64}, "sizes_kib": None},
+             "groups": copy.deepcopy(FILES_GROUPS), "tools": {"pdftotext": "25.10.0", "pdfinfo": "25.10.0"},
+             "hayfind": {"wheel_sha256": "e" * 64, "version": "0.1.6"},
+             "index": {"collect": {"wall_s": 30.0, "docs_changed": 3, "chunks": 12},
+                       "embed": {"wall_s": 95.0, "run_s": 90.0}, "index_kib": 640},
+             "search": {ph: {"mode": ph, "queries": 4, "cold": {"client_ms": 2100.0, "server_ms": 2000.0},
+                             "warm": {"client_ms": {"p50": 60.0, "p95": 80.0, "mean": 65.0},
+                                      "server_total_ms": {"p50": 50.0, "p95": 70.0, "mean": 55.0}},
+                             "busy_retries": 0, "modes_used": {ph: 4},
+                             "per_query": [{"id": "q%d" % i, "client_ms": 60.0, "server_ms": 50.0}
+                                           for i in range(1, 5)]} for ph in phases},
+             "ranks": ranks, "quality": {ph: files_quality(v) for ph, v in ranks.items() if v is not None}}
+        r.update(over)
+        return r
+
+    def large_run(self, label="large", **over):
+        return self.files_run(label, "large", "nemotron3-8b", "nemotron35-rerank-8b", **over)
+
+    def files_set(self, *runs):
+        """The set the real combine writes from `runs`, each its own result.json."""
+        self.n += 1
+        d = self.work / ("files-%d" % self.n)
+        paths = []
+        for i, r in enumerate(runs, 1):
+            (d / ("run-%d" % i)).mkdir(parents=True)
+            (d / ("run-%d" % i) / "result.json").write_text(json.dumps(r, indent=1), encoding="utf-8")
+            paths.append(str(d / ("run-%d" % i) / "result.json"))
+        out = d / "set.json"
+        got = subprocess.run([sys.executable, "-I", "-B", str(self.root / "scripts" / "bench_files.py"), "combine",
+                              "--out", str(out)] + paths, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+        self.assertEqual(got.returncode, 0, got.stderr.decode("utf-8", "replace"))
+        self.assertEqual(json.loads(got.stdout.decode("utf-8")), {"runs": sorted(r["run"] for r in runs),
+                                                                  "set": "set.json"})
+        return out
+
+    def rewritten(self, path, change, name="edited.json"):
+        """`path`'s set with `change` made to it, written as combine writes a set, to a file of its own."""
+        doc = json.loads(Path(path).read_text(encoding="utf-8"))
+        change(doc)
+        self.n += 1
+        q = self.work / ("e%d" % self.n) / name
+        q.parent.mkdir()
+        q.write_text(dump(doc), encoding="utf-8")
+        return q
+
+    def part(self):
+        text = self.page()
+        return text[text.index(BR.BEGIN):text.index(BR.END) + len(BR.END)].split("\n")
+
+    def rows(self, n, embedder, reranker=None):
+        """The rows of the file numbered `n`: fast, exact and the fused list, then full with a reranker."""
+        at = ("| [2026-12-14](benchmarks/files/2026-12-14-mac16-1-%d.json) | Apple M4, 48 GB, Mac16,1 | 0.1.6 | "
+              "25.10.0 | " % n)
+        out = [at + "`%s` | fast | 0.625 | 0.625 | 0.500 | 0.750 | 0.750 | ours |" % embedder,
+               at + "`%s` | exact | 0.333 | 0.333 | 0.250 | 0.500 | 0.500 | ours |" % embedder,
+               at + "`%s` | fused | 0.750 | 0.750 | 0.750 | 0.750 | 0.750 | ours |" % embedder]
+        if reranker:
+            out.append(at + "`%s` and `%s` | full | 0.875 | 0.875 | 0.750 | 1.000 | 1.000 | ours |"
+                       % (embedder, reranker))
+        return out
+
+    def test_a_set_the_real_combine_wrote_passes_check_and_names_its_script(self):
+        s = self.files_set(self.files_run("small"), self.large_run())
+        doc = json.loads(s.read_text(encoding="utf-8"))
+        self.assertEqual((doc["contract"], doc["version"]), ("hayfind-bench-files-set", 1))
+        self.assertEqual([(r["run"], r["started_utc"], r["ended_utc"]) for r in doc["runs"]],
+                         [("large", "2026-12-14", "2026-12-14"), ("small", "2026-12-14", "2026-12-14")])
+        self.commit_script("other.txt", "a later commit that doesn't touch the script\n")
+        code, out, err = self.run_br("check", s, ours=True)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out, "".join("ok: docs/benchmarks/files/2026-12-14-mac16-1-%d.json (Files and PDFs, Apple M4, "
+                                      "48 GB, Mac16,1, 2026-12-14, script %s)\n" % (n, self.files_commit[:7])
+                                      for n in (1, 2)))
+        self.assertEqual(self.files("files"), [])
+        got = self.run_br("check", s, ours=True, ref="side")
+        self.assertEqual((got[0], got[2]), (1, "failed: set.json was made by a version of scripts/bench_files.py that "
+                                               "side never held; get the script again, unchanged, and run the test "
+                                               "again\n"))
+
+    def test_check_takes_no_data_and_combines_refusals_run_again(self):
+        s = self.files_set(self.files_run("small", notes=["made on bench-host-77", "kept by octocat"]))
+        got = self.run_br("check", s, ours=True, data=self.data)
+        self.assertEqual((got[0], got[2]), (2, "usage: a SciFact file needs --data, and only a SciFact file takes "
+                                               "it\n"))
+        got = self.run_br("check", s, ours=True, refuse=["bench-host-77"])
+        self.assertEqual((got[0], got[2]), (1, "bench: failed: run-1/result.json names a name (the account's, a host's "
+                                               "or one given with --refuse); not combined\n"))
+        got = self.run_br("check", s, issue=12, author="octocat")
+        self.assertEqual((got[0], got[2]), (3, "refused: set.json holds the issue author's username; check it with "
+                                               "--credit only if the report asked for credit\n"))
+        code, out, err = self.run_br("check", s, issue=12, author="octocat", credit=True)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(out.splitlines()), 1)
+        for change, want in (
+                (lambda d: d["runs"][0]["dataset"].update(hashes_match="differ"),
+                 "bench: failed: run-1/result.json ran on another set than the published one"),
+                (lambda d: d["runs"][0].update(fake_models=True),
+                 "bench: failed: run-1/result.json is a run with fake models (or doesn't say): its numbers mean "
+                 "nothing")):
+            got = self.run_br("check", self.rewritten(s, change), ours=True)
+            self.assertEqual((got[0], got[2]), (1, want + "\n"))
+        self.assertEqual(self.files("files"), [])
+
+    def test_an_edited_set_and_a_set_from_two_macs_are_refused(self):
+        s = self.files_set(self.files_run("a"), self.files_run("b"))
+        self.assertEqual(self.rewritten(s, lambda d: None).read_bytes(), s.read_bytes())   # combine's own form
+        q = self.work / "reindented.json"
+        q.write_text(json.dumps(json.loads(s.read_text(encoding="utf-8")), indent=2, sort_keys=True) + "\n",
+                     encoding="utf-8")
+        got = self.run_br("check", q, ours=True)
+        self.assertEqual((got[0], got[2]), (1, "failed: reindented.json isn't what combine writes from its own runs; "
+                                               "send the file combine wrote, unchanged\n"))
+        # The same model and chip with more memory is another Mac: a set's Mac is its model, chip and memory_gb.
+        q = self.rewritten(s, lambda d: d["runs"][1]["machine"].update(memory_gb=64))
+        got = self.run_br("check", q, ours=True)
+        self.assertEqual((got[0], got[2]), (1, "failed: edited.json holds runs from more than one Mac\n"))
+        self.assertEqual(self.files("files"), [])
+
+    def test_add_writes_a_file_per_run_and_page_the_part_after_belebeles(self):
+        self.commit_script("bench_belebele.py", BELEBELE_STANDIN)
+        self.assertEqual(self.run_br("page")[0], 0)
+        lines = self.part()
+        tables = {b: BR.BENCHMARKS[b]["tables"] for b in ("scifact", "belebele", "runner-speed")}
+        before = ([BR.BEGIN, "", "### SciFact", ""] + tables["scifact"][max(tables["scifact"])][0] + ["", BR.NO_RESULT,
+                  "", "### Belebele", ""] + tables["belebele"][max(tables["belebele"])][0] + ["", BR.NO_RESULT, ""])
+        after = (["", "### Runner speed", ""] + tables["runner-speed"][1][0] + ["", BR.NO_RESULT, "", BR.END])
+        self.assertEqual(lines, before + FILES_PART + ["", BR.NO_RESULT] + after)
+        s = self.files_set(self.files_run("small"), self.large_run())
+        code, out, err = self.run_br("add", s, ours=True)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out.splitlines()[2:], ["wrote docs/benchmarks/files/2026-12-14-mac16-1-1.json",
+                                                "wrote docs/benchmarks/files/2026-12-14-mac16-1-2.json",
+                                                "wrote docs/benchmarks.md"])
+        self.assertEqual(self.files("files"), ["2026-12-14-mac16-1-1.json", "2026-12-14-mac16-1-2.json"])
+        doc = json.loads(s.read_text(encoding="utf-8"))
+        for n, run in ((1, doc["runs"][0]), (2, doc["runs"][1])):
+            env = self.envelope("files", "2026-12-14-mac16-1-%d.json" % n)
+            self.assertEqual({k: env[k] for k in ("benchmark", "date", "mac", "hayfind", "result_contract",
+                                                  "result_version", "script_sha256", "script_commit", "source",
+                                                  "issue", "credit", "attachment_sha256")},
+                             {"benchmark": "files", "date": "2026-12-14",
+                              "mac": {"model": "Mac16,1", "chip": "Apple M4", "memory_gb": 48, "macos": "26.6"},
+                              "hayfind": "0.1.6", "result_contract": "hayfind-bench-files", "result_version": 1,
+                              "script_sha256": self.files_sha, "script_commit": self.files_commit, "source": "ours",
+                              "issue": None, "credit": None,
+                              "attachment_sha256": hashlib.sha256(s.read_bytes()).hexdigest()})
+            self.assertEqual(env["result"], run)
+        self.assertEqual(self.part(), before + FILES_PART + files_block(
+            ["f2llm-v2-0.6b (tier 1)", "nemotron3-8b (tier 3)", "nemotron3-8b reranked (tier 3)"],
+            ["0.625", "0.625", "0.875"]) + [""] + FILES_HEAD + self.rows(1, "nemotron3-8b", "nemotron35-rerank-8b")
+            + self.rows(2, "f2llm-v2-0.6b") + after)
+        self.assertEqual([c for c in self.page().encode("utf-8") if c > 126], [])
+        self.assertEqual(self.run_br("page", check=True)[0], 0)
+        got = self.run_br("check", s, ours=True)
+        self.assertEqual((got[0], got[2]), (1, "failed: set.json is in docs/benchmarks/ already, as "
+                                               "files/2026-12-14-mac16-1-1.json\n"))
+
+    def test_page_check_fails_on_a_changed_table_and_a_changed_file(self):
+        self.assertEqual(self.run_br("add", self.files_set(self.large_run()), ours=True)[0], 0)
+        self.assertEqual(self.run_br("page", check=True)[0], 0)
+        want = (1, "failed: docs/benchmarks.md doesn't show what docs/benchmarks/ holds; run python3 "
+                   "scripts/benchmark_results.py page\n")
+        text = self.page()
+        for old, new in (("| full | 0.875 |", "| full | 0.876 |"), ("| exact |", "| fast |"),
+                         ("| 25.10.0 | `nemotron3-8b` and", "| 25.11.0 | `nemotron3-8b` and")):
+            with self.subTest(edit=old):
+                self.assertEqual(text.count(old), 1)
+                (self.root / "docs" / "benchmarks.md").write_text(text.replace(old, new), encoding="utf-8")
+                got = self.run_br("page", check=True)
+                self.assertEqual((got[0], got[2]), want)
+        (self.root / "docs" / "benchmarks.md").write_text(text, encoding="utf-8")
+        path = self.root / "docs" / "benchmarks" / "files" / "2026-12-14-mac16-1-1.json"
+        env = json.loads(path.read_text(encoding="utf-8"))
+        env["result"]["quality"]["full"]["all"]["mrr"] = 0.5
+        path.write_text(dump(env), encoding="utf-8")
+        got = self.run_br("page", check=True)
+        self.assertEqual((got[0], got[2]), want)
+        self.assertEqual(self.run_br("page")[:2], (0, "wrote docs/benchmarks.md\n"))
+        self.assertIn("| full | 0.500 | 0.875 |", self.page())
+        self.assertIn('    bar [0.625, 0.500]', self.page())
+        self.assertEqual(self.run_br("page", check=True)[0], 0)
+
+    def test_no_result_yet_and_a_heading_only_with_its_script(self):
+        self.assertEqual(self.run_br("page")[0], 0)
+        text = self.page()
+        self.assertIn("\n".join(FILES_PART + ["", BR.NO_RESULT, "", "### Runner speed"]), text)
+        self.assertLess(text.index("### SciFact"), text.index("### Files and PDFs"))
+        self.git("rm", "-q", "scripts/bench_files.py")
+        self.assertEqual(self.run_br("page")[0], 0)
+        self.assertNotIn("Files and PDFs", self.page())
+        self.assertEqual(self.page().count(BR.NO_RESULT), 2)
+
+    def test_a_point_left_out_keeps_its_row(self):
+        small = self.files_run("small")
+        small["quality"]["fast"]["all"]["mrr"] = 1.5
+        code, _out, err = self.run_br("add", self.files_set(small, self.large_run()), ours=True)
+        self.assertEqual(code, 0, err)
+        text = self.page()
+        self.assertIn('    x-axis ["nemotron3-8b (tier 3)", "nemotron3-8b reranked (tier 3)"]', text)
+        self.assertIn("| `f2llm-v2-0.6b` | fast | 1.500 | 0.625 |", text)
+        self.assertEqual(text.count("benchmarks/files/2026-12-14-mac16-1-2.json) |"), 3)
+        self.assertEqual(self.run_br("page", check=True)[0], 0)
+
+    def test_a_result_of_another_version_gets_a_table_of_its_own(self):
+        self.assertEqual(self.run_br("add", self.files_set(self.files_run("small")), ours=True)[0], 0)
+        spec = BR.BENCHMARKS["files"]
+        readers = dict(spec["readers"])
+        readers[("hayfind-bench-files", 2)] = readers[("hayfind-bench-files", 1)]
+        tables = dict(spec["tables"])
+        tables[2] = (["Version 2's lines."], tables[1][1])
+        for key, value in (("readers", readers), ("tables", tables)):
+            self.addCleanup(spec.__setitem__, key, spec[key])
+            spec[key] = value
+        path = self.root / "docs" / "benchmarks" / "files" / "2026-12-14-mac16-1-1.json"
+        env = json.loads(path.read_text(encoding="utf-8"))
+        env["result"]["version"] = env["result_version"] = 2
+        env["result"]["quality"]["fast"]["all"]["mrr"] = 0.375
+        (path.parent / "2026-12-15-mac16-1-1.json").write_text(dump(dict(env, date="2026-12-15")), encoding="utf-8")
+        self.assertEqual(self.run_br("page")[0], 0)
+        text = self.page()
+        heading, chart = text.index("### Files and PDFs\n"), text.index("```mermaid")
+        two, one = text.index("#### Version 2\n"), text.index("#### Version 1\n")
+        self.assertLess(heading, chart)
+        self.assertLess(chart, two)
+        self.assertLess(two, text.index("Version 2's lines."))
+        self.assertLess(text.index("2026-12-15-mac16-1-1.json"), one)
+        self.assertLess(one, text.index(FILES_PART[2]))
+        self.assertLess(text.index(FILES_PART[2]), text.index("2026-12-14-mac16-1-1.json"))
+        self.assertIn('    x-axis ["f2llm-v2-0.6b (tier 1)"]\n    y-axis "MRR" 0 --> 1\n    bar [0.500]', text)
+        self.assertEqual(self.run_br("page", check=True)[0], 0)
+
+
+@needs_script
+class TestTheFilesChart(unittest.TestCase):
+    def test_the_caption_the_axis_and_its_end_are_the_approved_ones(self):
+        spec = BR.BENCHMARKS["files"]["chart"]
+        self.assertEqual((spec["caption"], spec["axis"], spec["median"], spec["most"]),
+                         (FILES_CAPTION, FILES_AXIS, True, 1))
+        self.assertEqual((spec["top"]([125], []), spec["top"]([1000, 500], [])), (1000, 1000))
+
+    def test_mrr_full_then_fast_labelled_reranked_where_the_reranker_ran(self):
+        env = files_env("nemotron3-8b", "large", "nemotron35-rerank-8b", fast=0.625, full=0.875)
+        self.assertEqual(BR.files_points(env), [((3, True), "nemotron3-8b reranked (tier 3)", 0.875, None),
+                                                ((3, False), "nemotron3-8b (tier 3)", 0.625, None)])
+        self.assertEqual(BR.files_points(files_env()), [((1, False), "f2llm-v2-0.6b (tier 1)", 0.6, None)])
+        # A reranker named but never run: the full phase measured the embedder alone, so the fast phase adds nothing.
+        env = files_env("nemotron3-8b", "large", "nemotron35-rerank-8b", fast=0.625, full=0.6, used={"fast": 4})
+        self.assertEqual(BR.files_points(env), [((3, False), "nemotron3-8b (tier 3)", 0.6, None)])
+        for tier in ("tiny", None, 2):
+            self.assertEqual(BR.files_points(files_env(tier=tier)), [], tier)
+        for embedder in (None, ""):
+            self.assertEqual(BR.files_points(files_env(embedder=embedder)), [], embedder)
+        self.assertEqual(chart_of("files", files_env("nemotron3-8b", "large", "nemotron35-rerank-8b", fast=0.625,
+                                                     full=0.875), files_env(fast=0.5), files_env(fast=0.6)),
+                         files_block(["f2llm-v2-0.6b (tier 1)", "nemotron3-8b (tier 3)",
+                                      "nemotron3-8b reranked (tier 3)"], ["0.550", "0.625", "0.875"]))
+
+    def test_the_median_of_runs_of_the_same_models(self):
+        got = chart_of("files", files_env(fast=0.5), files_env(fast=0.6))
+        self.assertEqual((labels_of(got), bars_of(got)), (["f2llm-v2-0.6b (tier 1)"], ["0.550"]))
+        got = chart_of("files", files_env(fast=0.5), files_env("other-1", fast=0.4), files_env(fast=0.9),
+                       files_env(fast=0.6))
+        self.assertEqual((labels_of(got), bars_of(got)), (["f2llm-v2-0.6b (tier 1)", "other-1 (tier 1)"],
+                                                         ["0.600", "0.400"]))
+
+    def test_an_mrr_that_isnt_a_number_from_0_to_1_leaves_its_point_out(self):
+        for bad in (float("nan"), float("inf"), 1.001, 2, -0.001, True, "0.5", None, [0.5]):
+            with self.subTest(value=bad):
+                got = chart_of("files", files_env(fast=bad), files_env("ok-1", fast=0.6))
+                self.assertEqual(labels_of(got), ["ok-1 (tier 1)"])
+        for good in (0, 1, 0.0):
+            self.assertEqual(labels_of(chart_of("files", files_env(fast=good))), ["f2llm-v2-0.6b (tier 1)"])
+        self.assertEqual(chart_of("files", files_env(fast=None)), [])
+
+
+@needs_script
+class TestTheFilesTexts(unittest.TestCase):
+    def test_the_benchmarks_texts_and_its_place(self):
+        spec = BR.BENCHMARKS["files"]
+        self.assertEqual(BR.ORDER, ("scifact", "belebele", "files", "runner-speed"))
+        self.assertEqual((spec["title"], "### " + spec["heading"]), ("Files and PDFs", FILES_PART[0]))
+        self.assertEqual(spec["tables"], {1: (FILES_PART[2:], FILES_HEAD)})
+        self.assertEqual((spec["script"], spec["attachment"], spec["run"], set(spec["readers"])),
+                         ("scripts/bench_files.py", ("hayfind-bench-files-set", (1,)), "hayfind-bench-files",
+                          {("hayfind-bench-files", 1)}))
+
+    def test_the_module_docstring_names_the_set_and_both_fixed_axes(self):
+        lines = BR.__doc__.split("\n")
+        want = ["FILE is the file a benchmark script's combine step wrote: a SciFact set (scripts/bench_scifact.py), "
+                "a Belebele set",
+                "(scripts/bench_belebele.py), a Files and PDFs set (scripts/bench_files.py) or a runner speed pair",
+                "(scripts/bench_runner_speed.py). check reads it and changes"]
+        at = lines.index(want[0])
+        self.assertEqual(lines[at:at + 3], want)
+        self.assertIn("(from 0 to 1 on the nDCG@10 and MRR charts, whose axes end at 1)", " ".join(BR.__doc__.split()))
+        self.assertNotIn("whose axis ends", BR.__doc__)
+
 # ------------------------------------------------------------------ the charts
 
 
@@ -1314,10 +1716,12 @@ class TestTheCharts(unittest.TestCase):
         self.assertEqual(BR.CHART_INIT, '%%{init: {"xyChart": {"plotReservedSpacePercent": 40}}}%%')
         self.assertEqual((BR.LABEL_MAX, BR.VALUE_MAX), (56, 10))
         self.assertEqual({b: BR.BENCHMARKS[b]["chart"].get("most") for b in BR.ORDER},
-                         {"scifact": 1, "belebele": None, "runner-speed": None})
+                         {"scifact": 1, "belebele": None, "files": 1, "runner-speed": None})
         want = {
             "scifact": ("nDCG@10 for each tier's models, from the runs below: the median where the same models ran "
                         "more than once.", "nDCG@10", True),
+            "files": ("MRR for each tier's models, from the runs below: the median where the same models ran more "
+                      "than once.", "MRR", True),
             "belebele": ("What the languages cost each model: the bar is its mean drop in MRR from English over English "
                          "across the other 15 pairs, and the line its largest drop.", "Drop in MRR", True),
             "runner-speed": ("Osaurus's rate over Ollama's for each pair below, from its Overall rows. The line is 1, "
@@ -1707,6 +2111,34 @@ FIXTURES = {
          "| [2026-12-12](benchmarks/belebele/x.json) | Apple M3, 48 GB, Mac15,3 | 0.1.5 | `nemotron3-8b` | Norwegian "
          "Bokmal, English | 0.454 | 0.333 | 0.667 | 0.454 | 0.333 | 0.667 | "
          "[#13](https://github.com/RazorII/hayfind/issues/13) |"]),
+    ("hayfind-bench-files", 1): (
+        {"contract": "hayfind-bench-files", "version": 1, "run": "x-large", "started_utc": "2026-12-14",
+         "ended_utc": "2026-12-14",
+         "machine": {"model": "Mac16,1", "chip": "Apple M4", "memory_gb": 48, "macos": "26.6", "arch": "arm64"},
+         "hayfind": {"wheel_sha256": "e" * 64, "version": "0.1.6"},
+         "tools": {"pdftotext": "25.10.0", "pdfinfo": "25.10.0"},
+         "profile": {"tier": "large", "embedder": "nemotron3-8b", "reranker": "nemotron35-rerank-8b"},
+         "search": {"fast": {"mode": "fast", "modes_used": {"fast": 4}},
+                    "exact": {"mode": "exact", "modes_used": {"exact": 4}},
+                    "full": {"mode": "full", "modes_used": {"full": 4}}},
+         "quality": {"fast": {"all": {"mrr": 0.625, "mrr@10": 0.6, "recall@1": 0.5, "recall@5": 0.75,
+                                      "recall@10": 0.8}},
+                     "exact": {"all": {"mrr": 0.3333, "mrr@10": 0.3, "recall@1": 0.25, "recall@5": 0.5,
+                                       "recall@10": 0.55}},
+                     "fused": {"all": {"mrr": 0.75, "mrr@10": 0.7, "recall@1": 0.65, "recall@5": 0.85,
+                                       "recall@10": 0.9}},
+                     "full": {"all": {"mrr": 0.8751, "mrr@10": 0.85, "recall@1": 0.75, "recall@5": 0.95,
+                                      "recall@10": 1.0}}}},
+        ("2026-12-14", {"model": "Mac16,1", "chip": "Apple M4", "memory_gb": 48, "macos": "26.6"}, "0.1.6"),
+        ["| [2026-12-14](benchmarks/files/x.json) | Apple M4, 48 GB, Mac16,1 | 0.1.6 | 25.10.0 | `nemotron3-8b` | "
+         "fast | 0.625 | 0.600 | 0.500 | 0.750 | 0.800 | [#13](https://github.com/RazorII/hayfind/issues/13) |",
+         "| [2026-12-14](benchmarks/files/x.json) | Apple M4, 48 GB, Mac16,1 | 0.1.6 | 25.10.0 | `nemotron3-8b` | "
+         "exact | 0.333 | 0.300 | 0.250 | 0.500 | 0.550 | [#13](https://github.com/RazorII/hayfind/issues/13) |",
+         "| [2026-12-14](benchmarks/files/x.json) | Apple M4, 48 GB, Mac16,1 | 0.1.6 | 25.10.0 | `nemotron3-8b` | "
+         "fused | 0.750 | 0.700 | 0.650 | 0.850 | 0.900 | [#13](https://github.com/RazorII/hayfind/issues/13) |",
+         "| [2026-12-14](benchmarks/files/x.json) | Apple M4, 48 GB, Mac16,1 | 0.1.6 | 25.10.0 | `nemotron3-8b` and "
+         "`nemotron35-rerank-8b` | full | 0.875 | 0.850 | 0.750 | 0.950 | 1.000 | "
+         "[#13](https://github.com/RazorII/hayfind/issues/13) |"]),
     ("hayfind-bench-runner-speed-pair", 1): (
         {"contract": "hayfind-bench-runner-speed-pair", "version": 1,
          "first": {"date": "2026-12-13", "machine": {"model": "Mac14,2", "chip": "Apple M2", "memory_gb": 16,
@@ -1845,6 +2277,42 @@ class TestTheReaders(unittest.TestCase):
             "| [2026-12-05](benchmarks/belebele/x.json) | %s, 48 GB, Mac15,3 | 0.1.4 | "
             "``x`<b>bold</b>` [a link](https://example.com)`` | \\<b\\>xx\\</b\\>, {'a'\\: 'b'} | 0.881 | 0.839 | "
             "0.934 | ours |" % chip])
+
+    def files_env_of(self, result):
+        facts = BR.files_facts(result)
+        return {"result": result, "date": facts[0], "mac": facts[1], "hayfind": facts[2], "source": "ours",
+                "issue": None, "credit": None}
+
+    def test_a_files_rows_chip_tools_and_model_names_are_plain_text(self):
+        result = copy.deepcopy(FIXTURES[("hayfind-bench-files", 1)][0])
+        result["machine"]["chip"] = "[a link](https://example.com) <b>bold</b>"
+        result["hayfind"]["version"] = "0.1.6_x"
+        result["tools"]["pdftotext"] = "<b>25</b>"
+        result["profile"].update(embedder="x`<b>bold</b>`y", reranker="<i>rr</i>")
+        rows = BR.files_rows("benchmarks/files/x.json", self.files_env_of(result))
+        at = (r"| [2026-12-14](benchmarks/files/x.json) | \[a link\](https\://example.com) \<b\>bold\</b\>, 48 GB, "
+              r"Mac16,1 | 0.1.6\_x | \<b\>25\</b\> | ``x`<b>bold</b>`y``")
+        self.assertEqual([r[:len(at)] for r in rows], [at] * 4)
+        self.assertEqual([r[len(at):].split(" | ")[1] for r in rows], ["fast", "exact", "fused", "full"])
+        self.assertTrue(rows[3][len(at):].startswith(" and `<i>rr</i>` | full | 0.875 |"), rows[3])
+
+    def test_a_files_run_has_a_full_row_only_with_its_full_search_and_names_the_reranker_only_where_it_ran(self):
+        result = copy.deepcopy(FIXTURES[("hayfind-bench-files", 1)][0])
+        result["search"]["full"]["modes_used"] = {"fast": 3, "full": 1}
+        cells = [r.split(" | ")[4:6] for r in BR.files_rows("benchmarks/files/x.json", self.files_env_of(result))]
+        self.assertEqual(cells, [["`nemotron3-8b`", m] for m in ("fast", "exact", "fused")]
+                         + [["`nemotron3-8b` and `nemotron35-rerank-8b`", "full"]])
+        result["search"]["full"]["modes_used"] = {"fast": 4}
+        cells = [r.split(" | ")[4:6] for r in BR.files_rows("benchmarks/files/x.json", self.files_env_of(result))]
+        self.assertEqual(cells, [["`nemotron3-8b`", m] for m in ("fast", "exact", "fused", "full")])
+        del result["quality"]["full"]
+        cells = [r.split(" | ")[4:6] for r in BR.files_rows("benchmarks/files/x.json", self.files_env_of(result))]
+        self.assertEqual(cells, [["`nemotron3-8b`", m] for m in ("fast", "exact", "fused")])
+        for quality in (None, {}, {"fast": None, "exact": {"all": None}, "fused": {"all": {"mrr": "x"}}}):
+            result["quality"] = quality
+            rows = BR.files_rows("benchmarks/files/x.json", self.files_env_of(result))
+            self.assertEqual([r.split(" | ")[5:11] for r in rows], [[m, "-", "-", "-", "-", "-"]
+                                                                    for m in ("fast", "exact", "fused")], quality)
 
     def test_plain_text_and_code_spans(self):
         for v, want in (("Apple M5 Pro", "Apple M5 Pro"), ("27.2.1", "27.2.1"), (None, "-"), (16, "16"),
