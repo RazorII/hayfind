@@ -516,7 +516,8 @@ def main(argv=None):
     ap.add_argument("--share", metavar="FILE", help="write the reranker's counts to FILE for a test report, with "
                     "hayfind's version, the tier and the model keys")
     a = ap.parse_args(argv)
-    if a.share == "-" and a.json:                       # stdout isn't offered: --json has it
+    if a.share == "-":                                  # a file only: stdout is the report's own
+        print("report: --share takes a file; stdout isn't offered", file=sys.stderr)
         return 2
     try:
         db = searchlog.open_log()
@@ -531,8 +532,11 @@ def main(argv=None):
             from hayfind import __version__
             try:
                 write_share(share_doc(rep["reranker"], __version__, *share_profile()), a.share)
-            except OSError:
+            except OSError as e:
+                print("report: --share %s can't be written (%s)" % (a.share, e.strerror or type(e).__name__),
+                      file=sys.stderr)
                 return 2
+            print("share: %s" % a.share, file=sys.stderr)
         if a.pdf:
             print("pdf: %s" % write_pdf(rep, a.pdf), file=sys.stderr)
         if a.mail_once and rep["ready"]:

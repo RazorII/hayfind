@@ -441,18 +441,21 @@ class Share(unittest.TestCase):
 
     def test_it_replaces_a_file_that_is_there(self):
         self.file.write_text("an older file, longer than the new one will be" * 200, encoding="ascii")
-        self.assertEqual(run("--share", str(self.file))[0], 0)
+        rc, _, err = run("--share", str(self.file))
+        self.assertEqual((rc, err), (0, "share: %s\n" % self.file))      # as --pdf says where it wrote
         self.assertEqual(self.written()[1]["contract"], "hayfind-reranker-counts")
 
     def test_a_file_that_cannot_be_written_exits_2(self):
-        for target in (str(self.dir / "no-such-folder" / "counts.json"), str(self.dir), ""):
+        for target, why in ((str(self.dir / "no-such-folder" / "counts.json"), "No such file or directory"),
+                            (str(self.dir), "Is a directory"), ("", "No such file or directory")):
             db = searchlog.open_log()
             try:
                 before = db.execute("SELECT COUNT(*) FROM reports").fetchone()[0]
             finally:
                 db.close()
-            rc, out, _ = run("--share", target)
+            rc, out, err = run("--share", target)
             self.assertEqual(rc, 2, target)
+            self.assertEqual(err, "report: --share %s can't be written (%s)\n" % (target, why))
             self.assertEqual(out, "", target)                         # the rest of the report didn't run
             db = searchlog.open_log()
             try:
@@ -461,14 +464,16 @@ class Share(unittest.TestCase):
                 db.close()
         self.assertFalse((self.dir / "no-such-folder").exists())
 
-    def test_stdout_is_not_offered_with_json(self):
-        for suffix in ("", "-wal", "-shm"):
-            p = Path(str(C.P.log_db) + suffix)
-            if p.exists():
-                p.unlink()
-        rc, out, _ = run("--json", "--share", "-")
-        self.assertEqual((rc, out), (2, ""))
-        self.assertFalse(C.P.log_db.exists())                         # refused before the log is opened
+    def test_stdout_is_not_offered(self):
+        for argv in (("--json", "--share", "-"), ("--share", "-")):  # with --json or without, never a file named -
+            for suffix in ("", "-wal", "-shm"):
+                p = Path(str(C.P.log_db) + suffix)
+                if p.exists():
+                    p.unlink()
+            rc, out, err = run(*argv)
+            self.assertEqual((rc, out, err), (2, "", "report: --share takes a file; stdout isn't offered\n"), argv)
+            self.assertFalse(C.P.log_db.exists(), argv)              # refused before the log is opened
+            self.assertFalse(Path("-").exists(), argv)
 
     def test_share_never_calls_notify(self):
         with mock.patch.object(notify, "alert", side_effect=AssertionError("notify called")) as alert, \
