@@ -429,6 +429,16 @@ def _ms(t0):
     return int(round((time.perf_counter() - t0) * 1000))
 
 
+def logged_scope(scope):
+    """The scope as the log keeps it (JSON): with `first_root`, the first root's absolute path now, when
+    `scope.paths` holds a first-root form (a relative path or C.IN_FIRST_ROOT), so history and replay can say
+    which folder a relative one meant on the day. Never C.NO_ROOT: with no first root there is nothing to record."""
+    d = json.loads(scope.to_json())
+    if C.first_root_form(scope.paths) and str(C.FIRST_ROOT) != str(C.NO_ROOT):
+        d["first_root"] = str(C.FIRST_ROOT)
+    return json.dumps(d, ensure_ascii=False, sort_keys=True)
+
+
 def record_search(row):
     """The search log's record_search; imported late, so a logging problem never stops the server starting."""
     from hayfind import searchlog
@@ -933,7 +943,7 @@ class Server(object):
             initiator = req.get("initiator") if req.get("initiator") in known else "unknown"
             row = {"ts": C.now_iso(), "asker": str(req.get("asker") or "cli"), "initiator": initiator,
                    "session_id": req.get("session_id") or None, "query": query, "mode": mode,
-                   "mode_used": mode_used, "scope": scope.to_json(), "k": k,
+                   "mode_used": mode_used, "scope": logged_scope(scope), "k": k,
                    "index_gen": str(mx.index_gen), "vec_gen": str(mx.vec_gen),
                    "embed_model": M.model_tag(M.MAIN), "rerank_model": M.model_tag(M.RERANK) if rr_used else None,
                    "qvec": qv.astype("float32").tobytes(),
@@ -990,7 +1000,7 @@ class Server(object):
                 resp["search_id"] = searchlog.record_search({
                     "asker": str(req.get("asker") or "cli"), "initiator": initiator,
                     "session_id": req.get("session_id") or None, "query": query, "mode": logged_mode,
-                    "mode_used": "exact", "scope": scope, "k": k, "index_gen": index_gen, "qvec": None,
+                    "mode_used": "exact", "scope": logged_scope(scope), "k": k, "index_gen": index_gen, "qvec": None,
                     "vec_top": [[g["rep"], g["best_chunk"], g.get("bm25")] for g in groups[:C.TOP_LOGGED]],
                     "rr_top": None, "shown": [r["doc_id"] for r in results], "timings": {"total_ms": total_ms},
                     "notes": notes})

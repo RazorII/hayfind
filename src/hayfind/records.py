@@ -47,10 +47,13 @@ class Scope:
 
     @classmethod
     def from_json(cls, s):
-        d = json.loads(s) if isinstance(s, (str, bytes)) else dict(s or {})
+        d = json.loads(s) if isinstance(s, (str, bytes)) else s
+        d = d if isinstance(d, dict) else {}              # a row holding null or a list is a scope without folders
+        paths = d.get("paths")
         return cls(sources=list(d.get("sources") or _all_sources()), ws=list(d.get("ws") or []),
                    since=d.get("since"), until=d.get("until"),
-                   exclude_sessions=list(d.get("exclude_sessions") or []), paths=list(d.get("paths") or []))
+                   exclude_sessions=list(d.get("exclude_sessions") or []),
+                   paths=[p for p in paths if isinstance(p, str)] if isinstance(paths, list) else [])
 
 
 @dataclass

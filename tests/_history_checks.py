@@ -209,7 +209,7 @@ class HistoryChecks(_Base):
         self.assertEqual((first["shown"], first["notes"], first["outcomes"]), ([PLAN], ["a note 12"], []))
         for hidden in ("qvec", "vec_top", "rr_top", "timings", "embed_model"):
             self.assertNotIn(hidden, first)
-        self.assertEqual(first["scope"], {"paths": []})           # of the scope, only the --in folders
+        self.assertEqual(first["scope"], {"paths": [], "first_root": None})   # of the scope, only the --in folders and the first root they were read against
         rc, out, err = self.history("--limit", "5")
         self.assertEqual(rc, 0, err)
         lines = out.splitlines()

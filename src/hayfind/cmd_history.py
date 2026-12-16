@@ -55,15 +55,6 @@ def _one_line(s, width=QUERY_WIDTH):
     return s if len(s) <= width else s[:width - 1] + "…"
 
 
-def _folder(p):
-    """A logged --in folder as `--in` takes it: absolute (a first-root form joined to the current first root, "."
-    the first root itself), quoted for the shell."""
-    import shlex
-    p = str(p)
-    first = str(C.FIRST_ROOT).rstrip("/")
-    return shlex.quote(first or "/" if p == C.IN_FIRST_ROOT else p if p.startswith("/") else first + "/" + p)
-
-
 def format_history(searches):
     """The text form: one line per search, newest first."""
     lines = []
@@ -75,7 +66,8 @@ def format_history(searches):
         if s.get("asker") and s.get("asker") != "cli":
             who += " via " + s["asker"]
         scope = s.get("scope") if isinstance(s.get("scope"), dict) else {}
-        in_ = "".join("  --in " + _folder(p) for p in scope.get("paths") or () if isinstance(p, str))
+        paths = scope.get("paths") if isinstance(scope.get("paths"), list) else []
+        in_ = "".join("  --in " + C.in_folder_text(p, scope.get("first_root")) for p in paths if isinstance(p, str))
         lines.append("#%-5s %s  %-11s %-22s %-24s %s%s" % (s.get("search_id"), _when(s.get("ts")), mode, who,
                                                           _marked(s.get("outcomes")), _one_line(s.get("query")), in_))
     return "\n".join(lines)

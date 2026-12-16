@@ -235,7 +235,7 @@ class TestOlderServer(unittest.TestCase):
             asked.append(op)
             return dict(answers[len(asked) - 1])
         with mock.patch.object(client, "request", request), \
-                mock.patch.object(client, "wait_server_gone", lambda *x, **k: gone.append(1)), \
+                mock.patch.object(client, "wait_server_gone", lambda *x, **k: gone.append(1) or True), \
                 mock.patch.object(client, "format_results", lambda resp, j: "shown %s" % resp["results"][0]["doc_id"]), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             rc = handlers["search"](a)
@@ -316,7 +316,7 @@ class TestServerChecksPaths(unittest.TestCase):
 class TestHistoryLine(unittest.TestCase):
     def test_the_folders_are_shown(self):
         row = {"search_id": 1, "ts": "2026-01-02T03:04:05+00:00", "mode": "full", "initiator": "owner",
-               "query": "quokka", "scope": {"sources": ["file"], "paths": ["Shared", "/x/Other"]}}
+               "query": "quokka", "scope": {"sources": ["file"], "paths": ["Shared", "/x/Other"], "first_root": str(C.FIRST_ROOT)}}
         text = cmd_history.format_history([row])
         first = str(C.FIRST_ROOT)
         self.assertIn("--in %s/Shared" % first, text)

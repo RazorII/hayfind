@@ -341,7 +341,10 @@ def cmd_search(a):
         # A server on older code drops scope.paths and answers over every folder: its answer is not this search.
         # Usually a warm server that answers once on the code before the deploy it is about to notice: wait for
         # it to be gone and ask once more, as the client does for `restarting`.
-        client.wait_server_gone()
+        print("hayfind: the running server is on older code that ignores --in; waiting up to %d s for it to "
+              "restart" % client.RETRY_WAIT_S, file=sys.stderr)
+        if not client.wait_server_gone(client.RETRY_WAIT_S):
+            return die(EXIT_SERVER, "the running server doesn't apply --in: rerun; if it repeats, run `hayfind deploy`")
         try:
             resp = client.request("search", **fields)
         except client.ServerError as e:

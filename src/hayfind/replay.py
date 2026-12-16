@@ -472,6 +472,10 @@ def run(since=None, deadline=None, all_=False, wait_gpu=20, limit=None, out=prin
                 out("replay: search %d dropped: its query vector has %d dims, the main space %d"
                     % (f["search_id"], q.size, main.dim))
                 continue
+            if scope.paths:                          # said as history says it: the folders the search kept to
+                first = f["scope"].get("first_root") if isinstance(f["scope"], dict) else None
+                out("replay: search %d keeps to %s" % (f["search_id"], " ".join(
+                    "--in " + C.in_folder_text(p, first) for p in scope.paths)))
             work.append({"f": f, "cand": cand, "n_cand": int(cand.sum()),
                          "vec_main": vec_rank(idx, table, cand, rows_main, main, q)})
         if not work:
