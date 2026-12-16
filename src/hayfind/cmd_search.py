@@ -119,19 +119,20 @@ def _as_given(values):
     return [s.strip().lower() for v in values or [] for s in str(v).split(",") if s.strip()]
 
 
-def _disk_spelling(base, parts):
-    """`parts` below the folder `base` as the volume spells them: each name is looked up in its folder's listing, an
-    exact match first, else the one that folds to the same name (a case-insensitive volume opens either). A name
-    the listing lacks, and every name after it, stays as given."""
+def _disk_spelling(base, parts, seen, fold=True):
+    """`parts` below the folder `base` as the volume spells them: each name is looked up in its folder's listing
+    (guard._listing, so a folder the guard won't list is never listed: `seen` is the one lookup cache of a
+    resolve_in call). The name as written first; with `fold` (the volume ignores letter case) else the one that
+    folds to the same name. A name the listing lacks, a folder with no listing or none on disk, and every name after
+    it, stays as given."""
     from hayfind import guard as G
     out = []
     for i, name in enumerate(parts):
-        try:
-            names = [C.nfc(n) for n in os.listdir(base)]
-        except OSError:
+        listing = G._listing(base, seen)
+        if listing is None or listing is G._NO_FOLDER:
             return out + list(parts[i:])
         name = C.nfc(name)
-        hit = name if name in names else next((n for n in names if G.folded(n) == G.folded(name)), None)
+        hit = name if name in listing.names else (next(iter(listing.matches(name)), None) if fold else None)
         if hit is None:
             return out + list(parts[i:])
         out.append(hit)
@@ -144,10 +145,15 @@ def resolve_in(values):
     absolute, ~ expanded, normalised (NFC, no trailing slash) and its links resolved (guard._resolve, as exclude.paths
     are), then placed against each profile root as the files reader names its documents: a folder in the first root
     is its path relative to it ("." the whole root), one in a later root its absolute path. Names compare as the
-    volume does (guard.folded: letter case and Unicode form) and take the volume's spelling, so the stored path
-    compares as plain text. A folder in or above a root is accepted (above: that root, whole); a folder that is
-    none of these raises C.FolderRefused, so an empty answer is never silent."""
+    volume holding the root does (guard.folded: letter case and Unicode form on a volume that ignores letter case,
+    as written on one that doesn't: setup.ignores_case) and take the volume's spelling, so the stored path compares
+    as plain text. A folder in or above a root is accepted (above: that root, whole); a folder that is none of these
+    raises C.FolderRefused, so an empty answer is never silent, and so does a folder the guard refuses (a
+    credential store, a link into one, a browser profile or a folder in one): nothing in it is listed."""
     from hayfind import guard as G
+    from hayfind.setup import ignores_case            # here: standard library only, no I/O on import
+    seen = {}                                          # guard._listing's cache, one for this call
+    no_root = os.path.normpath(str(C.NO_ROOT))
 
     def norm(p):
         p = os.path.normpath(os.path.abspath(C.nfc(os.path.expanduser(p))))
@@ -159,29 +165,47 @@ def resolve_in(values):
         except G.Refused:                              # inside a store the guard refuses: compared as written
             return p
 
+    def refused(p):
+        """The guard's reason this --in folder may not be listed, else None: it resolves into a refused place, or
+        it is or sits in a browser profile (as guard._listing judges a folder)."""
+        try:
+            d = C.nfc(G._resolve(p, is_dir=True))
+        except G.Refused as e:
+            return e.reason
+        while d not in ("/", G.HOME_DIR, ""):
+            if G._profile_marker(d):
+                return "inside a browser profile"
+            d = os.path.dirname(d)
+        return None
+
     roots = []
     for r in [C.FIRST_ROOT] + list(C.ROOT_PATHS[1:]):
         r = norm(str(r))
-        if r not in [x for x, _ in roots]:
+        if r != no_root and r not in [x for x, _ in roots]:
             roots.append((r, real(r)))
     out = []
     for raw in values:
         if not str(raw).strip():
             raise ValueError("--in takes a folder")
         spelled = norm(str(raw))
+        why = refused(spelled)
+        if why:
+            raise C.FolderRefused("--in %s is refused: %s" % (str(raw).strip(), why))
         mine = [spelled] if real(spelled) == spelled else [spelled, real(spelled)]
         forms = []
         for i, (root, rroot) in enumerate(roots):
             rels = []
             for want in mine:                          # as written and with its links resolved: a folder link
                 for base in (root, rroot):             # inside a root names the real folder's documents
-                    if G._under_folded(want, base):
+                    fold = ignores_case(base)
+                    if (G._under_folded if fold else G._under)(want, base):
                         below = want.split("/")[len(base.split("/")) if base != "/" else 1:]
-                        rel = "/".join(_disk_spelling(base, below))
+                        rel = "/".join(_disk_spelling(base, below, seen, fold))
                         if rel not in rels:
                             rels.append(rel)
                         break
-            if not rels and any(G._under_folded(b, w) for b in (root, rroot) for w in mine):
+            if not rels and any((G._under_folded if ignores_case(b) else G._under)(b, w)
+                                for b in (root, rroot) for w in mine):
                 rels = [""]                            # the folder holds this root: all of it
             for rel in rels:
                 form = (rel or C.IN_FIRST_ROOT) if i == 0 else (root.rstrip("/") + "/" + rel if rel else root)
