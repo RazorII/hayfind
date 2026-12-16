@@ -1,0 +1,1204 @@
+{
+ "questions": [
+  {
+   "id": "q001",
+   "question": "Når er fristen for å betale egenandelen til leirskoleturen?"
+  },
+  {
+   "id": "q002",
+   "question": "How many films are in the library on my home media server?"
+  },
+  {
+   "id": "q003",
+   "question": "By what date do I have to pay the 2020 house and contents premium to the mutual as one lump sum?"
+  },
+  {
+   "id": "q004",
+   "question": "What was the total on my mobile phone bill for October 2025?"
+  },
+  {
+   "id": "q005",
+   "question": "Hvor mye luft klarer innedelen på varmepumpa å flytte i timen på høyeste viftetrinn?"
+  },
+  {
+   "id": "q006",
+   "question": "What does EP306 mean on the living room heat pump, indoor and outdoor unit not talking?"
+  },
+  {
+   "id": "q007",
+   "question": "How much was the home and contents insurance renewal for 2024 with tax included?"
+  },
+  {
+   "id": "q008",
+   "question": "Hvor mye sto igjen på brukskontoen min i slutten av mars 2025?"
+  },
+  {
+   "id": "q009",
+   "question": "What is the heating capacity of the living room heat pump according to its manual?"
+  },
+  {
+   "id": "q010",
+   "question": "What date does my June 2025 phone bill get taken by direct debit?"
+  },
+  {
+   "id": "q011",
+   "question": "Hvor mye merverdiavgift var med på strømregningen for mars 2025?"
+  },
+  {
+   "id": "q012",
+   "question": "Hvor mye er årskontingenten for hvert korpsbarn, ifølge referatet fra styremøtet i skolekorpset?"
+  },
+  {
+   "id": "q013",
+   "question": "How much was still outstanding on the print shop's invoice to the theatre group dated 30 September 2025?"
+  },
+  {
+   "id": "q014",
+   "question": "Hva kostet beboerparkeringen for et helt år ifølge brevet fra kommunen?"
+  },
+  {
+   "id": "q015",
+   "question": "How much did the rowing club spend on new boats and oars in 2024?"
+  },
+  {
+   "id": "q016",
+   "question": "Hvor mye måtte jeg betale for internett i november 2025?"
+  },
+  {
+   "id": "q017",
+   "question": "Which pumping station refurbishment report lists impeller part IMP-9685IS?"
+  },
+  {
+   "id": "q018",
+   "question": "How much will the rent be per month after the letting agent's increase?"
+  },
+  {
+   "id": "q019",
+   "question": "Outboard service notes with the water pump impeller IM-3340-SY"
+  },
+  {
+   "id": "q020",
+   "question": "Hvilken brilleinnfatning valgte jeg i brillebutikken?"
+  },
+  {
+   "id": "q021",
+   "question": "Which make of cylinder did the emergency locksmith fit when I was locked out?"
+  },
+  {
+   "id": "q022",
+   "question": "What yearly cost did the energy company estimate on the July to September 2024 bill?"
+  },
+  {
+   "id": "q023",
+   "question": "Which street is affected by the planned water cut for the mains repairs?"
+  },
+  {
+   "id": "q024",
+   "question": "How long does the UPS wait before it tells the servers to power off during a blackout?"
+  },
+  {
+   "id": "q025",
+   "question": "Which pump make and model did they choose for the sewage pumping station rebuild?"
+  },
+  {
+   "id": "q026",
+   "question": "Which regatta did the rowing club's adult crew win in 2024?"
+  },
+  {
+   "id": "q027",
+   "question": "How long does the gluten-free program take on the bread machine?"
+  },
+  {
+   "id": "q028",
+   "question": "How much long-term debt did the housing cooperative have at year end in its annual report?"
+  },
+  {
+   "id": "q029",
+   "question": "Når er betalingsfristen for strømregningen for juni 2025 på eneboligen?"
+  },
+  {
+   "id": "q030",
+   "question": "Hvor lang tid er satt av til kontrollen hos tannlegen ifølge påminnelsen?"
+  },
+  {
+   "id": "q031",
+   "question": "Storage unit SU-9641K on the moving checklist"
+  },
+  {
+   "id": "q032",
+   "question": "Standing order to savings with archive reference 434180660 on my current account statement"
+  },
+  {
+   "id": "q033",
+   "question": "Hva koster årsvaksinen for hunden hos dyreklinikken?"
+  },
+  {
+   "id": "q034",
+   "question": "Hvilket lån i borettslagets årsberetning har referansen FA-829676?"
+  },
+  {
+   "id": "q035",
+   "question": "When did the November 2025 electricity bill for the house have to be paid?"
+  },
+  {
+   "id": "q036",
+   "question": "Fornyelsesbrevet for hus- og innboforsikringen på tomannsboligen fra 2019 med referanse RNM9798857"
+  },
+  {
+   "id": "q037",
+   "question": "What was the opening balance on my salary account at the start of February 2025?"
+  },
+  {
+   "id": "q038",
+   "question": "How much was still outstanding on the printer's invoice to the theatre dated 20 August 2024?"
+  },
+  {
+   "id": "q039",
+   "question": "Hvor mange leiligheter består borettslaget vårt av, ifølge årsberetningen?"
+  },
+  {
+   "id": "q040",
+   "question": "Lottery funding application VHG-91410 in the village hall committee minutes"
+  },
+  {
+   "id": "q041",
+   "question": "How much income tax was taken off my October 2025 pay at the workshop?"
+  },
+  {
+   "id": "q042",
+   "question": "Internettfakturaen for januar 2025 med KID 6968697478."
+  },
+  {
+   "id": "q043",
+   "question": "Pumping station rebuild report, which drawing is MPSD-1498G, the wet well layout?"
+  },
+  {
+   "id": "q044",
+   "question": "Hvor mange kvadratmeter er lagerboden jeg leier?"
+  },
+  {
+   "id": "q045",
+   "question": "Which pumping station is PS-G1902 in the water and sewer plan?"
+  },
+  {
+   "id": "q046",
+   "question": "Hvor lenge skal den årlige kontrollen hos tannlegen vare ifølge innkallingen?"
+  },
+  {
+   "id": "q047",
+   "question": "Parallel test runner docs where the machine-readable results get written to \"gp-report.xml\""
+  },
+  {
+   "id": "q048",
+   "question": "How much excess did I have to pay on the kitchen leak claim the home insurance settled?"
+  },
+  {
+   "id": "q049",
+   "question": "Hvilken regning fra energiselskapet i England har referansen WE89815693?"
+  },
+  {
+   "id": "q050",
+   "question": "Total length of the wastewater sewer network in the council's water and drainage plan for the coastal town?"
+  },
+  {
+   "id": "q051",
+   "question": "Hva var inngående saldo på lønnskontoen i oktober 2025?"
+  },
+  {
+   "id": "q052",
+   "question": "Hvor mye kom inn på lønnskontoen totalt i april 2025?"
+  },
+  {
+   "id": "q053",
+   "question": "Which mill does the flour for my sourdough come from?"
+  },
+  {
+   "id": "q054",
+   "question": "Which airport does the outbound leg of our return trip for two fly into?"
+  },
+  {
+   "id": "q055",
+   "question": "What did I pay for my laptop from the electronics shop?"
+  },
+  {
+   "id": "q056",
+   "question": "Hvor stor avstand må det være over innedelen til varmepumpen i stua?"
+  },
+  {
+   "id": "q057",
+   "question": "How many members did the rowing club have in total in 2024?"
+  },
+  {
+   "id": "q058",
+   "question": "Hvor mange enheter er koblet til smarthussentralen min?"
+  },
+  {
+   "id": "q059",
+   "question": "What JPEG quality does the photo sorting tool use for thumbnails?"
+  },
+  {
+   "id": "q060",
+   "question": "Hvor mye mel bruker jeg i deigen til surdeigsbrødet jeg baker i helgene?"
+  },
+  {
+   "id": "q061",
+   "question": "How long does the quickest program on the bread maker take?"
+  },
+  {
+   "id": "q062",
+   "question": "Hvor lang tid får en enkelt test før den blir avbrutt i verktøyet som kjører testene parallelt?"
+  },
+  {
+   "id": "q063",
+   "question": "How long is the power cord on the bread maker?"
+  },
+  {
+   "id": "q064",
+   "question": "Mountain hut booking HF-FR9525 for the summer weekend"
+  },
+  {
+   "id": "q065",
+   "question": "What DHCP lease time did I set on the router after the fibre was installed?"
+  },
+  {
+   "id": "q066",
+   "question": "Hvor lenge klarer pumpesumpen og magasinet å ta imot avløp hvis alle pumpene i pumpestasjonen stopper?"
+  },
+  {
+   "id": "q067",
+   "question": "What was my gross pay on the July 2025 payslip from the workshop?"
+  },
+  {
+   "id": "q068",
+   "question": "Den faste overføringen til sparekontoen i mars 2025 med arkivreferanse 471929108"
+  },
+  {
+   "id": "q069",
+   "question": "Hvor mye var totalbeløpet på fiberregningen for juli 2025?"
+  },
+  {
+   "id": "q070",
+   "question": "What was the total on my mobile phone bill for August 2025?"
+  },
+  {
+   "id": "q071",
+   "question": "Hvor mange kWh brukte huset i september 2025?"
+  },
+  {
+   "id": "q072",
+   "question": "Hvor mye fikk jeg utbetalt fra verkstedet i januar 2025 etter skatt?"
+  },
+  {
+   "id": "q073",
+   "question": "Hva kostet de nye progressive brillene fra optikeren?"
+  },
+  {
+   "id": "q074",
+   "question": "Phone contract statement for February 2025: how much was the total?"
+  },
+  {
+   "id": "q075",
+   "question": "How much was I charged for stuff outside my phone allowance in May 2025?"
+  },
+  {
+   "id": "q076",
+   "question": "How much did our dog weigh at the vet when it had its vaccinations?"
+  },
+  {
+   "id": "q077",
+   "question": "Backup tool changelog, what is error TW-2342 for a corrupted chunk?"
+  },
+  {
+   "id": "q078",
+   "question": "Når må snekkerfirmaet senest være ferdig med terrassen bak huset?"
+  },
+  {
+   "id": "q079",
+   "question": "Hvilket beløp står på gavekortet til kinoen som jeg fikk i gave?"
+  },
+  {
+   "id": "q080",
+   "question": "Hvor mange kilometer er inkludert i leiebilavtalen før det koster ekstra?"
+  },
+  {
+   "id": "q081",
+   "question": "What brand of telemetry outstation sends the alarms to operators at the pumping station in that refurbishment report?"
+  },
+  {
+   "id": "q082",
+   "question": "Konferansereisen der deltakernummeret mitt er PXC6201"
+  },
+  {
+   "id": "q083",
+   "question": "How far did they swim nonstop for the lifesaving test at the swim club?"
+  },
+  {
+   "id": "q084",
+   "question": "Fra hvilken dato gjelder husleiekontrakten for leiligheten?"
+  },
+  {
+   "id": "q085",
+   "question": "Hvor noterte jeg at ruteren kjører fastvare 1.9.24 etter at fiberen ble koblet til?"
+  },
+  {
+   "id": "q086",
+   "question": "Hvilken plass på bryggen fikk jeg i leieavtalen med båtforeningen?"
+  },
+  {
+   "id": "q087",
+   "question": "Årsberetningen fra borettslaget: bygningsforsikringen med avtalenummer FV-6995505"
+  },
+  {
+   "id": "q088",
+   "question": "Hvor er notatene om reklamasjonen på kjøleskapet med saksnummer NA44793?"
+  },
+  {
+   "id": "q089",
+   "question": "When does the cleaning company begin its visits to our house?"
+  },
+  {
+   "id": "q090",
+   "question": "In the 2018 home insurance renewal, what was the limit for any single valuable item?"
+  },
+  {
+   "id": "q091",
+   "question": "Hvilken filial av bakeriet var sommerjobben min på?"
+  },
+  {
+   "id": "q092",
+   "question": "What was the price for one adult on the wildlife-spotting boat trip at sea?"
+  },
+  {
+   "id": "q093",
+   "question": "When was payment due on the print shop's invoice of 25 June 2024?"
+  },
+  {
+   "id": "q094",
+   "question": "Which payslip has the reference 375146?"
+  },
+  {
+   "id": "q095",
+   "question": "Hvilken faktura fra trykkeriet til teaterlaget gjelder innkjøpsnummer PO-32132?"
+  },
+  {
+   "id": "q096",
+   "question": "When is the repairman coming about the leaky kitchen tap the tenants reported?"
+  },
+  {
+   "id": "q097",
+   "question": "Hva var totalbeløpet på mobilregningen for mars 2025?"
+  },
+  {
+   "id": "q098",
+   "question": "What yearly total did the energy supplier estimate on the January to March 2023 gas and electric bill?"
+  },
+  {
+   "id": "q099",
+   "question": "Hva betalte jeg totalt for flysetet på morgenflyet til utlandet?"
+  },
+  {
+   "id": "q100",
+   "question": "What distance did my kid swim to get the swimming badge?"
+  },
+  {
+   "id": "q101",
+   "question": "Hvor bred er brødbakemaskinen ifølge bruksanvisningen?"
+  },
+  {
+   "id": "q102",
+   "question": "When did the 2019 home insurance period begin?"
+  },
+  {
+   "id": "q103",
+   "question": "How many hours of instruction was the autumn carpentry night course?"
+  },
+  {
+   "id": "q104",
+   "question": "Riding club board minutes: what's the distance of the longest route on the trail ride event?"
+  },
+  {
+   "id": "q105",
+   "question": "Hva var bruttolønnen min fra verkstedet for august 2025?"
+  },
+  {
+   "id": "q106",
+   "question": "How much data did we use on the home fibre connection in February 2025?"
+  },
+  {
+   "id": "q107",
+   "question": "Theatre printing invoice with job J69114 for flyers and posters"
+  },
+  {
+   "id": "q108",
+   "question": "Hvor lang er kjøreturen opp til fjellhytta i vinterferien?"
+  },
+  {
+   "id": "q109",
+   "question": "When is the backup tool's first stable release supposed to come out?"
+  },
+  {
+   "id": "q110",
+   "question": "Hvor mye stod igjen på lønnskontoen den siste dagen i september 2025?"
+  },
+  {
+   "id": "q111",
+   "question": "Hva er maksimal erstatning for en enkelt verdigjenstand etter vilkårene fra 2023 på husforsikringen for tomannsboligen?"
+  },
+  {
+   "id": "q112",
+   "question": "Hvor lenge kan høydebassengene forsyne husstandene med vann ved normalt forbruk, ifølge kommunens plan for vann og avløp?"
+  },
+  {
+   "id": "q113",
+   "question": "Hva kostet utskiftingen av balkongene inkludert moms ifølge årsberetningen fra borettslaget?"
+  },
+  {
+   "id": "q114",
+   "question": "Hvor mye gikk ut av lønnskontoen totalt i desember 2025?"
+  },
+  {
+   "id": "q115",
+   "question": "Carry-on packing list for the long-haul trip with a layover, booking B6CA1D"
+  },
+  {
+   "id": "q116",
+   "question": "Hva var saldoen på lønnskontoen i sparebanken ved utgangen av mai 2025?"
+  },
+  {
+   "id": "q117",
+   "question": "In that pumping station rebuild report from my old job, how long is the contractor on the hook for maintenance after handover?"
+  },
+  {
+   "id": "q118",
+   "question": "In the test runner config docs, how long is benchmark history kept?"
+  },
+  {
+   "id": "q119",
+   "question": "When does the direct debit for my April 2025 phone bill come out?"
+  },
+  {
+   "id": "q120",
+   "question": "When was payment due on the printer's invoice from 12 March 2024 for the theatre company?"
+  },
+  {
+   "id": "q121",
+   "question": "What did the replacement part for the washing machine cost with shipping?"
+  },
+  {
+   "id": "q122",
+   "question": "Who audited the accounts in the rowing charity's 2024 annual report?"
+  },
+  {
+   "id": "q123",
+   "question": "Hvor mange kWh gass gikk gjennom måleren i rekkehuset i England fra april til juni 2025?"
+  },
+  {
+   "id": "q124",
+   "question": "What did the rowing charity name its newest racing boat in the 2024 annual review?"
+  },
+  {
+   "id": "q125",
+   "question": "Hvor mange barn er påmeldt i klubben ifølge referatet fra møtet med de frivillige trenerne?"
+  },
+  {
+   "id": "q126",
+   "question": "Hvor mye skulle flyttebyrået ha for flyttingen fra leiligheten til eneboligen?"
+  },
+  {
+   "id": "q127",
+   "question": "Kommunens hovedplan for vann, avløp og overvann med saksnummer SAK-246885"
+  },
+  {
+   "id": "q128",
+   "question": "Hvor stort volum har det ekstra bufferbassenget ved pumpesumpen i rapporten om avløpspumpestasjonen?"
+  },
+  {
+   "id": "q129",
+   "question": "Hvor mye veier teltet på pakkelista til fjellturen med overnatting i telt?"
+  },
+  {
+   "id": "q130",
+   "question": "Hvem var revisor for borettslaget ifølge årsberetningen?"
+  },
+  {
+   "id": "q131",
+   "question": "Hvor mange timer fikk jeg betalt for på lønnsslippen for november 2025?"
+  },
+  {
+   "id": "q132",
+   "question": "Hvor mye sto igjen å betale på trykkeriregningen til teatergruppa datert 18. mars 2025?"
+  },
+  {
+   "id": "q133",
+   "question": "What brand and model was the electric bike I bought from the bike shop in the spring?"
+  },
+  {
+   "id": "q134",
+   "question": "Pumping station refurbishment report: how long is the rising main before it discharges into the gravity network?"
+  },
+  {
+   "id": "q135",
+   "question": "How much honey did my two hives in the back garden produce over the season?"
+  },
+  {
+   "id": "q136",
+   "question": "Hva fikk jeg utbetalt netto på konto for september 2025 fra verkstedjobben?"
+  },
+  {
+   "id": "q137",
+   "question": "On which date is the July 2025 mobile bill debited from my bank?"
+  },
+  {
+   "id": "q138",
+   "question": "When was the garden centre supposed to deliver the planter box, compost and rose bush?"
+  },
+  {
+   "id": "q139",
+   "question": "Hva er årsgebyret for avløp for en vanlig bolig i kommunens hovedplan for vann og avløp?"
+  },
+  {
+   "id": "q140",
+   "question": "Fra hvilken dag kan vi begynne å sette inn ting i lagerboden vi leide under flyttingen?"
+  },
+  {
+   "id": "q141",
+   "question": "Hvor mye nedbør kommer det i et normalår ifølge kommunens hovedplan for vann og avløp?"
+  },
+  {
+   "id": "q142",
+   "question": "By when did I have to pay the 2021 house and contents insurance premium in one lump sum?"
+  },
+  {
+   "id": "q143",
+   "question": "How many kWh of gas did we use between April and June 2024?"
+  },
+  {
+   "id": "q144",
+   "question": "Hvor lang tid tar programmet for helkornmel på bakemaskinen?"
+  },
+  {
+   "id": "q145",
+   "question": "What was still owing on the printers' bill dated 2 May 2024?"
+  },
+  {
+   "id": "q146",
+   "question": "Phone bill XO138372 from February 2025"
+  },
+  {
+   "id": "q147",
+   "question": "How much was the annual pass for the rural life museum?"
+  },
+  {
+   "id": "q148",
+   "question": "Hvilket forsikringsselskap har bygningsforsikringen for borettslaget vårt, ifølge årsberetningen?"
+  },
+  {
+   "id": "q149",
+   "question": "How many private septic tanks for rural homes does the council's water and sewer plan count?"
+  },
+  {
+   "id": "q150",
+   "question": "Which mock server release notes mention error TL-6058 for a broken stub?"
+  },
+  {
+   "id": "q151",
+   "question": "Hvilket stoff valgte vi til den spesialsydde sofaen fra møbelbutikken?"
+  },
+  {
+   "id": "q152",
+   "question": "Hvordan er VPN-oppsettet \"reise-alt-hjem\" satt opp for å nå hjemmenettet når jeg er på reise?"
+  },
+  {
+   "id": "q153",
+   "question": "Varmepumpa i stua: står wifi-modulen WM-UZ92 nevnt i bruksanvisningen?"
+  },
+  {
+   "id": "q154",
+   "question": "Hvor mange bonuspoeng fikk jeg da jeg kjøpte frukttre, jord og bærbusker på hagesenteret?"
+  },
+  {
+   "id": "q155",
+   "question": "How many school kids came to rowing taster sessions in 2024, per the annual report?"
+  },
+  {
+   "id": "q156",
+   "question": "Hvor mye fikk jeg utbetalt netto fra verkstedet for februar 2025?"
+  },
+  {
+   "id": "q157",
+   "question": "Energiregningen for rekkehuset i England med referanse WE45871911, tredje kvartal 2023."
+  },
+  {
+   "id": "q158",
+   "question": "Theatre group print invoice dated 8 October 2024: when was the order dispatched?"
+  },
+  {
+   "id": "q159",
+   "question": "What was the total on my mobile phone bill for November 2025?"
+  },
+  {
+   "id": "q160",
+   "question": "Når kommer vannverket for å montere den nye vannmåleren hos oss?"
+  },
+  {
+   "id": "q161",
+   "question": "What new date did the co-op residents' meeting pick for the spring clean-up day?"
+  },
+  {
+   "id": "q162",
+   "question": "Reservedel TS-18350 til vaskemaskinen som ikke tømte ut vannet"
+  },
+  {
+   "id": "q163",
+   "question": "Hvilken bok har jeg glemt å levere tilbake til biblioteket?"
+  },
+  {
+   "id": "q164",
+   "question": "Hvor stor er reservegassboksen til primusen på pakkelista for telturen med familien?"
+  },
+  {
+   "id": "q165",
+   "question": "Hvor raskt lager den statiske nettstedsgeneratoren sidene, ifølge dokumentasjonen?"
+  },
+  {
+   "id": "q166",
+   "question": "What brand of tyres did the bike shop put on when they serviced my bike?"
+  },
+  {
+   "id": "q167",
+   "question": "Theatre flyer printing invoice of 26 November 2024: what date did the print run ship?"
+  },
+  {
+   "id": "q168",
+   "question": "Hva ble isolasjonsmotstanden målt til da elbilladeren ble installert?"
+  },
+  {
+   "id": "q169",
+   "question": "Outstanding balance on the print shop invoice dated 29 January 2025 for the drama group"
+  },
+  {
+   "id": "q170",
+   "question": "When is the next allotment rent payment due?"
+  },
+  {
+   "id": "q171",
+   "question": "Finn strømregningen med nummer 0677270."
+  },
+  {
+   "id": "q172",
+   "question": "What was the start date of the house and contents insurance in 2016?"
+  },
+  {
+   "id": "q173",
+   "question": "Hva ble strømregningen for huset på i juli 2025?"
+  },
+  {
+   "id": "q174",
+   "question": "What did the energy bill for January to March 2025 come to including VAT?"
+  },
+  {
+   "id": "q175",
+   "question": "Ny bakeform til brødmaskinen, delenummer TBP-5620H"
+  },
+  {
+   "id": "q176",
+   "question": "Hvor mye trekkes fra kontoen hver måned for medlemskapet på treningssenteret med basseng?"
+  },
+  {
+   "id": "q177",
+   "question": "Hvor lenge varte svømmeturen ut til bøyen og tilbake med vinterbadegjengen?"
+  },
+  {
+   "id": "q178",
+   "question": "Bread maker manual: part number TBK-71989 for a new kneading paddle"
+  },
+  {
+   "id": "q179",
+   "question": "What was the total I paid for the sofa from the furniture store?"
+  },
+  {
+   "id": "q180",
+   "question": "Hva var saldoen på lønnskontoen ved utgangen av januar 2025?"
+  },
+  {
+   "id": "q181",
+   "question": "Båtforeningens årsmøte om nye flytebrygger til gjestebåter, bestilling 08255-IB"
+  },
+  {
+   "id": "q182",
+   "question": "Hva kostet togbilletten for turen langs kysten?"
+  },
+  {
+   "id": "q183",
+   "question": "Which backup run produced snap-5886E.zip?"
+  },
+  {
+   "id": "q184",
+   "question": "How much mobile data did I use on my phone contract in December 2025?"
+  },
+  {
+   "id": "q185",
+   "question": "Innkallingen fra tannlegen med referanse TK-812464"
+  },
+  {
+   "id": "q186",
+   "question": "Varselet fra styret om vannstenging på grunn av rørarbeid, sak SK-7295-X."
+  },
+  {
+   "id": "q187",
+   "question": "Hvor lang tid tar det å gå inn til turisthytta fra parkeringen med tung sekk?"
+  },
+  {
+   "id": "q188",
+   "question": "Where is my \"unntak-hjemme.txt\" allowlist for the DNS ad blocker?"
+  },
+  {
+   "id": "q189",
+   "question": "Hvor står bookingkoden CH-N1P2G1 for hytta med full forpleining på skituren med vennene?"
+  },
+  {
+   "id": "q190",
+   "question": "When is the fibre broadband bill for December 2025 due?"
+  },
+  {
+   "id": "q191",
+   "question": "Hvor mange kWh brukte huset i desember 2025 ifølge strømregningen?"
+  },
+  {
+   "id": "q192",
+   "question": "Hvor mye effekt totalt er tilgjengelig for PoE-enheter i fiberskapet i kjelleren?"
+  },
+  {
+   "id": "q193",
+   "question": "Which studio is the pottery evening class held in?"
+  },
+  {
+   "id": "q194",
+   "question": "Which date is the birthday party at the village hall?"
+  },
+  {
+   "id": "q195",
+   "question": "Hvor skal korets kveldsforestilling holdes?"
+  },
+  {
+   "id": "q196",
+   "question": "Hvor lenge kan hjemmeserveren i kjelleren gå uten omstart før den starter seg selv på nytt?"
+  },
+  {
+   "id": "q197",
+   "question": "Notatet om lagerboden vi leide under flyttingen, bod LB-8983."
+  },
+  {
+   "id": "q198",
+   "question": "Voice memo from the allotment where I mention plot AL-133"
+  },
+  {
+   "id": "q199",
+   "question": "In the sewage pumping station refurbishment report, how long does the new plant have to run without faults before the client takes it over?"
+  },
+  {
+   "id": "q200",
+   "question": "Når går gavekortet fra bokhandelen ut på dato?"
+  },
+  {
+   "id": "q201",
+   "question": "What fee does the planning department charge to process my carport application?"
+  },
+  {
+   "id": "q202",
+   "question": "How long is the crossing on the car ferry between the islands from our summer holiday?"
+  },
+  {
+   "id": "q203",
+   "question": "Pakkelista for teltturen med småbarna, ved hvilket vann skulle vi slå opp teltet?"
+  },
+  {
+   "id": "q204",
+   "question": "Which electricity bill has the payment reference 66950559343?"
+  },
+  {
+   "id": "q205",
+   "question": "Hvilken kilometerstand hadde stasjonsvognen da vi leverte den på verkstedet for bremser og oljeskift?"
+  },
+  {
+   "id": "q206",
+   "question": "Time tracker CLI changelog: do entries from before 0.1.78 need migrating?"
+  },
+  {
+   "id": "q207",
+   "question": "Which tyre did I fit on the commuter bike?"
+  },
+  {
+   "id": "q208",
+   "question": "Hva kostet filmleie på TV-tjenesten i mars 2025 ifølge fiberregningen?"
+  },
+  {
+   "id": "q209",
+   "question": "Which month does my first aid certificate run out?"
+  },
+  {
+   "id": "q210",
+   "question": "Hvor mye strømstøtte ble trukket fra på strømregningen for oktober 2025?"
+  },
+  {
+   "id": "q211",
+   "question": "Which tour company runs the guided sea kayaking day along the coast?"
+  },
+  {
+   "id": "q212",
+   "question": "When am I supposed to check the moisture again under the bathroom sink after the leak was fixed?"
+  },
+  {
+   "id": "q213",
+   "question": "Home automation notes about the SH-LJ47 controller"
+  },
+  {
+   "id": "q214",
+   "question": "Which dishwasher model does my integrated dishwasher warranty cover?"
+  },
+  {
+   "id": "q215",
+   "question": "What's the maximum rebuild cover for our semi-detached house in the 2022 home insurance renewal?"
+  },
+  {
+   "id": "q216",
+   "question": "Time tracking command-line tool: how long can I be idle before it stops recording?"
+  },
+  {
+   "id": "q217",
+   "question": "Roofer's quote for the storm damage: how many tiles need replacing on the rear side?"
+  },
+  {
+   "id": "q218",
+   "question": "Hvor mye ble trukket i skatt fra timelønna mi i april 2025?"
+  },
+  {
+   "id": "q219",
+   "question": "Hvor mye står på depositumskontoen for leie av verkstedlokalet?"
+  },
+  {
+   "id": "q220",
+   "question": "Hvor stor er tomta som borettslaget eier, ifølge årsberetningen?"
+  },
+  {
+   "id": "q221",
+   "question": "Which removals firm did we book for the house move?"
+  },
+  {
+   "id": "q222",
+   "question": "How much refrigerant is the living room heat pump pre-charged with from the factory?"
+  },
+  {
+   "id": "q223",
+   "question": "Hva var inngående saldo på lønnskontoen da juni 2025 startet?"
+  },
+  {
+   "id": "q224",
+   "question": "Hvor mye data brukte vi på fiberen hjemme i juni 2025?"
+  },
+  {
+   "id": "q225",
+   "question": "Hvor mye brukte roforeningen på regattaer på bortebane i 2024?"
+  },
+  {
+   "id": "q226",
+   "question": "Fibre broadband invoice 064325 from May 2025"
+  },
+  {
+   "id": "q227",
+   "question": "Hva ble årsresultatet i regnskapet til borettslaget, ifølge årsberetningen før generalforsamlingen?"
+  },
+  {
+   "id": "q228",
+   "question": "When are the old pumps at the town's sewage pumping station being taken out of service for the new ones?"
+  },
+  {
+   "id": "q229",
+   "question": "Strømforbruket hjemme i mai 2025, hvor mye var det?"
+  },
+  {
+   "id": "q230",
+   "question": "Home insurance renewal letter: by what date do I have to pay the 2025 premium as a lump sum?"
+  },
+  {
+   "id": "q231",
+   "question": "How much data did we use on the fibre broadband in May 2025?"
+  },
+  {
+   "id": "q232",
+   "question": "Hvor lenge kan man bestille reservedeler til brødbakemaskinen?"
+  },
+  {
+   "id": "q233",
+   "question": "How much electricity did the house use from July to September 2023 on the energy bill?"
+  },
+  {
+   "id": "q234",
+   "question": "Når startet forsikringen på tomannsboligen og innboet som ble tegnet i 2017?"
+  },
+  {
+   "id": "q235",
+   "question": "What's the deadline to appeal the yearly council tax demand on the house?"
+  },
+  {
+   "id": "q236",
+   "question": "Når var forfallsdatoen for fiberregningen for august 2025?"
+  },
+  {
+   "id": "q237",
+   "question": "In the reverse proxy settings docs for my self-hosted apps, which component renews the HTTPS certificates?"
+  },
+  {
+   "id": "q238",
+   "question": "Hvor mye moms var med i strømregningen for januar 2025?"
+  },
+  {
+   "id": "q239",
+   "question": "Hva er månedsprisen i avtalen jeg signerte med treningssenteret?"
+  },
+  {
+   "id": "q240",
+   "question": "How many hours were we without power during the winter outage, going by the freezer temperature log?"
+  },
+  {
+   "id": "q241",
+   "question": "Hvor mye skattetrekk ble det på lønnen fra verkstedet for juni 2025?"
+  },
+  {
+   "id": "q242",
+   "question": "Når var forfallsdatoen for fiberregningen for september 2025?"
+  },
+  {
+   "id": "q243",
+   "question": "What was the total gas and electricity bill for April to June 2023, VAT included?"
+  },
+  {
+   "id": "q244",
+   "question": "Roofer's quote for the storm damage, reference CR-45072 to use when I reply"
+  },
+  {
+   "id": "q245",
+   "question": "What was the total premium including tax on our house and contents insurance for 2014?"
+  },
+  {
+   "id": "q246",
+   "question": "Hvor mye sto på brukskontoen der lønnen kommer inn ved inngangen til november 2025?"
+  },
+  {
+   "id": "q247",
+   "question": "Hvor nevnte jeg PM-62823 i lydnotatet om løpstreningen?"
+  },
+  {
+   "id": "q248",
+   "question": "Hva gjelder CSF-71867 i årsrapporten fra roklubben, pengene til naustdørene?"
+  },
+  {
+   "id": "q249",
+   "question": "Strømregningen for april 2025: hvor mye ga strømstøtten i fradrag?"
+  },
+  {
+   "id": "q250",
+   "question": "Hvor skrev jeg om nødstrømsbatteriet VK-1712 som holder ruteren i gang ved strømbrudd?"
+  },
+  {
+   "id": "q251",
+   "question": "Lønnsslippen fra verkstedet for mai 2025 med referanse 126505."
+  },
+  {
+   "id": "q252",
+   "question": "Cinema gift voucher with the code LP-ZY24-WF63"
+  },
+  {
+   "id": "q253",
+   "question": "Which phone statement has IC953122 on it?"
+  },
+  {
+   "id": "q254",
+   "question": "Hvilken dato ble regningen for strøm og fyringsolje for første kvartal 2024 trukket fra kontoen?"
+  },
+  {
+   "id": "q255",
+   "question": "Which 3D printer jobs ran with spool PLA-OW0323 loaded?"
+  },
+  {
+   "id": "q256",
+   "question": "Which night was the folk music concert by the string band I had a ticket for?"
+  },
+  {
+   "id": "q257",
+   "question": "Hvilken type togbillett kjøpte jeg til morgentoget med setereservasjon?"
+  },
+  {
+   "id": "q258",
+   "question": "Hvilket bilmerke og hvilken modell var den brukte bilen jeg kjøpte av en privatperson?"
+  },
+  {
+   "id": "q259",
+   "question": "Vet checkup reference VC-761267 for the pet insurance claim"
+  },
+  {
+   "id": "q260",
+   "question": "Hva var totalprisen inkludert moms i tilbudet fra rørleggeren på oppussingen av badet?"
+  },
+  {
+   "id": "q261",
+   "question": "How many copies did the printers run for the theatre job invoiced on 23 January 2024?"
+  },
+  {
+   "id": "q262",
+   "question": "Hvilket firma fører regnskapet og sender ut innbetalingsblankettene for borettslaget, ifølge årsberetningen?"
+  },
+  {
+   "id": "q263",
+   "question": "On what date was the energy bill for July to September 2025 taken from my account?"
+  },
+  {
+   "id": "q264",
+   "question": "Job offer from the carpentry company: when does my probation period end?"
+  },
+  {
+   "id": "q265",
+   "question": "Hva heter programmet på bakemaskinen for mørke, tunge brød med rug og grove kornsorter?"
+  },
+  {
+   "id": "q266",
+   "question": "What was my gross pay on the workshop payslip for May 2025?"
+  },
+  {
+   "id": "q267",
+   "question": "Sesongkortet til skisenteret, hvor mange meter over havet går anlegget?"
+  },
+  {
+   "id": "q268",
+   "question": "How long can the heat pump sit unused before I should switch it off at the mains?"
+  },
+  {
+   "id": "q269",
+   "question": "Restbeløp på fakturaen fra trykkeriet til teaterlaget fra 14. mai 2025"
+  },
+  {
+   "id": "q270",
+   "question": "Hvor mye strømstøtte ble trukket fra strømregningen for august 2025?"
+  },
+  {
+   "id": "q271",
+   "question": "Finn fergebilletten EGB5793 fra sykkelferien langs kysten."
+  },
+  {
+   "id": "q272",
+   "question": "Hvor mye skulle betales i alt for fiberinternettet i januar 2025?"
+  },
+  {
+   "id": "q273",
+   "question": "Hva var saldoen på lønnskontoen i sparebanken ved utgangen av august 2025?"
+  },
+  {
+   "id": "q274",
+   "question": "Hvor ofte kjører integritetssjekken av diskene i NAS-en hjemme?"
+  },
+  {
+   "id": "q275",
+   "question": "Hvilket verksted tar seg av reparasjoner på brødbakemaskinen mens garantien gjelder?"
+  },
+  {
+   "id": "q276",
+   "question": "What was the mileage on our hatchback when the garage worked on it?"
+  },
+  {
+   "id": "q277",
+   "question": "Phone bill January 2025: what did I pay on top of the monthly bundle?"
+  },
+  {
+   "id": "q278",
+   "question": "Hvilken butikk kjøper jeg mandelmassen fra til fruktkaken jeg lager uker i forveien og drypper med brennevin?"
+  },
+  {
+   "id": "q279",
+   "question": "What kind of seed potatoes did I say I'd bought for the allotment?"
+  },
+  {
+   "id": "q280",
+   "question": "Hvor mye var totalbeløpet å betale på fiberregningen for oktober 2025?"
+  },
+  {
+   "id": "q281",
+   "question": "Hotel reservation HB-057396 for the conference where I'm giving a talk"
+  },
+  {
+   "id": "q282",
+   "question": "What was the closing balance on my salary account at the end of July 2025?"
+  },
+  {
+   "id": "q283",
+   "question": "Home and contents insurance renewal letter with reference RNG2502201"
+  },
+  {
+   "id": "q284",
+   "question": "Hva kostet helgeoppholdet på badehotellet med frokost totalt?"
+  },
+  {
+   "id": "q285",
+   "question": "Hva var totalprisen for kjøkkenskap, benkeplate og montering i notatet jeg leste inn?"
+  },
+  {
+   "id": "q286",
+   "question": "How much did the boiler service cost?"
+  },
+  {
+   "id": "q287",
+   "question": "Hvor er \"hearthbeam-panels.json\" som bestemmer hvordan rutene ligger på veggskjermen?"
+  },
+  {
+   "id": "q288",
+   "question": "When does my fixed-term savings bond with the building society mature?"
+  },
+  {
+   "id": "q289",
+   "question": "Hvilken dag er høstkonserten på kulturhuset ved sjøen? Jeg har e-billetten et sted."
+  },
+  {
+   "id": "q290",
+   "question": "How much is a sack of firewood for the cabin stove?"
+  },
+  {
+   "id": "q291",
+   "question": "Hvor mange kWh gass gikk med i rekkehuset i England i fjerde kvartal 2025?"
+  },
+  {
+   "id": "q292",
+   "question": "Hva kostet fergebilletten til øya for bilen og to voksne?"
+  },
+  {
+   "id": "q293",
+   "question": "Hvor mye skattetrekk ble det på lønnsslippen fra verkstedet for mars 2025?"
+  },
+  {
+   "id": "q294",
+   "question": "How much electricity did the house use in the October to December 2024 quarter?"
+  },
+  {
+   "id": "q295",
+   "question": "Finn togbilletten med referanse FB-096554 for turen langs kysten."
+  },
+  {
+   "id": "q296",
+   "question": "Hvilket renseanlegg tar seg av kloakken fra sentrum, ifølge kommunens plan for vann, avløp og overvann?"
+  },
+  {
+   "id": "q297",
+   "question": "Hvilket servicefirma reparerer luft-til-luft-varmepumpen over hele landet?"
+  },
+  {
+   "id": "q298",
+   "question": "Hva er årsgebyret for vann for en vanlig bolig det første året i kommunens plan for vann- og avløp?"
+  },
+  {
+   "id": "q299",
+   "question": "Hvor mange kWh gass brukte vi i huset i England fra oktober til desember 2023?"
+  },
+  {
+   "id": "q300",
+   "question": "Heat pump manual: after how many operating hours does the filter cleaning reminder pop up?"
+  }
+ ]
+}
