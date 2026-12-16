@@ -46,7 +46,7 @@
   },
   {
    "id": "q012",
-   "question": "Hvor mye er årskontingenten for hvert korpsbarn, ifølge referatet fra styremøtet i skolekorpset?"
+   "question": "Hvor mye må foreldrene betale i året for at barnet skal få spille i korpset? Det ble bestemt på et styremøte."
   },
   {
    "id": "q013",
@@ -58,7 +58,7 @@
   },
   {
    "id": "q015",
-   "question": "How much did the rowing club spend on new boats and oars in 2024?"
+   "question": "How much did the rowing charity put into replacing boats and oars in 2024, according to its annual report?"
   },
   {
    "id": "q016",
@@ -210,7 +210,7 @@
   },
   {
    "id": "q053",
-   "question": "Which mill does the flour for my sourdough come from?"
+   "question": "In my bread-baking notes with the starter feedings, which mill does the main flour come from?"
   },
   {
    "id": "q054",
@@ -218,7 +218,7 @@
   },
   {
    "id": "q055",
-   "question": "What did I pay for my laptop from the electronics shop?"
+   "question": "What was the price on the receipt for the notebook computer I bought at the tech shop?"
   },
   {
    "id": "q056",
@@ -338,7 +338,7 @@
   },
   {
    "id": "q085",
-   "question": "Hvor noterte jeg at ruteren kjører fastvare 1.9.24 etter at fiberen ble koblet til?"
+   "question": "Hvor noterte jeg at ruteren kjører fastvare \"1.9.24\" etter at fiberen ble koblet til?"
   },
   {
    "id": "q086",
@@ -354,7 +354,7 @@
   },
   {
    "id": "q089",
-   "question": "When does the cleaning company begin its visits to our house?"
+   "question": "When does the housekeeping company begin its visits under the agreement we signed?"
   },
   {
    "id": "q090",
@@ -398,7 +398,7 @@
   },
   {
    "id": "q100",
-   "question": "What distance did my kid swim to get the swimming badge?"
+   "question": "How many metres did my child manage in the pool without stopping, on the badge award from the aquatics team?"
   },
   {
    "id": "q101",
@@ -414,7 +414,7 @@
   },
   {
    "id": "q104",
-   "question": "Riding club board minutes: what's the distance of the longest route on the trail ride event?"
+   "question": "How long is the longest route on the organised ride, according to the riding association's board minutes?"
   },
   {
    "id": "q105",
@@ -586,7 +586,7 @@
   },
   {
    "id": "q147",
-   "question": "How much was the annual pass for the rural life museum?"
+   "question": "How much did I pay for the annual ticket to the agricultural and rural heritage collection?"
   },
   {
    "id": "q148",
@@ -618,7 +618,7 @@
   },
   {
    "id": "q155",
-   "question": "How many school kids came to rowing taster sessions in 2024, per the annual report?"
+   "question": "How many taster lessons for school pupils did the rowing charity give in 2024, per the annual report?"
   },
   {
    "id": "q156",
@@ -678,7 +678,7 @@
   },
   {
    "id": "q170",
-   "question": "When is the next allotment rent payment due?"
+   "question": "When is the next rent payment due on my vegetable plot lease with the gardening association?"
   },
   {
    "id": "q171",
@@ -714,7 +714,7 @@
   },
   {
    "id": "q179",
-   "question": "What was the total I paid for the sofa from the furniture store?"
+   "question": "What was the total I paid for the couch from the furniture store, per the delivery notice?"
   },
   {
    "id": "q180",
@@ -774,7 +774,7 @@
   },
   {
    "id": "q194",
-   "question": "Which date is the birthday party at the village hall?"
+   "question": "What date was the birthday party booked at the community centre?"
   },
   {
    "id": "q195",
@@ -822,11 +822,11 @@
   },
   {
    "id": "q206",
-   "question": "Time tracker CLI changelog: do entries from before 0.1.78 need migrating?"
+   "question": "Which release notes for the command-line hours tracker say entries from before \"0.1.78\" need migrating?"
   },
   {
    "id": "q207",
-   "question": "Which tyre did I fit on the commuter bike?"
+   "question": "Which tyre model did I fit on my commuter bicycle, according to my maintenance notes?"
   },
   {
    "id": "q208",
@@ -834,7 +834,7 @@
   },
   {
    "id": "q209",
-   "question": "Which month does my first aid certificate run out?"
+   "question": "In which month does my emergency care training from that day course expire?"
   },
   {
    "id": "q210",
@@ -866,7 +866,7 @@
   },
   {
    "id": "q217",
-   "question": "Roofer's quote for the storm damage: how many tiles need replacing on the rear side?"
+   "question": "How many tiles at the back did the roofer say need replacing after the storm?"
   },
   {
    "id": "q218",
@@ -1054,7 +1054,7 @@
   },
   {
    "id": "q264",
-   "question": "Job offer from the carpentry company: when does my probation period end?"
+   "question": "In which month would my probation finish at the carpentry company that wants me as coordinator?"
   },
   {
    "id": "q265",
@@ -1114,7 +1114,7 @@
   },
   {
    "id": "q279",
-   "question": "What kind of seed potatoes did I say I'd bought for the allotment?"
+   "question": "Which seed potato variety did I buy for planting, from my voice note walking around the vegetable plot?"
   },
   {
    "id": "q280",
@@ -1142,7 +1142,7 @@
   },
   {
    "id": "q286",
-   "question": "How much did the boiler service cost?"
+   "question": "What did the heating firm bill for the annual safety check on our gas central heating unit?"
   },
   {
    "id": "q287",
@@ -1154,11 +1154,11 @@
   },
   {
    "id": "q289",
-   "question": "Hvilken dag er høstkonserten på kulturhuset ved sjøen? Jeg har e-billetten et sted."
+   "question": "Hvilken dato er konserten på scenen ved havnefronten som jeg har kjøpt elektronisk billett til?"
   },
   {
    "id": "q290",
-   "question": "How much is a sack of firewood for the cabin stove?"
+   "question": "What's the price of a sack of wood for the stove on the packing list for the hut in the forest?"
   },
   {
    "id": "q291",
