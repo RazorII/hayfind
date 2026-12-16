@@ -8,8 +8,9 @@ One run:
      this process (downloads_off) and runs check_root on every root it will read;
   2. the access probe: for each source whose reader has a probe, a real read of one item (a file under each
      root, the newest transcript, the first 100 bytes of each Notes and Reminders store, what a plug-in reader's
-     own probe reads). EPERM/EACCES → that source is `denied`: skipped whole, nothing in it deleted, and the run fails
-     with a permission alert. A `missing` source is skipped the same way, and fails the run only when the
+     own probe reads). EPERM/EACCES: that source is `denied`, skipped whole, nothing in it deleted, and the run
+     fails with a permission alert, though the other sources are still read (exit 6 when nothing else failed, so
+     the index job goes on). A `missing` source is skipped the same way, and fails the run only when the
      user named it (a root) or the index holds its documents (_required_reason), with an alert of the same
      kind that says what is missing and the fix, never that a permission may have dropped (except for a Notes
      or Reminders copy job_steps.sh couldn't make in raw mode, which gets the permission alert as before:
@@ -30,7 +31,8 @@ One run:
      conversation that is gone is not deleted: its transcript expired, so it is set state='missing' and stays
      searchable. A document under a place the user excluded (the walk's ctx.excluded) is deleted, whatever its
      reader's on_gone says, under the same cap;
-  6. bumps meta.index_gen when anything changed and writes a `runs` row with the STAT_KEYS counters.
+  6. bumps meta.index_gen when anything changed and writes a `runs` row with the STAT_KEYS counters (and, when the
+     index job started the run, the job's run id: job_run).
 
 A source the profile switches off (its `sources` switch false, sources.switch_state) is never read and nothing
 of it is deleted; the run names it under "off". The index's recorded zone is adopted before the run takes any
@@ -45,10 +47,11 @@ whose scan couldn't finish, e.g. a store that wouldn't copy), `db` (a read-only 
 reader, None for the built-ins, which open their own) and `stores` (the folder it keeps lasting copies in).
 Readers that only know ScanCtx still work. A plug-in reader that fails fails its own sources only.
 
-Exit codes: 0 done (also "already running", and a clean deadline stop) · 1 the run failed (a denied source,
-a reader that wouldn't load, a secret-scan failure) · 2 usage · 3 ~/.hayfind missing (`hayfind setup`) ·
+Exit codes: 0 done (also "already running", and a clean deadline stop); 1 the run failed (a reader that
+wouldn't load or failed its scan, a secret-scan failure); 2 usage; 3 ~/.hayfind missing (`hayfind setup`);
 5 a root was refused, the index can't be written by this code (schema.SchemaError), or the deny-lists can't be
-put together (the guard's DenyListError).
+put together (the guard's DenyListError). Exit 6: the run failed only because it skipped sources it couldn't read
+(denied, or missing where that fails the run: _required) and read the rest; the index job goes on after it.
 
 stdlib only; runs on /usr/bin/python3 3.9.
 """
@@ -61,6 +64,7 @@ import fcntl
 import importlib
 import json
 import os
+import re
 import shutil
 import sqlite3
 import stat
@@ -102,6 +106,9 @@ ALIASES = {"convo": "convo", "conversations": "convo", "conversation": "convo", 
 BATCH_DOCS, BATCH_CHUNKS = 200, 5000
 BAD_ACCESS = ("denied", "missing")
 UNLISTED_ALERT_RUNS = 3
+# The index job's run id, as job_steps.sh exports it to the collect it starts (_HAYFIND_JOB_RUN): job- and the
+# job's YYYYMMDD-HHMMSS stamp, nothing else.
+JOB_RUN = re.compile(r"job-[0-9]{8}-[0-9]{6}")
 
 
 class AlreadyRunning(Exception):
@@ -500,19 +507,13 @@ def _stores_for(name, builtin):
     return d
 
 
-def _private_dir(path, make=True):
-    """`path` as a folder only its owner can enter: made 0700 when missing (make), chmod'ed to 0700 when it
-    lets anyone else in. A link is left as it is (chmod would follow it). Raises OSError."""
+def _private_dir(path):
+    """`path` chmod'ed to 0700 when it is a folder that lets anyone else in; a missing one is left missing
+    (statefolder.make makes them). A link is left as it is (chmod would follow it). Raises OSError."""
     try:
         st = os.lstat(str(path))
     except FileNotFoundError:
-        if not make:
-            return
-        try:
-            os.mkdir(str(path), 0o700)
-        except FileExistsError:
-            pass
-        st = os.lstat(str(path))
+        return
     if stat.S_ISDIR(st.st_mode) and stat.S_IMODE(st.st_mode) & 0o077:
         os.chmod(str(path), 0o700)
 
@@ -734,7 +735,10 @@ def _unlisted_streak(db, ctxs):
     now = {k: v for k, v in old.items() if not scanned.intersection(k.split(":", 1)[0].split("+"))}
     counted = set()
     for source, ctx in ctxs:
+        links = getattr(ctx, "unlisted_links", None) or ()
         for p in ctx.unlisted:
+            if p in links:
+                continue                                 # a link the walk stopped: no folder of its own
             k = "%s:%s" % (source, p)
             now[k] = int(old.get(k, 0)) + 1
             counted.add(k)
@@ -751,8 +755,11 @@ def _unlisted_streak(db, ctxs):
 
 def run(sources=None, full=False, limit=None, verify_access=False, deadline=None, allow_deletes=False):
     """One collect run (the module's docstring). Returns the stats dict (STAT_KEYS["collect"] counters, the
-    access.<source> results, plus ok, run_id and incomplete, and readers_refused when the registry refused a
-    reader). Raises AlreadyRunning, FileNotFoundError (no ~/.hayfind), guard.Refused (a root inside a
+    access.<source> results, plus ok, run_id and incomplete, readers_refused when the registry refused a reader,
+    and failed when the run is not ok: "skipped" when its only failures were sources it skipped (denied, or
+    missing where that fails the run), "reader" when a reader failed besides; main exits 6 for "skipped" and 1
+    for "reader"). The runs row names the index job's run (job_run) only when _HAYFIND_JOB_RUN holds one
+    (_job_run). Raises AlreadyRunning, FileNotFoundError (no ~/.hayfind), guard.Refused (a root inside a
     credential store) and SecretScanError (gitleaks couldn't run: nothing from that batch was stored); the
     runs row is written either way. The sources default to every installed reader; a source whose reader is
     gone is never scanned, so nothing of it is deleted. One registry serves the whole run (sources.held()).
@@ -780,10 +787,10 @@ def _run(sources, full, limit, verify_access, deadline, allow_deletes):
     started = C.now_iso()
     stats = collections.Counter()
     access, incomplete, ctxs = {}, set(), []
-    ok, changed = True, 0
+    ok, fault, changed = True, False, 0                  # fault: a reader failed (ok alone: a source was skipped)
     broken = _builtins_refused()
     if broken:                                           # a built-in that wouldn't load is a bug: the run fails
-        ok = False
+        ok, fault = False, True
         stats["errors"] += broken
     staging = C.P.staging / run_id
     db = None
@@ -795,7 +802,7 @@ def _run(sources, full, limit, verify_access, deadline, allow_deletes):
                 G.check_root(str(r))
         _sweep_staging()
         SF.make(staging, C.HOME, exclusive=True)         # staging/ and this run's own folder (new), each 0700
-        _private_dir(C.P.stores, make=False)            # whatever made it first, it is 0700 before a reader runs
+        _private_dir(C.P.stores)                        # whatever made it first, it is 0700 before a reader runs
         db = C.open_index()
         access = access_probe(sources, verify_access, stats)
         bad = sorted(s for s, v in access.items() if v in BAD_ACCESS and _required(db, s, v))
@@ -831,7 +838,7 @@ def _run(sources, full, limit, verify_access, deadline, allow_deletes):
             except (Exception, SystemExit) as e:         # ImportError for a built-in; anything for a plug-in
                 if builtin and not isinstance(e, ImportError):
                     raise
-                ok = False
+                ok, fault = False, True
                 stats["errors"] += 1
                 incomplete.update(srcs)
                 C.log_event("reader-missing", reader=name or srcs[0], origin=S.registry().origin(srcs[0]),
@@ -845,7 +852,7 @@ def _run(sources, full, limit, verify_access, deadline, allow_deletes):
                 if builtin:
                     raise
                 db.rollback()                            # what it had stored since its last batch, if anything
-                ok = False
+                ok, fault = False, True
                 stats["errors"] += 1
                 incomplete.update(srcs)
                 C.log_event("reader-failed", reader=mod.__name__, origin=S.registry().origin(srcs[0]),
@@ -868,11 +875,16 @@ def _run(sources, full, limit, verify_access, deadline, allow_deletes):
             if db is not None:
                 changed += stats["docs_changed"]
                 stats_out = dict(stats)
+                for k in ("job_run", "failed"):          # this run's own keys, never a reader's or a probe's
+                    stats_out.pop(k, None)
                 for s, v in access.items():
                     stats_out["access." + s] = v
                 stats_out["incomplete"] = sorted(incomplete)
                 if off:
                     stats_out["off"] = off
+                job_run = _job_run()
+                if job_run:
+                    stats_out["job_run"] = job_run
                 if changed:
                     C.bump(db, "index_gen")
                 if ok:
@@ -886,9 +898,16 @@ def _run(sources, full, limit, verify_access, deadline, allow_deletes):
             shutil.rmtree(str(staging), ignore_errors=True)
             os.close(lock)
     out = dict(stats)
+    for k in ("job_run", "failed"):                      # job_run from the job alone, failed from ok and fault
+        out.pop(k, None)
     for s, v in access.items():
         out["access." + s] = v
     out.update({"ok": ok, "run_id": run_id, "incomplete": sorted(incomplete)})
+    job_run = _job_run()
+    if job_run:
+        out["job_run"] = job_run
+    if not ok:
+        out["failed"] = "reader" if fault else "skipped"
     if off:
         out["off"] = off
     if refused:
@@ -896,6 +915,13 @@ def _run(sources, full, limit, verify_access, deadline, allow_deletes):
     C.log_event("collect", run_id=run_id, ok=ok, changed=out.get("docs_changed", 0),
                 deleted=out.get("docs_deleted", 0), incomplete=out["incomplete"])
     return out
+
+
+def _job_run():
+    """The index job's run id when the job started this run (_HAYFIND_JOB_RUN, matching JOB_RUN), else None."""
+    v = os.environ.get("_HAYFIND_JOB_RUN", "")
+    return v if JOB_RUN.fullmatch(v) else None
+
 
 def _adopt_index_zone():
     """An existing index's recorded zone, adopted before the run takes its first time stamp (run_id, started,
@@ -1104,7 +1130,7 @@ def main(argv=None):
             print(term_text("incomplete (nothing deleted): " + ", ".join(res["incomplete"])))
         if res.get("off"):
             print(term_text("off (the profile's sources switches; not read): " + ", ".join(res["off"])))
-    return 0 if res["ok"] else 1
+    return 0 if res["ok"] else 6 if res.get("failed") == "skipped" else 1
 
 
 def _one_line(e):

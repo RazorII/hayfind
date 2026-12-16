@@ -658,6 +658,34 @@ def log_event(kind, **fields):
     except OSError:
         pass
 
+# ------------------------------------------------------------------ processes for hayfind mcp's switch
+
+def start_test(argv, env, timeout, after=None):
+    """None when `argv` started with empty input ends with exit 0 within `timeout` seconds; else why not: its exit
+    code, or the exception's class name. `after(pid)` runs once the process has ended, however it ended."""
+    import subprocess
+    try:
+        p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        return type(e).__name__
+    with p:
+        try:
+            p.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+            return "TimeoutExpired"
+        finally:
+            if after is not None:
+                after(p.pid)
+    return None if p.returncode == 0 else str(p.returncode)
+
+
+def exec_in_place(argv):
+    """Runs `argv` in this process's place (os.execv). Returns only by raising the exec's OSError."""
+    os.execv(argv[0], argv)
+
+
 # ------------------------------------------------------------------ power
 
 AC_POLL_S = 60
@@ -710,5 +738,30 @@ from hayfind.sources import (  # noqa: E402,F401
 )
 from hayfind import schema  # noqa: E402
 from hayfind.schema import SCHEMA_VERSION, SCHEMA, _migrate, meta_get, meta_set, bump  # noqa: E402,F401
+
+# ------------------------------------------------------------------ search --in
+
+IN_FIRST_ROOT = "."        # a Scope.paths entry for the whole first root, whose documents' paths are relative
+
+
+class FolderRefused(ValueError):
+    """An --in folder that is not a root, not inside one and holds none: refused, like a --ws matching nothing."""
+
+
+def in_folder_hit(path, folders):
+    """True when a files document's `path` (as documents.path holds it: relative to the first root, or the absolute
+    path of a later root's file) is one of `folders` (Scope.paths entries) or lies below it. Whole path parts: a
+    folder /x/Shared never takes /x/Shared-private. IN_FIRST_ROOT takes every relative path. No path, no hit."""
+    if not path:
+        return False
+    for f in folders:
+        if f == IN_FIRST_ROOT:
+            if not path.startswith("/"):
+                return True
+        elif path == f or path.startswith(f.rstrip("/") + "/"):
+            return True
+    return False
+
+
 from hayfind.records import ScanCtx, Scope, ChunkIn, Link, FileRef, Doc, Seen, EvictedDoc  # noqa: E402,F401
 from hayfind.results import _is_archive, fold_and_group, _f, _snippet, result_for, _round  # noqa: E402,F401

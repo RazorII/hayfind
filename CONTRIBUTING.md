@@ -56,7 +56,7 @@ These keep the repo publishable and everyone's files safe. CI enforces most of t
 - Say which tests you added, and which existing tests you changed and why.
 - Every pull request is reviewed by the maintainer before it merges.
 
-By contributing you agree that your contribution is licensed under the MIT licence, like the rest of the code.
+By contributing you agree that your contribution is licensed under the MIT licence, like the rest of the code, or under the Apache License 2.0 if it changes `src/hayfind/voyage_model.py`, which is under that licence (see [THIRD-PARTY.md](THIRD-PARTY.md)).
 
 ## The real-model gate
 

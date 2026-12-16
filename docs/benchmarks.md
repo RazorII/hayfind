@@ -290,8 +290,7 @@ Hungarian ones. The hardest pair for every model is Thai or Hungarian questions 
 `f2llm-v2-0.6b` with Hungarian questions, 0.039 for `nemotron3-8b` with Thai ones. For text mostly not in English,
 tier 1's `voyage-4-nano` is the better choice: its MRR is higher than `f2llm-v2-0.6b`'s in all 16 pairs, English
 over English included, its largest drop is half the default's (0.059 against 0.118), and within one language it
-scores as high as tier 2's `f2llm-v2-4b` or higher. It runs its model repository's own Python code when it loads;
-the default doesn't. The reranker raises `nemotron3-8b`'s MRR in every pair, least for English over English (0.978
+scores as high as tier 2's `f2llm-v2-4b` or higher. The reranker raises `nemotron3-8b`'s MRR in every pair, least for English over English (0.978
 to 0.986) and most for Thai questions over English passages (0.939 to 0.966), and narrows every drop: those Thai
 questions cost 0.020 with it, not 0.039. It costs time. On this Mac it took 40,073 s to reorder the top 20 for 16
 pairs of 900 questions, about 2.8 s a search on passages this short; *Search speed*, above, has a search's time on
@@ -352,6 +351,16 @@ for SciFact, *Languages* for Belebele, and [docs/runner-speed.md](runner-speed.m
 
 Each row is one search mode of one run. Index time is the first build's collect and embed.
 
+nDCG@10 for each tier's models, from the runs below: the median where the same models ran more than once.
+
+```mermaid
+%%{init: {"xyChart": {"plotReservedSpacePercent": 40}}}%%
+xychart-beta horizontal
+    x-axis ["f2llm-v2-0.6b (tier 1)", "nemotron3-8b (tier 3)", "nemotron3-8b reranked (tier 3)"]
+    y-axis "nDCG@10" 0 --> 1
+    bar [0.699, 0.826, 0.835]
+```
+
 hayfind 0.0.0 is the pre-release of 0.1.0 that our runs of November installed, as [The runs](#the-runs) says.
 
 | Date | Mac | macOS | hayfind | Models | Mode | nDCG@10 | Recall@10 | Index time | First search (loads the model) | Later searches (median) | From |
@@ -364,6 +373,17 @@ hayfind 0.0.0 is the pre-release of 0.1.0 that our runs of November installed, a
 ### Belebele
 
 Each row is one model, or a model and its reranker, on one pair of languages: the questions in the first, the passages in the second.
+
+What the languages cost each model: the bar is its mean drop in MRR from English over English across the other 15 pairs, and the line its largest drop.
+
+```mermaid
+%%{init: {"xyChart": {"plotReservedSpacePercent": 40}}}%%
+xychart-beta horizontal
+    x-axis ["f2llm-v2-0.6b (tier 1)", "voyage-4-nano (tier 1)", "f2llm-v2-4b (tier 2)", "nemotron3-8b (tier 3)", "nemotron3-8b reranked (tier 3)"]
+    y-axis "Drop in MRR" 0 --> 0.15
+    bar [0.053, 0.029, 0.028, 0.013, 0.006]
+    line [0.118, 0.059, 0.051, 0.039, 0.020]
+```
 
 | Date | Mac | hayfind | Models | Questions, passages | MRR | Recall@1 | Recall@5 | From |
 |---|---|---|---|---|---|---|---|---|
@@ -452,6 +472,17 @@ Each row is one model, or a model and its reranker, on one pair of languages: th
 
 Each row is one pair. Prefill and Decode are its Overall rows: Osaurus's rate over Ollama's, then the verdict, as
 [docs/runner-speed.md](runner-speed.md#reading-the-table) says.
+
+Osaurus's rate over Ollama's for each pair below, from its Overall rows. The line is 1, the same speed: a bar past it means Osaurus was faster. A measure that wasn't comparable has no bar.
+
+```mermaid
+%%{init: {"xyChart": {"plotReservedSpacePercent": 40}}}%%
+xychart-beta horizontal
+    x-axis ["27B DFlash 2 prefill (Osaurus 1.0.17 on M5 Pro 64 GB)", "27B DFlash 2 decode (Osaurus 1.0.17 on M5 Pro 64 GB)", "4B prefill (Osaurus 1.0.17 on M5 Pro 64 GB)", "4B decode (Osaurus 1.0.17 on M5 Pro 64 GB)"]
+    y-axis "Osaurus over Ollama" 0 --> 1.5
+    bar [0.931, 0.872, 0.834, 1.220]
+    line [1.000, 1.000, 1.000, 1.000]
+```
 
 | Date | Mac | macOS | Pair | Ollama | Osaurus | Checks held | Prefill | Decode | From |
 |---|---|---|---|---|---|---|---|---|---|

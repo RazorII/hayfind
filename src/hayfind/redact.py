@@ -1902,10 +1902,13 @@ def scan_and_redact(items, staging_dir, runs=(), cards=None):
 
 # ------------------------------------------------------------------ card numbers
 
-# The word for "card" in Dutch, English, French, German, Hungarian, Italian, Portuguese, Spanish and Thai (with
-# the Portuguese plural, which doesn't hold the singular; the Thai word written as escapes, as the tests write it).
+# The word for "card" in Dutch, English, French, German, Hungarian, Italian, Portuguese, Spanish and Thai, with the
+# Portuguese plural, which doesn't hold the singular, and the Thai word written as escapes, as the tests write it;
+# for Danish, Norwegian and Swedish, their compounds that name a card, since "kort" alone also means "short".
 CARD_WORDS = ("card", "visa", "mastercard", "amex", "credit", "debit", "kreditkarte", "karte", "kártya",
               "carte", "tarjeta", "carta", "cartão", "cartões", "cartoes", "kaart",
+              "bankkort", "betalingskort", "betalkort", "dankort", "debetkort", "kortnummer", "kreditkort",
+              "kredittkort",
               "\u0e1a\u0e31\u0e15\u0e23")
 # A number of 15 or 16 digits, one space or hyphen allowed between two, with no digit (nor a digit and a space or
 # hyphen) right before it or after it. The checks on what comes before it are made after its first digit, so the
