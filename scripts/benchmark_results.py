@@ -10,7 +10,8 @@ every run on docs/benchmarks.md.
     python3 scripts/benchmark_results.py page [--check]
 
 FILE is the file a benchmark script's combine step wrote: a SciFact set (scripts/bench_scifact.py), a Belebele set
-(scripts/bench_belebele.py) or a runner speed pair (scripts/bench_runner_speed.py). check reads it and changes
+(scripts/bench_belebele.py), a Files and PDFs set (scripts/bench_files.py) or a runner speed pair
+(scripts/bench_runner_speed.py). check reads it and changes
 nothing. It finds the version of the script that made the file by the SHA-256 the file holds, among the versions REF
 (main by default) has held. It runs that version's combine on the file's runs again, in a new temporary folder, with
 the options the file records (for a pair, --same-weights as same_weights_declared says), with --refuse for each NAME
@@ -43,8 +44,8 @@ result (the run, unchanged).
 page writes the tables and charts between the two markers on docs/benchmarks.md from the files: per benchmark a
 Mermaid chart of every version's runs, then a table per version, the newest version first, with the rows in the
 order of the files' names. A chart leaves out a point whose label holds anything but ASCII letters, digits, spaces and
-. ( ) + - or is longer than 56 characters, or whose value isn't a number from 0 to 10 (from 0 to 1 on the nDCG@10
-chart, whose axis ends at 1); its row stays in the table. With --check it writes nothing and fails when the page
+. ( ) + - or is longer than 56 characters, or whose value isn't a number from 0 to 10 (from 0 to 1 on the nDCG@10 and
+MRR charts, whose axes end at 1); its row stays in the table. With --check it writes nothing and fails when the page
 differs. tests/test_s_benchmark_results.py fails then too.
 
 Exit codes: 0 done; 1 a check failed; 2 usage; 3 refused for what the file holds. When the benchmark script's
@@ -196,6 +197,14 @@ def belebele_facts(run):
                               "macos": m.get("macos")}, _get(run, "hayfind", "version"))
 
 
+def files_facts(run):
+    """(date, mac, hayfind) of one run of a Files and PDFs set: the day it ended (a set keeps it as a date only), the
+    Mac with its memory_gb."""
+    m = run.get("machine") if isinstance(run.get("machine"), dict) else {}
+    return (run.get("ended_utc"), {"model": m.get("model"), "chip": m.get("chip"), "memory_gb": m.get("memory_gb"),
+                                   "macos": m.get("macos")}, _get(run, "hayfind", "version"))
+
+
 def runner_speed_facts(pair):
     """(date, mac, hayfind) of a runner speed pair: the later day of its two runs, the first run's Mac, no hayfind."""
     days = [d for d in (_get(pair, "first", "date"), _get(pair, "second", "date")) if isinstance(d, str)]
@@ -313,6 +322,42 @@ def belebele_rows_2(rel, env):
     return belebele_rows(rel, env, 2)
 
 
+def _reranked(profile, phase):
+    """Whether a Files and PDFs run's reranker ran in the search `phase`: profile.reranker set and the phase's
+    modes_used holding full."""
+    used = phase.get("modes_used") if isinstance(phase, dict) and isinstance(phase.get("modes_used"), dict) else {}
+    return bool(profile.get("reranker")) and "full" in used
+
+
+# A Files and PDFs run's modes, in the order of its rows: its three searches and the fused list, the fast and exact
+# lists joined, which hayfind's searches don't give; full only for a tier with a reranker.
+FILES_MODES = ("fast", "exact", "fused", "full")
+FILES_MEASURES = ("mrr", "mrr@10", "recall@1", "recall@5", "recall@10")
+
+
+def files_rows(rel, env):
+    """A row per mode of the run, over all its questions: fast, exact and the fused list, then full where the run
+    has its quality. The full row names the reranker beside the embedder where the reranker ran (_reranked), as the
+    chart's label does."""
+    r, mac = env["result"], env["mac"]
+    profile = r.get("profile") if isinstance(r.get("profile"), dict) else {}
+    search = r.get("search") if isinstance(r.get("search"), dict) else {}
+    quality = r.get("quality") if isinstance(r.get("quality"), dict) else {}
+    rows = []
+    for mode in FILES_MODES:
+        if mode == "full" and not isinstance(quality.get("full"), dict):
+            continue
+        names = code(profile.get("embedder"))
+        if mode == "full" and _reranked(profile, search.get("full")):
+            names += " and %s" % code(profile.get("reranker"))
+        q = _get(quality, mode, "all")
+        q = q if isinstance(q, dict) else {}
+        rows.append(_row(["[%s](%s)" % (env["date"], rel), mac_cell(mac), plain(env.get("hayfind")),
+                          plain(_get(r, "tools", "pdftotext")), names, plain(mode)]
+                         + [_three(q.get(k)) for k in FILES_MEASURES] + [from_cell(env)]))
+    return rows
+
+
 def pair_name(pair):
     """The kit's matched pair the two runs' models are (as its check 5 finds it), by its name, or another model."""
     a = (_get(pair, "first", "model", "id") or "").lower() if isinstance(_get(pair, "first", "model", "id"), str) \
@@ -409,6 +454,27 @@ def belebele_points(env):
     return out
 
 
+def files_points(env):
+    """A Files and PDFs run's points: MRR over all its questions per phase, full then fast, by its tier, embedder and
+    whether the reranker ran (_reranked); a phase whose models an earlier phase of the run measured gives none. The
+    exact search and the fused list give none: the chart compares the tiers' models."""
+    r = env["result"]
+    profile = r.get("profile") if isinstance(r.get("profile"), dict) else {}
+    search = r.get("search") if isinstance(r.get("search"), dict) else {}
+    out, seen = [], set()
+    for phase in ("full", "fast"):
+        p = search.get(phase)
+        if not isinstance(p, dict):
+            continue
+        reranked = _reranked(profile, p)
+        label = _model_label(profile.get("tier"), profile.get("embedder"), reranked)
+        if label is None or reranked in seen:
+            continue
+        seen.add(reranked)
+        out.append(((TIERS[profile["tier"]], reranked), label, _get(r, "quality", phase, "all", "mrr"), None))
+    return out
+
+
 def _label_piece(v):
     """A value as a chart's label shows it: a string as it is, a number as Python writes it; None for anything
     else."""
@@ -448,6 +514,9 @@ BELEBELE_HEAD = ["| Date | Mac | hayfind | Models | Questions, passages | MRR | 
 BELEBELE_HEAD_2 = ["| Date | Mac | hayfind | Models | Questions, passages | MRR | Recall@1 | Recall@5 | Fused MRR | "
                    "Fused Recall@1 | Fused Recall@5 | From |",
                    "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+FILES_HEAD = ["| Date | Mac | hayfind | pdftotext | Models | Mode | MRR | MRR@10 | Recall@1 | Recall@5 | Recall@10 | "
+              "From |",
+              "|---|---|---|---|---|---|---|---|---|---|---|---|"]
 RUNNER_SPEED_HEAD = ["| Date | Mac | macOS | Pair | Ollama | Osaurus | Checks held | Prefill | Decode | From |",
                      "|---|---|---|---|---|---|---|---|---|---|"]
 PRE_RELEASE = ("hayfind 0.0.0 is the pre-release of 0.1.0 that our runs of November installed, as "
@@ -488,6 +557,16 @@ BENCHMARKS = {
         "chart": {"caption": "What the languages cost each model: the bar is its mean drop in MRR from English over "
                              "English across the other 15 pairs, and the line its largest drop.",
                   "axis": "Drop in MRR", "top": lambda bars, lines: _above(max(lines or bars), 50), "median": True}},
+    "files": {
+        "title": "Files and PDFs", "heading": "Files and PDFs", "script": "scripts/bench_files.py",
+        "attachment": ("hayfind-bench-files-set", (1,)), "run": "hayfind-bench-files",
+        "readers": {("hayfind-bench-files", 1): (files_facts, files_rows, files_points)},
+        "tables": {
+            1: (["Each row is one search mode of one run, or its fused list: its fast and exact results joined, as",
+                 "[Files and PDFs](#files-and-pdfs) says."], FILES_HEAD)},
+        "chart": {"caption": "MRR for each tier's models, from the runs below: the median where the same models ran "
+                             "more than once.",
+                  "axis": "MRR", "top": lambda bars, lines: 1000, "median": True, "most": 1}},
     "runner-speed": {
         "title": "runner speed", "heading": "Runner speed", "script": "scripts/bench_runner_speed.py",
         "attachment": ("hayfind-bench-runner-speed-pair", (1,)), "run": "hayfind-bench-runner-speed",
@@ -503,7 +582,7 @@ BENCHMARKS = {
                   "axis": "Osaurus over Ollama", "top": lambda bars, lines: max(1500, _above(max(bars), 250)),
                   "median": False}},
 }
-ORDER = ("scifact", "belebele", "runner-speed")
+ORDER = ("scifact", "belebele", "files", "runner-speed")
 NO_RESULT = "No result yet."
 
 # ------------------------------------------------------------------ the charts
@@ -839,7 +918,7 @@ def same_mac(benchmark, runs):
     if benchmark == "runner-speed":
         keys = [(_get(r, "machine", "model"), _get(r, "machine", "chip"), _get(r, "machine", "memory_gb")) for r in runs]
     else:
-        mem = "memory_gb" if benchmark == "belebele" else "memory_gib"
+        mem = "memory_gib" if benchmark == "scifact" else "memory_gb"     # only SciFact's runs say memory_gib
         keys = [(_get(r, "machine", "model"), _get(r, "machine", "chip"), _get(r, "machine", mem)) for r in runs]
     return len({json.dumps(k) for k in keys}) == 1
 
