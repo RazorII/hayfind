@@ -42,7 +42,7 @@ result (the run, unchanged).
 
 page writes the tables and charts between the two markers on docs/benchmarks.md from the files: per benchmark a
 Mermaid chart of every version's runs, then a table per version, the newest version first, with the rows in the
-order of the files' names. A chart leaves out a point whose label holds anything but letters, digits, spaces and
+order of the files' names. A chart leaves out a point whose label holds anything but ASCII letters, digits, spaces and
 . ( ) + - or is longer than 56 characters, or whose value isn't a number from 0 to 10 (from 0 to 1 on the nDCG@10
 chart, whose axis ends at 1); its row stays in the table. With --check it writes nothing and fails when the page
 differs. tests/test_s_benchmark_results.py fails then too.

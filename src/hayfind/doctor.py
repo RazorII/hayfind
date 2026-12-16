@@ -74,9 +74,10 @@ check is one line: its level (ok, info, warn or fail), an id, what it found and,
                   too (collect leaves it out and alerts, at most once a day), naming each such root by its place
                   in roots (its first entry there, duplicates counted) and its last path part, never the path
                   (the reader rows name none, as collect's alerts don't). When the index job's last collect (the newest
-                  runs row that names the job's run: job_run) got another answer for the source than this process, the
-                  row adds it: denied there, or missing where collect's rule counts the source as required, warns with the
-                  fix for that, and a source denied only here is ok when the job's collect read it.
+                  runs row that names the job's run, job_run, and holds its sources' answers) got another answer for the
+                  source than this process, the row adds it: denied there, or missing where collect's rule counts the
+                  source as required, warns with the fix for that, and a source denied only here is ok when the job's
+                  collect read it.
                   While deny_lists fails, no reader is probed: each one switched on warns "not probed"
   index_read      info, only when the index has rows in its write-ahead log (index.db-wal) that doctor can't
                   read without writing the index's files: the zone and reader checks may miss the newest rows
