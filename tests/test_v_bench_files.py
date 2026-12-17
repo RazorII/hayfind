@@ -4,7 +4,9 @@ every document whole (nothing redacted or withheld, no PDF without text, no erro
 search phases and their fused list, every result naming a document of the set, a titled PDF's title in its chunks'
 header, the result file and the answers files, combine refusing a run with fake models, and no server left running
 afterwards. On a small stand-in set with tier large (a reranker: the full phase too), on the whole stand-in set (as
-big as the set) with tier small, and on the published set once its data files are written.
+big as the set) with tier small, and on the published set once its data files are written; and the small set's run
+with its conditions recorder on (scripts/bench_conditions.py), whose block counts the server the client starts in its
+own session as the run's own.
 
     scripts/run-tests.sh test_v_bench_files
 
@@ -26,6 +28,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from _harness import PKG             # noqa: E402  (puts the package on sys.path; work tree or deploy)
 from test_s_bench_files import SMALL_PLAN, fixture_bank, have, write_data     # noqa: E402
@@ -265,6 +268,78 @@ class TestThePublishedSet(WholeRun, unittest.TestCase):
     @classmethod
     def data(cls, folder):
         return None
+
+
+def recorded(runner):
+    """The script's runner with its conditions recorder on, as a run on real models has it (fake models record none
+    on their own), and a cool-and-idle wait of one 2 s window instead of minutes."""
+    class Recorded(runner):
+        def recorder(self):
+            rec = self.make_recorder()
+            wait = rec.wait_until_cool
+            rec.wait_until_cool = lambda max_wait=0: wait(max_wait=0, window=2)
+            return rec
+    return Recorded
+
+
+def ps_runs():
+    """Whether /bin/ps starts here: the recorder samples the Mac with it, and a sandbox (run-tests.sh --offline) won't
+    start a setuid program."""
+    try:
+        return subprocess.run(["/bin/ps", "-p", str(os.getpid())], capture_output=True, timeout=20).returncode == 0
+    except OSError:
+        return False
+
+
+class Recorded(object):
+    """What a run with its recorder on leaves: result.json holds the block as published, reduced, with the hayfind
+    server the client started in its own session counted as the run's own; conditions-full.json the whole block;
+    conditions-series.csv the samples."""
+    WORK = None
+
+    def test_the_block_in_the_result(self):
+        r = json.loads((self.out / "result.json").read_text(encoding="utf-8"))
+        c = r["conditions"]
+        self.assertEqual(c["published"], "reduced")
+        self.assertEqual(B.bench_conditions().check(c, public=True), [])
+        self.assertEqual(c["work"], self.WORK)
+        self.assertIsInstance(c["clean"], bool)
+        self.assertEqual(c["clean"], not c["not_clean"])
+        self.assertGreaterEqual(c["run"]["memory"]["extra_roots"], 1)      # the detached server, found
+        self.assertEqual(c["run"]["memory"]["extra_roots_failed"], 0)
+        text = json.dumps(r, ensure_ascii=False)
+        for place in (str(self.tmp), os.path.realpath(str(self.tmp)), B.account_home() + "/"):
+            self.assertNotIn(place, text)
+
+    def test_the_whole_block_and_the_samples_stay_beside_it(self):
+        full = json.loads((self.out / "conditions-full.json").read_text(encoding="utf-8"))
+        self.assertNotIn("published", full)
+        self.assertEqual(B.bench_conditions().check(full), [])
+        self.assertGreaterEqual(full["run"]["memory"]["extra_roots"], 1)
+        self.assertGreater(full["run"]["memory"]["tool_peak_rss_gb"], 0)
+        rows = (self.out / "conditions-series.csv").read_text(encoding="utf-8").splitlines()
+        self.assertGreater(len(rows), 2)
+
+
+@unittest.skipUnless(runnable(), "needs the script, the store extra, gitleaks and poppler's pdftotext")
+@unittest.skipUnless(ps_runs(), "the recorder reads the Mac's processes with /bin/ps, which a sandbox won't start")
+class TestTheConditionsAreRecorded(Recorded, unittest.TestCase):
+    """The small set's run, tier small, with its conditions recorder on."""
+    TIER = "small"
+    PLAN = SMALL_PLAN
+    LABEL = "fake-conditions"
+
+    @classmethod
+    def setUpClass(cls):
+        with mock.patch.dict(os.environ), mock.patch.object(B, "Runner", recorded(B.Runner)):
+            os.environ.pop("BENCH_CONDITIONS_SENSORS", None)
+            WholeRun.setUpClass.__func__(cls)
+        cls.WORK = {"documents": len(cls.set.docs)}
+
+    data = classmethod(TestASmallSet.data.__func__)
+    args = classmethod(WholeRun.args.__func__)
+    stop_server = classmethod(WholeRun.stop_server.__func__)
+    tearDownClass = classmethod(WholeRun.tearDownClass.__func__)
 
 
 if __name__ == "__main__":
