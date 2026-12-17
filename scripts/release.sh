@@ -15,7 +15,9 @@
 # HAYFIND_RELEASE_GPU_LOCK_DIR, when set, goes to the real-model gate and Gate 2b's runs as --gpu-lock-dir DIR
 # --share-gpu-lock, so they share the GPU lock of a hayfind install already on this Mac;
 # HAYFIND_RELEASE_BELEBELE_DIR names the Belebele data Gate 2b runs on (the folder `scripts/bench_belebele.py fetch`
-# fills; the benchmark checks every file's SHA-256), and must be set.
+# fills; the benchmark checks every file's SHA-256), and must be set;
+# HAYFIND_RELEASE_BENCH_CONDITIONS names the shared copy of bench_conditions.py (RazorII/bench-conditions), which
+# scripts/bench_conditions.py must equal byte for byte, and must be set.
 #
 # The checks come cheapest first, so a refusal late in a run never costs a second real-model run, but for the
 # two checks Gate 2b's benchmark makes inside its runs: its data's SHA-256 and voyage-4-nano's weights in the
@@ -44,8 +46,10 @@
 #      directory refuses a set-up step that fetches the publisher's code without pinning a version and a
 #      checksum). The pin is written after the version bump, in a commit of its own: the wheel holds nothing of
 #      claude-plugin/, so that commit builds the same wheel. scripts/models-local.sh and scripts/bench_belebele.py
-#      are there, HAYFIND_RELEASE_BELEBELE_DIR names a folder, and a release tag below X.Y.Z is merged into HEAD
-#      and holds src/hayfind/;
+#      are there, HAYFIND_RELEASE_BELEBELE_DIR names a folder, scripts/bench_conditions.py is the shared copy
+#      HAYFIND_RELEASE_BENCH_CONDITIONS names, byte for byte (the benchmarks record the conditions they ran under
+#      with it, and every tool's copy must be the same), and a release tag below X.Y.Z is merged into HEAD and
+#      holds src/hayfind/;
 #   2. the tree is clean and on main, and the name and email git will put on the tag are RazorII's, with RazorII's
 #      GitHub noreply address. main itself reaches GitHub before this runs (Gate 4 below), so its commits'
 #      identity is checked where they are pushed; a commit here that GitHub's main lacks is checked as well, though
@@ -137,6 +141,8 @@ gpu_lock_dir="${HAYFIND_RELEASE_GPU_LOCK_DIR:-}"
 [ -z "$gpu_lock_dir" ] || gpu_lock_dir="$(absolute "$gpu_lock_dir")"
 belebele_dir="${HAYFIND_RELEASE_BELEBELE_DIR:-}"
 [ -z "$belebele_dir" ] || belebele_dir="$(absolute "$belebele_dir")"
+bench_conditions="${HAYFIND_RELEASE_BENCH_CONDITIONS:-}"
+[ -z "$bench_conditions" ] || bench_conditions="$(absolute "$bench_conditions")"
 
 # Its own checkout: the one this script is scripts/release.sh of. Each step stops on its own, since a failed
 # command inside `cd "$(...)"` would leave cd an empty folder name, and bash's cd takes that as "stay here".
@@ -948,6 +954,9 @@ notes_sha="$(helper notes "$notes")"
 [ -f scripts/bench_belebele.py ] || { echo "scripts/bench_belebele.py is missing: Gate 2b runs it" >&2; exit 1; }
 [ -n "$belebele_dir" ] || { echo "HAYFIND_RELEASE_BELEBELE_DIR isn't set: name the Belebele data folder Gate 2b runs on (scripts/bench_belebele.py fetch --data DIR fills one)" >&2; exit 1; }
 [ -d "$belebele_dir" ] || { echo "HAYFIND_RELEASE_BELEBELE_DIR ($belebele_dir) isn't a folder: name the Belebele data folder Gate 2b runs on" >&2; exit 1; }
+[ -n "$bench_conditions" ] || { echo "HAYFIND_RELEASE_BENCH_CONDITIONS isn't set: name the shared bench_conditions.py that scripts/bench_conditions.py must equal" >&2; exit 1; }
+[ -f "$bench_conditions" ] || { echo "HAYFIND_RELEASE_BENCH_CONDITIONS ($bench_conditions) isn't a file: name the shared bench_conditions.py" >&2; exit 1; }
+cmp -s scripts/bench_conditions.py "$bench_conditions" || { echo "scripts/bench_conditions.py isn't the shared copy ($bench_conditions) byte for byte: copy it in again and commit it" >&2; exit 1; }
 prev_tag="$(helper prev-tag "$v")"
 mkdir "$work/prev"
 git archive "refs/tags/$prev_tag" src | tar -x -C "$work/prev"
@@ -1020,15 +1029,16 @@ else
 fi
 
 # 7. Gate 2b: voyage-4-nano's vectors on Belebele with the last release's code and with this checkout's, on Gate 2's
-# venv, so only hayfind's code differs between the two runs. The tree is clean (step 2), so src/ is HEAD's.
+# venv, so only hayfind's code differs between the two runs. The tree is clean (step 2), so src/ is HEAD's. The runs
+# compare vectors, not times, so they record no conditions.
 venv_py="$gate_home/.hayfind/venv/bin/python"
 [ -x "$venv_py" ] || { echo "Gate 2 left no venv at $venv_py: Gate 2b runs the benchmark on it" >&2; exit 1; }
 for side in prev this; do
   if [ "$side" = prev ]; then src="$work/prev/src"; else src="$top/src"; fi
   if [ -n "$gpu_lock_dir" ]; then
-    /usr/bin/python3 -I scripts/bench_belebele.py run --data "$belebele_dir" --tier small --embedder voyage-4-nano --hub "$hub" --test-home "$work/bench-$side" --out "$work/out-$side" --label "$side" --hayfind-src "$src" --venv-python "$venv_py" --gpu-lock-dir "$gpu_lock_dir" --share-gpu-lock
+    /usr/bin/python3 -I scripts/bench_belebele.py run --data "$belebele_dir" --tier small --embedder voyage-4-nano --hub "$hub" --test-home "$work/bench-$side" --out "$work/out-$side" --label "$side" --hayfind-src "$src" --venv-python "$venv_py" --no-conditions --gpu-lock-dir "$gpu_lock_dir" --share-gpu-lock
   else
-    /usr/bin/python3 -I scripts/bench_belebele.py run --data "$belebele_dir" --tier small --embedder voyage-4-nano --hub "$hub" --test-home "$work/bench-$side" --out "$work/out-$side" --label "$side" --hayfind-src "$src" --venv-python "$venv_py"
+    /usr/bin/python3 -I scripts/bench_belebele.py run --data "$belebele_dir" --tier small --embedder voyage-4-nano --hub "$hub" --test-home "$work/bench-$side" --out "$work/out-$side" --label "$side" --hayfind-src "$src" --venv-python "$venv_py" --no-conditions
   fi
 done
 helper same-vectors "$work/out-prev/result.json" "$work/out-this/result.json" "$prev_tag"

@@ -6,6 +6,8 @@
     python3 scripts/bench_scifact.py run     --data DIR --test-home DIR --tier small|medium|large [--embedder KEY] --label NAME --out DIR
                                              (--wheel FILE | --fake-models --hayfind-src DIR --venv-python FILE)
                                              [--gpu-lock-dir DIR --share-gpu-lock] [--builds N] [--install-figures FILE]
+                                             [--sensors CMD --sensors-label TEXT] [--ambient CMD] [--gate S]
+                                             [--no-conditions]
     python3 scripts/bench_scifact.py score   --data DIR ANSWERS.jsonl ...
     python3 scripts/bench_scifact.py combine --out FILE [--refuse NAME ...] [--data DIR] RESULT.json ...
     python3 scripts/bench_scifact.py table   RESULT.json|SET.json ...
@@ -52,7 +54,25 @@ over time; the thermal state and memory pressure (pmset, sysctl and NSProcessInf
 What it writes: `OUT/result.json` (the schema below; a Mac is named by its model, chip, memory and macOS version
 only, never a host name, account or path, and the file is refused if any of those appear in it),
 `OUT/answers-<phase>.jsonl` (each query id with the corpus ids it got back, for `score`), `OUT/answers-fused.jsonl` (the
-fused list, the same way), and `OUT/logs/` (every command's output, local only: it names the test home).
+fused list, the same way), `OUT/logs/` (every command's output, local only: it names the test home), and with
+conditions recorded `OUT/conditions-full.json` and `OUT/conditions-series.csv` (local only, see below).
+
+The conditions it ran under. A run with real models records them with scripts/bench_conditions.py (vendored byte for
+byte from https://github.com/RazorII/bench-conditions; its METHOD.md describes every field). After the install it
+waits, up to `--gate` seconds, for the Mac to be cool and idle for 3 minutes (die temperature, fans, thermal
+pressure, CPU, load, and none of Apple's heavy background jobs running), then samples the Mac every 2 s while the
+index is built and the queries run: CPU and GPU use, load, memory, thermal pressure, other busy processes, and with
+`--sensors` the die temperature, fans and system power (a command printing them, such as
+`python3 scripts/bench_conditions.py macmon`; `--sensors-label` says in words where they come from, and is needed
+unless the command is that built-in reader), with `--ambient` the room's temperature at the start and end. The
+hayfind server the run's commands start belongs to the run: the client starts it in its own session, so it is
+found by the socket it binds inside the test home (server_pids). result.json gets the block as a published set shows
+it (bench_conditions.public: the date with no time of day, other busy processes as a count, the room as a
+temperature only), and says whether the run was clean: a run that didn't start cool and idle, ran on battery or in
+Low Power Mode, at a low scheduling priority, beside another logged-in account, or shared the Mac with other busy
+processes or Apple's background jobs keeps its figures in the file, but its timed, energy and memory figures don't go
+on the benchmarks page. `OUT/conditions-full.json` keeps the whole block and `OUT/conditions-series.csv` every
+sample. `--no-conditions` records none, for a trial run; a run with fake models records none either.
 
 What it never does. It refuses a test home that is the account's home folder, holds it, or lies inside hayfind's
 own state or profile folders, the uv, cache or config folders, ~/Library, ~/Documents, ~/Desktop or ~/Downloads;
@@ -77,7 +97,9 @@ result.json (contract "hayfind-bench-scifact", version 2):
            per_query[{qid, client_ms, server_ms, ndcg@10, recall@10, recall@50, mode_used}]}},
     fused{of, quality{ndcg@10, recall@10, recall@50, mrr@10}, per_query[{qid, ndcg@10, recall@10, recall@50, mrr@10}]},
     samples[{t_s, phase, thermal, thermal_state, pressure, mem_available_pct, swap_used_mb}],
-    throttling{verdict, why, slice_ratio_last_vs_first}, notes[], script_sha256
+    throttling{verdict, why, slice_ratio_last_vs_first}, notes[], script_sha256,
+    conditions{schema, recorder_version, machine, setup, start{date, gate}, idle_before, run, ambient, sensors, work,
+               clean, not_clean, published} (bench_conditions.py's block, reduced; only a run that recorded them)
 
 script_sha256 is the SHA-256 of this script's own file as it ran, so a run says which version of the script made it.
 The version goes up whenever a change to this script measures or judges differently, so runs of one version compare.
@@ -110,6 +132,7 @@ Standard library only; Python 3.9 and later (the Mac's /usr/bin/python3 runs it)
 from __future__ import annotations
 
 import argparse
+import contextlib
 import ctypes
 import datetime as dt
 import hashlib
@@ -191,6 +214,8 @@ STATE_DIRS = ("run", "logs", "state", "stores", "staging", "pages", "pages/snap"
 SOCKET_MAX = 103
 SAMPLE_S = 15.0
 IDLE_READ_S = 60.0
+COOL_WAIT_S = 5400.0          # the longest a run waits for a cool, idle Mac before it starts timing (--gate)
+SENSORS_ENV = "BENCH_CONDITIONS_SENSORS"     # bench_conditions.py's own fallback for --sensors
 EMBED_TRIES = 30
 SEARCH_BUSY_TRIES = 30
 GPU_WAIT_S = 3600
@@ -953,6 +978,42 @@ class Proc(object):
         self.lines = []          # (seconds since start, stderr line) as they came
 
 
+# ------------------------------------------------------------------ the conditions it ran under
+
+
+def bench_conditions():
+    """The vendored scripts/bench_conditions.py, loaded from beside this script when a run needs it, never at import:
+    `combine` runs from a folder that holds this script alone (benchmark_results.py's check)."""
+    import importlib.util
+
+    path = Path(__file__).resolve().parent / "bench_conditions.py"
+    if not path.is_file():
+        raise CheckFailed("bench_conditions.py isn't beside this script: --no-conditions runs without it")
+    spec = importlib.util.spec_from_file_location("bench_conditions", str(path))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def server_pids(*homes):
+    """The pids of the hayfind servers started from state folders inside `homes`. The client starts a server in its
+    own session and lets it go (client.py), so it is nobody's child; it is found by the direct socket it binds. pgrep
+    reads the command lines, not ps: ps is setuid, which a sandbox (sandbox-exec) won't start."""
+    roots = {os.path.join(os.path.realpath(h), "") for h in homes} | {os.path.join(os.path.abspath(h), "") for h in homes}
+    try:
+        out = subprocess.run(["/usr/bin/pgrep", "-lf", "server serve --bind "], capture_output=True, text=True,
+                             timeout=20).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    pids = []
+    for line in out.splitlines():
+        pid, _, cmd = line.strip().partition(" ")
+        m = re.search(r" server serve --bind (.+?server-direct\.sock)(?: |$)", cmd)
+        if pid.isdigit() and m and any(m.group(1).startswith(r) for r in roots):
+            pids.append(int(pid))
+    return pids
+
+
 class Runner(object):
     def __init__(self, a):
         if getattr(a, "wheel", None):           # uv tool install runs in the test home: a relative path would miss
@@ -1320,6 +1381,40 @@ class Runner(object):
                     break
                 time.sleep(0.1)
 
+    # -- the conditions
+
+    def recorder(self):
+        """The conditions recorder for this run (bench_conditions.Recorder), or None: with --no-conditions, with fake
+        models (their timings mean nothing), or when the caller built the options without these flags. Its readers
+        are tried once first, so a broken one stops the run before it waits or installs anything more."""
+        a = self.a
+        if getattr(a, "no_conditions", True) or a.fake_models:
+            return None
+        return self.make_recorder()
+
+    def make_recorder(self):
+        """The recorder itself, from the options' --sensors, --sensors-label and --ambient."""
+        a = self.a
+        bc = bench_conditions()
+        sensors = getattr(a, "sensors", None) or os.environ.get(SENSORS_ENV) or None
+        label = getattr(a, "sensors_label", None)
+        if sensors and not label and not bc._builtin_macmon(sensors):
+            raise CheckFailed("--sensors needs --sensors-label: the words the run file says its temperatures came "
+                              "from (the command itself can name a path)")
+        rec = bc.Recorder(interval=2, sensors=sensors, sensors_label=label, ambient=getattr(a, "ambient", None),
+                          series=str(self.out / "conditions-series.csv"), also=lambda: server_pids(self.th))
+        problems = rec.probe()
+        if problems:
+            raise CheckFailed("the conditions readers: " + "; ".join(problems))
+        return rec
+
+    def conditions(self, rec):
+        """The block result.json holds: bench_conditions.public() of it, since a published set is made from
+        result.json. The whole block goes to OUT/conditions-full.json, local only like the logs."""
+        block = rec.result(work={"documents": self.docs * self.a.builds})
+        write_json(self.out / "conditions-full.json", block)
+        return bench_conditions().public(block)
+
     # -- the whole run
 
     def run(self):
@@ -1363,35 +1458,14 @@ class Runner(object):
                 if a.dry_run:
                     result["dry_run"] = True
                     return self.finish(result)
-            builds = []
-            for n in range(1, a.builds + 1):
-                state = self.state if n == 1 else os.path.join(self.th, ".hayfind-b%d" % n)
-                if n > 1:
-                    self.make_state(state)
-                self.phase = "collect-%d" % n
-                c = self.collect(state)
-                self.phase = "embed-%d" % n
-                e = self.embed(state)
-                sizes = index_sizes(state)
-                builds.append({"n": n, "collect": c, "embed": e, "index_kib": sizes,
-                               "index_kib_per_10k": round(sizes["total"] * 10000.0 / self.docs)})
-            result["builds"] = builds
-            result["throttling"] = throttling(builds, self.samples)
-            result["search"] = {}
-            if TIERS[a.tier]["reranker"]:
-                result["search"]["full"] = self.search_phase("full", "full", queries, qrels)
-                result["search"]["fast"] = self.search_phase("fast", "fast", queries, qrels)
-                bad = queries and result["search"]["full"]["reranked_top20"] < len(queries)
-                if bad:
-                    self.notes.append("%d of %d full searches came back without the reranker's scores on their top "
-                                      "20: the with-reranker figures are marked"
-                                      % (len(queries) - result["search"]["full"]["reranked_top20"], len(queries)))
-                    result["search"]["full"]["marked"] = True
-            else:
-                result["search"]["full"] = self.search_phase("full", "full", queries, qrels)
-                self.notes.append("tier %s has no reranker: a full search is a fast one, so it ran once" % a.tier)
-            result["search"]["exact"] = self.search_phase("exact", "exact", queries, qrels)
-            result["fused"] = self.fused("fast" if TIERS[a.tier]["reranker"] else "full", queries, qrels)
+            rec = self.recorder()
+            if rec is not None:
+                self.phase = "cool"
+                rec.wait_until_cool(max_wait=getattr(a, "gate", COOL_WAIT_S))
+            with rec if rec is not None else contextlib.nullcontext():
+                self.measure(result, queries, qrels)
+            if rec is not None:
+                result["conditions"] = self.conditions(rec)
             if a.builds > 1 and not a.keep_builds:
                 for n in range(2, a.builds + 1):
                     shutil.rmtree(os.path.join(self.th, ".hayfind-b%d" % n), ignore_errors=True)
@@ -1411,6 +1485,39 @@ class Runner(object):
                 except (OSError, subprocess.SubprocessError, CheckFailed):
                     pass
         return self.finish(result)
+
+    def measure(self, result, queries, qrels):
+        """The timed part: the builds, then each search phase and the fused list, into `result`."""
+        a = self.a
+        builds = []
+        for n in range(1, a.builds + 1):
+            state = self.state if n == 1 else os.path.join(self.th, ".hayfind-b%d" % n)
+            if n > 1:
+                self.make_state(state)
+            self.phase = "collect-%d" % n
+            c = self.collect(state)
+            self.phase = "embed-%d" % n
+            e = self.embed(state)
+            sizes = index_sizes(state)
+            builds.append({"n": n, "collect": c, "embed": e, "index_kib": sizes,
+                           "index_kib_per_10k": round(sizes["total"] * 10000.0 / self.docs)})
+        result["builds"] = builds
+        result["throttling"] = throttling(builds, self.samples)
+        result["search"] = {}
+        if TIERS[a.tier]["reranker"]:
+            result["search"]["full"] = self.search_phase("full", "full", queries, qrels)
+            result["search"]["fast"] = self.search_phase("fast", "fast", queries, qrels)
+            bad = queries and result["search"]["full"]["reranked_top20"] < len(queries)
+            if bad:
+                self.notes.append("%d of %d full searches came back without the reranker's scores on their top "
+                                  "20: the with-reranker figures are marked"
+                                  % (len(queries) - result["search"]["full"]["reranked_top20"], len(queries)))
+                result["search"]["full"]["marked"] = True
+        else:
+            result["search"]["full"] = self.search_phase("full", "full", queries, qrels)
+            self.notes.append("tier %s has no reranker: a full search is a fast one, so it ran once" % a.tier)
+        result["search"]["exact"] = self.search_phase("exact", "exact", queries, qrels)
+        result["fused"] = self.fused("fast" if TIERS[a.tier]["reranker"] else "full", queries, qrels)
 
     def finish(self, result, name="result.json"):
         self._stop.set()
@@ -1909,6 +2016,21 @@ def build_parser(embedders=None):
     p.add_argument("--idle-wait", type=float, default=IDLE_READ_S, metavar="S",
                    help="seconds after a search phase's last search before the idle server's memory is read "
                         "(default %(default)s)")
+    p.add_argument("--sensors", metavar="CMD",
+                   help="a command printing the Mac's die temperature, fans and system power for the conditions block "
+                        "(bench_conditions.py's reader format, such as \"python3 scripts/bench_conditions.py "
+                        "macmon\"; default $%s); without one they're not recorded" % SENSORS_ENV)
+    p.add_argument("--sensors-label", metavar="TEXT",
+                   help="where --sensors' readings come from, in words, for the run file (needed unless --sensors is "
+                        "bench_conditions.py's built-in macmon reader)")
+    p.add_argument("--ambient", metavar="CMD",
+                   help="a command printing the room's temperature as JSON ({\"room\", \"temp_c\", "
+                        "\"humidity_pct\"}), read at the start and the end")
+    p.add_argument("--gate", type=float, default=COOL_WAIT_S, metavar="S",
+                   help="after the install, wait at most this long for the Mac to be cool and idle before timing "
+                        "(default %(default)g; a run that starts without it isn't clean)")
+    p.add_argument("--no-conditions", action="store_true",
+                   help="record no conditions block (a trial run: its timings can't be published)")
     p.add_argument("--dry-run", action="store_true",
                    help="with --wheel: clone the caches, install the app and print setup's plan, then stop")
     p = sub.add_parser("score", help="nDCG@10, Recall@10, Recall@50 and MRR@10 of answers files")

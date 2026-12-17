@@ -2,7 +2,8 @@
 fake models (HAYFIND_FAKE_MODELS=1), on a three-abstract stand-in corpus in a temp test home: collect, embed twice
 (two builds), the full, fast and exact search phases with their cold first search, the idle server's memory, the
 fused list of the fast and exact lists, the result file and the answers files, and no server left running
-afterwards.
+afterwards; and the same run with its conditions recorder on (scripts/bench_conditions.py), whose block counts the
+server the client starts in its own session as the run's own.
 
     scripts/run-tests.sh test_v_bench_scifact
 
@@ -192,6 +193,73 @@ class TestTheClassFolderGoesWhenARunFails(unittest.TestCase):
         folders = [p for p in made if os.path.basename(p).startswith("bv-")]
         self.assertEqual(len(folders), 1, made)
         self.assertFalse(os.path.exists(folders[0]), "the class's folder stayed in /tmp after a run raised")
+
+
+def recorded(runner):
+    """The script's runner with its conditions recorder on, as a run on real models has it (fake models record none
+    on their own), and a cool-and-idle wait of one 2 s window instead of minutes."""
+    class Recorded(runner):
+        def recorder(self):
+            rec = self.make_recorder()
+            wait = rec.wait_until_cool
+            rec.wait_until_cool = lambda max_wait=0: wait(max_wait=0, window=2)
+            return rec
+    return Recorded
+
+
+def ps_runs():
+    """Whether /bin/ps starts here: the recorder samples the Mac with it, and a sandbox (run-tests.sh --offline) won't
+    start a setuid program."""
+    try:
+        return subprocess.run(["/bin/ps", "-p", str(os.getpid())], capture_output=True, timeout=20).returncode == 0
+    except OSError:
+        return False
+
+
+class Recorded(object):
+    """What a run with its recorder on leaves: result.json holds the block as published, reduced, with the hayfind
+    server the client started in its own session counted as the run's own; conditions-full.json the whole block;
+    conditions-series.csv the samples."""
+    WORK = None
+
+    def test_the_block_in_the_result(self):
+        r = json.loads((self.out / "result.json").read_text(encoding="utf-8"))
+        c = r["conditions"]
+        self.assertEqual(c["published"], "reduced")
+        self.assertEqual(B.bench_conditions().check(c, public=True), [])
+        self.assertEqual(c["work"], self.WORK)
+        self.assertIsInstance(c["clean"], bool)
+        self.assertEqual(c["clean"], not c["not_clean"])
+        self.assertGreaterEqual(c["run"]["memory"]["extra_roots"], 1)      # the detached server, found
+        self.assertEqual(c["run"]["memory"]["extra_roots_failed"], 0)
+        text = json.dumps(r, ensure_ascii=False)
+        for place in (str(self.tmp), os.path.realpath(str(self.tmp)), B.account_home() + "/"):
+            self.assertNotIn(place, text)
+
+    def test_the_whole_block_and_the_samples_stay_beside_it(self):
+        full = json.loads((self.out / "conditions-full.json").read_text(encoding="utf-8"))
+        self.assertNotIn("published", full)
+        self.assertEqual(B.bench_conditions().check(full), [])
+        self.assertGreaterEqual(full["run"]["memory"]["extra_roots"], 1)
+        self.assertGreater(full["run"]["memory"]["tool_peak_rss_gb"], 0)
+        rows = (self.out / "conditions-series.csv").read_text(encoding="utf-8").splitlines()
+        self.assertGreater(len(rows), 2)
+
+
+@unittest.skipUnless(B is not None, "scripts/ is only in a work tree")
+@unittest.skipUnless(store_extra(), "the run's embed and server need the store extra")
+@unittest.skipUnless(gitleaks(), "collect needs gitleaks")
+@unittest.skipUnless(ps_runs(), "the recorder reads the Mac's processes with /bin/ps, which a sandbox won't start")
+class TestTheConditionsAreRecorded(Recorded, unittest.TestCase):
+    WORK = {"documents": 6}                     # three documents, two builds
+
+    @classmethod
+    def setUpClass(cls):
+        with mock.patch.dict(os.environ), mock.patch.object(B, "Runner", recorded(B.Runner)):
+            os.environ.pop("BENCH_CONDITIONS_SENSORS", None)
+            TestTheWholeRun.setUpClass.__func__(cls)
+
+    stop_server = classmethod(TestTheWholeRun.stop_server.__func__)
 
 
 if __name__ == "__main__":

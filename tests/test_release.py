@@ -457,6 +457,10 @@ def write_wheel(path, version, files, metadata=None, extra=(), dist=None):
     return path
 
 
+# The shared bench_conditions.py as the release script meets it: a file it compares byte for byte, never runs.
+CONDITIONS_TEXT = '"""bench_conditions.py, as shared."""\nVERSION = "0.1.4"\n'
+
+
 class Repo(object):
     """A scratch repository holding the release script, a package at `version` with its plugin and install pins,
     stand-ins on PATH, GitHub's main at HEAD, a wheel built from HEAD and approved notes. The last release, v<prev>,
@@ -475,6 +479,8 @@ class Repo(object):
         if bench:
             (self.repo / "scripts" / "bench_belebele.py").write_text(BENCH_STUB, encoding="utf-8")
         (self.base / "belebele").mkdir()
+        (self.base / "bench_conditions.py").write_text(CONDITIONS_TEXT, encoding="utf-8")   # the shared copy
+        (self.repo / "scripts" / "bench_conditions.py").write_text(CONDITIONS_TEXT, encoding="utf-8")
         pkg = self.repo / "src" / "hayfind"
         pkg.mkdir(parents=True)
         (pkg / "__init__.py").write_text('"""x"""\n__version__ = "%s"\n' % version)
@@ -536,7 +542,8 @@ class Repo(object):
         e = {"PATH": "%s:/usr/bin:/bin" % self.stubs, "HOME": str(self.base / "home"), "LANG": "en_US.UTF-8",
              "GIT_CONFIG_NOSYSTEM": "1", "STUB_DIR": str(self.base), "REAL_GIT": self.git,
              "REAL_PYTHON": sys.executable, "PYTHON": str(self.stubs / "python"), "TMPDIR": str(self.base),
-             "HAYFIND_RELEASE_BELEBELE_DIR": str(self.base / "belebele")}
+             "HAYFIND_RELEASE_BELEBELE_DIR": str(self.base / "belebele"),
+             "HAYFIND_RELEASE_BENCH_CONDITIONS": str(self.base / "bench_conditions.py")}
         e.update({k: str(v) for k, v in kw.items()})
         return e
 
@@ -1293,6 +1300,31 @@ class TestGate2b(Checks):
                 self.r.forget_calls()
                 self.assertRefused(self.r, self.r.release(HAYFIND_RELEASE_BELEBELE_DIR=value), said,
                                    not_reached=self.CHEAP)
+
+    def test_it_refuses_without_the_shared_conditions_recorder(self):
+        for what, value, said in (
+                ("unset", "", "HAYFIND_RELEASE_BENCH_CONDITIONS isn't set"),
+                ("no such file", self.r.base / "nowhere.py", "HAYFIND_RELEASE_BENCH_CONDITIONS (%s) isn't a file"
+                 % (self.r.base / "nowhere.py")),
+                ("a folder", self.r.base / "belebele", "isn't a file")):
+            with self.subTest(what):
+                self.r.forget_calls()
+                self.assertRefused(self.r, self.r.release(HAYFIND_RELEASE_BENCH_CONDITIONS=value), said,
+                                   not_reached=self.CHEAP)
+
+    def test_it_refuses_a_vendored_recorder_that_isnt_the_shared_one(self):
+        other = self.r.base / "other_conditions.py"
+        other.write_text(CONDITIONS_TEXT.replace("0.1.4", "0.1.3"), encoding="utf-8")
+        self.r.forget_calls()
+        self.assertRefused(self.r, self.r.release(HAYFIND_RELEASE_BENCH_CONDITIONS=other),
+                           "scripts/bench_conditions.py isn't the shared copy", not_reached=self.CHEAP)
+
+    def test_gate_2b_records_no_conditions(self):
+        res = self.r.release()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(len(self.benches()), 2, self.r.calls())
+        for call in self.benches():
+            self.assertIn("--no-conditions", call)
 
     def test_a_relative_data_folder_is_made_absolute_against_the_starting_folder(self):
         elsewhere = self.r.base / "elsewhere"

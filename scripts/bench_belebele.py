@@ -8,6 +8,8 @@ across them, on the Belebele benchmark; rerunnable on any Mac hayfind runs on.
                                               [--pairs 'en>en,es>es,...'] [--hub DIR] [--fake-models]
                                               [--gpu-lock-dir DIR --share-gpu-lock] [--no-sandbox]
                                               [--accept-other-data]
+                                              [--sensors CMD --sensors-label TEXT] [--ambient CMD] [--gate S]
+                                              [--no-conditions]
     python3 scripts/bench_belebele.py combine --out FILE [--refuse NAME ...] RESULT.json ...
     python3 scripts/bench_belebele.py table   RESULT.json|SET.json ...
 
@@ -48,7 +50,24 @@ to rerank, and the model process's peak memory.
 
 What it writes: OUT/result.json (the schema below; a Mac is named by its model, chip, memory and macOS version only,
 never a host name, account or path, and the file is refused if any of those appear in it), OUT/result-failed.json
-instead when a run fails, and OUT/logs/ (the model process's output, local only: it names the test home).
+instead when a run fails, OUT/logs/ (the model process's output, local only: it names the test home), and with
+conditions recorded OUT/conditions-full.json and OUT/conditions-series.csv (local only, see below).
+
+The conditions it ran under. A run with real models records them with scripts/bench_conditions.py (vendored byte for
+byte from https://github.com/RazorII/bench-conditions; its METHOD.md describes every field). Before the model
+process starts it waits, up to `--gate` seconds, for the Mac to be cool and idle for 3 minutes (die temperature,
+fans, thermal pressure, CPU, load, and none of Apple's heavy background jobs running), then samples the Mac every 2 s
+while the model process runs: CPU and GPU use, load, memory, thermal pressure, other busy processes, and with
+`--sensors` the die temperature, fans and system power (a command printing them, such as
+`python3 scripts/bench_conditions.py macmon`; `--sensors-label` says in words where they come from, and is needed
+unless the command is that built-in reader), with `--ambient` the room's temperature at the start and end.
+result.json gets the block as a published set shows it (bench_conditions.public: the date with no time of day, other
+busy processes as a count, the room as a temperature only), and says whether the run was clean: a run that didn't
+start cool and idle, ran on battery or in Low Power Mode, at a low scheduling priority, beside another logged-in
+account, or shared the Mac with other busy processes or Apple's background jobs keeps its figures in the file, but
+its timed, energy and memory figures don't go on the benchmarks page. OUT/conditions-full.json keeps the whole block
+and OUT/conditions-series.csv every sample. `--no-conditions` records none, for a trial run; a run with fake models
+records none either.
 
 What it never does. It refuses a test home that is the account's home folder, holds it, or lies inside hayfind's own
 state or profile folders, the uv, cache or config folders, ~/Library, ~/Documents, ~/Desktop, ~/Downloads or a folder
@@ -65,7 +84,9 @@ result.json (contract "hayfind-bench-belebele", version 2):
            drop{vectors{mrr, english_better, other_better, sign_p}, reranked{...} or null} or null,
            ranks{vectors[...], reranked[...] or null, exact[...], fused[...]}}],
     timings{gpu_wait_s, load_s, embed_s, rerank_load_s, rerank_s, model_process_s, peak_footprint_mb}, notes[],
-    script_sha256
+    script_sha256,
+    conditions{schema, recorder_version, machine, setup, start{date, gate}, idle_before, run, ambient, sensors, work,
+               clean, not_clean, published} (bench_conditions.py's block, reduced; only a run that recorded them)
 
 An exact or fused rank is null for a passage outside that list.
 
@@ -97,6 +118,7 @@ later (the Mac's /usr/bin/python3 runs it).
 from __future__ import annotations
 
 import argparse
+import contextlib
 import ast
 import ctypes
 import datetime as dt
@@ -166,6 +188,8 @@ RECALL_AT = (1, 5)
 TOP = 50                      # each question's exact and vector lists that are fused: hayfind's server caps k at 50
 PAUSE_S = 0.5
 GPU_WAIT_S = 3600
+COOL_WAIT_S = 5400.0          # the longest a run waits for a cool, idle Mac before it starts timing (--gate)
+SENSORS_ENV = "BENCH_CONDITIONS_SENSORS"     # bench_conditions.py's own fallback for --sensors
 EXIT_GPU_BUSY = 5
 LABEL_PREFIX = "io.github.razorii.hayfindbench"
 STATE_DIRS = ("run", "logs", "state")
@@ -715,6 +739,23 @@ def make_profile(tier, embedder, reranker, lock_dir=None):
 # ------------------------------------------------------------------ the run
 
 
+# ------------------------------------------------------------------ the conditions it ran under
+
+
+def bench_conditions():
+    """The vendored scripts/bench_conditions.py, loaded from beside this script when a run needs it, never at import:
+    `combine` runs from a folder that holds this script alone (benchmark_results.py's check)."""
+    import importlib.util
+
+    path = Path(__file__).resolve().parent / "bench_conditions.py"
+    if not path.is_file():
+        raise CheckFailed("bench_conditions.py isn't beside this script: --no-conditions runs without it")
+    spec = importlib.util.spec_from_file_location("bench_conditions", str(path))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 class Run(object):
     def __init__(self, a):
         self.a = a
@@ -810,6 +851,31 @@ class Run(object):
             f.write("exit %d\n" % p.returncode)
         return p.returncode
 
+    def recorder(self):
+        """The conditions recorder for this run (bench_conditions.Recorder), or None: with --no-conditions, with fake
+        models (their timings mean nothing), or when the caller built the options without these flags. The model
+        process is this script's child, so its tree is the run's. Its readers are tried once first."""
+        a = self.a
+        if getattr(a, "no_conditions", True) or a.fake_models:
+            return None
+        return self.make_recorder()
+
+    def make_recorder(self):
+        """The recorder itself, from the options' --sensors, --sensors-label and --ambient."""
+        a = self.a
+        bc = bench_conditions()
+        sensors = getattr(a, "sensors", None) or os.environ.get(SENSORS_ENV) or None
+        label = getattr(a, "sensors_label", None)
+        if sensors and not label and not bc._builtin_macmon(sensors):
+            raise CheckFailed("--sensors needs --sensors-label: the words the run file says its temperatures came "
+                              "from (the command itself can name a path)")
+        rec = bc.Recorder(interval=2, sensors=sensors, sensors_label=label, ambient=getattr(a, "ambient", None),
+                          series=str(self.out / "conditions-series.csv"))
+        problems = rec.probe()
+        if problems:
+            raise CheckFailed("the conditions readers: " + "; ".join(problems))
+        return rec
+
     def run(self):
         a = self.a
         langs = sorted({x for pair in self.pairs for x in pair} | {"en"}, key=LANGS.index)
@@ -841,7 +907,15 @@ class Run(object):
             spec_path = os.path.join(self.work, "spec.json")
             ranks_path = os.path.join(self.work, "ranks.json")
             write_json(spec_path, spec)
-            rc = self.model_process(spec_path, ranks_path)
+            rec = self.recorder()
+            if rec is not None:
+                rec.wait_until_cool(max_wait=getattr(a, "gate", COOL_WAIT_S))
+            with rec if rec is not None else contextlib.nullcontext():
+                rc = self.model_process(spec_path, ranks_path)
+            if rec is not None:
+                block = rec.result(work={"questions": len(items["qids"]) * len(self.pairs)})
+                write_json(self.out / "conditions-full.json", block)
+                result["conditions"] = bench_conditions().public(block)
             if rc == EXIT_GPU_BUSY:
                 raise GpuBusy("the GPU lock stayed held for %d s" % GPU_WAIT_S)
             if rc != 0:
@@ -1387,6 +1461,21 @@ def build_parser():
                    help="run the model process without the network-denying sandbox (when the caller has one)")
     s.add_argument("--accept-other-data", action="store_true",
                    help="run on data whose hashes or counts aren't Belebele's published ones")
+    s.add_argument("--sensors", metavar="CMD",
+                   help="a command printing the Mac's die temperature, fans and system power for the conditions block "
+                        "(bench_conditions.py's reader format, such as \"python3 scripts/bench_conditions.py "
+                        "macmon\"; default $%s); without one they're not recorded" % SENSORS_ENV)
+    s.add_argument("--sensors-label", metavar="TEXT",
+                   help="where --sensors' readings come from, in words, for the run file (needed unless --sensors is "
+                        "bench_conditions.py's built-in macmon reader)")
+    s.add_argument("--ambient", metavar="CMD",
+                   help="a command printing the room's temperature as JSON ({\"room\", \"temp_c\", "
+                        "\"humidity_pct\"}), read at the start and the end")
+    s.add_argument("--gate", type=float, default=COOL_WAIT_S, metavar="S",
+                   help="before the model process, wait at most this long for the Mac to be cool and idle "
+                        "(default %(default)g; a run that starts without it isn't clean)")
+    s.add_argument("--no-conditions", action="store_true",
+                   help="record no conditions block (a trial run: its timings can't be published)")
     s = sub.add_parser("combine", help="put finished runs into the one file a report attaches")
     s.add_argument("--out", required=True, help="the set file to write (never over a file)")
     s.add_argument("--refuse", action="append", default=[], metavar="NAME",
