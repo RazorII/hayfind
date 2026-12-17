@@ -112,7 +112,7 @@ class TestFirstRootRecorded(unittest.TestCase):
 
     def test_the_scope_still_loads_without_the_extra_key(self):
         text = json.dumps({"sources": ["file"], "paths": ["Shared"], "first_root": ROOT_THEN})
-        s = C.Scope.from_json(text)
+        s = C.Scope.from_json(text, row=True)
         self.assertEqual((s.paths, s.sources), (["Shared"], ["file"]))
         self.assertFalse(hasattr(s, "first_root"))
 
@@ -197,8 +197,8 @@ class TestOddScopeRows(unittest.TestCase):
             sid = self.put(text)
             f = [x for x in searchlog.found_searches(db=self.db) if x["search_id"] == sid][0]
             self.assertIsInstance(f["scope"], dict, text)
-            self.assertEqual(C.Scope.from_json(f["scope"]).paths, want[text], text)
-            self.assertEqual(C.Scope.from_json(text).paths, want[text], text)
+            self.assertEqual(C.Scope.from_json(f["scope"], row=True).paths, want[text], text)
+            self.assertEqual(C.Scope.from_json(text, row=True).paths, want[text], text)
 
 
 if __name__ == "__main__":

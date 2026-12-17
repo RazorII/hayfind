@@ -21,12 +21,36 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from _harness import require_temp_home   # noqa: E402
+from _harness import is_temp, require_temp_home   # noqa: E402
 
 require_temp_home("test_s_search_in_guard")
 
 from hayfind import common as C             # noqa: E402
 from hayfind import cli, cmd_search, denylist, guard   # noqa: E402
+
+if not is_temp(guard.HOME_DIR):                 # the tests below make and remove $HOME/.ssh: only in a temp home
+    raise SystemExit("test_s_search_in_guard refuses to run with the guard's home %s outside the temp folders: "
+                     "give HOME a temp folder" % guard.HOME_DIR)
+
+
+def make_store(case, *subs):
+    """$HOME/.ssh with `subs` made under it, removed again at the end only when this test created it (a .ssh that
+    was there before is never touched; the folders made inside it are removed one by one)."""
+    store = Path(guard.HOME_DIR) / ".ssh"
+    mine = not store.exists()
+    made = []
+    for sub in subs:
+        d = store / sub
+        for q in reversed([d] + list(d.parents)):
+            if q != store and store in q.parents and not q.exists():
+                made.append(q)
+        d.mkdir(parents=True, exist_ok=True)
+    if mine:
+        case.addCleanup(shutil.rmtree, str(store), True)
+    else:
+        for q in reversed(made):
+            case.addCleanup(lambda q=q: shutil.rmtree(str(q), True))
+    return store
 
 
 class Base(unittest.TestCase):
@@ -45,9 +69,7 @@ class Base(unittest.TestCase):
 
 class TestRefused(Base):
     def store(self):
-        d = Path(guard.HOME_DIR) / ".ssh" / "keys"      # a credential store under the (temp) home: deny-listed
-        d.mkdir(parents=True, exist_ok=True)
-        self.addCleanup(shutil.rmtree, str(Path(guard.HOME_DIR) / ".ssh"), True)
+        d = make_store(self, "keys") / "keys"           # a credential store under the (temp) home: deny-listed
         self.assertTrue(guard.refuse(str(d), is_dir=True, on_disk=True))
         return d
 
@@ -146,10 +168,7 @@ class TestMissingFolderNote(Base):
         return touched, err.getvalue()
 
     def test_dotdot_after_a_link_into_a_store_touches_nothing_in_the_store(self):
-        store = Path(guard.HOME_DIR) / ".ssh"
-        (store / "keys").mkdir(parents=True, exist_ok=True)
-        (store / "id_rsa").mkdir(exist_ok=True)               # what the typed path would reach through the link
-        self.addCleanup(shutil.rmtree, str(store), True)
+        store = make_store(self, "keys", "id_rsa")            # id_rsa: what the typed path would reach through the link
         (self.r1 / "lnk").symlink_to(store / "keys")
         touched, err = self.run_search(self.r1 / "lnk" / ".." / "id_rsa")
         self.assertEqual([t for t in touched if t.startswith(str(store))], [])

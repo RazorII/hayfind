@@ -470,5 +470,26 @@ class TestEndToEnd(unittest.TestCase):
         self.assertIn(str(self.home / "nowhere"), r.stderr)
 
 
+class TestScopeFromJsonStrictness(unittest.TestCase):
+    """A request's scope is read strictly; a logged row (row=True) leniently."""
+
+    ODD = ([1], 5, "[1]", {"paths": "abc"}, {"paths": [1]}, {"paths": ["a", 1]}, '{"paths": "abc"}', b"[1]", "5")
+
+    def test_a_request_that_is_no_scope_raises(self):
+        for odd in self.ODD:
+            with self.assertRaises(ValueError, msg=repr(odd)):
+                C.Scope.from_json(odd)
+
+    def test_null_and_empty_are_no_scope(self):
+        for ok in (None, "null", {}, "{}", {"paths": None}, {"paths": []}):
+            self.assertEqual(C.Scope.from_json(ok).paths, [], ok)
+
+    def test_a_row_keeps_the_lenient_reading(self):
+        want = {"[1]": [], "5": [], '{"paths": "abc"}': [], '{"paths": ["a", 1]}': ["a"], "null": []}
+        for text, paths in want.items():
+            self.assertEqual(C.Scope.from_json(text, row=True).paths, paths, text)
+        self.assertEqual(C.Scope.from_json([1], row=True).paths, [])
+
+
 if __name__ == "__main__":
     unittest.main()

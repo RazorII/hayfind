@@ -150,8 +150,13 @@ def resolve_in(values):
     as plain text. A folder in or above a root is accepted (above: that root, whole); a folder that is none of these
     raises C.FolderRefused, so an empty answer is never silent, and so does a folder the guard refuses (a
     credential store, a link into one, a browser profile or a folder in one): nothing in it is listed."""
-    from hayfind import guard as G
-    from hayfind.setup import ignores_case            # here: standard library only, no I/O on import
+    if not values:                                     # no --in: nothing to resolve, and the guard stays unimported
+        return []
+    try:
+        from hayfind import guard as G
+        from hayfind.setup import ignores_case        # here: standard library only, no I/O on import
+    except ImportError as e:                           # a process that can't load the deny lists lists nothing
+        raise C.FolderRefused("--in %s is refused: the guard can't load here (%s)" % (str(values[0]).strip(), e)) from None
     seen = {}                                          # guard._listing's cache, one for this call
     no_root = os.path.normpath(str(C.NO_ROOT))
 

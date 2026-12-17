@@ -50,6 +50,16 @@ class ReplayLine(RP.Base):
         got, out = self.lines()
         self.assertEqual(got, ["replay: search %d keeps to --in Shared" % s1])
 
+    def test_a_folder_and_a_missing_answer_with_control_characters_print_as_history_prints_them(self):
+        evil = "Sh\x1b[31mared\u202e"
+        s1 = self.logged(json.dumps({"sources": ["file"], "paths": [evil]}))
+        s2 = self.search("zebra crossing other", ["file:gone\x1b]0;x\x07\u202e.md"])
+        got, out = self.lines()
+        for ch in out:
+            self.assertFalse(ord(ch) < 32 and ch not in "\n\t" or ord(ch) == 127 or ch == "\u202e", repr(out))
+        self.assertEqual(got, ["replay: search %d keeps to --in 'Sh[31mared\\u202e'" % s1])
+        self.assertIn("replay: search %d dropped: its answer file:gone]0;x\\u202e.md is no longer indexed" % s2, out)
+
     def test_no_folder_no_line(self):
         self.logged(json.dumps({"sources": ["file"]}))
         self.assertEqual(self.lines()[0], [])
