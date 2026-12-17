@@ -27,8 +27,8 @@ ROOT = Path(__file__).resolve().parents[1]
 RECORDER = ROOT / "scripts" / "bench_conditions.py"
 # The shared copy's release this copy is, and its SHA-256: a new release is copied in byte for byte, and both change
 # together (scripts/release.sh compares the copy with the shared one before a release).
-RECORDER_VERSION = "0.1.4"
-RECORDER_SHA256 = "4c98861c595f21f723d6a45c9867689ea44f24a96c4a77fb1e7587ba3eaeecde"
+RECORDER_VERSION = "0.1.5"
+RECORDER_SHA256 = "058991135a29a06c23b777ba9afe4aaa47ea753b509995971afd87f818b1e65d"
 SCRIPTS = ("bench_scifact", "bench_files", "bench_belebele")
 WITH_SERVER = ("bench_scifact", "bench_files")       # Belebele's model process is its own child: no server
 
@@ -181,7 +181,20 @@ class TestTheRecorderIsMade(unittest.TestCase):
                 with self.assertRaises(mod.CheckFailed) as cm:
                     self.cls(mod).make_recorder(self.runner(
                         mod, options(sensors="/usr/bin/true", sensors_label="a stand-in")))
-                self.assertIn("the conditions readers: sensors:", str(cm.exception))
+                # in a sandbox the unreadable process list comes first ("processes: ..."), then the sensors
+                self.assertRegex(str(cm.exception), r"^the conditions readers: (.*; )?sensors: ")
+
+    def test_a_process_list_that_reads_empty_stops_the_run(self):
+        # what a sandbox does to /bin/ps: the recorder's probe names it, and the run stops before it starts
+        bc = MODS["bench_scifact"].bench_conditions()
+        for name in SCRIPTS:
+            mod = MODS[name]
+            with self.subTest(name):
+                with mock.patch.object(mod, "bench_conditions", return_value=bc), \
+                        mock.patch.object(bc, "_ps_rows", return_value=[]):
+                    with self.assertRaises(mod.CheckFailed) as cm:
+                        self.cls(mod).make_recorder(self.runner(mod, options()))
+                self.assertIn("the conditions readers: processes: /bin/ps listed no processes", str(cm.exception))
 
     def test_the_words_and_the_room_reach_the_recorder(self):
         bc = MODS["bench_scifact"].bench_conditions()
