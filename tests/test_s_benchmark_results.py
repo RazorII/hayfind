@@ -6,7 +6,9 @@ into docs/benchmarks/: the repository's own files and page, check, add, uncredit
 * **The repository's own files.** docs/benchmarks.md shows what the files in docs/benchmarks/ hold (the test that
   fails when they disagree), with each of its two markers once; every file is in a known benchmark's folder, so the
   old set can't linger beside them; every name comes from its own date and Mac, the numbers unique; every file is
-  written as the benchmark scripts write JSON; no run is there twice; the files and the page are ASCII. From each
+  written as the benchmark scripts write JSON; no run is there twice; the files and the page are ASCII but for the
+  degree sign, which a run's conditions block and its Test conditions table write; every conditions block is one a
+  published file may hold (scripts/bench_conditions.py's check --public). From each
   file's result the test derives its benchmark, result_contract, result_version, script_sha256, hayfind, date and
   mac again. A runner speed file's attachment_sha256 is its result's, as the kit writes it; SciFact files that share
   one rebuild that set together, and only the three November files, which rebuild the old set, lack a SHA-256.
@@ -77,6 +79,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import _harness  # noqa: F401  (refuses a real HOME before anything here runs)
 
@@ -100,6 +103,8 @@ PAIR_CONTRACT = "hayfind-bench-runner-speed-pair"
 
 def dump(doc):
     return json.dumps(doc, ensure_ascii=False, indent=1, sort_keys=True) + "\n"
+
+DEGREE = chr(0xB0)       # the one character beyond ASCII a file or the page may hold: a temperature's degree sign
 
 # ------------------------------------------------------------------ the repository's own files
 
@@ -162,8 +167,17 @@ class TestTheRepositorysFiles(unittest.TestCase):
 
     def test_the_files_and_the_page_are_ascii(self):
         for p in self.files() + [ROOT / "docs" / "benchmarks.md"]:
-            data = p.read_bytes()
-            self.assertEqual([c for c in data if c > 126 or (c < 32 and c not in (10,))], [], p.name)
+            text = p.read_bytes().decode("utf-8")
+            self.assertEqual([c for c in text if (ord(c) > 126 and c != DEGREE) or (ord(c) < 32 and c != "\n")], [],
+                             p.name)
+
+    def test_every_conditions_block_is_a_published_one(self):
+        for b, items in BR.accepted(str(ROOT)).items():
+            for name, env in items:
+                c = BR.conditions_of(env)
+                if c is not None:
+                    with self.subTest(file="%s/%s" % (b, name)):
+                        self.assertEqual(BR._bench_conditions().check(c, public=True), [])
 
     def test_every_label_the_charts_make_from_these_files_fits_the_cap(self):
         longest = {}
@@ -2420,8 +2434,8 @@ class TestTheCommandLine(unittest.TestCase):
                 mods |= {a.name.split(".")[0] for a in n.names}
             elif isinstance(n, ast.ImportFrom) and n.level == 0:
                 mods.add(n.module.split(".")[0])
-        self.assertEqual(mods, {"__future__", "argparse", "hashlib", "json", "os", "re", "shutil", "subprocess", "sys",
-                                "tempfile"})
+        self.assertEqual(mods, {"__future__", "argparse", "hashlib", "importlib", "json", "os", "re", "shutil",
+                                "subprocess", "sys", "tempfile"})
         self.assertEqual([c for c in src if ord(c) > 126 or (ord(c) < 32 and c != "\n")], [])
 
     def test_the_systems_python_finds_its_repository(self):
@@ -2471,6 +2485,87 @@ class TestTheNovemberSetInTheHistory(unittest.TestCase):
         self.assertEqual((e.exception.code, e.exception.line),
                          (1, "failed: scifact-2026-11.json is in docs/benchmarks/ already, as "
                              "scifact/2026-11-25-mac17-8-1.json"))
+
+
+
+def conditions_block(clean):
+    """A run's conditions block as a published file holds it, cut to what the Test conditions table reads."""
+    c = {"schema": 1, "recorder_version": "0.1.4", "published": "reduced", "clean": clean,
+         "not_clean": [] if clean else ["thermal pressure above nominal"],
+         "machine": {"name": "MacBook Air", "chip": "Apple M2", "memory_gb": 16, "os": "macOS 26.6"},
+         "setup": {"power": "AC", "nice": 0, "priority": 31},
+         "start": {"date": "2026-12-18", "gate": {"met": clean, "waited_s": 240}},
+         "run": {"die_max_c": {"mean": 71.0, "max": 85.0}, "memory": {"tool_peak_rss_gb": 2.7}},
+         "sensors": {"source": "the Mac's own sensors"}}
+    return c
+
+
+def sf_page_env(conditions=None):
+    """A SciFact version 2 file's envelope as the page reads it: the full, fast and exact phases with their times."""
+    phase = {"modes_used": {"fast": 300}, "mode": "fast", "quality": {"ndcg@10": 0.7, "recall@10": 0.8, "mrr@10": 0.6},
+             "cold": {"client_ms": 2000.0}, "warm": {"client_ms": {"p50": 120.0}}}
+    result = {"contract": "hayfind-bench-scifact", "version": 2,
+              "profile": {"tier": "small", "embedder": "f2llm-v2-0.6b", "reranker": None},
+              "builds": [{"collect": {"wall_s": 30.0}, "embed": {"run_s": 900.0}}],
+              "search": {"full": dict(phase), "fast": dict(phase), "exact": dict(phase, mode="exact")}}
+    if conditions is not None:
+        result["conditions"] = conditions
+    return {"result_contract": "hayfind-bench-scifact", "result_version": 2, "mac": dict(MAC), "date": "2026-12-18",
+            "hayfind": "0.1.6", "source": "ours", "result": result}
+
+
+@unittest.skipUnless(BR is not None, "scripts/ is only in a work tree")
+class TestTheConditions(unittest.TestCase):
+    """A run's conditions block on the page: a run that wasn't clean shows no timings, and each run with a block gets
+    its Test conditions table under its version's table."""
+
+    def times(self, env):
+        rows = BR.scifact_rows_2("benchmarks/scifact/x.json", env)
+        return [[c.strip() for c in row.split("|")[10:13]] for row in rows]
+
+    def test_a_run_that_wasnt_clean_shows_no_timings(self):
+        got = self.times(sf_page_env(conditions_block(clean=False)))
+        self.assertEqual(got[0], ["not clean"] * 3)              # full
+        self.assertEqual(got[1], ["not clean"] * 3)              # fast
+        self.assertEqual(got[2], ["-", "-", "-"])                # exact never has times
+
+    def test_a_clean_run_and_a_run_before_blocks_show_them(self):
+        for what, env in (("clean", sf_page_env(conditions_block(clean=True))), ("no block", sf_page_env())):
+            with self.subTest(what):
+                got = self.times(env)
+                self.assertEqual(got[0], ["15.5 min", "2.00 s", "0.12 s"])
+                self.assertNotIn("not clean", json.dumps(got))
+
+    def test_a_pair_or_a_run_without_a_block_has_no_conditions(self):
+        self.assertIsNone(BR.conditions_of(sf_page_env()))
+        self.assertIsNone(BR.conditions_of({"result": {"checks": []}}))
+        self.assertIsNone(BR.conditions_of({"result": {"conditions": "not a block"}}))
+
+    def test_the_conditions_table_is_the_shared_one(self):
+        env = sf_page_env(conditions_block(clean=False))
+        lines = BR.conditions_lines("scifact", "benchmarks/scifact/x.json", env)
+        self.assertEqual(lines[:3], ["", "Test conditions of the run of [2026-12-18](benchmarks/scifact/x.json) on "
+                                         "Apple M2, 16 GB, Mac14,2 with `f2llm-v2-0.6b`:", ""])
+        bc = BR._bench_conditions()
+        self.assertEqual("\n".join(lines[3:]), bc.table(env["result"]["conditions"], "hayfind",
+                                                        ("documents", 1000, "1,000 documents indexed and searched")))
+        self.assertIn("| Not clean, so its timings aren't published | thermal pressure above nominal |", lines)
+
+    def test_the_page_puts_each_table_under_its_versions_rows(self):
+        clean, dirty = sf_page_env(conditions_block(clean=True)), sf_page_env(conditions_block(clean=False))
+        files = {b: [] for b in BR.ORDER}
+        files["scifact"] = [("2026-12-18-mac14-2-1.json", clean), ("2026-12-18-mac14-2-2.json", sf_page_env()),
+                            ("2026-12-18-mac14-2-3.json", dirty)]
+        with mock.patch.object(BR, "accepted", return_value=files):
+            page = BR.render(str(ROOT)).split("\n")
+        heads = [i for i, line in enumerate(page) if line.startswith("Test conditions of the run of ")]
+        self.assertEqual([page[i].split("](")[1].split(")")[0] for i in heads],
+                         ["benchmarks/scifact/2026-12-18-mac14-2-1.json",
+                          "benchmarks/scifact/2026-12-18-mac14-2-3.json"])
+        last_row = max(i for i, line in enumerate(page) if "2026-12-18-mac14-2-3.json) |" in line)
+        self.assertLess(last_row, heads[0])
+        self.assertEqual(page[heads[0] + 1], "")
+        self.assertEqual(page[heads[0] + 2], "| Condition | |")
 
 
 if __name__ == "__main__":

@@ -43,7 +43,10 @@ result (the run, unchanged).
 
 page writes the tables and charts between the two markers on docs/benchmarks.md from the files: per benchmark a
 Mermaid chart of every version's runs, then a table per version, the newest version first, with the rows in the
-order of the files' names. A chart leaves out a point whose label holds anything but ASCII letters, digits, spaces and
+order of the files' names. Under each version's table comes a Test conditions table for each of its runs that
+recorded the conditions it ran under (a run's `conditions` block, drawn by scripts/bench_conditions.py's table, the
+same table every tool's benchmarks page uses). A run whose block says it wasn't clean shows no timings: its timed
+cells say "not clean", and its Test conditions table says why. A run with no block predates them. A chart leaves out a point whose label holds anything but ASCII letters, digits, spaces and
 . ( ) + - or is longer than 56 characters, or whose value isn't a number from 0 to 10 (from 0 to 1 on the nDCG@10 and
 MRR charts, whose axes end at 1); its row stays in the table. With --check it writes nothing and fails when the page
 differs. tests/test_s_benchmark_results.py fails then too.
@@ -244,6 +247,49 @@ def scifact_fused(r):
     return f if isinstance(f, dict) else None
 
 
+def _bench_conditions():
+    """The vendored scripts/bench_conditions.py, loaded only when a file holds a conditions block."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("bench_conditions",
+                                                  os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                               "bench_conditions.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def conditions_of(env):
+    """A run's conditions block, or None for a run (or a pair) that has none."""
+    c = env["result"].get("conditions") if isinstance(env.get("result"), dict) else None
+    return c if isinstance(c, dict) else None
+
+
+def timings_shown(env):
+    """Whether a run's timed figures go on the page: a run with no conditions block predates them; one with a block
+    only when it was clean."""
+    c = conditions_of(env)
+    return c is None or c.get("clean") is True
+
+
+NOT_CLEAN = "not clean"
+# What a Test conditions table gives energy per, per benchmark: (the block's work name, factor, words), or None.
+CONDITIONS_PER = {"scifact": ("documents", 1000, "1,000 documents indexed and searched"),
+                  "files": ("documents", 1000, "1,000 documents indexed and searched"),
+                  "belebele": None}
+
+
+def conditions_lines(b, rel, env):
+    """The lines under a version's table for one run's conditions block: which run it is, then its table."""
+    r, mac = env["result"], env["mac"]
+    models = r.get("profile") if isinstance(r.get("profile"), dict) else r.get("models")
+    models = models if isinstance(models, dict) else {}
+    table = _bench_conditions().table(conditions_of(env), "hayfind", CONDITIONS_PER.get(b))
+    return ["", "Test conditions of the run of [%s](%s) on %s with %s:" % (env["date"], rel, mac_cell(mac),
+                                                                          code(models.get("embedder"))),
+            ""] + table.split("\n")
+
+
 def scifact_rows(rel, env, version=1):
     """A row per search mode of the run: full first, then fast. From version 2 also exact, then the fast and exact
     lists fused, with no times (hayfind's searches don't fuse), and MRR@10 after Recall@10."""
@@ -274,6 +320,8 @@ def scifact_rows(rel, env, version=1):
             models += " and %s" % code(profile.get("reranker"))
         times = ((index, _secs(_get(p, "cold", "client_ms")), _secs(_get(p, "warm", "client_ms", "p50")))
                  if phase != "exact" else ("-", "-", "-"))
+        if phase != "exact" and not timings_shown(env):
+            times = (NOT_CLEAN,) * 3
         rows.append(row(models, mode, p.get("quality"), times))
     fused = scifact_fused(r) if version > 1 else None
     if fused is not None:
@@ -814,6 +862,9 @@ def render(root):
                 if env["result_version"] == v:
                     rows = spec["readers"][(env["result_contract"], v)][1]
                     lines += rows("benchmarks/%s/%s" % (b, name), env)
+            for name, env in files[b]:
+                if env["result_version"] == v and conditions_of(env) is not None:
+                    lines += conditions_lines(b, "benchmarks/%s/%s" % (b, name), env)
     lines += ["", END]
     return "\n".join(lines) + "\n"
 
