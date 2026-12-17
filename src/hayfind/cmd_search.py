@@ -313,7 +313,7 @@ def cmd_search(a):
                    else EXIT_USAGE, str(e))
     for folder in getattr(a, "in_folders", None) or []:
         if not _folder_exists(folder):                 # accepted (its documents stay searchable), said
-            print("note: --in %s: no such folder now; searching what the index holds under it" % folder,
+            print("note: --in %s: no such folder now; searching what the index holds under it" % term_text(folder),
                   file=sys.stderr)
     if not C.P.index_db.exists():
         return die(EXIT_NO_INDEX, "no index at %s yet: run collect" % C.P.index_db)

@@ -458,6 +458,17 @@ class TestEndToEnd(unittest.TestCase):
         self.assertNotIn("no such folder", r.stderr)
         json.loads(r.stdout)
 
+    def test_the_missing_folder_note_prints_the_folder_through_term_text(self):
+        # A folder under a root is accepted though it isn't there; its name never drives the terminal.
+        gone = str(self.one / "Shared" / "x\x1b]0;t\x07‮")
+        r = self.cli("search", "quokka", "--exact", "--no-log", "--in", gone)
+        self.assertEqual(r.returncode, cmd_search.EXIT_NONE, r.stderr)
+        self.assertIn("no such folder now", r.stderr)
+        self.assertNotIn("\x1b", r.stderr)
+        self.assertNotIn("\x07", r.stderr)
+        self.assertNotIn("‮", r.stderr)
+        self.assertIn("\\u202e", r.stderr)
+
     def test_a_folder_under_no_root_exits_5(self):
         (self.base / "elsewhere").mkdir(exist_ok=True)
         r = self.cli("search", "quokka", "--exact", "--no-log", "--in", str(self.base / "elsewhere"))

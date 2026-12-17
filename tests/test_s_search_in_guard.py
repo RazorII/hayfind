@@ -37,19 +37,16 @@ def make_store(case, *subs):
     """$HOME/.ssh with `subs` made under it, removed again at the end only when this test created it (a .ssh that
     was there before is never touched; the folders made inside it are removed one by one)."""
     store = Path(guard.HOME_DIR) / ".ssh"
-    mine = not store.exists()
-    made = []
-    for sub in subs:
-        d = store / sub
-        for q in reversed([d] + list(d.parents)):
-            if q != store and store in q.parents and not q.exists():
-                made.append(q)
-        d.mkdir(parents=True, exist_ok=True)
-    if mine:
+    if not store.exists():                         # a dangling link or a file named .ssh: mkdir raises, nothing made
+        store.mkdir()
         case.addCleanup(shutil.rmtree, str(store), True)
-    else:
-        for q in reversed(made):
-            case.addCleanup(lambda q=q: shutil.rmtree(str(q), True))
+    for sub in subs:
+        d = store
+        for part in Path(sub).parts:               # each folder's cleanup is registered as soon as it is made
+            d = d / part
+            if not d.exists():
+                d.mkdir()
+                case.addCleanup(shutil.rmtree, str(d), True)
     return store
 
 
@@ -106,8 +103,7 @@ class TestRefused(Base):
         self.assertIn(str(self.r1 / "Link"), msg)
 
     def test_a_folder_below_a_link_into_a_store_is_refused(self):
-        d = self.store()
-        (d / "sub").mkdir()
+        d = make_store(self, "keys/sub") / "keys"
         (self.r1 / "Link").symlink_to(d)
         msg = self.refused(self.r1 / "Link" / "sub")
         self.assertIn("--in", msg)
