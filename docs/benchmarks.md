@@ -5,8 +5,9 @@ on one public retrieval benchmark, SciFact. Every number in the SciFact tables c
 [`scripts/bench_scifact.py`](../scripts/bench_scifact.py) (the MacBook Air's cold install was measured just before
 its run and handed to the script), and our runs' raw results are in [`benchmarks/scifact/`](benchmarks/scifact/),
 a file per run. The script reruns on any Mac hayfind runs on (*How to rerun*, below). [All runs](#all-runs) lists
-every run of each benchmark, ours and those sent in reports. [Languages](#languages) measures the models in six
-languages on a second benchmark, Belebele.
+and charts every run of each benchmark, ours and those sent in reports. [Languages](#languages) measures the models
+in six languages on a second benchmark, Belebele. [Files and PDFs](#files-and-pdfs) measures them on a third: files
+and PDFs in Norwegian and English that a script of ours makes, the set tier 1's default models were chosen on.
 
 ## The runs
 
@@ -192,6 +193,10 @@ thermal or performance warning, or macOS's thermal state reaches serious or crit
 last build runs at least 1.15 times slower than the first on the same slices of texts (their median). Within a build
 the texts go shortest first, so its last slices are slower on any Mac.
 
+From 0.1.6 our runs also record the chip's temperature, the fans and the power while they ran, and so does any run
+given `--sensors` (*How to rerun*, below): each run's *Test conditions* table, under its benchmark's table in
+[All runs](#all-runs), shows them.
+
 ## Idle memory
 
 | Run | Server 60 s after its last search |
@@ -320,8 +325,8 @@ python3 scripts/bench_belebele.py table ~/bench/out-belebele/result.json
 python3 scripts/bench_belebele.py combine --out ~/bench/my-belebele.json ~/bench/out-*/result.json
 ```
 
-`--tier small --embedder voyage-4-nano` measures tier 1's other model, `--tier medium` tier 2's, and `--tier large`
-tier 3's with its reranker (it needs 48 GB). On our Mac a run took 1 to 8 minutes on tiers 1 and 2 and 11 h 20 min on
+`--tier small` measures `f2llm-v2-0.6b` on any Mac, `--tier small --embedder voyage-4-nano` measures `voyage-4-nano`, `--tier medium` tier 2's model, and `--tier large` tier 3's with its reranker (it needs 48 GB). Every run also ranks each question with hayfind's exact search and fuses the two lists (Fused with exact search).
+On our Mac a run took 1 to 8 minutes on tiers 1 and 2 and 11 h 20 min on
 tier 3, 98% of it reranking. Each run needs its own `--test-home` and `--out`. `--pairs 'es>es,en>es'` (in quotes,
 since a shell reads `>` as a redirect) measures only those pairs; English over English is always added, since every
 drop is measured from it. The two GPU lock options let the run take turns with the hayfind on the Mac, so the two
@@ -337,13 +342,18 @@ and the file passes our check, we add it, with your GitHub username if you ask f
 
 ## All runs
 
-These tables list every run whose file is in [`benchmarks/`](benchmarks/), ours and those sent in reports.
-[`scripts/benchmark_results.py`](../scripts/benchmark_results.py) writes them from the files, and a test fails when
-the two differ. Each file holds a run (for runner speed, a pair of runs) as its script wrote it, and says where it
-came from. Before we add a file, we run the same version of its script's `combine` on the runs in it, and the file
+These tables list every run whose file is in [`benchmarks/`](benchmarks/), ours and those sent in reports, with a
+chart above each. [`scripts/benchmark_results.py`](../scripts/benchmark_results.py) writes them from the files, and
+a test fails when the two differ. Where Markdown has no Mermaid, a chart shows as its source, and the table below it
+has the same numbers. Each file holds a run (for runner speed, a pair of runs) as its script wrote it, and says where
+it came from. Before we add a file, we run the same version of its script's `combine` on the runs in it, and the file
 must come out the same. A benchmark's version goes up when a change to its script measures or judges differently.
-Each version gets a table of its own. To add a run of yours, follow its benchmark's steps: *How to rerun*, below,
-for SciFact, *Languages* for Belebele, and [docs/runner-speed.md](runner-speed.md) for runner speed.
+Each version gets a table of its own. Under it, each run that recorded the conditions it ran under has a *Test
+conditions* table: the Mac and how it was set up, whether it started cool and idle, the chip's
+temperature, the fans and the power. A run that wasn't clean keeps its scores, but SciFact's time cells say "not
+clean" for it, and its *Test conditions* table says why. To add a run of yours, follow its benchmark's steps: *How to
+rerun*, below, for SciFact, *Languages* for Belebele, *Files and PDFs* for files and PDFs, and
+[docs/runner-speed.md](runner-speed.md) for runner speed.
 
 <!-- Written by scripts/benchmark_results.py page from the files in docs/benchmarks/. Edit those, not this part. -->
 
@@ -506,7 +516,7 @@ test home goes too (the tier-3 run reads about 33 GB of model files, which the c
 ```bash
 python3 scripts/bench_scifact.py fetch --data ~/bench/scifact            # about 8 MB, checked by hash
 python3 scripts/bench_scifact.py run --data ~/bench/scifact --test-home ~/bench/th-t1 \
-  --tier small --label my-t1 --out ~/bench/out-t1 --wheel ~/bench/hayfind-0.1.1-py3-none-any.whl
+  --tier small --label my-t1 --out ~/bench/out-t1 --wheel ~/bench/hayfind-0.1.6-py3-none-any.whl
 python3 scripts/bench_scifact.py table ~/bench/out-t1/result.json
 python3 scripts/bench_scifact.py combine --data ~/bench/scifact --out ~/bench/my-runs.json ~/bench/out-*/result.json
 ```
@@ -515,13 +525,28 @@ Run `hayfind setup` once on the Mac first, so the packages and the models are in
 as clones and downloads nothing). Setup fetches only the models of the tier it picks for the Mac's memory, so a
 `--tier small` run on a Mac with 24 GB or more finds its model only if it is already in the cache. If hayfind
 already runs on the Mac, let the run share its GPU lock, so the two never hold models at the same time: add
-`--gpu-lock-dir ~/.hayfind/run --share-gpu-lock`. `--tier large` needs 48 GB. `--builds 3` builds the index three
+`--gpu-lock-dir ~/.hayfind/run --share-gpu-lock`. `--tier small` measures `f2llm-v2-0.6b` on any Mac, `--tier small --embedder voyage-4-nano` measures `voyage-4-nano`, `--tier medium` tier 2's model, and `--tier large` tier 3's with its reranker (it needs 48 GB). Every run also searches in exact mode and scores the fast and exact lists fused. `--builds 3` builds the index three
 times back to back. `score` recomputes the quality from a run's `answers-*.jsonl`. `combine` puts finished runs into
 one file, with each run's start and end kept as their dates. It refuses a run with fake models, a failed or dry run,
 a home folder's path, this Mac's host or account name (and any name given with `--refuse`), a time of day, and any
 query's text (given `--data`, anywhere in a run). `table` reads that file too.
 `python3 scripts/bench_scifact.py run --help` lists every option, and the script's docstring says what it measures
 and what it refuses.
+
+Each run also records the conditions it ran under, with
+[`scripts/bench_conditions.py`](../scripts/bench_conditions.py). After the install it waits, up to 90 minutes
+(`--gate` sets it in seconds), until the Mac has been cool and idle for 3 minutes, then samples the Mac every 2
+seconds while the run indexes and searches. The result file records the rules the run was held to. On our MacBook
+Pro, the start rule read "die <= 45 °C, fans idle (<= 1500 rpm), thermal pressure nominal, CPU <= 8 % in at least
+95 % of samples, 1- and 5-minute load under the CPU core count / 4.5 (never under 2.5; 4 here), no Spotlight
+indexing, Photos analysis, Apple Intelligence model work, App suggestions learning or Apple analytics reporting (each
+under 10 % of a core), for the whole window", and the rule while it ran read "a sample is busy when other processes
+together use more than 8 % of the Mac's CPU (1.44 of 18 cores); not clean above 10 % busy samples". If the Mac isn't
+cool and idle in time, the run goes ahead and isn't clean. Nor is a run on battery or in Low Power Mode, at a low
+scheduling priority, or beside another logged-in account. A run that isn't clean keeps its scores, but its times
+aren't published, and its *Test conditions* table says why. To add the chip's temperature, the fans and the power,
+install [macmon](https://github.com/vladkens/macmon) and add `--sensors "python3 scripts/bench_conditions.py
+macmon"`. `--no-conditions` records nothing, for a trial run.
 
 To add your runs to [All runs](#all-runs), drag the file `combine` wrote into a
 [SciFact report](https://github.com/RazorII/hayfind/issues/new?template=5-scifact.yml). If you say yes on the form

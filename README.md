@@ -33,7 +33,7 @@ hayfind setup --root ~/Notes --venv --load all
 `hayfind setup` makes the state folder `~/.hayfind` (private to you, and excluded from Time Machine), writes your profile to `~/.config/hayfind/profile.json`, copies hayfind's code from where uv installed it into the state folder, where the background jobs run it, and renders three background jobs: the index job (every 15 minutes), the search server (started when a search asks for it) and a daily freshness check. Each step is safe to run again.
 
 - `--root PATH` names a folder to index. Repeat it for more folders; run setup again with `--root` to add one later. Setup tells you which of them macOS protects (see Full Disk Access below).
-- `--venv` makes the model's Python environment with uv and downloads the pinned model weights for your tier (`--models` does the download on its own); on tier 1 that is about 1.3 GB in all. Leave it out for exact search only.
+- `--venv` makes the model's Python environment with uv and downloads the pinned model weights for your tier (`--models` does the download on its own); on tier 1 that is about 1.3 GB in all, or about 0.8 GB on a Mac with 12 GB or more, where tier 1 runs voyage-4-nano. Leave it out for exact search only.
 - `--load all` installs and starts the three jobs. Without it nothing is loaded: you can read the rendered jobs in `~/.hayfind/launchd/` first. `--unload` takes them out again.
 
 Then check it, and search:
@@ -50,7 +50,7 @@ hayfind show <id>                       # one result in full
 
 The first full index runs when the Mac is idle and on power. `hayfind status` shows how far it has got. Exact searches (`--exact`) work from the start; search by meaning works once the first embed has run, on whatever is embedded so far. To build the index now instead, or after a setup without `--load`, run `hayfind collect`, then `hayfind embed run --full` for search by meaning, with the Mac on power.
 
-The search server loads the model on the first search it answers, and leaves after 10 minutes without a request. So a search after a pause waits while the model loads: about 7 seconds for tier 1's model on an M1 MacBook Air. Searches less than 10 minutes apart don't wait.
+The search server loads the model on the first search it answers, and leaves after 10 minutes without a request. So a search after a pause waits while the model loads: about 7 seconds for tier 1's model on an M1 MacBook Air with 16 GB. Searches less than 10 minutes apart don't wait.
 
 ## Use it with Claude
 
@@ -79,16 +79,17 @@ Know what that hands over: an app connected to `hayfind mcp` can search and read
 
 ## Tiers
 
-Setup picks a tier from the Mac's memory. The tier decides which model embeds your text; you can change it later with `hayfind profile set-tier`, and hayfind then builds the new index beside the old one and switches only when it is complete.
+Setup picks a tier from the Mac's memory. The tier decides which model embeds your text, and on tier 1 the memory also decides which of its two models; you can change either later with `hayfind profile set-tier`, and hayfind then builds the new index beside the old one and switches only when it is complete.
 
 | Tier | Mac memory | Search by meaning | Peak memory while indexing | Disk for the model |
 |---|---|---|---|---|
 | 0, exact | any | none: exact search only, no model, no extra environment | none | none |
-| 1, small | under 24 GB | F2LLM-v2-0.6B under 12 GB, voyage-4-nano from 12 GB (each is the other's option) | about 3 GB, about 4 GB with voyage-4-nano | about 2.3 GB, about 1.8 GB with voyage-4-nano |
+| 1, small | under 12 GB | F2LLM-v2-0.6B (voyage-4-nano as an option for text mostly not in English) | about 3 GB | about 2.3 GB |
+| 1, small | 12 to 23 GB | voyage-4-nano (F2LLM-v2-0.6B as an option) | about 4 GB | about 1.8 GB |
 | 2, medium | 24 to 47 GB | F2LLM-v2-4B | about 12 GB | about 9 GB |
 | 3, large | 48 GB and up | Nemotron-3-Embed-8B, with the Nemotron-3.5-Rerank-8B reranker | about 24 GB, the reranker about 25 GB more | about 34 GB |
 
-The disk column is the model's Python environment, about 1.1 GB on every tier that runs a model, plus the tier's pinned weights: 1.2 GB on tier 1 (0.7 GB with voyage-4-nano), 8.1 GB on tier 2 and 32.7 GB on tier 3. `hayfind setup --plan` shows the download for your profile before anything is fetched.
+The disk column is the model's Python environment, about 1.1 GB on every tier that runs a model, plus the pinned weights: 1.2 GB for F2LLM-v2-0.6B and 0.7 GB for voyage-4-nano on tier 1, 8.1 GB on tier 2 and 32.7 GB on tier 3. `hayfind setup --plan` shows the download for your profile before anything is fetched.
 
 Every model is pinned to an exact revision, and the model libraries to exact versions, so an update can't quietly change your index. Only one model runs at a time. `hayfind models show` prints what your profile runs.
 
@@ -102,10 +103,11 @@ On SciFact, a public retrieval benchmark of 5,183 scientific abstracts and 300 t
 
 | Run | Mac | Tier | nDCG@10 | Recall@10 | Index time (collect and embed) | First search (loads the model) | Later searches (median) |
 |---|---|---|---|---|---|---|---|
-| `air-t1` | MacBook Air, M1, 16 GB | 1 | 0.699 | 0.833 | 50.5 min (42.4 on its third build) | 7.44 s | 0.22 s |
+| `air-t1` | MacBook Air, M1, 16 GB | 1, F2LLM-v2-0.6B | 0.699 | 0.833 | 43.0 min | 4.70 s | 0.22 s |
+| `air-t1-voyage` | the same | 1, voyage-4-nano | 0.661 | 0.769 | 17.7 min | 6.69 s | 0.22 s |
 | `pro-full` | MacBook Pro, M5 Pro, 64 GB | 3, with the reranker | 0.835 | 0.944 | 29.5 min | 22.93 s | 7.92 s |
 | `pro-full` | the same | 3, fast (no reranker) | 0.826 | 0.940 | the same index | 7.42 s | 0.22 s |
-| `pro-t1` | the same | 1 | 0.699 | 0.833 | 5.0 min | 2.69 s | 0.11 s |
+| `pro-t1` | the same | 1, F2LLM-v2-0.6B | 0.699 | 0.833 | 5.0 min | 2.69 s | 0.11 s |
 
 [docs/benchmarks.md](docs/benchmarks.md) says how the runs went and how to rerun them, with the install, memory, disk and heat figures and what the numbers don't show, and the raw results are in [docs/benchmarks/scifact/](docs/benchmarks/scifact/), a file per run.
 
@@ -157,7 +159,6 @@ Smaller things you can run into today, with what to do meanwhile, are in SUPPORT
 
 Nothing here has a date yet.
 
-- hayfind on PyPI, so it installs by name. The upload is the same wheel the GitHub release ships.
 - Spreadsheets and presentations: `.xlsx`, `.pptx`, `.xls`, `.ppt` and `.csv`. A sheet or CSV whose rows are records, such as orders or transactions, can also be read row by row, so a search lands on the one row. You choose which files, and `hayfind status` suggests ones that look like records.
 - Text in images and scans: screenshots, photos of documents or labels, and scanned PDFs without a text layer are read with OCR when they are indexed, so a search finds the words in them. The text goes into hayfind's index only: nothing is written beside your files and no copy is made. Photos without text are skipped.
 - Searchable PDFs, if you want them: in folders you name, hayfind runs [pdfintake](https://github.com/RazorII/pdfintake) on scanned PDFs, so each file gets its own text layer, in place. Files that must stay exactly as they are (signed or certified PDFs, PDF/A, password-protected files) are never changed: they get a searchable copy in hayfind's own folder that links back to the original.
@@ -180,6 +181,7 @@ Nothing here has a date yet.
 
 These depend on a test result, so they may never happen.
 
+- Shorter search results for the model to read, so answers come faster, only where tests show the answers keep their facts.
 - Osaurus without Ollama. On the Osaurus route today, Ollama runs the local model and Osaurus uses it. If a test on the same Mac shows Osaurus running the same model (Qwen or another) in its own engine about as fast as Ollama, or faster, the route drops Ollama and needs only Osaurus. Until then it keeps Ollama.
 
 If you have both apps on a Mac with Apple silicon, you can run that test yourself: [docs/runner-speed.md](docs/runner-speed.md) has the steps and the rules for a fair run. Send us what you get, faster or slower, in a [runner speed report](https://github.com/RazorII/hayfind/issues/new?template=4-runner-speed.yml).

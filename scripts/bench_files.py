@@ -2,6 +2,8 @@
 """bench_files.py: how well hayfind finds the right file or PDF, on documents and questions this script makes
 itself, the same on every Mac; rerunnable on any Mac hayfind runs on.
 
+Why the set is made up, what that gives and what it can't show: docs/benchmarks.md, section Files and PDFs.
+
     python3 scripts/bench_files.py generate --out DIR
     python3 scripts/bench_files.py run      --test-home DIR --tier small|medium|large [--embedder KEY]
                                             --label NAME --out DIR
