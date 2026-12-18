@@ -340,6 +340,278 @@ To add your runs to [All runs](#all-runs), drag the file `combine` wrote into a
 [Belebele report](https://github.com/RazorII/hayfind/issues/new?template=6-belebele.yml). If you say yes on the form
 and the file passes our check, we add it, with your GitHub username if you ask for it.
 
+## Files and PDFs
+
+How well each tier's models find the right file or PDF when it has look-alikes, when the answer is deep in a long
+PDF, and when the question and the document are in Norwegian or English, either way. SciFact and Belebele have no
+PDFs and no look-alikes, and people's own files can't be published. So
+[`scripts/bench_files.py`](../scripts/bench_files.py) makes the set itself, from two files beside it: the same
+bytes on every Mac, and nothing downloaded. Every name, number and date in it is made up, and no person is named;
+any match with a real one is chance. The set, its questions and the script are under hayfind's MIT licence.
+
+**The documents.** 392 of them, about 3.5 MB: 162 PDFs and 230 Markdown and text files, about half in
+Norwegian Bokmal and half in English.
+
+- Eight families of twelve PDFs, each from one sender: power bills, payslips, bank statements and broadband
+  invoices in Norwegian; a printer's invoices, phone bills, energy statements and insurance renewals in English.
+  Some families' file names give the month; others are only a number, as downloads often are.
+- Six long PDFs of 60 to 120 pages: a housing co-op's annual report, a municipal plan and a heat pump manual in
+  Norwegian; a bread maker manual, a charity's annual report and an engineering firm's design notes in English.
+- 60 one-off PDFs: letters, receipts, tickets, contracts and certificates.
+- 170 notes, settings references and change logs, in Markdown and plain text, and 60 more files on other topics
+  that no question is about.
+
+Each PDF is set in the standard Helvetica font with a clean text layer, so pdftotext, which hayfind reads PDFs
+with, gives each line as written. Two in three have a title, which hayfind indexes with the file's name.
+
+**The questions.** 300, each with one right document and one fact in it that answers the question:
+
+| Kind | Questions | What it asks for |
+|---|---|---|
+| Look-alikes | 90 | one PDF of a family, by its month or by a detail only it holds |
+| Deep in a long PDF | 45 | a fact past the middle of a long PDF, 30 of them past three quarters |
+| Other words | 105 | a fact, in other words than the document's, with no digit and no word of the file's name or title |
+| Exact string | 60 | a fact, by an exact string that exact search takes as it is: an invoice number, a setting's name in quotes, a product code |
+
+105 are Norwegian questions about Norwegian documents, 105 English about English, 45 Norwegian about English and
+45 English about Norwegian. 225 have a PDF as the answer and 75 a Markdown or text file. Each question was written
+from a short description of its fact, without the documents and before any search; the script's tests refuse a
+question that repeats five words in a row from its document. `generate` writes the descriptions into `cards.json`,
+so anyone can see what each question's writer saw, and each question's answer into `key.json`. A language
+model wrote the documents' text, and the questions from the cards alone. Before the set was frozen, a model checked
+each question against its card and the line of the document that holds its fact, and a model that never saw the
+cards translated each Norwegian question back into English; a question whose translation asked for something other
+than its card was written again from the card. No person checked the questions.
+
+**What is measured.** MRR is the mean of one over the right document's rank among the first 50 results, and 0 when
+it isn't there: 1.000 means every question's document came first. Fast is search by meaning without the reranker
+(`--fast`), exact the full-text index alone (`--exact`), and full a search with the reranker, which only tier 3
+has. Fused joins each question's fast and exact results by reciprocal rank fusion: a document scores one over 60
+plus its rank in each list, and the two are added. hayfind doesn't fuse; this column measures whether it should.
+Exact search uses no model, so its column is the same for every tier.
+
+Our runs of 2026-12-18, on an Apple M5 Pro with 64 GB (Mac17,8), macOS 27.3, hayfind 0.1.6rc0 (a pre-release of
+0.1.6), pdftotext 26.12.0. MRR:
+
+| Questions | `f2llm-v2-0.6b`, fast | `voyage-4-nano`, fast | Exact | `f2llm-v2-0.6b`, fused | `voyage-4-nano`, fused |
+|---|---|---|---|---|---|
+| All 300 | 0.765 | 0.859 | 0.518 | 0.655 | 0.653 |
+| PDF answers (225) | 0.767 | 0.855 | 0.517 | 0.641 | 0.647 |
+| File answers (75) | 0.759 | 0.871 | 0.521 | 0.695 | 0.671 |
+| Look-alikes (90) | 0.733 | 0.824 | 0.426 | 0.614 | 0.616 |
+| Deep in a long PDF (45) | 0.978 | 1.000 | 0.667 | 0.713 | 0.704 |
+| Other words (105) | 0.700 | 0.845 | 0.257 | 0.467 | 0.478 |
+| Exact string (60) | 0.767 | 0.828 | 1.000 | 1.000 | 0.975 |
+| Norwegian, Norwegian (105) | 0.820 | 0.843 | 0.594 | 0.783 | 0.762 |
+| English, English (105) | 0.770 | 0.915 | 0.705 | 0.817 | 0.845 |
+| Norwegian, English (45) | 0.645 | 0.814 | 0.193 | 0.282 | 0.287 |
+| English, Norwegian (45) | 0.744 | 0.809 | 0.229 | 0.351 | 0.315 |
+
+The language rows give the question's language first, then the document's. [All runs](#all-runs) has MRR@10 (0
+past rank 10), Recall@1, Recall@5 and Recall@10 for every mode, and the result files have each question's rank.
+
+### Tier 1's default
+
+On our own files, `f2llm-v2-0.6b` found the answers to file and PDF questions better than `voyage-4-nano` (129
+questions, MRR 0.07 higher), while on Belebele, above, `voyage-4-nano` did better in every pair. So the open
+question was files and PDFs, and this set answered it by a rule written before the runs: `f2llm-v2-0.6b` stays
+the default if it is better on all 300 questions or on the 225 with a PDF answer, and otherwise `voyage-4-nano`
+becomes it, if indexing with it takes no more memory than with `f2llm-v2-0.6b` on the Macs we measured. Runs
+others sent on [#5](https://github.com/RazorII/hayfind/issues/5) count too: where one pointed the other way, we
+compared the two before the default was chosen. Better means, comparing the
+two question by question in fast mode, that the 95% interval of the mean difference in one over the rank, from
+5,000 bootstrap resamples, leaves out zero, and that a two-sided sign test over the questions they ranked
+differently gives p below 0.05. Anything else is no measurable difference, and the interval shows how large a
+difference the set could have missed. `python3 scripts/bench_files.py compare` prints this table for any two runs.
+
+| Questions | n | `f2llm-v2-0.6b` | `voyage-4-nano` | Difference | 95% interval | Better for `f2llm-v2-0.6b` | Better for `voyage-4-nano` | Sign test p | Verdict |
+|---|---|---|---|---|---|---|---|---|---|
+| All | 300 | 0.765 | 0.859 | -0.094 | [-0.132, -0.056] | 26 | 83 | 0.000 | `voyage-4-nano` better |
+| PDF answers | 225 | 0.767 | 0.855 | -0.088 | [-0.131, -0.042] | 20 | 63 | 0.000 | `voyage-4-nano` better |
+
+The Difference is `f2llm-v2-0.6b`'s MRR minus `voyage-4-nano`'s.
+
+By that rule `f2llm-v2-0.6b` would have stayed the default on every tier 1 Mac: `voyage-4-nano` did better on this
+set, but indexing with it took more memory (3.2 against 2.8 GiB at its peak). That memory matters on a Mac with 8 GB
+and much less on one with 12 GB or more, so from 0.1.6 the default depends on the Mac: `voyage-4-nano` with 12 GB or
+more, `f2llm-v2-0.6b` below that. [Why tier 1's default changed in 0.1.6](#why-tier-1s-default-changed-in-016),
+below, has what each model gains and costs, and why the line is at 12 GB.
+
+### Why we made it
+
+Two choices in hayfind needed a test on files and PDFs: which of tier 1's two models new setups get by default, and
+whether joining the fast and exact results finds more. SciFact and Belebele can't settle either. They are short
+passages of text, with no PDFs and no look-alikes. The evidence we had came from private files, and it disagreed:
+our own 129 questions favoured `f2llm-v2-0.6b`, a contributor's 39 favoured `voyage-4-nano` (#5), and neither set
+can be published or rerun.
+
+So we looked for a public set first, in December 2026. None has Norwegian PDFs. The sets with PDFs we found are
+non-commercial (FinanceBench), licensed document by document by their publishers (ViDoRe), or under licences we
+couldn't confirm (M3DocVQA, UDA, JinaVDR), and DocVQA's pages are images behind a login. The Norwegian sets (NorQuAD,
+and a retrieval set from Store norske leksikon under a non-commercial licence) are text, not PDFs. Norwegian laws and
+public reports are free of copyright, but the government's site, which holds the reports, refused our script, and
+Wikipedia makes its PDFs on request with no fixed version, so a rerun can get other bytes. And the look-alikes we
+needed, such as a year of bills from one sender, are private by nature.
+
+### What it gives
+
+- **Look-alikes on purpose.** Eight families of twelve PDFs from one sender, which differ only in the month, an
+  amount or one detail. That is the case people's own folders are full of, and real ones are private, so they can't
+  go into a public set.
+- **Every answer known in advance.** The script places each fact, so the right document, its page and the fact's
+  exact value are known without anyone reading the documents. It also makes `grade` possible: a chat model's answer is
+  marked right or wrong by a rule, not by a person.
+- **The same set everywhere.** Nothing is downloaded, and every run checks the set byte for byte before it indexes
+  it. A difference between two Macs comes from the Mac, not the data.
+- **Free to share.** The text is hayfind's own, under its MIT licence, and names no person. There is no licence per
+  document to track and nothing private in it.
+- **Depth and language by design.** Facts sit at chosen depths in long PDFs, and the questions go Norwegian to
+  Norwegian, English to English, and each way across.
+
+### What it can't show
+
+- **Real wording.** The documents come from templates, so a family's twelve PDFs, and the pages of a long PDF,
+  repeat their wording far more than real ones do. A model may find made-up text easier or harder than real
+  text, and nothing here says which.
+- **Real PDFs.** Every PDF has a clean text layer in one font, with no columns, scans or tables holding the facts,
+  so the set measures the models, not how well a PDF's text is read.
+- **Real questions.** Each question was written knowing what it was after. Real questions are vaguer, half
+  remembered, or about two documents at once.
+- **Depth, by rank alone.** A search ranks documents, so a deep question can find its long PDF by its topic however
+  deep the fact lies. Depth matters more to reading the document than to finding it.
+- **Size.** 392 documents, not tens of thousands, so fewer near misses stand between a question and its answer.
+- **Facts that recur.** Each question's fact is unique within its family, not across the set: about 245 fact
+  values also appear in a document outside their family, 50 of them a question's fact. A search is scored by where
+  it ranks the document the question was written for, so another document with the same value can push it down.
+- **Native Norwegian.** No native speaker checked the Norwegian documents or questions.
+- **The mix.** How many questions of each kind is our choice, so the line for all 300 weighs the kinds as we did;
+  the rows by kind say more.
+- **Your files.** This set is one more view, which anyone can rerun. It isn't the answer for every collection.
+
+### Why we use it anyway
+
+- **The choice was this set or no shared test.** A real set with look-alikes can't be published, and the public
+  sets we found have no Norwegian PDFs. A made-up set anyone can rerun beats a private one nobody can check.
+- **It compares two models on the same text.** Both read the same lines from the same PDFs, so a clean text layer
+  takes the PDF reader out of the comparison rather than favouring either model. The made-up wording is the bigger
+  unknown: it may suit one model more than the other, which is why the limits above sit beside the results.
+- **The closest kind to real questions has its own row.** The 105 questions in other words were written without the
+  document, with no digit and no word of the file's name or title, which comes nearest to how people ask.
+- **The rule came before the runs.** *Tier 1's default*, above, was written before any model saw the set, and its
+  interval says how large a difference the set could have missed. Where 0.1.6's choice differs from what the rule
+  gave, *Tier 1's default* says so and why.
+- **It isn't the last word.** The two private runs on real files disagreed; this set is the view anyone can check,
+  and the form below takes runs from other Macs.
+
+### How to run it
+
+You need what *How to rerun*, below, lists for SciFact (hayfind's wheel, uv, gitleaks, and `hayfind setup` run
+once on the Mac, so the packages and the models are in its caches), and poppler's pdftotext, which hayfind reads
+PDFs with. The run writes the set into its test home, indexes it there and downloads nothing.
+
+```bash
+python3 scripts/bench_files.py run --test-home ~/bench/th-files --tier small --label my-small \
+  --out ~/bench/out-files --wheel ~/bench/hayfind-0.1.6-py3-none-any.whl
+python3 scripts/bench_files.py table ~/bench/out-files/result.json
+python3 scripts/bench_files.py combine --out ~/bench/my-files.json ~/bench/out-files*/result.json
+```
+
+`--tier small --embedder voyage-4-nano` or `--embedder f2llm-v2-0.6b` picks either of tier 1's models, `--tier
+medium` measures tier 2's and `--tier large` tier 3's, with full searches too (it needs 48 GB). A run finds a
+model only if it is in hayfind's cache already. Each run needs its own `--test-home` and `--out`. If hayfind
+already runs on the Mac, add `--gpu-lock-dir ~/.hayfind/run --share-gpu-lock`, so the two never hold models at
+the same time. Like SciFact's runs, it first waits for the Mac to be cool and idle and records the conditions it
+ran under (*How to rerun*, below). On our Mac a tier 1 run then took 3 to 4 minutes; on a MacBook Air with 16 GB,
+about 18 minutes. Before it indexes anything, the run checks that
+the set came out byte for byte as published and that this Mac's pdftotext reads every answer in the PDFs as it
+was written; it stops if hayfind's privacy rules hold back any of the set. `compare` takes two runs and says,
+for each group of questions, which ranked the right documents better, as *Tier 1's default* does above. `combine`
+puts finished runs of one Mac into one file. It refuses a run with fake models, a failed run, a run on another set
+than the published one, a home folder's path, this Mac's host or account name (and any name given with
+`--refuse`), a time of day, and any field that could hold a question's text. `table` reads that file too. `python3 scripts/bench_files.py
+generate --out ~/bench/files-set` writes the set alone, with each question's answer in `key.json`, and `grade
+~/bench/files-set answers.jsonl` counts how many of a chat model's answers keep their question's fact.
+`python3 scripts/bench_files.py run --help` lists every option, and the script's docstring says what it measures
+and what it refuses.
+
+To add your runs to [All runs](#all-runs), drag the file `combine` wrote into the *Benchmark result* field of a
+[test report](https://github.com/RazorII/hayfind/issues/new?template=3-test-report.yml), and say there whether we
+may add it, with or without your GitHub username. If the file passes our check, we add it.
+
+## Why tier 1's default changed in 0.1.6
+
+Tier 1, for Macs with less than 24 GB, has two models, `f2llm-v2-0.6b` and `voyage-4-nano`. Until 0.1.6,
+`f2llm-v2-0.6b` was the default on every tier 1 Mac. From 0.1.6, setup gives `voyage-4-nano` to a Mac with 12 GB or
+more, and `f2llm-v2-0.6b` to a Mac with less. A Mac that already runs hayfind keeps its model.
+
+Before 0.1.6 we measured both models on all three benchmarks, in clean runs on a MacBook Pro (Apple M5 Pro, 64 GB)
+and a MacBook Air (Apple M1, 16 GB). Each run's *Test conditions* table is in [All runs](#all-runs). Every result
+behind the choice:
+
+| Measure | Mac | `f2llm-v2-0.6b` | `voyage-4-nano` |
+|---|---|---|---|
+| Files and PDFs, MRR, all 300 questions | MacBook Pro | 0.765 | 0.859 |
+| Files and PDFs, MRR, the 225 with a PDF answer | MacBook Pro | 0.767 | 0.855 |
+| Files and PDFs, MRR@10, all 300 questions | MacBook Pro | 0.763 | 0.857 |
+| Files and PDFs, MRR, Norwegian questions about Norwegian documents (105) | MacBook Pro | 0.820 | 0.843 |
+| Files and PDFs, MRR, the 14 questions about one sender's Norwegian bank statements | MacBook Pro | 0.782 | 0.077 |
+| Belebele, MRR, mean of 16 language pairs | MacBook Pro | 0.893 | 0.928 |
+| SciFact, nDCG@10 | MacBook Pro | 0.699 | 0.661 |
+| SciFact, Recall@10 | MacBook Pro | 0.833 | 0.769 |
+| Peak memory while indexing, Files and PDFs | MacBook Pro | 2.8 GiB | 3.2 GiB |
+| Peak memory while indexing, SciFact | MacBook Pro | 3.2 GiB | 3.6 GiB |
+| Peak memory while indexing, SciFact | MacBook Air | 3.1 GiB | 3.5 GiB |
+| Memory pressure while indexing, SciFact | MacBook Air | normal, no swap | normal, no swap |
+| Memory a first build waits for | any | 7.2 GiB | 7.8 GiB |
+| Search server's peak memory, SciFact | MacBook Pro | 2.7 GiB | 2.2 GiB |
+| Search server's peak memory, SciFact | MacBook Air | 2.6 GiB | 2.2 GiB |
+| Index time (collect and embed), Files and PDFs | MacBook Pro | 2.1 min | 1.2 min |
+| Index time (collect and embed), SciFact | MacBook Pro | 4.8 min | 2.5 min |
+| Index time (collect and embed), SciFact | MacBook Air | 43.0 min | 17.7 min |
+| First search (loads the model), SciFact | MacBook Air | 4.70 s | 6.69 s |
+| Later searches (median), SciFact | MacBook Pro | 0.11 s | 0.11 s |
+| Energy for the whole run, SciFact | MacBook Pro | 5.1 Wh | 2.5 Wh |
+| Index and vectors on disk, per 10,000 SciFact documents | any | 103 MiB | 149 MiB |
+| Model download | any | 1.2 GB | 0.7 GB |
+
+`voyage-4-nano` had the higher MRR in every group of Files and PDFs questions and in every language pair of Belebele.
+In Files and PDFs the difference was measurable on all questions, on PDF answers and on file answers, on questions in
+other words, and on questions about English documents in either language. It also indexed in about half the time and
+energy, and downloads less. `f2llm-v2-0.6b` did better on SciFact and on one family of look-alike bank statements,
+and its vectors take half the space. The quality runs were on the MacBook Pro; `f2llm-v2-0.6b`'s Files and PDFs run
+on the MacBook Air scored the same MRR there (0.765).
+
+What `voyage-4-nano` costs is memory while it builds the index: 0.4 to 0.5 GiB more at its peak, in each pair we
+measured. A Mac starts a first build only when the model's indexing peak plus 4 GiB is available: 7.8 GiB for
+`voyage-4-nano`, 7.2 for `f2llm-v2-0.6b`. A Mac with 12 GB has room for the 7.8 GiB, so Macs with 12 GB or more get
+`voyage-4-nano`. On a Mac with 8 GB, a first build with `f2llm-v2-0.6b` already waits until 7.2 of its 8 GiB are
+available, so Macs with less than 12 GB keep `f2llm-v2-0.6b`, the model that needs less memory to build the index.
+The smallest Mac we ran both models on is the MacBook Air with 16 GB, where indexing SciFact with either model kept
+memory pressure normal and used no swap. We haven't measured a Mac with 12 GB, or one with 8 GB.
+
+To use the other model, `hayfind profile set-tier small --embedder voyage-4-nano` or `--embedder f2llm-v2-0.6b`, then
+`hayfind setup --models`. On a Mac with less than 12 GB, `voyage-4-nano` is still the one to try for text mostly not
+in English.
+
+## Fused with exact search
+
+These numbers are measured, not shipped: hayfind's searches don't fuse. For each question, the search by meaning's top 50 (fast mode) and hayfind's exact search's top 50 are fused by reciprocal rank fusion with k 60 and equal weights: a document gets 1/(60 + its rank) from each list that holds it, and the sums order them. A document in neither top 50 counts 0. Fusion goes into a release only if a version finds more without pushing the best result down.
+
+| Benchmark | Model | Measure | Fast | Exact | Fused |
+|---|---|---|---|---|---|
+| SciFact | `f2llm-v2-0.6b` | nDCG@10 | 0.699 | 0.620 | 0.706 |
+| SciFact | `f2llm-v2-0.6b` | MRR@10 | 0.665 | 0.590 | 0.670 |
+| SciFact | `voyage-4-nano` | nDCG@10 | 0.661 | 0.620 | 0.641 |
+| SciFact | `voyage-4-nano` | MRR@10 | 0.635 | 0.590 | 0.610 |
+| Belebele, mean of 16 pairs | `f2llm-v2-0.6b` | Recall@1 | 0.851 | 0.361 | 0.694 |
+| Belebele, mean of 16 pairs | `f2llm-v2-0.6b` | Recall@5 | 0.944 | 0.461 | 0.873 |
+| Belebele, mean of 16 pairs | `voyage-4-nano` | Recall@1 | 0.894 | 0.361 | 0.703 |
+| Belebele, mean of 16 pairs | `voyage-4-nano` | Recall@5 | 0.971 | 0.461 | 0.887 |
+| Question set, files and PDFs | `f2llm-v2-0.6b` | MRR@10 | 0.763 | 0.512 | 0.644 |
+| Question set, files and PDFs | `voyage-4-nano` | MRR@10 | 0.857 | 0.512 | 0.642 |
+
+In these runs the fused list scored below fast search on Belebele and on the question set for both models, and on SciFact for `voyage-4-nano`; on SciFact with `f2llm-v2-0.6b` it scored a little above (nDCG@10 0.706 against 0.699). Each pair of languages, each question set group and Recall@5 for the question set are in the runs' files and in [All runs](#all-runs). Exact search splits words at spaces and punctuation (*Languages*, above), so across languages its list is often empty and the fused list is the fast one.
+
 ## All runs
 
 These tables list every run whose file is in [`benchmarks/`](benchmarks/), ours and those sent in reports, with a
@@ -359,17 +631,106 @@ rerun*, below, for SciFact, *Languages* for Belebele, *Files and PDFs* for files
 
 ### SciFact
 
-Each row is one search mode of one run. Index time is the first build's collect and embed.
-
 nDCG@10 for each tier's models, from the runs below: the median where the same models ran more than once.
 
 ```mermaid
 %%{init: {"xyChart": {"plotReservedSpacePercent": 40}}}%%
 xychart-beta horizontal
-    x-axis ["f2llm-v2-0.6b (tier 1)", "nemotron3-8b (tier 3)", "nemotron3-8b reranked (tier 3)"]
+    x-axis ["voyage-4-nano (tier 1)", "f2llm-v2-0.6b (tier 1)", "f2llm-v2-4b (tier 2)", "nemotron3-8b (tier 3)", "nemotron3-8b reranked (tier 3)"]
     y-axis "nDCG@10" 0 --> 1
-    bar [0.699, 0.826, 0.835]
+    bar [0.661, 0.699, 0.779, 0.826, 0.835]
 ```
+
+#### Version 2
+
+Each row is one search mode of one run. Index time is the first build's collect and embed. The fused rows fuse the fast and exact lists, as Fused with exact search says; hayfind's searches don't fuse.
+
+| Date | Mac | macOS | hayfind | Models | Mode | nDCG@10 | Recall@10 | MRR@10 | Index time | First search (loads the model) | Later searches (median) | From |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| [2026-12-17](benchmarks/scifact/2026-12-17-macbookair10-1-1.json) | Apple M1, 16 GB, MacBookAir10,1 | 27.3 | 0.1.6rc0 | `voyage-4-nano` | fast | 0.661 | 0.769 | 0.635 | 17.7 min | 6.69 s | 0.22 s | ours |
+| [2026-12-17](benchmarks/scifact/2026-12-17-macbookair10-1-1.json) | Apple M1, 16 GB, MacBookAir10,1 | 27.3 | 0.1.6rc0 | `voyage-4-nano` | exact | 0.620 | 0.727 | 0.590 | - | - | - | ours |
+| [2026-12-17](benchmarks/scifact/2026-12-17-macbookair10-1-1.json) | Apple M1, 16 GB, MacBookAir10,1 | 27.3 | 0.1.6rc0 | `voyage-4-nano` | fused | 0.641 | 0.757 | 0.610 | - | - | - | ours |
+| [2026-12-18](benchmarks/scifact/2026-12-18-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 27.3 | 0.1.6rc0 | `f2llm-v2-0.6b` | fast | 0.699 | 0.833 | 0.665 | 4.8 min | 2.64 s | 0.11 s | ours |
+| [2026-12-18](benchmarks/scifact/2026-12-18-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 27.3 | 0.1.6rc0 | `f2llm-v2-0.6b` | exact | 0.620 | 0.727 | 0.590 | - | - | - | ours |
+| [2026-12-18](benchmarks/scifact/2026-12-18-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 27.3 | 0.1.6rc0 | `f2llm-v2-0.6b` | fused | 0.706 | 0.841 | 0.670 | - | - | - | ours |
+| [2026-12-18](benchmarks/scifact/2026-12-18-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 27.3 | 0.1.6rc0 | `voyage-4-nano` | fast | 0.661 | 0.769 | 0.635 | 2.5 min | 2.63 s | 0.11 s | ours |
+| [2026-12-18](benchmarks/scifact/2026-12-18-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 27.3 | 0.1.6rc0 | `voyage-4-nano` | exact | 0.620 | 0.727 | 0.590 | - | - | - | ours |
+| [2026-12-18](benchmarks/scifact/2026-12-18-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 27.3 | 0.1.6rc0 | `voyage-4-nano` | fused | 0.641 | 0.757 | 0.610 | - | - | - | ours |
+| [2026-12-18](benchmarks/scifact/2026-12-18-mac17-8-3.json) | Apple M5 Pro, 64 GB, Mac17,8 | 27.3 | 0.1.6rc0 | `f2llm-v2-4b` | fast | 0.779 | 0.923 | 0.737 | 17.7 min | 5.48 s | 0.22 s | ours |
+| [2026-12-18](benchmarks/scifact/2026-12-18-mac17-8-3.json) | Apple M5 Pro, 64 GB, Mac17,8 | 27.3 | 0.1.6rc0 | `f2llm-v2-4b` | exact | 0.620 | 0.727 | 0.590 | - | - | - | ours |
+| [2026-12-18](benchmarks/scifact/2026-12-18-mac17-8-3.json) | Apple M5 Pro, 64 GB, Mac17,8 | 27.3 | 0.1.6rc0 | `f2llm-v2-4b` | fused | 0.734 | 0.874 | 0.694 | - | - | - | ours |
+| [2026-12-18](benchmarks/scifact/2026-12-18-macbookair10-1-1.json) | Apple M1, 16 GB, MacBookAir10,1 | 27.3 | 0.1.6rc0 | `f2llm-v2-0.6b` | fast | 0.699 | 0.833 | 0.665 | 43.0 min | 4.70 s | 0.22 s | ours |
+| [2026-12-18](benchmarks/scifact/2026-12-18-macbookair10-1-1.json) | Apple M1, 16 GB, MacBookAir10,1 | 27.3 | 0.1.6rc0 | `f2llm-v2-0.6b` | exact | 0.620 | 0.727 | 0.590 | - | - | - | ours |
+| [2026-12-18](benchmarks/scifact/2026-12-18-macbookair10-1-1.json) | Apple M1, 16 GB, MacBookAir10,1 | 27.3 | 0.1.6rc0 | `f2llm-v2-0.6b` | fused | 0.705 | 0.841 | 0.670 | - | - | - | ours |
+
+Test conditions of the run of [2026-12-17](benchmarks/scifact/2026-12-17-macbookair10-1-1.json) on Apple M1, 16 GB, MacBookAir10,1 with `voyage-4-nano`:
+
+| Condition | |
+|---|---|
+| The Mac | MacBook Air, Apple M1, 8 CPU cores (4 Efficiency, 4 Performance), 7 GPU cores, 16 GB, macOS 27.3 (26C62) |
+| Setup | on mains power, lid open, nice 0, scheduling priority 31 |
+| Started cool and idle | yes, after waiting 8789 s |
+| Chip temperature | 72.5 °C on average, 83.7 at most |
+| Fans | not recorded |
+| System power | 11.5 W on average, 17.2 at most; 0.799 Wh per 1,000 documents indexed and searched |
+| hayfind's peak memory | 1.4 GiB resident (RSS, which also counts the files it mapped) |
+| Sensors | the Mac's own sensors, read through IOKit and the SMC, without root |
+
+Test conditions of the run of [2026-12-18](benchmarks/scifact/2026-12-18-mac17-8-1.json) on Apple M5 Pro, 64 GB, Mac17,8 with `f2llm-v2-0.6b`:
+
+| Condition | |
+|---|---|
+| The Mac | MacBook Pro, Apple M5 Pro, 18 CPU cores (12 Performance, 6 Super), 20 GPU cores, 64 GB, macOS 27.3 (26C62) |
+| Setup | on mains power, Energy Mode high power, lid open, nice 0, scheduling priority 31 |
+| Started cool and idle | yes, after waiting 363 s |
+| Chip temperature | 54.7 °C on average, 70.4 at most |
+| Fans | 2518 rpm on average, 4706 at most |
+| System power | 37.9 W on average, 70.5 at most; 0.979 Wh per 1,000 documents indexed and searched |
+| hayfind's peak memory | 1.23 GiB resident (RSS, which also counts the files it mapped) |
+| Sensors | the Mac's own sensors, read through IOKit and the SMC, without root |
+
+Test conditions of the run of [2026-12-18](benchmarks/scifact/2026-12-18-mac17-8-2.json) on Apple M5 Pro, 64 GB, Mac17,8 with `voyage-4-nano`:
+
+| Condition | |
+|---|---|
+| The Mac | MacBook Pro, Apple M5 Pro, 18 CPU cores (12 Performance, 6 Super), 20 GPU cores, 64 GB, macOS 27.3 (26C62) |
+| Setup | on mains power, Energy Mode high power, lid open, nice 0, scheduling priority 31 |
+| Started cool and idle | yes, after waiting 363 s |
+| Chip temperature | 53.1 °C on average, 67.9 at most |
+| Fans | 1742 rpm on average, 2717 at most |
+| System power | 26.4 W on average, 64.5 at most; 0.483 Wh per 1,000 documents indexed and searched |
+| hayfind's peak memory | 1.39 GiB resident (RSS, which also counts the files it mapped) |
+| Sensors | the Mac's own sensors, read through IOKit and the SMC, without root |
+
+Test conditions of the run of [2026-12-18](benchmarks/scifact/2026-12-18-mac17-8-3.json) on Apple M5 Pro, 64 GB, Mac17,8 with `f2llm-v2-4b`:
+
+| Condition | |
+|---|---|
+| The Mac | MacBook Pro, Apple M5 Pro, 18 CPU cores (12 Performance, 6 Super), 20 GPU cores, 64 GB, macOS 27.3 (26C62) |
+| Setup | on mains power, Energy Mode high power, lid open, nice 0, scheduling priority 31 |
+| Started cool and idle | yes, after waiting 727 s |
+| Chip temperature | 56.8 °C on average, 67.7 at most |
+| Fans | 4818 rpm on average, 5793 at most |
+| System power | 68.4 W on average, 88.3 at most; 4.74 Wh per 1,000 documents indexed and searched |
+| hayfind's peak memory | 0.88 GiB resident (RSS, which also counts the files it mapped) |
+| Sensors | the Mac's own sensors, read through IOKit and the SMC, without root |
+
+Test conditions of the run of [2026-12-18](benchmarks/scifact/2026-12-18-macbookair10-1-1.json) on Apple M1, 16 GB, MacBookAir10,1 with `f2llm-v2-0.6b`:
+
+| Condition | |
+|---|---|
+| The Mac | MacBook Air, Apple M1, 8 CPU cores (4 Efficiency, 4 Performance), 7 GPU cores, 16 GB, macOS 27.3 (26C62) |
+| Setup | on mains power, lid open, nice 0, scheduling priority 31 |
+| Started cool and idle | yes, after waiting 549 s |
+| Chip temperature | 76.8 °C on average, 89.3 at most |
+| Fans | not recorded |
+| System power | 10.8 W on average, 17.7 at most; 1.62 Wh per 1,000 documents indexed and searched |
+| hayfind's peak memory | 1.25 GiB resident (RSS, which also counts the files it mapped) |
+| Sensors | the Mac's own sensors, read through IOKit and the SMC, without root |
+
+#### Version 1
+
+Each row is one search mode of one run. Index time is the first build's collect and embed.
 
 hayfind 0.0.0 is the pre-release of 0.1.0 that our runs of November installed, as [The runs](#the-runs) says.
 
@@ -382,8 +743,6 @@ hayfind 0.0.0 is the pre-release of 0.1.0 that our runs of November installed, a
 
 ### Belebele
 
-Each row is one model, or a model and its reranker, on one pair of languages: the questions in the first, the passages in the second.
-
 What the languages cost each model: the bar is its mean drop in MRR from English over English across the other 15 pairs, and the line its largest drop.
 
 ```mermaid
@@ -394,6 +753,75 @@ xychart-beta horizontal
     bar [0.053, 0.029, 0.028, 0.013, 0.006]
     line [0.118, 0.059, 0.051, 0.039, 0.020]
 ```
+
+#### Version 2
+
+Each row is one model, or a model and its reranker, on one pair of languages: the questions in the first, the passages in the second. The fused columns are measured, not shipped (Fused with exact search).
+
+| Date | Mac | hayfind | Models | Questions, passages | MRR | Recall@1 | Recall@5 | Fused MRR | Fused Recall@1 | Fused Recall@5 | From |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| [2026-12-18](benchmarks/belebele/2026-12-18-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.6rc0 | `f2llm-v2-0.6b` | English, English | 0.943 | 0.916 | 0.978 | 0.934 | 0.907 | 0.966 | ours |
+| [2026-12-18](benchmarks/belebele/2026-12-18-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.6rc0 | `f2llm-v2-0.6b` | Spanish, Spanish | 0.907 | 0.871 | 0.954 | 0.900 | 0.866 | 0.936 | ours |
+| [2026-12-18](benchmarks/belebele/2026-12-18-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.6rc0 | `f2llm-v2-0.6b` | Thai, Thai | 0.882 | 0.831 | 0.947 | 0.817 | 0.757 | 0.878 | ours |
+| [2026-12-18](benchmarks/belebele/2026-12-18-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.6rc0 | `f2llm-v2-0.6b` | Hungarian, Hungarian | 0.860 | 0.811 | 0.922 | 0.807 | 0.758 | 0.854 | ours |
+| [2026-12-18](benchmarks/belebele/2026-12-18-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.6rc0 | `f2llm-v2-0.6b` | German, German | 0.895 | 0.854 | 0.937 | 0.870 | 0.829 | 0.909 | ours |
+| [2026-12-18](benchmarks/belebele/2026-12-18-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.6rc0 | `f2llm-v2-0.6b` | Norwegian Bokmal, Norwegian Bokmal | 0.876 | 0.831 | 0.931 | 0.828 | 0.782 | 0.868 | ours |
+| [2026-12-18](benchmarks/belebele/2026-12-18-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.6rc0 | `f2llm-v2-0.6b` | English, Spanish | 0.914 | 0.876 | 0.954 | 0.833 | 0.746 | 0.948 | ours |
+| [2026-12-18](benchmarks/belebele/2026-12-18-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.6rc0 | `f2llm-v2-0.6b` | Spanish, English | 0.912 | 0.876 | 0.958 | 0.693 | 0.580 | 0.827 | ours |
+| [2026-12-18](benchmarks/belebele/2026-12-18-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.6rc0 | `f2llm-v2-0.6b` | English, Thai | 0.914 | 0.873 | 0.962 | 0.765 | 0.631 | 0.946 | ours |
+| [2026-12-18](benchmarks/belebele/2026-12-18-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.6rc0 | `f2llm-v2-0.6b` | Thai, English | 0.865 | 0.816 | 0.922 | 0.869 | 0.821 | 0.926 | ours |
+| [2026-12-18](benchmarks/belebele/2026-12-18-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.6rc0 | `f2llm-v2-0.6b` | English, Hungarian | 0.886 | 0.840 | 0.944 | 0.600 | 0.467 | 0.779 | ours |
+| [2026-12-18](benchmarks/belebele/2026-12-18-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.6rc0 | `f2llm-v2-0.6b` | Hungarian, English | 0.825 | 0.769 | 0.886 | 0.814 | 0.756 | 0.881 | ours |
+| [2026-12-18](benchmarks/belebele/2026-12-18-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.6rc0 | `f2llm-v2-0.6b` | English, German | 0.914 | 0.873 | 0.963 | 0.643 | 0.503 | 0.829 | ours |
+| [2026-12-18](benchmarks/belebele/2026-12-18-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.6rc0 | `f2llm-v2-0.6b` | German, English | 0.910 | 0.873 | 0.954 | 0.709 | 0.621 | 0.819 | ours |
+| [2026-12-18](benchmarks/belebele/2026-12-18-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.6rc0 | `f2llm-v2-0.6b` | English, Norwegian Bokmal | 0.903 | 0.861 | 0.954 | 0.583 | 0.446 | 0.768 | ours |
+| [2026-12-18](benchmarks/belebele/2026-12-18-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.6rc0 | `f2llm-v2-0.6b` | Norwegian Bokmal, English | 0.882 | 0.840 | 0.932 | 0.721 | 0.629 | 0.841 | ours |
+| [2026-12-18](benchmarks/belebele/2026-12-18-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.6rc0 | `voyage-4-nano` | English, English | 0.956 | 0.932 | 0.986 | 0.939 | 0.913 | 0.969 | ours |
+| [2026-12-18](benchmarks/belebele/2026-12-18-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.6rc0 | `voyage-4-nano` | Spanish, Spanish | 0.940 | 0.912 | 0.974 | 0.905 | 0.872 | 0.939 | ours |
+| [2026-12-18](benchmarks/belebele/2026-12-18-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.6rc0 | `voyage-4-nano` | Thai, Thai | 0.918 | 0.880 | 0.968 | 0.828 | 0.774 | 0.880 | ours |
+| [2026-12-18](benchmarks/belebele/2026-12-18-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.6rc0 | `voyage-4-nano` | Hungarian, Hungarian | 0.914 | 0.877 | 0.959 | 0.818 | 0.774 | 0.850 | ours |
+| [2026-12-18](benchmarks/belebele/2026-12-18-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.6rc0 | `voyage-4-nano` | German, German | 0.945 | 0.917 | 0.977 | 0.880 | 0.847 | 0.908 | ours |
+| [2026-12-18](benchmarks/belebele/2026-12-18-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.6rc0 | `voyage-4-nano` | Norwegian Bokmal, Norwegian Bokmal | 0.922 | 0.889 | 0.967 | 0.836 | 0.792 | 0.872 | ours |
+| [2026-12-18](benchmarks/belebele/2026-12-18-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.6rc0 | `voyage-4-nano` | English, Spanish | 0.945 | 0.917 | 0.982 | 0.851 | 0.762 | 0.968 | ours |
+| [2026-12-18](benchmarks/belebele/2026-12-18-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.6rc0 | `voyage-4-nano` | Spanish, English | 0.928 | 0.894 | 0.969 | 0.669 | 0.529 | 0.836 | ours |
+| [2026-12-18](benchmarks/belebele/2026-12-18-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.6rc0 | `voyage-4-nano` | English, Thai | 0.935 | 0.900 | 0.979 | 0.721 | 0.547 | 0.966 | ours |
+| [2026-12-18](benchmarks/belebele/2026-12-18-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.6rc0 | `voyage-4-nano` | Thai, English | 0.903 | 0.859 | 0.961 | 0.904 | 0.861 | 0.961 | ours |
+| [2026-12-18](benchmarks/belebele/2026-12-18-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.6rc0 | `voyage-4-nano` | English, Hungarian | 0.930 | 0.892 | 0.971 | 0.622 | 0.488 | 0.788 | ours |
+| [2026-12-18](benchmarks/belebele/2026-12-18-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.6rc0 | `voyage-4-nano` | Hungarian, English | 0.897 | 0.853 | 0.952 | 0.879 | 0.829 | 0.944 | ours |
+| [2026-12-18](benchmarks/belebele/2026-12-18-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.6rc0 | `voyage-4-nano` | English, German | 0.948 | 0.918 | 0.987 | 0.673 | 0.533 | 0.859 | ours |
+| [2026-12-18](benchmarks/belebele/2026-12-18-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.6rc0 | `voyage-4-nano` | German, English | 0.927 | 0.893 | 0.970 | 0.724 | 0.642 | 0.833 | ours |
+| [2026-12-18](benchmarks/belebele/2026-12-18-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.6rc0 | `voyage-4-nano` | English, Norwegian Bokmal | 0.936 | 0.901 | 0.979 | 0.575 | 0.430 | 0.768 | ours |
+| [2026-12-18](benchmarks/belebele/2026-12-18-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.6rc0 | `voyage-4-nano` | Norwegian Bokmal, English | 0.910 | 0.872 | 0.957 | 0.742 | 0.646 | 0.853 | ours |
+
+Test conditions of the run of [2026-12-18](benchmarks/belebele/2026-12-18-mac17-8-1.json) on Apple M5 Pro, 64 GB, Mac17,8 with `f2llm-v2-0.6b`:
+
+| Condition | |
+|---|---|
+| The Mac | MacBook Pro, Apple M5 Pro, 18 CPU cores (12 Performance, 6 Super), 20 GPU cores, 64 GB, macOS 27.3 (26C62) |
+| Setup | on mains power, Energy Mode high power, lid open, nice 0, scheduling priority 31 |
+| Started cool and idle | yes, after waiting 182 s |
+| Chip temperature | 53.1 °C on average, 68.9 at most |
+| Fans | 1509 rpm on average, 1829 at most |
+| System power | 51.3 W on average, 62 at most |
+| hayfind's peak memory | 1.2 GiB resident (RSS, which also counts the files it mapped) |
+| Sensors | the Mac's own sensors, read through IOKit and the SMC, without root |
+
+Test conditions of the run of [2026-12-18](benchmarks/belebele/2026-12-18-mac17-8-2.json) on Apple M5 Pro, 64 GB, Mac17,8 with `voyage-4-nano`:
+
+| Condition | |
+|---|---|
+| The Mac | MacBook Pro, Apple M5 Pro, 18 CPU cores (12 Performance, 6 Super), 20 GPU cores, 64 GB, macOS 27.3 (26C62) |
+| Setup | on mains power, Energy Mode high power, lid open, nice 0, scheduling priority 31 |
+| Started cool and idle | yes, after waiting 728 s |
+| Chip temperature | 46.9 °C on average, 58.7 at most |
+| Fans | 1461 rpm on average, 1463 at most |
+| System power | 44.9 W on average, 58.6 at most |
+| hayfind's peak memory | 1.39 GiB resident (RSS, which also counts the files it mapped) |
+| Sensors | the Mac's own sensors, read through IOKit and the SMC, without root |
+
+#### Version 1
+
+Each row is one model, or a model and its reranker, on one pair of languages: the questions in the first, the passages in the second.
 
 | Date | Mac | hayfind | Models | Questions, passages | MRR | Recall@1 | Recall@5 | From |
 |---|---|---|---|---|---|---|---|---|

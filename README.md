@@ -181,6 +181,7 @@ Nothing here has a date yet.
 
 These depend on a test result, so they may never happen.
 
+- Searches by meaning that also weigh exact-word matches, if tests on the benchmark sets show they find more without pushing the best result down. 0.1.6's measurements are in [Fused with exact search](docs/benchmarks.md#fused-with-exact-search).
 - Shorter search results for the model to read, so answers come faster, only where tests show the answers keep their facts.
 - Osaurus without Ollama. On the Osaurus route today, Ollama runs the local model and Osaurus uses it. If a test on the same Mac shows Osaurus running the same model (Qwen or another) in its own engine about as fast as Ollama, or faster, the route drops Ollama and needs only Osaurus. Until then it keeps Ollama.
 
