@@ -12,8 +12,10 @@
   run. Outside a script's Python documents, a line that could let a command fail without failing its step (``||``,
   ``&&``, ``if``, ``!``, ``set``, ``exit``, ``return``, ``trap``) either ends in ``|| { echo "..." >&2; exit 1; }``
   or is one of the lines listed here with the reason it is right; a ``&&`` line is its script's last.
-* **A read-only token.** Every workflow's token is ``contents: read`` and no job asks for more; no workflow runs on
-  ``pull_request_target``, reads a stored secret, or keeps the checkout's credentials.
+* **A read-only token.** Every workflow's token is ``contents: read`` and no job asks for more, but the jobs
+  ``WIDER_TOKENS`` lists, each reviewed and held to exactly what it lists: ``pypi-publish.yml``'s ``publish`` adds
+  ``id-token: write``, the OIDC token PyPI's trusted publishing takes in place of a stored secret. No workflow runs
+  on ``pull_request_target``, reads a stored secret, or keeps the checkout's credentials.
 * **macOS, both ends of the Python range.** Every test job runs on a macOS runner. The ``stdlib`` job runs the
   standard-library suite on ``/usr/bin/python3``, the interpreter the collector runs on; the ``venv`` job runs
   the venv suite on the newest Python ``pyproject.toml`` lists, as uv's own CPython build at the exact version
@@ -43,6 +45,16 @@
   test suite. The tag step, the version check and the two Python checks of doctor's and the search's output are
   pinned here by their exact text, and the tests run that text (never the workflow's) in a temp folder to show
   each one fails what it should.
+* **The PyPI upload** (``pypi-publish.yml``) runs when a release is published, or by hand for a release tag, which
+  reaches the shell only through ``env:`` and is checked against ``vX.Y.Z`` before anything else runs. Its one job,
+  on ``ubuntu-24.04`` (the publish action runs only on Linux) in the environment ``pypi`` with a timeout, checks
+  nothing out and builds nothing: it takes the wheel only from a published, immutable release that isn't a
+  pre-release and carries that one asset, ``hayfind-X.Y.Z-py3-none-any.whl``, with a SHA-256 digest; downloads it
+  alone into ``dist/`` and checks it against that digest; uploads ``dist/`` to PyPI itself with
+  ``pypa/gh-action-pypi-publish``, by trusted publishing and with its attestation; then checks that PyPI lists that
+  file alone for the version, with that SHA-256 and not yanked, and that PyPI's copy is byte for byte the
+  release's. Its scripts are pinned here by their exact text, and the tests run their checks (never the
+  workflow's text) in a temp folder to show each one fails what it should.
 * **The runner's exits.** ``scripts/run-tests.sh`` refuses (exit 2) a file named outside ``--suite``, before it
   runs anything, and exits 1 when no file ran at all.
 
@@ -80,6 +92,11 @@ VENV_JOBS = ("venv", "offline")
 SMOKE = WORKFLOWS / "install-smoke.yml"
 SMOKE_JOBS = {"pinned", "homebrew"}
 SMOKE_RUNNERS = ["macos-15", "macos-latest"]
+PUBLISH = WORKFLOWS / "pypi-publish.yml"
+# The jobs whose token may do more than read the repository, each with exactly what its token may do, reviewed:
+# pypi-publish.yml's upload needs GitHub's OIDC token (id-token: write), which PyPI's trusted publishing takes in
+# place of a stored secret.
+WIDER_TOKENS = {("pypi-publish.yml", "publish"): {"contents": "read", "id-token": "write"}}
 
 # install-smoke.yml's checks, by their exact text: a job's must equal these, and the tests run these, never the
 # workflow's own text. The tag step's whole script:
@@ -112,6 +129,79 @@ if sys.argv[4] != "0" or d.get("mode_used") != "exact" or os.path.realpath(sys.a
     sys.exit("the exact search exited %s in mode %r and found %r" % (sys.argv[4], d.get("mode_used"), found))
 print("the exact search found the note")
 '''
+# pypi-publish.yml's steps, by their exact text, which the tests run (never the workflow's): the tag step's whole
+# script; the step that takes the release's wheel, the whole script, with its Python check of the release (argv: the
+# release's JSON from GitHub's API, the tag), which prints the SHA-256 GitHub recorded for its one asset; and the
+# step after the upload, the whole script, with its Python check of PyPI's JSON for the version (argv: the JSON, the
+# wheel's name, its SHA-256), which prints where PyPI keeps the file.
+PUBLISH_TAG = (r'''[[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || '''
+               r'''{ echo "the release's tag isn't vX.Y.Z" >&2; exit 1; }''')
+RELEASE_CHECK = '''import json, re, sys
+r = json.load(open(sys.argv[1], encoding="utf-8"))
+tag = sys.argv[2]
+wheel = "hayfind-%s-py3-none-any.whl" % tag[1:]
+assets = r.get("assets") or []
+names = [a.get("name") for a in assets]
+problems = []
+if r.get("tag_name") != tag:
+    problems.append("the release's tag is %r, not %s" % (r.get("tag_name"), tag))
+if r.get("draft") is not False or r.get("prerelease") is not False:
+    problems.append("the release is a draft or a pre-release, or doesn't say")
+if r.get("immutable") is not True:
+    problems.append("the release isn't immutable")
+if names != [wheel]:
+    problems.append("the release carries %r, not %s alone" % (names, wheel))
+asset = assets[0] if len(assets) == 1 else {}
+digest = str(asset.get("digest"))
+if asset.get("state") != "uploaded" or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+    problems.append("the asset isn't uploaded with a SHA-256 digest (%r, %r)" % (asset.get("state"), digest))
+if problems:
+    sys.exit("; ".join(problems))
+print(digest[len("sha256:"):])
+'''
+RELEASE_WHEEL = ('''wheel="hayfind-${TAG#v}-py3-none-any.whl"
+gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > "$RUNNER_TEMP/release.json"
+/usr/bin/python3 -I - "$RUNNER_TEMP/release.json" "$TAG" > "$RUNNER_TEMP/release.sha256" <<'PY'
+''' + RELEASE_CHECK + '''PY
+want="$(cat "$RUNNER_TEMP/release.sha256")"
+mkdir dist
+curl -fsSL --retry 3 -o "dist/$wheel" "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$wheel"
+[ "$(ls dist)" = "$wheel" ] || { echo "dist holds more than $wheel" >&2; exit 1; }
+got="$(sha256sum "dist/$wheel" | cut -d ' ' -f 1)"
+echo "the release records: $want"
+echo "the downloaded wheel: $got"
+[ "$got" = "$want" ] || { echo "the downloaded $wheel isn't the file the release records" >&2; exit 1; }
+''')
+PYPI_CHECK = '''import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+wheel, want = sys.argv[2], sys.argv[3]
+files = d.get("urls") or []
+names = [f.get("filename") for f in files]
+if names != [wheel]:
+    sys.exit("PyPI lists %r for this version, not %s alone" % (names, wheel))
+f = files[0]
+sha = (f.get("digests") or {}).get("sha256")
+if sha != want:
+    sys.exit("PyPI records %s with SHA-256 %r, not %s" % (wheel, sha, want))
+url = str(f.get("url"))
+if not (url.startswith("https://files.pythonhosted.org/") and url.endswith("/" + wheel)):
+    sys.exit("PyPI's %s is at %r" % (wheel, url))
+if f.get("yanked") is not False:
+    sys.exit("PyPI's %s is yanked, or PyPI doesn't say" % wheel)
+print(url)
+'''
+PYPI_COPY = ('''wheel="hayfind-${TAG#v}-py3-none-any.whl"
+want="$(sha256sum "dist/$wheel" | cut -d ' ' -f 1)"
+json_url="https://pypi.org/pypi/hayfind/${TAG#v}/json"
+curl -fsS --retry 30 --retry-delay 10 --retry-all-errors -o "$RUNNER_TEMP/pypi.json" "$json_url"
+/usr/bin/python3 -I - "$RUNNER_TEMP/pypi.json" "$wheel" "$want" > "$RUNNER_TEMP/pypi.url" <<'PY'
+''' + PYPI_CHECK + '''PY
+url="$(cat "$RUNNER_TEMP/pypi.url")"
+mkdir "$RUNNER_TEMP/pypi"
+curl -fsSL --retry 3 -o "$RUNNER_TEMP/pypi/$wheel" "$url"
+echo "PyPI's copy: $(sha256sum "$RUNNER_TEMP/pypi/$wheel" | cut -d ' ' -f 1)"
+cmp "dist/$wheel" "$RUNNER_TEMP/pypi/$wheel" || { echo "PyPI's $wheel isn't byte for byte the release's" >&2; exit 1; }
+''')
 # test.yml's store check, the whole step: the store extension loaded into SQLite, then the exact version.
 STORE_CHECK = (
     '"$VENV_PYTHON" -I -c \'import sys, sqlite3, numpy, sqlite_vec; c = sqlite3.connect(":memory:"); '
@@ -426,6 +516,29 @@ def masking_problems(run):
     return problems
 
 
+def token_problems(name, wf):
+    """What the workflow `name` lets a token do beyond reading the repository, unless WIDER_TOKENS lists that job with
+    exactly those permissions."""
+    problems = []
+    if wf.get("permissions") != {"contents": "read"}:
+        problems.append("%s: the workflow's token isn't contents: read" % name)
+    for job_id, job in (wf.get("jobs") or {}).items():
+        perms = job.get("permissions")
+        if (name, job_id) in WIDER_TOKENS:
+            if perms != WIDER_TOKENS[(name, job_id)]:
+                problems.append("%s job %s: its token isn't exactly %r" % (name, job_id, WIDER_TOKENS[(name, job_id)]))
+            continue
+        if perms is None:
+            continue
+        if not isinstance(perms, dict):
+            problems.append("%s job %s: permissions wider than contents: read" % (name, job_id))
+            continue
+        wider = {k: v for k, v in perms.items() if v != "none" and not (k == "contents" and v == "read")}
+        if wider:
+            problems.append("%s job %s asks for more than contents: read: %r" % (name, job_id, wider))
+    return problems
+
+
 def run_bash(script, cwd, **env):
     """`script` as a step runs it (bash -e -o pipefail), in `cwd`, with `cwd` as HOME and only /usr/bin:/bin."""
     e = {"PATH": "/usr/bin:/bin", "HOME": cwd}
@@ -436,8 +549,8 @@ def run_bash(script, cwd, **env):
 
 # --------------------------------------------------------------------------- the tests
 class TestPins(unittest.TestCase):
-    def test_the_workflows_are_the_tests_and_the_install_smoke_test(self):
-        self.assertEqual({p.name for p in FILES}, {"test.yml", "install-smoke.yml"})
+    def test_the_workflows_are_the_tests_the_install_smoke_test_and_the_pypi_upload(self):
+        self.assertEqual({p.name for p in FILES}, {"test.yml", "install-smoke.yml", "pypi-publish.yml"})
 
     def test_every_action_is_pinned_to_a_commit_with_its_tag_in_a_comment(self):
         lines = uses_lines()
@@ -526,17 +639,36 @@ class TestSafety(unittest.TestCase):
             with self.subTest(run=run):
                 self.assertEqual(masking_problems(run), [])
 
-    def test_every_token_is_read_only(self):
+    def test_every_token_is_read_only_but_the_reviewed_exceptions(self):
         for path in FILES:
-            wf = workflow(path)
-            self.assertEqual(wf.get("permissions"), {"contents": "read"}, path.name)
-            for job_id, job in wf["jobs"].items():
-                perms = job.get("permissions")
-                if perms is None:
-                    continue
-                self.assertIsInstance(perms, dict, "%s: permissions wider than contents: read" % job_id)
-                wider = {k: v for k, v in perms.items() if v != "none" and not (k == "contents" and v == "read")}
-                self.assertEqual(wider, {}, "%s asks for more than contents: read" % job_id)
+            self.assertEqual(token_problems(path.name, workflow(path)), [], path.name)
+        for name, job_id in WIDER_TOKENS:
+            self.assertIn(job_id, workflow(WORKFLOWS / name)["jobs"], "a listed job no workflow has any more")
+
+    def test_the_token_rule_catches_what_it_is_for(self):
+        job = {"permissions": {"contents": "read", "id-token": "write"}}
+        self.assertEqual(token_problems("pypi-publish.yml", {"permissions": {"contents": "read"},
+                                                             "jobs": {"publish": job}}), [])
+        for why, name, wf in (
+                ("the job in another workflow", "test.yml", {"permissions": {"contents": "read"},
+                                                             "jobs": {"publish": job}}),
+                ("another job of the workflow", "pypi-publish.yml", {"permissions": {"contents": "read"},
+                                                                     "jobs": {"publish": job, "check": job}}),
+                ("the whole workflow", "pypi-publish.yml", {"permissions": job["permissions"],
+                                                            "jobs": {"publish": job}}),
+                ("no workflow permissions", "test.yml", {"jobs": {}}),
+                ("more than listed", "pypi-publish.yml", {"permissions": {"contents": "read"}, "jobs": {"publish": {
+                    "permissions": dict(job["permissions"], attestations="write")}}}),
+                ("contents: write", "pypi-publish.yml", {"permissions": {"contents": "read"}, "jobs": {"publish": {
+                    "permissions": dict(job["permissions"], contents="write")}}}),
+                ("write-all", "pypi-publish.yml", {"permissions": {"contents": "read"},
+                                                   "jobs": {"publish": {"permissions": "write-all"}}}),
+                ("less than listed", "pypi-publish.yml", {"permissions": {"contents": "read"},
+                                                          "jobs": {"publish": {}}}),
+                ("an unlisted job", "test.yml", {"permissions": {"contents": "read"},
+                                                 "jobs": {"stdlib": {"permissions": {"id-token": "write"}}}})):
+            with self.subTest(why=why):
+                self.assertNotEqual(token_problems(name, wf), [])
 
     def test_no_pull_request_target_secrets_or_kept_credentials(self):
         for path in FILES:
@@ -876,6 +1008,194 @@ class TestInstallSmoke(unittest.TestCase):
             self.assertNotIn("HOMEBREW_NO_AUTO_UPDATE", where)
         for s in self.steps("homebrew"):
             self.assertNotIn("HOMEBREW_NO_AUTO_UPDATE", s.get("env") or {})
+
+
+class TestPyPIPublish(unittest.TestCase):
+    """pypi-publish.yml: a published release's own wheel put on PyPI by trusted publishing, once it is checked against
+    the SHA-256 GitHub recorded for it, and PyPI's copy checked against it afterwards."""
+
+    STEPS = ["The tag", "The release's wheel", "pypa/gh-action-pypi-publish", "PyPI's copy is the release's wheel"]
+    TAG_ENV = "${{ github.event.release.tag_name || inputs.tag }}"
+
+    def setUp(self):
+        self.text = PUBLISH.read_text(encoding="utf-8")
+        self.wf = workflow(PUBLISH)
+        self.jobs = self.wf["jobs"]
+
+    def steps(self):
+        return self.jobs["publish"].get("steps") or []
+
+    def step(self, name):
+        found = [s for s in self.steps() if s.get("name") == name]
+        self.assertEqual(len(found), 1, name)
+        return found[0]
+
+    def check(self, d, doc, data, *args):
+        """The exit code and output of a pinned Python check on `data` (its JSON), run in the temp folder `d`."""
+        out = Path(d) / "in.json"
+        out.write_text(json.dumps(data), encoding="utf-8")
+        r = subprocess.run([sys.executable, "-I", "-B", "-", str(out)] + list(args), input=doc, cwd=d,
+                           env={"PATH": "/usr/bin:/bin", "HOME": d}, capture_output=True, text=True, timeout=60)
+        return r.returncode, r.stdout, r.stderr
+
+    def test_it_runs_when_a_release_is_published_or_by_hand_for_a_tag(self):
+        self.assertIn(PUBLISH, FILES)                # TestPins and TestSafety read every file in FILES
+        self.assertEqual(set(self.wf["on"]), {"release", "workflow_dispatch"})
+        self.assertEqual(self.wf["on"]["release"], {"types": ["published"]})
+        inputs = (self.wf["on"]["workflow_dispatch"] or {}).get("inputs") or {}
+        self.assertEqual(set(inputs), {"tag"})
+        self.assertEqual((inputs["tag"].get("required"), inputs["tag"].get("type")), ("true", "string"))
+
+    def test_one_job_on_linux_in_the_pypi_environment_with_the_listed_token(self):
+        self.assertEqual(set(self.jobs), {"publish"})
+        job = self.jobs["publish"]
+        self.assertEqual(job.get("runs-on"), "ubuntu-24.04")        # the publish action runs only on Linux
+        self.assertEqual(job.get("environment"), "pypi")             # the environment PyPI's trusted publisher names
+        self.assertEqual(self.wf.get("permissions"), {"contents": "read"})
+        self.assertEqual(job.get("permissions"), WIDER_TOKENS[(PUBLISH.name, "publish")])
+        self.assertEqual(job.get("permissions"), {"contents": "read", "id-token": "write"})
+        for key in ("needs", "strategy", "container", "services", "outputs"):
+            self.assertNotIn(key, job)
+        t = str(job.get("timeout-minutes", ""))
+        self.assertTrue(t.isdigit() and 0 < int(t) <= 30, "the job needs a timeout of half an hour or less")
+
+    def test_the_tag_reaches_the_shell_only_through_env_after_its_pattern(self):
+        code = [ln.strip() for ln in self.text.splitlines() if not ln.lstrip().startswith("#")]
+        self.assertEqual([ln for ln in code if "github.event" in ln or "inputs." in ln], ["TAG: " + self.TAG_ENV])
+        self.assertEqual(self.jobs["publish"].get("env"), {"TAG": self.TAG_ENV})
+        first = self.steps()[0]
+        self.assertNotIn("uses", first, "nothing runs before the tag is checked")
+        self.assertEqual(str(first.get("run", "")).strip(), PUBLISH_TAG, "the tag is checked first, and only that")
+        for s in self.steps():
+            self.assertNotIn("TAG", s.get("env") or {}, "TAG comes from the job's env only")
+        with tempfile.TemporaryDirectory(prefix="hf-wf-") as d:
+            for tag, rc in (("v0.1.6", 0), ("v12.3.45", 0), ("v0.1", 1), ("0.1.6", 1), ("V0.1.6", 1),
+                            ("v0.1.6-rc1", 1), ("v0.1.6;id", 1), ("v0.1.6 ", 1), ("v0.1.6\nv0.2.0", 1), ("", 1)):
+                with self.subTest(tag=tag):
+                    r = run_bash(PUBLISH_TAG, d, TAG=tag)
+                    self.assertEqual(r.returncode, rc, r.stderr)
+
+    def test_it_uploads_the_releases_own_wheel_and_builds_nothing(self):
+        self.assertEqual([s.get("name") or str(s.get("uses")).split("@")[0] for s in self.steps()], self.STEPS)
+        # no checkout, no Python or uv set up, no build: the one action is the publish action
+        self.assertEqual([ref.split("@")[0] for _name, _n, ref, _rest in uses_lines([PUBLISH])],
+                         ["pypa/gh-action-pypi-publish"])
+        self.assertEqual(str(self.step("The release's wheel")["run"]), RELEASE_WHEEL)
+        self.assertEqual(self.step("The release's wheel").get("env"), {"GH_TOKEN": "${{ github.token }}"})
+        self.assertEqual(str(self.step("PyPI's copy is the release's wheel")["run"]), PYPI_COPY)
+        self.assertNotIn("env", self.step("PyPI's copy is the release's wheel"))
+        upload = [s for s in self.steps() if uses_of(s, "pypa/gh-action-pypi-publish")]
+        self.assertEqual(len(upload), 1)
+        # dist/ holds the release's wheel alone (the step before checks it); no repository-url, so PyPI itself; no
+        # user or password, so trusted publishing; a file PyPI already holds is skipped, and the step after the
+        # upload still compares PyPI's copy with the release's
+        self.assertEqual(upload[0].get("with"), {"packages-dir": "dist/", "skip-existing": "true",
+                                                 "attestations": "true"})
+        self.assertEqual(sorted(upload[0]), ["uses", "with"])
+
+    def test_its_python_checks_are_the_pinned_ones(self):
+        self.assertEqual(heredocs(RELEASE_WHEEL), [RELEASE_CHECK])
+        self.assertEqual(heredocs(PYPI_COPY), [PYPI_CHECK])
+        for doc in (RELEASE_CHECK, PYPI_CHECK):
+            compile(doc, "pypi-publish.yml", "exec")
+
+    def test_the_release_check_takes_only_a_published_immutable_release_with_its_wheel_alone(self):
+        sha = "ab" * 32
+        wheel = {"name": "hayfind-0.1.6-py3-none-any.whl", "state": "uploaded", "digest": "sha256:" + sha}
+        good = {"tag_name": "v0.1.6", "draft": False, "prerelease": False, "immutable": True, "assets": [wheel]}
+
+        def without(d, key):
+            return {k: v for k, v in d.items() if k != key}
+
+        with tempfile.TemporaryDirectory(prefix="hf-wf-") as d:
+            for why, data, want in (
+                    ("the release", good, 0),
+                    ("another tag", dict(good, tag_name="v0.1.5"), 1),
+                    ("a draft", dict(good, draft=True), 1),
+                    ("a pre-release", dict(good, prerelease=True), 1),
+                    ("draft not said", without(good, "draft"), 1),
+                    ("not immutable", dict(good, immutable=False), 1),
+                    ("immutable not said", without(good, "immutable"), 1),
+                    ("no asset", dict(good, assets=[]), 1),
+                    ("a second asset", dict(good, assets=[wheel, dict(wheel, name="hayfind-0.1.6.tar.gz")]), 1),
+                    ("the wheel twice", dict(good, assets=[wheel, wheel]), 1),
+                    ("an sdist alone", dict(good, assets=[dict(wheel, name="hayfind-0.1.6.tar.gz")]), 1),
+                    ("another version's wheel", dict(good, assets=[dict(wheel, name="hayfind-0.1.5-py3-none-any.whl")]),
+                     1),
+                    ("a platform wheel",
+                     dict(good, assets=[dict(wheel, name="hayfind-0.1.6-py3-none-macosx_11_0_arm64.whl")]), 1),
+                    ("still uploading", dict(good, assets=[dict(wheel, state="starter")]), 1),
+                    ("no digest", dict(good, assets=[without(wheel, "digest")]), 1),
+                    ("another hash", dict(good, assets=[dict(wheel, digest="sha512:" + sha * 2)]), 1),
+                    ("a short digest", dict(good, assets=[dict(wheel, digest="sha256:" + sha[1:])]), 1),
+                    ("an upper-case digest", dict(good, assets=[dict(wheel, digest="sha256:" + sha.upper())]), 1),
+                    ("no digest prefix", dict(good, assets=[dict(wheel, digest=sha)]), 1)):
+                with self.subTest(why=why):
+                    got, out, err = self.check(d, RELEASE_CHECK, data, "v0.1.6")
+                    self.assertEqual(got, want, err)
+                    self.assertEqual(out, sha + "\n" if want == 0 else "")
+
+    def test_the_pypi_check_takes_only_the_releases_wheel_alone_with_its_sha256(self):
+        sha, name = "cd" * 32, "hayfind-0.1.6-py3-none-any.whl"
+        url = "https://files.pythonhosted.org/packages/ab/cd/" + name
+        f = {"filename": name, "digests": {"md5": "0" * 32, "sha256": sha}, "url": url, "yanked": False}
+        good = {"info": {"version": "0.1.6"}, "urls": [f]}
+
+        def without(d, key):
+            return {k: v for k, v in d.items() if k != key}
+
+        with tempfile.TemporaryDirectory(prefix="hf-wf-") as d:
+            for why, data, want in (
+                    ("PyPI's file", good, 0),
+                    ("no file", dict(good, urls=[]), 1),
+                    ("no urls", {"info": good["info"]}, 1),
+                    ("an sdist beside it", dict(good, urls=[f, dict(f, filename="hayfind-0.1.6.tar.gz")]), 1),
+                    ("another file alone", dict(good, urls=[dict(f, filename="hayfind-0.1.5-py3-none-any.whl")]), 1),
+                    ("another SHA-256", dict(good, urls=[dict(f, digests={"sha256": "ef" * 32})]), 1),
+                    ("no digests", dict(good, urls=[without(f, "digests")]), 1),
+                    ("another host", dict(good, urls=[dict(f, url="https://example.com/packages/" + name)]), 1),
+                    ("a look-alike host", dict(good, urls=[dict(f, url="https://files.pythonhosted.org.example.com/"
+                                                                       + name)]), 1),
+                    ("plain http", dict(good, urls=[dict(f, url="http://files.pythonhosted.org/packages/" + name)]), 1),
+                    ("another file at the url", dict(good, urls=[dict(f, url=url + ".zip")]), 1),
+                    ("yanked", dict(good, urls=[dict(f, yanked=True)]), 1),
+                    ("yanked not said", dict(good, urls=[without(f, "yanked")]), 1)):
+                with self.subTest(why=why):
+                    got, out, err = self.check(d, PYPI_CHECK, data, name, sha)
+                    self.assertEqual(got, want, err)
+                    self.assertEqual(out, url + "\n" if want == 0 else "")
+
+    def test_the_download_is_the_wheel_alone_with_the_releases_sha256_and_pypis_copy_its_bytes(self):
+        lines = RELEASE_WHEEL.splitlines() + PYPI_COPY.splitlines()
+        alone = [ln for ln in lines if ln.startswith('[ "$(ls dist)" = "$wheel" ]')]
+        same = [ln for ln in lines if ln.startswith('[ "$got" = "$want" ]')]
+        cmp = [ln for ln in lines if ln.startswith('cmp "dist/$wheel" "$RUNNER_TEMP/pypi/$wheel"')]
+        self.assertEqual((len(alone), len(same), len(cmp)), (1, 1, 1))
+        name = "hayfind-0.1.6-py3-none-any.whl"
+        with tempfile.TemporaryDirectory(prefix="hf-wf-") as d:
+            dist, pypi = Path(d) / "dist", Path(d) / "pypi"
+            for why, files, rc in (("the wheel alone", [name], 0), ("nothing", [], 1), ("another file", ["x.whl"], 1),
+                                   ("the wheel and more", [name, "hayfind-0.1.6.tar.gz"], 1)):
+                with self.subTest(why=why):
+                    shutil.rmtree(dist, ignore_errors=True)
+                    dist.mkdir()
+                    for n in files:
+                        (dist / n).write_bytes(b"w")
+                    self.assertEqual(run_bash(alone[0], d, wheel=name).returncode, rc)
+            for why, got, rc in (("the same", "ab" * 32, 0), ("another", "ef" * 32, 1), ("none", "", 1)):
+                with self.subTest(why=why):
+                    self.assertEqual(run_bash(same[0], d, wheel=name, got=got, want="ab" * 32).returncode, rc)
+            shutil.rmtree(dist, ignore_errors=True)
+            dist.mkdir()
+            (dist / name).write_bytes(b"PK the wheel")
+            for why, data, rc in (("the same bytes", b"PK the wheel", 0), ("one byte off", b"PK the wheeL", 1),
+                                  ("longer", b"PK the wheel\n", 1), ("missing", None, 1)):
+                with self.subTest(why=why):
+                    shutil.rmtree(pypi, ignore_errors=True)
+                    pypi.mkdir()
+                    if data is not None:
+                        (pypi / name).write_bytes(data)
+                    self.assertEqual(run_bash(cmp[0], d, wheel=name, RUNNER_TEMP=d).returncode, rc)
 
 
 class TestSuitesAndPins(unittest.TestCase):

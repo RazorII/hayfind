@@ -1,0 +1,126 @@
+name: pypi-publish
+
+# Puts a published release's wheel on PyPI, byte for byte. It never builds a wheel: it takes the release's own wheel
+# asset, checks it against the SHA-256 GitHub recorded for that asset, uploads that one file to PyPI by trusted
+# publishing, then downloads PyPI's copy and checks that it is the same file. Any check that fails fails the run.
+# No stored token is read: PyPI trusts this workflow, in the environment `pypi`, by the short-lived OIDC token GitHub
+# issues to the job, and trades it for an upload token that lasts minutes.
+#
+# publish  ubuntu-24.04 (the publish action runs only on Linux), in the environment `pypi`, its token asking for
+#          contents: read and id-token: write, the one thing trusted publishing needs. The tag is checked against
+#          vX.Y.Z first (it reaches the shell only through env:). The release must be published, immutable and not
+#          a pre-release, and carry exactly one asset, hayfind-X.Y.Z-py3-none-any.whl, uploaded with a SHA-256
+#          digest; the downloaded asset must have that SHA-256. The publish action uploads that one file, with its
+#          PEP 740 attestation. Then PyPI must list that file alone for the version, with that SHA-256, and PyPI's
+#          copy, downloaded, must be byte for byte the release's. It checks nothing out and runs nothing of the
+#          repository.
+#
+# A published release starts it. By hand, for a release whose run failed: `gh workflow run pypi-publish.yml -f
+# tag=vX.Y.Z`. That takes the same asset and checks it the same way; a file PyPI already holds is skipped (PyPI never
+# takes a second file under one name), and the check of PyPI's copy still runs. Actions are pinned to commit SHAs
+# (tests/test_workflows.py checks all of it).
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The release whose wheel goes to PyPI, as its tag (for example v0.1.6)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - name: The tag
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "the release's tag isn't vX.Y.Z" >&2; exit 1; }
+      - name: The release's wheel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          wheel="hayfind-${TAG#v}-py3-none-any.whl"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > "$RUNNER_TEMP/release.json"
+          /usr/bin/python3 -I - "$RUNNER_TEMP/release.json" "$TAG" > "$RUNNER_TEMP/release.sha256" <<'PY'
+          import json, re, sys
+          r = json.load(open(sys.argv[1], encoding="utf-8"))
+          tag = sys.argv[2]
+          wheel = "hayfind-%s-py3-none-any.whl" % tag[1:]
+          assets = r.get("assets") or []
+          names = [a.get("name") for a in assets]
+          problems = []
+          if r.get("tag_name") != tag:
+              problems.append("the release's tag is %r, not %s" % (r.get("tag_name"), tag))
+          if r.get("draft") is not False or r.get("prerelease") is not False:
+              problems.append("the release is a draft or a pre-release, or doesn't say")
+          if r.get("immutable") is not True:
+              problems.append("the release isn't immutable")
+          if names != [wheel]:
+              problems.append("the release carries %r, not %s alone" % (names, wheel))
+          asset = assets[0] if len(assets) == 1 else {}
+          digest = str(asset.get("digest"))
+          if asset.get("state") != "uploaded" or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+              problems.append("the asset isn't uploaded with a SHA-256 digest (%r, %r)" % (asset.get("state"), digest))
+          if problems:
+              sys.exit("; ".join(problems))
+          print(digest[len("sha256:"):])
+          PY
+          want="$(cat "$RUNNER_TEMP/release.sha256")"
+          mkdir dist
+          curl -fsSL --retry 3 -o "dist/$wheel" "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$wheel"
+          [ "$(ls dist)" = "$wheel" ] || { echo "dist holds more than $wheel" >&2; exit 1; }
+          got="$(sha256sum "dist/$wheel" | cut -d ' ' -f 1)"
+          echo "the release records: $want"
+          echo "the downloaded wheel: $got"
+          [ "$got" = "$want" ] || { echo "the downloaded $wheel isn't the file the release records" >&2; exit 1; }
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist/
+          skip-existing: "true"
+          attestations: "true"
+      - name: PyPI's copy is the release's wheel
+        run: |
+          wheel="hayfind-${TAG#v}-py3-none-any.whl"
+          want="$(sha256sum "dist/$wheel" | cut -d ' ' -f 1)"
+          json_url="https://pypi.org/pypi/hayfind/${TAG#v}/json"
+          curl -fsS --retry 30 --retry-delay 10 --retry-all-errors -o "$RUNNER_TEMP/pypi.json" "$json_url"
+          /usr/bin/python3 -I - "$RUNNER_TEMP/pypi.json" "$wheel" "$want" > "$RUNNER_TEMP/pypi.url" <<'PY'
+          import json, sys
+          d = json.load(open(sys.argv[1], encoding="utf-8"))
+          wheel, want = sys.argv[2], sys.argv[3]
+          files = d.get("urls") or []
+          names = [f.get("filename") for f in files]
+          if names != [wheel]:
+              sys.exit("PyPI lists %r for this version, not %s alone" % (names, wheel))
+          f = files[0]
+          sha = (f.get("digests") or {}).get("sha256")
+          if sha != want:
+              sys.exit("PyPI records %s with SHA-256 %r, not %s" % (wheel, sha, want))
+          url = str(f.get("url"))
+          if not (url.startswith("https://files.pythonhosted.org/") and url.endswith("/" + wheel)):
+              sys.exit("PyPI's %s is at %r" % (wheel, url))
+          if f.get("yanked") is not False:
+              sys.exit("PyPI's %s is yanked, or PyPI doesn't say" % wheel)
+          print(url)
+          PY
+          url="$(cat "$RUNNER_TEMP/pypi.url")"
+          mkdir "$RUNNER_TEMP/pypi"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/pypi/$wheel" "$url"
+          echo "PyPI's copy: $(sha256sum "$RUNNER_TEMP/pypi/$wheel" | cut -d ' ' -f 1)"
+          cmp "dist/$wheel" "$RUNNER_TEMP/pypi/$wheel" || { echo "PyPI's $wheel isn't byte for byte the release's" >&2; exit 1; }
