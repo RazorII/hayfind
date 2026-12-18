@@ -18,7 +18,8 @@ What they hold it to (the Claude plugin directory's rules, as the other RazorII 
     flow collection, an anchor, alias or tag, a null, bool, number or date, an unclosed quote, or plain text a
     YAML parser stops at or can't read (a `: `, a ` #`, a leading `-`);
   * the README has at least 40 words outside code blocks, a `## Examples` list of at least three prompts, an
-    `## Install` section with the in-chat form first, and the install pinned to this package's version;
+    `## Install` section with the in-chat form first, and names the hayfind the plugin needs ("hayfind X.Y.Z or
+    newer"), this package's version;
   * the README allows each command the skill runs on its own, and only those, one rule per command in each of the
     two forms the skill writes it (`Bash(hayfind search:*)`, `Bash(~/.local/bin/hayfind search:*)`); the commands
     are read from SKILL.md, and every one it names is a decision: it runs on its own (RUNS_ALONE, each with why it
@@ -27,12 +28,11 @@ What they hold it to (the Claude plugin directory's rules, as the other RazorII 
     (`Bash(hayfind:*)`, a `*` before the subcommand, a bare Bash) or a rule for a command that stays on ask; and the
     skill writes every hayfind command in one of those two forms, first in its part of the line (no variable or
     wrapper before it, which the rules may not match past);
-  * the skill and the README pin every install to this package's release wheel (`uv tool install --python 3.14
-    …/releases/download/vX.Y.Z/hayfind-X.Y.Z-py3-none-any.whl`, the tag and the file naming the same version; never
-    the tag's source archive, the latest release or a git+ install; the skill downloads that wheel and installs it
-    only after checking its SHA-256, which test_s_skill_pin.py holds it to), and the skill names the version it needs
-    ("hayfind X.Y.Z or newer") and the one doctor reports that is too old ("older than X.Y.Z"), so the package,
-    plugin.json and the skill stay on one version;
+  * the plugin installs nothing: no text file in the folder holds an install or download command, a
+    release-download URL or a SHA-256 (the Claude plugin directory refuses a plugin folder that shows a
+    download-and-run command), so the skill points to the README's Install section instead, and it names the
+    version it needs ("hayfind X.Y.Z or newer") and the one doctor reports that is too old ("older than X.Y.Z"), so
+    the package, plugin.json, the skill and the README stay on one version;
   * the README's Requirements name every tool whose absence doctor fails on, its list of what the plugin connects
     to names every host installing and setting up hayfind downloads from, and it names the exact Python setup's
     venv runs on;
@@ -81,15 +81,25 @@ QUESTION_TOOLS = ("AskUserQuestion",)
 MANIFEST_FIELDS = ("name", "displayName", "version", "description", "author", "homepage", "repository",
                    "documentationUrl", "license", "keywords", "privacyPolicyUrl")
 COMMAND = re.compile(r"^\s*(?:~/\.local/bin/)?hayfind ([a-z][a-z-]*)(.*)$")
-# The install the README and the skill give: the release's wheel, the tag's version (group 1) and the file's
-# (group 2), which must be the same. The tag's source archive is refused: uv would build it on the Mac, with a
-# build backend downloaded for it, where the wheel is the file the release was tested with.
+# The install the repository's README gives (test_release.py holds it to install_problems; the plugin installs
+# nothing): the release's wheel, the tag's version (group 1) and the file's (group 2), which must be the same. The
+# tag's source archive is refused: uv would build it on the Mac, with a build backend downloaded for it, where the
+# wheel is the file the release was tested with.
 WHEEL = re.compile(r"https://github\.com/RazorII/hayfind/releases/download/v([0-9][^/\s]*)/hayfind-([^/\s]*)"
                    r"-py3-none-any\.whl")
 ARCHIVE = re.compile(r"https://github\.com/RazorII/hayfind/archive/refs/tags/v([0-9][^/\s]*)\.tar\.gz")
 # The version the skill names: the one it needs ("hayfind X.Y.Z or newer", group 1) and the one doctor reports that
 # is too old ("older than X.Y.Z", group 2).
 NAMED_VERSION = re.compile(r"hayfind (\d+\.\d+\.\d+) or newer|older than (\d+\.\d+\.\d+)")
+# What the plugin folder never shows, in any text file: a command that installs or downloads something, a release's
+# download URL and a SHA-256. The Claude plugin directory refuses a plugin folder that shows a download-and-run
+# command, even one pinned and checked, so the skill points to the README's Install section instead. Plain words
+# ("install hayfind as its README says", `claude plugin install hayfind@razorii`) pass.
+INSTALL_COMMANDS = re.compile(
+    r"(?<![A-Za-z0-9_-])(?:curl|wget|uv\s+tool\s+install|uv\s+pip\s+install|pip3?\s+install|pipx|uvx|uv\s+run|"
+    r"npx|brew\s+install|git\s+clone|certutil|Invoke-WebRequest|iwr)(?![A-Za-z0-9_-])", re.I)
+RELEASE_DOWNLOAD = re.compile(r"releases/download/")
+SHA256 = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{64}(?![0-9A-Fa-f])")
 # Every host installing and setting up hayfind reaches (the README's "What the plugin runs and connects to"): the
 # wheel from github.com, which sends it from release-assets.githubusercontent.com; uv's Python from
 # releases.astral.sh, else GitHub; setup --venv's packages from pypi.org and files.pythonhosted.org; the models
@@ -141,8 +151,6 @@ RUNS_ALONE = {
 }
 # The commands the skill names that stay on ask, so no rule in the plugin allows them.
 STAYS_ON_ASK = {
-    "setup": "run only on the user's yes, a step at a time: it picks the folders to index, downloads the models "
-             "and loads the background jobs",
     "report": "named for what the marks feed, never run; it can send mail and write a PDF",
     "profile": "named for how tier 3's reranker is switched off, never run; it writes the profile",
 }
@@ -394,7 +402,15 @@ def readme_problems(readme, version, cmds):
     if chat < 0 or terminal < 0 or chat > terminal:
         problems.append("README '## Install' needs the in-chat form (/plugin …) first, then the terminal form")
     problems += allow_problems(text, cmds, "README")
-    return problems + install_problems(text, version, "README")
+    return problems + readme_version_problems(text, version, "README")
+
+
+def readme_version_problems(text, version, name):
+    """The README names the hayfind the plugin needs ("hayfind X.Y.Z or newer"): this package's version, no other."""
+    needs = {v for v, _ in NAMED_VERSION.findall(text) if v}
+    if not needs:
+        return ["%s doesn't say which hayfind the plugin needs (\"hayfind X.Y.Z or newer\")" % name]
+    return ["%s needs hayfind %s, not the package's %s" % (name, v, version) for v in sorted(needs - {version})]
 
 
 def runs_alone(skill_text, alone=RUNS_ALONE):
@@ -488,12 +504,13 @@ def fenced_lines(text):
 
 
 def wheel_url(version):
-    """This release's wheel, as the README and the skill install it."""
+    """This release's wheel, as the repository's README installs it."""
     return "https://github.com/RazorII/hayfind/releases/download/v%s/hayfind-%s-py3-none-any.whl" % (version, version)
 
 
 def install_problems(text, version, name):
-    """The document pins hayfind's install to this release's wheel: at least one pin, every pin this version with
+    """The document (the repository's README; the plugin folder installs nothing) pins hayfind's install to this
+    release's wheel: at least one pin, every pin this version with
     the tag and the file naming the same one, every `uv tool install` it gives to run on Python 3.14 and from the
     wheel, and no other way in: not the tag's source archive, not the latest release (it moves), and no git+
     install (it needs git, which a Mac without the developer tools lacks)."""
@@ -522,10 +539,10 @@ def install_problems(text, version, name):
 
 
 def skill_version_problems(skill, version):
-    """The skill pins its installs to this version, names it as the one it needs and as the one an older doctor
-    reports, and names no other."""
+    """The skill names this version as the one it needs and as the one an older doctor reports, and names no
+    other."""
     text = skill.read_text(encoding="utf-8")
-    problems = install_problems(text, version, "SKILL.md")
+    problems = []
     found = NAMED_VERSION.findall(text)
     needs = {v for v, _ in found if v}
     too_old = {v for _, v in found if v}
@@ -537,6 +554,22 @@ def skill_version_problems(skill, version):
         problems.append("SKILL.md needs hayfind %s, not the package's %s" % (v, version))
     for v in sorted(too_old - {version}):
         problems.append("SKILL.md calls a version older than %s too old, not the package's %s" % (v, version))
+    return problems
+
+
+def download_problems(plugin):
+    """No text file in the plugin folder shows an install or download command, a release-download URL or a
+    SHA-256, each named by its file and line."""
+    problems = []
+    for p in _files(plugin):
+        if p.suffix.lower() in IMAGE_SUFFIXES:
+            continue
+        rel = p.relative_to(plugin).as_posix()
+        for n, line in enumerate(p.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            for what, pattern in (("an install or download command", INSTALL_COMMANDS),
+                                  ("a release-download URL", RELEASE_DOWNLOAD), ("a SHA-256", SHA256)):
+                for m in pattern.finditer(line):
+                    problems.append("%s:%d: %s (%r)" % (rel, n, what, m.group(0)))
     return problems
 
 
@@ -561,16 +594,11 @@ def section(text, title):
 
 
 def requirement_problems(readme, tools):
-    """Every tool doctor fails without is named in the README's Requirements and installed in its Install."""
-    text = readme.read_text(encoding="utf-8")
-    req, inst = section(text, "Requirements"), section(text, "Install")
-    problems = []
-    for tool in tools:
-        if tool not in req:
-            problems.append("README '## Requirements' doesn't name %s, which doctor fails without" % tool)
-        if tool not in inst:
-            problems.append("README '## Install' doesn't install %s" % tool)
-    return problems
+    """Every tool doctor fails without is named in the README's Requirements. Installing it is the repository
+    README's, since the plugin installs nothing."""
+    req = section(readme.read_text(encoding="utf-8"), "Requirements")
+    return ["README '## Requirements' doesn't name %s, which doctor fails without" % tool
+            for tool in tools if tool not in req]
 
 
 def host_problems(readme, hosts):
@@ -695,25 +723,19 @@ class PluginChecks(object):
         self.assertEqual(len(missing), 2 * len(cmds), missing)
         self.assertEqual(missing[0], "README doesn't allow `Bash(hayfind %s:*)`, which the skill runs" % cmds[0])
 
-    def test_the_skill_pins_this_release_and_names_its_version(self):
+    def test_the_plugin_installs_nothing_and_names_this_release(self):
+        self.assertEqual(download_problems(PLUGIN), [])
         self.assertEqual(skill_version_problems(SKILL, hayfind.__version__), [])
         skill = SKILL.read_text(encoding="utf-8")
-        wheel = wheel_url(hayfind.__version__)
-        local = "~/.local/bin/hayfind-%s-py3-none-any.whl" % hayfind.__version__
-        lines = fenced_lines(skill)
-        # each downloads the wheel, checks its SHA-256 and installs the checked file (test_s_skill_pin.py)
-        first = [ln for ln in lines if "uv tool install --python 3.14 " + local in ln]           # a first install
-        over = [ln for ln in lines if "uv tool install --force --python 3.14 " + local in ln]    # over an older one
-        self.assertEqual((len(first), len(over)), (1, 1), lines)
-        for line in first + over:
-            self.assertIn("curl -fsSL -o %s %s" % (local, wheel), line)
         self.assertIn("hayfind %s or newer" % hayfind.__version__, skill)
-        self.assertIn("A `version` older than %s in doctor's answer means the same." % hayfind.__version__, skill)
+        self.assertIn("the `version` in doctor's answer is older than %s" % hayfind.__version__, skill)
+        # missing or too old: the skill points to the README's Install section and stops
+        self.assertIn("This plugin doesn't install hayfind.", skill)
+        self.assertIn("point them to the install instructions at %s#install, and stop." % REPO_URL, skill)
+        self.assertEqual(fenced_lines(skill), ['hayfind search "<question>" --json --initiator <owner|claude>'])
 
-    def test_the_skill_says_what_to_do_without_uv_and_with_an_old_hayfind(self):
+    def test_the_skill_says_what_to_do_with_an_old_hayfind(self):
         skill = SKILL.read_text(encoding="utf-8")
-        self.assertIn("https://docs.astral.sh/uv/getting-started/installation/", skill)
-        self.assertIn("never pipe a download into a shell", skill)
         for word in ("invalid choice", "unrecognized arguments"):     # how an older hayfind refuses what it lacks
             self.assertIn(word, skill)
 
@@ -723,15 +745,13 @@ class PluginChecks(object):
         self.assertEqual(requirement_problems(README, failing), [])
         self.assertEqual(host_problems(README, INSTALL_HOSTS), [])
 
-    def test_the_readme_installs_the_wheel_and_names_no_host_only_the_archive_needed(self):
+    def test_the_readme_points_to_the_install_and_names_no_host_only_the_archive_needed(self):
         text = README.read_text(encoding="utf-8")
-        first = [ln for ln in fenced_lines(SKILL.read_text(encoding="utf-8"))
-                 if "uv tool install --python 3.14 ~/.local/bin/" in ln]
-        self.assertEqual(len(first), 1)
-        self.assertIn(first[0], fenced_lines(text))       # the skill's checked install, with its SHA-256
-        self.assertIn(wheel_url(hayfind.__version__), first[0])
-        self.assertIn("uv tool update-shell", fenced_lines(text))                      # the PATH step
-        self.assertIn("~/.local/bin/hayfind setup --root ~/Notes", fenced_lines(text))  # works before it applies
+        self.assertEqual(readme_version_problems(text, hayfind.__version__, "README"), [])
+        self.assertIn("hayfind %s or newer, installed and set up on that Mac as [its README says](%s#install). "
+                      "The plugin doesn't install it." % (hayfind.__version__, REPO_URL), text)
+        self.assertEqual([ln for ln in fenced_lines(text) if "hayfind" in ln and "plugin" not in ln
+                          and "Bash(" not in ln], [])          # no hayfind command to paste, only the plugin's
         self.assertNotIn("codeload.github.com", text)          # the archive's download host
         self.assertNotIn("build backend", text)                # the archive's build, from PyPI
 
@@ -929,9 +949,9 @@ class PluginChecks(object):
             "README doesn't allow `Bash(hayfind show:*)`, which the skill runs",
             "README doesn't allow `Bash(~/.local/bin/hayfind search:*)`, which the skill runs",
             "README doesn't allow `Bash(~/.local/bin/hayfind show:*)`, which the skill runs",
-            "README has no pinned install"])
+            "README doesn't say which hayfind the plugin needs (\"hayfind X.Y.Z or newer\")"])
         body = ("word " * 40 + "\n\n## Examples\n\n- a\n- b\n- c\n\n## Install\n\n/plugin marketplace add x\n\n"
-                "claude plugin marketplace add x\n\n" + wheel_url("{v}") + "\n\n"
+                "claude plugin marketplace add x\n\nNeeds hayfind {v} or newer.\n\n"
                 "```json\n\"Bash(hayfind search:*)\", \"Bash(hayfind show:*)\",\n"
                 "\"Bash(~/.local/bin/hayfind search:*)\", \"Bash(~/.local/bin/hayfind show:*)\"\n```\n")
         readme.write_text(body.replace("{v}", "1.2.3"), encoding="utf-8")
@@ -941,7 +961,7 @@ class PluginChecks(object):
             "README doesn't allow `Bash(~/.local/bin/hayfind mark:*)`, which the skill runs"])
         readme.write_text(body.replace("{v}", "1.2.2"), encoding="utf-8")
         self.assertEqual(readme_problems(readme, "1.2.3", cmds),
-                         ["README pins the install to v1.2.2, not the package's v1.2.3"])
+                         ["README needs hayfind 1.2.2, not the package's 1.2.3"])
 
     def test_permission_rules(self):
         p = self.plant()
@@ -1001,15 +1021,15 @@ class PluginChecks(object):
             "`~/.local/bin/hayfind`"])
 
     def test_a_command_the_skill_starts_naming_stays_on_ask_until_decided(self):
-        text = ("Run `hayfind doctor --json`, and `hayfind setup --root <folder>` on a yes. To drop a document, "
+        text = ("Run `hayfind doctor --json`; the marks feed `hayfind report`. To drop a document, "
                 "`hayfind forget <doc_id>`, on the user's yes.\n")
         self.assertEqual(runs_alone(text), ["doctor"])                   # forget isn't among the commands run alone
         undecided = ("the skill names `hayfind forget`: decide whether Claude may run it on its own (RUNS_ALONE, only "
                      "for a command that changes neither the index nor the setup) or must ask first (STAYS_ON_ASK)")
         self.assertEqual(classify_problems(text), [undecided])
         self.assertEqual(classify_problems(text, ask=dict(STAYS_ON_ASK, forget="it drops a document")), [])
-        self.assertEqual(classify_problems(text, alone=dict(RUNS_ALONE, setup="x"), ask=dict(STAYS_ON_ASK, forget="x")),
-                         ["`hayfind setup` is in both RUNS_ALONE and STAYS_ON_ASK"])
+        self.assertEqual(classify_problems(text, alone=dict(RUNS_ALONE, report="x"), ask=dict(STAYS_ON_ASK, forget="x")),
+                         ["`hayfind report` is in both RUNS_ALONE and STAYS_ON_ASK"])
         # the real folder with the skill naming forget and the README allowing it: both fail
         copy = Path(tempfile.mkdtemp(prefix="hf-pl-", dir="/tmp")) / "claude-plugin"
         self.addCleanup(shutil.rmtree, str(copy.parent), True)
@@ -1037,49 +1057,67 @@ class PluginChecks(object):
                      "`hayfind search x --initiator <owner|claude>`"):
             self.assertEqual(form_problems(text + "\n", "SKILL.md"), [], text)
 
-    def test_install_and_version_rules(self):
+    def test_version_rules(self):
         p = self.plant()
         skill = p / "SKILL.md"
-        wheel = wheel_url("1.2.3")
-        arch = "https://github.com/RazorII/hayfind/archive/refs/tags/v1.2.3.tar.gz"
-        named = "Needs hayfind 1.2.3 or newer. A `version` older than 1.2.3 means the same.\n"
-        first, over = "uv tool install --python 3.14 " + wheel, "uv tool install --force --python 3.14 " + wheel
-        good = named + "\n```\n" + first + "\n```\n\n```\n" + over + "\n```\n"
+        good = "Needs hayfind 1.2.3 or newer. A `version` older than 1.2.3 means the same.\n"
         skill.write_text(good, encoding="utf-8")
         self.assertEqual(skill_version_problems(skill, "1.2.3"), [])
-        two = "https://github.com/RazorII/hayfind/releases/download/v%s/hayfind-%s-py3-none-any.whl"
         cases = [(good.replace("1.2.3 or newer", "1.2.2 or newer"), ["SKILL.md needs hayfind 1.2.2, not the package's 1.2.3"]),
                  (good.replace("Needs hayfind 1.2.3 or newer. ", ""),
                   ["SKILL.md doesn't say which hayfind it needs (\"hayfind X.Y.Z or newer\")"]),
                  (good.replace("older than 1.2.3", "older than 1.2.2"),
                   ["SKILL.md calls a version older than 1.2.2 too old, not the package's 1.2.3"]),
                  (good.replace(" A `version` older than 1.2.3 means the same.", ""),
-                  ["SKILL.md doesn't say which version doctor reports is too old (\"older than X.Y.Z\")"]),
-                 (named, ["SKILL.md has no pinned install"]),
-                 # another version
-                 (good.replace(first, first.replace(wheel, wheel_url("1.2.2"))),
-                  ["SKILL.md pins the install to v1.2.2, not the package's v1.2.3"]),
-                 # the tag and the file naming different versions
-                 (good.replace(first, first.replace(wheel, two % ("1.2.3", "1.2.2"))),
-                  ["SKILL.md's wheel URL names two versions, v1.2.3 and 1.2.2"]),
-                 (good.replace(over, over.replace(wheel, two % ("1.2.2", "1.2.3"))),
-                  ["SKILL.md's wheel URL names two versions, v1.2.2 and 1.2.3",
-                   "SKILL.md pins the install to v1.2.2, not the package's v1.2.3"]),
-                 # a line without --python 3.14
-                 (good.replace(first, "uv tool install " + wheel),
-                  ["SKILL.md: an install without --python 3.14: uv tool install " + wheel]),
-                 # the tag's source archive where the wheel is the route
-                 (good.replace(over, over.replace(wheel, arch)),
-                  ["SKILL.md installs v1.2.3 from the tag's source archive, not from the release's wheel",
-                   "SKILL.md: an install that isn't the release's wheel: uv tool install --force --python 3.14 " + arch]),
-                 (good + "\n```\nuv tool install --python 3.14 hayfind\n```\n",
-                  ["SKILL.md: an install that isn't the release's wheel: uv tool install --python 3.14 hayfind"]),
-                 (good + "\nOr https://github.com/RazorII/hayfind/releases/latest/download/hayfind.whl.\n",
-                  ["SKILL.md installs the latest release, not this one"]),
-                 (good + "\nOr git+https://github.com/RazorII/hayfind@v1.2.3.\n", ["SKILL.md has a git+ install"])]
+                  ["SKILL.md doesn't say which version doctor reports is too old (\"older than X.Y.Z\")"])]
         for text, want in cases:
             skill.write_text(text, encoding="utf-8")
             self.assertEqual(skill_version_problems(skill, "1.2.3"), want, text[-60:])
+        self.assertEqual(readme_version_problems("Needs hayfind 1.2.3 or newer.", "1.2.3", "README"), [])
+        self.assertEqual(readme_version_problems("Needs hayfind.", "1.2.3", "README"),
+                         ["README doesn't say which hayfind the plugin needs (\"hayfind X.Y.Z or newer\")"])
+        self.assertEqual(readme_version_problems("hayfind 1.2.2 or newer, or hayfind 1.2.3 or newer", "1.2.3", "README"),
+                         ["README needs hayfind 1.2.2, not the package's 1.2.3"])
+
+    def test_the_plugin_folder_refuses_every_install_or_download(self):
+        p = self.plant()
+        skill = p / "skills" / "example" / "SKILL.md"
+        base = skill.read_text(encoding="utf-8")
+        self.assertEqual(download_problems(p), [])
+        wheel = "https://github.com/RazorII/hayfind/releases/download/v1.2.3/hayfind-1.2.3-py3-none-any.whl"
+        sha = "46f4442471ea9f0625343a65ecd94d33a4e5db9bb09e960f5f9b12b3c6e09379"
+        commands = [("curl -fsSL -o hayfind.whl x", "curl"), ("wget x", "wget"),
+                    ("uv tool install --python 3.14 hayfind.whl", "uv tool install"),
+                    ("uv pip install hayfind", "uv pip install"), ("pip install hayfind", "pip install"),
+                    ("pip3 install hayfind", "pip3 install"), ("pipx install hayfind", "pipx"),
+                    ("uvx hayfind search x", "uvx"), ("uv run hayfind", "uv run"), ("npx hayfind", "npx"),
+                    ("brew install gitleaks poppler", "brew install"), ("git clone x", "git clone"),
+                    ("certutil -hashfile x", "certutil"), ("Invoke-WebRequest x", "Invoke-WebRequest"),
+                    ("iwr x", "iwr"), ("CURL x", "CURL")]
+        for line, found in commands:
+            skill.write_text(base + "\n```\n" + line + "\n```\n", encoding="utf-8")
+            self.assertEqual(download_problems(p),
+                             ["skills/example/SKILL.md:8: an install or download command (%r)" % found], line)
+        skill.write_text(base + "Get it from <%s>.\n" % wheel, encoding="utf-8")
+        self.assertEqual(download_problems(p), ["skills/example/SKILL.md:6: a release-download URL ('releases/download/')"])
+        skill.write_text(base + "Its SHA-256 is %s.\n" % sha, encoding="utf-8")
+        self.assertEqual(download_problems(p), ["skills/example/SKILL.md:6: a SHA-256 (%r)" % sha])
+        # in any text file of the folder, the README and the manifest too; pictures aren't read
+        (p / "README.md").write_text("Run `brew install gitleaks`.\n", encoding="utf-8")
+        (p / ".claude-plugin" / "plugin.json").write_text('{"name": "example", "description": "curl it"}',
+                                                           encoding="utf-8")
+        (p / "icon.png").write_bytes(b"\x89PNG curl " + sha.encode("ascii"))
+        skill.write_text(base, encoding="utf-8")
+        self.assertEqual(download_problems(p), [
+            ".claude-plugin/plugin.json:1: an install or download command ('curl')",
+            "README.md:1: an install or download command ('brew install')"])
+        # plain words about installing pass, and so do the plugin's own install and Apple's installer
+        (p / "README.md").write_text(
+            "Install hayfind as its README says: https://github.com/RazorII/hayfind#install. The plugin doesn't "
+            "install it.\n\n```\n/plugin install hayfind@razorii\nclaude plugin install hayfind@razorii\n```\n\n"
+            "The Command Line Tools (`xcode-select --install`). A 63-digit number: %s.\n" % sha[:63], encoding="utf-8")
+        (p / ".claude-plugin" / "plugin.json").write_text('{"name": "example"}', encoding="utf-8")
+        self.assertEqual(download_problems(p), [])
 
     def test_approved_permission_and_venv_python_rules(self):
         text = README.read_text(encoding="utf-8")
@@ -1104,11 +1142,11 @@ class PluginChecks(object):
         p = self.plant()
         readme = p / "README.md"
         readme.write_text("## Requirements\n\n- uv\n\n## What the plugin runs and connects to\n\n- `pypi.org` and "
-                          "`ghcr.io`\n\n## Install\n\n```\nbrew install gitleaks\n```\n", encoding="utf-8")
+                          "`ghcr.io`\n\n## Install\n\nInstall gitleaks and frob as hayfind's README says.\n",
+                          encoding="utf-8")
         self.assertEqual(requirement_problems(readme, ["gitleaks", "frob"]), [
             "README '## Requirements' doesn't name gitleaks, which doctor fails without",
-            "README '## Requirements' doesn't name frob, which doctor fails without",
-            "README '## Install' doesn't install frob"])
+            "README '## Requirements' doesn't name frob, which doctor fails without"])
         self.assertEqual(host_problems(readme, ("pypi.org", "ghcr.io", "hf.co")),
                          ["README doesn't list the host hf.co among what installing reaches"])
 

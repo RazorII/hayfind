@@ -21,6 +21,8 @@ uv tool install --python 3.14 https://github.com/RazorII/hayfind/releases/downlo
 uv tool update-shell
 ```
 
+Each release attaches this wheel to its GitHub release, which can't be changed once it's published, and the release page lists the wheel's SHA-256 if you want to check your download.
+
 uv puts the `hayfind` command in `~/.local/bin`, and `uv tool update-shell` adds that folder to your PATH in the startup file of the shell you use (`~/.zshenv` for zsh, the Mac's default). Open a new Terminal window, so the shell reads it, then set hayfind up (`~/Notes` stands for the folder you want indexed, and it must exist already):
 
 ```
@@ -59,7 +61,7 @@ hayfind has a plugin for Claude Code: ask Claude to find something you wrote, re
 /plugin install hayfind@razorii
 ```
 
-[claude-plugin/README.md](claude-plugin/README.md) says what the plugin runs and connects to, and which permission rules let Claude search without asking you each time.
+Install hayfind first, as in [Install](#install): the plugin doesn't install it, and if it's missing, Claude points you back there. [claude-plugin/README.md](claude-plugin/README.md) says what the plugin runs and connects to, and which permission rules let Claude search without asking you each time.
 
 Claude reads the results it uses, so what it reads goes to Anthropic like the rest of the conversation. On the iPhone, Claude Code's [Remote Control](https://code.claude.com/docs/en/remote-control) lets the Claude app carry on a session that runs on the Mac.
 

@@ -77,6 +77,10 @@ PYTHON=~/.hayfind-tests/venv/bin/python scripts/models-local.sh --wheel dist/hay
 
 On a Mac where hayfind already runs, add `--gpu-lock-dir ~/.hayfind/run --share-gpu-lock` (the folder must be there and hold your hayfind's `gpu.lock`; the gate never makes it), so the two never hold a model at the same time. The gate's processes then take your hayfind's GPU lock and write the lock's files in that folder (`gpu.owner.json`, `yield.request`), so while the gate runs your searches may wait and answer busy, and your index's embed may pause; nothing else of yours is written. CI never runs it.
 
+## Releases
+
+The maintainer cuts each release. Every release attaches the wheel `hayfind-X.Y.Z-py3-none-any.whl`, built from the tagged commit. The build backend is pinned exactly (`hatchling==1.33.0` in `pyproject.toml`), so one commit always builds the same wheel, byte for byte, and the release script checks that the attached wheel holds exactly the tagged commit's code.
+
 ## Questions
 
 Ask in [Discussions](https://github.com/RazorII/hayfind/discussions). Security problems go through [SECURITY.md](SECURITY.md), not an issue.
