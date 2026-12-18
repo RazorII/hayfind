@@ -27,8 +27,8 @@ ROOT = Path(__file__).resolve().parents[1]
 RECORDER = ROOT / "scripts" / "bench_conditions.py"
 # The shared copy's release this copy is, and its SHA-256: a new release is copied in byte for byte, and both change
 # together (scripts/release.sh compares the copy with the shared one before a release).
-RECORDER_VERSION = "0.1.6"
-RECORDER_SHA256 = "dc7a343ae450ae48367d6cc2b94727c56ce7ed20dc24c9fca275730278125b67"
+RECORDER_VERSION = "0.1.7"
+RECORDER_SHA256 = "f442f896b26474ebafce21474ba2e68849c416fc224a5b8c3ee8ccde37d61498"
 SCRIPTS = ("bench_scifact", "bench_files", "bench_belebele")
 WITH_SERVER = ("bench_scifact", "bench_files")       # Belebele's model process is its own child: no server
 
