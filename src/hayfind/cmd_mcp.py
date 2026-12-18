@@ -156,7 +156,8 @@ def tool_list():
             "pass that link on as a markdown link, exactly as given. " + PLAIN_PATH + " Mode fast (the default) "
             "answers quickest; full ranks more carefully and takes longer; exact finds the exact words, for a "
             "name, a number or a phrase. A search by meaning that can't run is answered by exact words, with a "
-            "note saying so. Secrets are redacted from the text. This Mac's sources: %s." % (listed,)),
+            "note saying so. Secrets are redacted from the text. Give folders to search only files in them. "
+            "This Mac's sources: %s." % (listed,)),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -169,6 +170,11 @@ def tool_list():
                 "sources": {"type": "array", "items": {"type": "string"},
                             "description": "Only these sources (this Mac's: %s). Leave it out to search them all."
                                            % listed},
+                "folders": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 1024},
+                            "maxItems": MAX_FOLDERS,
+                            "description": "Only files in these folders or below them. Absolute paths (such as "
+                                           "/Users/you/Projects/plan) or starting with ~. Notes, reminders and "
+                                           "conversations are left out. Leave it out to search everywhere."},
             },
             "required": ["query"],
             "additionalProperties": False,
@@ -300,6 +306,10 @@ NO_VECTORS_JOB = (", or, once `hayfind setup --load all` has loaded the jobs, by
                   "idle and on power")
 
 
+MAX_FOLDERS = 8
+MAX_FOLDER = 1024
+
+
 def _refused(resp, what):
     """The tool error for an answer with ok false (docs/contracts.md 3.5)."""
     why = resp.get("error") or "internal"
@@ -315,6 +325,8 @@ def _refused(resp, what):
     if why == "restarting":
         return ToolError("restarting", "hayfind's search server is restarting with new settings. Ask again in a "
                                        "moment.")
+    if why == "refused":
+        return ToolError("refused", "hayfind won't search that folder: %s." % (detail.rstrip(".") or "refused"))
     if why == "forbidden":
         return ToolError("forbidden", "hayfind answers that only to the user it runs for.")
     return ToolError("server", "hayfind's search server failed (%s)%s. Ask again, or with mode exact."
@@ -425,6 +437,38 @@ def _given_sources(value):
     return words
 
 
+def _given_folders(value):
+    """The folders a model sent, as the absolute, normalised paths the server wants: a list of strings (one
+    string is a list of one). A leading ~ is expanded here, since this process runs as the user."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list) or not all(isinstance(s, str) for s in value):
+        raise ToolError("bad-input", "folders must be a list of absolute folder paths.")
+    out = []
+    for raw in value:
+        f = raw.strip()
+        if not f or len(f) > MAX_FOLDER or _SURROGATE.search(f):
+            raise ToolError("bad-input", "folders must be a list of absolute folder paths, each 1 to %d "
+                                         "characters." % MAX_FOLDER)
+        if f == "~" or f.startswith("~/"):
+            f = os.path.expanduser(f)
+        if not f.startswith("/"):
+            raise ToolError("bad-input", "folders must be absolute paths, such as /Users/you/Documents/project, "
+                                         "or start with ~.")
+        f = os.path.normpath(C.nfc(f))
+        if f.startswith("//"):
+            f = "/" + f.lstrip("/")
+        if len(f) > 1:
+            f = f.rstrip("/")
+        if f not in out:
+            out.append(f)
+    if len(out) > MAX_FOLDERS or len(value) > MAX_FOLDERS:
+        raise ToolError("bad-input", "folders takes at most %d folders." % MAX_FOLDERS)
+    return out
+
+
 # The end of a refusal that already names the sources the server knows ("unknown source 'x' (file, note)"), as
 # the answer shows it: a list cut short to fit isn't one.
 _NAMES_GIVEN = re.compile(r"\([^()]+\)\s*\Z")
@@ -452,6 +496,7 @@ def tool_search(srv, args, deadline, call=None):
     if mode not in MODES:
         raise ToolError("bad-input", "mode must be fast, full or exact.")
     limit = _whole(args.get("limit"), "limit", LIMIT_MIN, LIMIT_MAX, LIMIT_DEFAULT)
+    folders = _given_folders(args.get("folders"))
     words = _given_sources(args.get("sources"))
     from hayfind import cmd_search as CS
     from hayfind import registry as R
@@ -463,7 +508,7 @@ def tool_search(srv, args, deadline, call=None):
     if srcs is None:                                     # the readers aren't loaded in time: the words as given
         srcs = list(dict.fromkeys(words))
     log = srv.log and CS.owner_initiator() is not None
-    fields = {"query": q, "mode": mode, "scope": dataclasses.asdict(C.Scope(sources=srcs)), "k": limit,
+    fields = {"query": q, "mode": mode, "scope": dataclasses.asdict(C.Scope(sources=srcs, paths=folders)), "k": limit,
               "asker": srv.asker, "initiator": CS.default_initiator(srv.asker), "session_id": None, "log": log}
     if mode != "exact":
         fields["fallback_exact"] = True
@@ -478,6 +523,9 @@ def tool_search(srv, args, deadline, call=None):
             elif names:
                 err.text += " This Mac's sources: %s." % ", ".join(names)
         raise err
+    if folders and resp.get("paths") != folders:
+        raise ToolError("server", "hayfind's search server is on older code that ignores folders. Run `hayfind "
+                                  "deploy` in Terminal, then ask again.")
     res = resp.get("results") or []
     if not res:
         if mode != "exact" and any(NO_VECTORS_NOTE.fullmatch(str(n)) for n in resp.get("notes") or []):

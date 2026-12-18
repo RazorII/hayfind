@@ -665,7 +665,7 @@ class ToolListChecks(_Base):
         self.assertEqual((p["mode"]["enum"], p["mode"]["default"]), (["fast", "full", "exact"], "fast"))
         self.assertEqual((p["limit"]["minimum"], p["limit"]["maximum"], p["limit"]["default"]), (1, 15, 8))
         self.assertEqual(p["sources"]["items"], {"type": "string"})          # the server checks, never an enum
-        self.assertEqual(set(p), {"query", "mode", "limit", "sources"})
+        self.assertEqual(set(p), {"query", "mode", "limit", "sources", "folders"})
         self.assertEqual(read["inputSchema"]["required"], ["id"])
         self.assertEqual(set(read["inputSchema"]["properties"]), {"id", "from_chunk", "offset"})
 

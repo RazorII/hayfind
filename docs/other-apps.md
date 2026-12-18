@@ -19,7 +19,7 @@ Ollama and Osaurus are needed only for the Osaurus route, and Osaurus's iPhone a
 
 Know what that hands over: an app connected to `hayfind mcp` can search and read everything hayfind indexes. Connect only apps you trust with all of it, keep an Osaurus agent that has these tools on a model that runs on the Mac, and don't share that agent with anyone.
 
-`hayfind mcp` has two tools, `search` and `read`, and nothing that changes or forgets anything. The app starts it as you, and it asks hayfind's search server over the same unix socket the `hayfind` command uses, which only your account can reach, so it opens no network port. It also handles a few things models do: it strips the quotes, backticks and stray line breaks a model leaves around an id it copies, and it turns hayfind's errors into a sentence the model can act on.
+`hayfind mcp` has two tools, `search` and `read`, and nothing that changes or forgets anything. `search` takes `folders` (absolute paths, or paths starting with `~`) to look only in those folders and below. The app starts it as you, and it asks hayfind's search server over the same unix socket the `hayfind` command uses, which only your account can reach, so it opens no network port. It also handles a few things models do: it strips the quotes, backticks and stray line breaks a model leaves around an id it copies, and it turns hayfind's errors into a sentence the model can act on.
 
 ## Before you start
 
