@@ -227,6 +227,7 @@ class Recorded(object):
         c = r["conditions"]
         self.assertEqual(c["published"], "reduced")
         self.assertEqual(B.bench_conditions().check(c, public=True), [])
+        self.assertEqual([k for k in ("ambient", "ambient_failure") if k in c], [])     # nothing of the room
         self.assertEqual(c["work"], self.WORK)
         self.assertIsInstance(c["clean"], bool)
         self.assertEqual(c["clean"], not c["not_clean"])

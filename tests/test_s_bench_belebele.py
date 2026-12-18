@@ -1055,8 +1055,8 @@ RESULT_SCHEMA_2 = """result.json (contract "hayfind-bench-belebele", version 2):
            ranks{vectors[...], reranked[...] or null, exact[...], fused[...]}}],
     timings{gpu_wait_s, load_s, embed_s, rerank_load_s, rerank_s, model_process_s, peak_footprint_mb}, notes[],
     script_sha256,
-    conditions{schema, recorder_version, machine, setup, start{date, gate}, idle_before, run, ambient, sensors, work,
-               clean, not_clean, published} (bench_conditions.py's block, reduced; only a run that recorded them)
+    conditions{schema, recorder_version, machine, setup, start{date, gate}, idle_before, run, sensors, work, clean,
+               not_clean, published} (bench_conditions.py's block, reduced; only a run that recorded them)
 
 An exact or fused rank is null for a passage outside that list."""
 
