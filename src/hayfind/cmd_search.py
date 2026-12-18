@@ -128,7 +128,10 @@ def in_folders(values):
     for raw in values or []:
         if not str(raw).strip():
             raise ValueError("--in takes a folder")
-        p = infolder.normalise(os.path.abspath(os.path.expanduser(C.nfc(str(raw)))))
+        try:
+            p = infolder.normalise(os.path.abspath(os.path.expanduser(C.nfc(str(raw)))))
+        except ValueError as e:                          # its words name the socket's field: say the option's
+            raise ValueError(str(e).replace("scope.paths", "--in", 1)) from None
         if p not in out:
             out.append(p)
     return out

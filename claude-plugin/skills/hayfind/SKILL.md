@@ -46,7 +46,7 @@ hayfind search "<question>" --json --initiator <owner|claude>
 - **Narrowing**: `--source <name>` (repeatable: `file`, `convo`, `note`, `reminder`, `page`, or any other source the index holds), `--in <folder>` (repeatable: only files at or below the folder, with notes, reminders and conversations left out; a folder under no root, or one the guard refuses, is refused with exit 5), `--since YYYY-MM-DD`, `--until YYYY-MM-DD`, and `-k N` for the number of results (1 to 50, 8 by default). The conversation you are in is left out unless you pass `--include-self`.
 - **Busy**: when another job holds the model, the search exits 4 saying `busy`. Run it again with `--fallback-exact` to get exact-word results at once.
 
-The JSON answer has `search_id`, `mode_used`, `notes` and `results`. Each result has `rank`, `doc_id`, `source`, `title`, `date`, `path`, `snippet` and `state`, and some carry an object for their source (`session` for a conversation, `note`, `reminder`, `page`). Exit codes: 0 results, 1 none, 2 a usage error, 3 no index yet (the index job hasn't run: say so), 4 the server failed, 5 refused (a filter that matches nothing).
+The JSON answer has `search_id`, `mode_used`, `notes` and `results`. Each result has `rank`, `doc_id`, `source`, `title`, `date`, `path`, `snippet` and `state`, and some carry an object for their source (`session` for a conversation, `note`, `reminder`, `page`). Exit codes: 0 results, 1 none, 2 a usage error, 3 no index yet (the index job hasn't run: say so), 4 the server failed, 5 refused (a filter that matches nothing, or an `--in` folder hayfind won't search).
 
 ## 4. Read what answers
 

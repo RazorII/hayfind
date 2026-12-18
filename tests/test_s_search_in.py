@@ -127,6 +127,14 @@ class TestBuildScope(unittest.TestCase):
         a = cli.parser(handlers).parse_args(args)
         return cmd_search.build_scope(a)[0].paths
 
+    def test_a_folder_it_cant_send_is_named_as_the_option(self):
+        for bad, why in (("/x/a\x00b", "without a NUL"), ("/x/\udc80", "written as UTF-8")):
+            with self.assertRaises(ValueError) as cm:
+                self.paths(bad)
+            self.assertIn("--in takes folders", str(cm.exception))
+            self.assertIn(why, str(cm.exception))
+            self.assertNotIn("scope.paths", str(cm.exception))
+
     def test_a_folder_is_made_absolute_and_normalised_as_text(self):
         self.assertEqual(self.paths("/x/Shared/"), ["/x/Shared"])
         self.assertEqual(self.paths("/x/a/../Shared//deep/."), ["/x/Shared/deep"])

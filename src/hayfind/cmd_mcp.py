@@ -452,7 +452,7 @@ def _given_folders(value):
                          % MAX_FOLDER)
     out = []
     for raw in value:
-        f = raw.strip()
+        f = raw.strip("\r\n\t")                       # a model's stray line breaks; a space is part of a name
         if not f or len(f) > MAX_FOLDER or _SURROGATE.search(f):
             raise too_long
         if f == "~" or f.startswith("~/"):

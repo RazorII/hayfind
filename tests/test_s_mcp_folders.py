@@ -33,10 +33,15 @@ class TestMcpFolders(M._Base, unittest.TestCase):
     def test_folders_go_to_the_scope_normalised(self):
         with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"HOME": home}):
             nfd = unicodedata.normalize("NFD", "/a/café")
-            r, f = self.search(["~/x/", nfd, "/a/./b//", "//x", " ~ "])
+            r, f = self.search(["~/x/", nfd, "/a/./b//", "//x", "~\n"])
         self.assertFalse(r["result"]["isError"], r)
         self.assertEqual(f.calls[0]["scope"]["paths"],
                          [os.path.join(home, "x"), "/a/café", "/a/b", "/x", home])
+
+    def test_spaces_are_part_of_the_name_as_on_the_command_line(self):
+        r, f = self.search(["/a/Plan ", "\t/a/b\r\n"])
+        self.assertFalse(r["result"]["isError"], r)
+        self.assertEqual(f.calls[0]["scope"]["paths"], ["/a/Plan ", "/a/b"])
 
     def test_a_relative_folder_is_bad_input(self):
         for bad in ("x", "./x", "~other/x", "", "   ", "a" * 1025, "/a/\ud800"):
