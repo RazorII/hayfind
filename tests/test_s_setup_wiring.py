@@ -3,9 +3,10 @@ the source switches, on the system Python (3.9).
 
     scripts/run-tests.sh test_s_setup_wiring
 
-- setup writes the tier the tier table picks for the Mac's memory (16, 32 and 64 GiB here), with its models and
-  the reranker's memory floor, and tiers.select reads that profile back as the same tier and embedder with no
-  warning;
+- setup writes the tier the tier table picks for the Mac's memory (8, 16, 32 and 64 GiB here), with its models
+  (tier small: F2LLM-v2-0.6B on 8 GiB, voyage-4-nano on 16) and the reranker's memory floor, and tiers.select
+  reads that profile back as the same tier and embedder with no warning; a profile setup wrote on 8 GiB is kept
+  as it is when setup runs again on 16, and still runs F2LLM-v2-0.6B;
 - on the profile setup wrote, the freshness check looks for that tier's weights and no others;
 - the index job setup renders has the launchd keys the scheduler asks for (scheduler.AGENT_KEYS) and none it
   must not have (AGENT_ABSENT_KEYS);
@@ -41,7 +42,8 @@ from hayfind import scheduler     # noqa: E402
 from hayfind import tiers         # noqa: E402
 
 # (memory in GiB, tier name, embedder, reranker, the tier's reranker floor; setup writes no floor of its own)
-CASES = ((16, "small", "f2llm-v2-0.6b", None, None),
+CASES = ((8, "small", "f2llm-v2-0.6b", None, None),
+         (16, "small", "voyage-4-nano", None, None),
          (32, "medium", "f2llm-v2-4b", None, None),
          (64, "large", "nemotron3-8b", "nemotron35-rerank-8b", 24))
 STALE = "PROBLEM: index job"
@@ -67,6 +69,7 @@ class TestSetupTier(unittest.TestCase):
                 self.assertNotIn("memory", data, "the floor is the contract's null rule, not written")
                 pick = tiers.pick(gib << 30)
                 self.assertEqual((pick["name"], pick["embedder"], pick["reranker"]), (name, emb, rr))
+                self.assertEqual(tiers.embedder_for(name, gib << 30)[0], emb)
                 with mock.patch.dict(os.environ, {"HAYFIND_FAKE_MODELS": "1", "HAYFIND_FAKE_MEMSIZE_GB": str(gib)}):
                     sel = tiers.select(config.load(path, env={"HOME": w.home}), os.path.join(w.root, "no-vec"))
                 self.assertEqual((sel["tier_name"], sel["exact_only"], sel["target"], sel["main"], sel["reranker"]),
@@ -76,6 +79,24 @@ class TestSetupTier(unittest.TestCase):
                 if floor is not None:                      # the larger of the tier's and 3/8 of the memory
                     self.assertEqual(sel["reranker_min_free_gib"], max(floor, round(gib * 3.0 / 8, 1)))
                     self.assertIn(sel["reranker_floor_from"], ("tier", "scaled"))
+
+    def test_setup_keeps_a_profile_it_wrote_on_less_memory(self):
+        w = World(self)
+        r = w.setup("--no-deploy", HAYFIND_FAKE_MEMSIZE_GB="8")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        path = os.path.join(w.home, ".config", "hayfind", "profile.json")
+        with open(path, "rb") as f:
+            before = f.read()
+        self.assertEqual(json.loads(before.decode("utf-8"))["models"]["embedder"], "f2llm-v2-0.6b")
+        r = w.setup("--no-deploy", HAYFIND_FAKE_MEMSIZE_GB="16")       # the same Mac, say, after a memory upgrade
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        with open(path, "rb") as f:
+            self.assertEqual(f.read(), before, "kept as it was")
+        with mock.patch.dict(os.environ, {"HAYFIND_FAKE_MODELS": "1", "HAYFIND_FAKE_MEMSIZE_GB": "16"}):
+            sel = tiers.select(config.load(path, env={"HOME": w.home}), os.path.join(w.root, "no-vec"))
+        self.assertEqual((sel["tier_name"], sel["target"], sel["main"], sel["next"]),
+                         ("small", "f2llm-v2-0.6b", "f2llm-v2-0.6b", None))
+        self.assertEqual((sel["warnings"], sel["problems"]), ([], []))
 
     def test_the_freshness_check_looks_for_the_written_tiers_weights_only(self):
         table = pins_table()

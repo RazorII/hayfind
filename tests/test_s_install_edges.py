@@ -576,9 +576,13 @@ class TestThePlanNamesTheModels(unittest.TestCase):
         before = w.listing()
         r = w.setup("--plan", "--models", HAYFIND_FAKE_MEMSIZE_GB="16")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("  models: %s: the files a model's loader reads" % named("f2llm-v2-0.6b"), r.stdout)
+        self.assertIn("  models: %s: the files a model's loader reads" % named("voyage-4-nano"), r.stdout)
         self.assertEqual(w.listing(), before, "nothing written")
         self.assertEqual(w.lines("hub.txt"), [], "the hub never asked")
+        r = w.setup("--plan", "--models", HAYFIND_FAKE_MEMSIZE_GB="8")         # tier 1 under 16 GiB
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("  models: %s: the files a model's loader reads" % named("f2llm-v2-0.6b"), r.stdout)
+        self.assertEqual(w.listing(), before, "nothing written")
         r = w.setup("--plan", HAYFIND_FAKE_MEMSIZE_GB="64")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         both = [tiers.model_info(k)["download"]["bytes"] for k in ("nemotron3-8b", "nemotron35-rerank-8b")]
@@ -606,8 +610,8 @@ class TestThePlanNamesTheModels(unittest.TestCase):
         w = HubWorld(self)
         r = w.setup("--no-deploy", "--models", HAYFIND_FAKE_MEMSIZE_GB="16")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        f = tiers.model_info("f2llm-v2-0.6b")["download"]
-        self.assertIn("f2llm-v2-0.6b (%s@%s): downloading %.1f GB\n" % (f["repo"], f["revision"][:8],
+        f = tiers.model_info("voyage-4-nano")["download"]
+        self.assertIn("voyage-4-nano (%s@%s): downloading %.1f GB\n" % (f["repo"], f["revision"][:8],
                                                                          f["bytes"] / 1e9), r.stdout)
 
     def test_the_text_of_a_selection(self):
