@@ -483,7 +483,66 @@ xychart-beta horizontal
 Each row is one search mode of one run, or its fused list: its fast and exact results joined, as
 [Files and PDFs](#files-and-pdfs) says.
 
-No result yet.
+MRR for each tier's models, from the runs below: the median where the same models ran more than once.
+
+```mermaid
+%%{init: {"xyChart": {"plotReservedSpacePercent": 40}}}%%
+xychart-beta horizontal
+    x-axis ["f2llm-v2-0.6b (tier 1)", "voyage-4-nano (tier 1)"]
+    y-axis "MRR" 0 --> 1
+    bar [0.765, 0.859]
+```
+
+| Date | Mac | hayfind | pdftotext | Models | Mode | MRR | MRR@10 | Recall@1 | Recall@5 | Recall@10 | From |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| [2026-12-17](benchmarks/files/2026-12-17-macbookair10-1-1.json) | Apple M1, 16 GB, MacBookAir10,1 | 0.1.6rc0 | 26.10.0 | `f2llm-v2-0.6b` | fast | 0.765 | 0.763 | 0.640 | 0.930 | 0.977 | ours |
+| [2026-12-17](benchmarks/files/2026-12-17-macbookair10-1-1.json) | Apple M1, 16 GB, MacBookAir10,1 | 0.1.6rc0 | 26.10.0 | `f2llm-v2-0.6b` | exact | 0.518 | 0.512 | 0.453 | 0.603 | 0.643 | ours |
+| [2026-12-17](benchmarks/files/2026-12-17-macbookair10-1-1.json) | Apple M1, 16 GB, MacBookAir10,1 | 0.1.6rc0 | 26.10.0 | `f2llm-v2-0.6b` | fused | 0.655 | 0.644 | 0.560 | 0.747 | 0.837 | ours |
+| [2026-12-18](benchmarks/files/2026-12-18-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.6rc0 | 26.12.0 | `f2llm-v2-0.6b` | fast | 0.765 | 0.763 | 0.640 | 0.930 | 0.977 | ours |
+| [2026-12-18](benchmarks/files/2026-12-18-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.6rc0 | 26.12.0 | `f2llm-v2-0.6b` | exact | 0.518 | 0.512 | 0.453 | 0.603 | 0.643 | ours |
+| [2026-12-18](benchmarks/files/2026-12-18-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.6rc0 | 26.12.0 | `f2llm-v2-0.6b` | fused | 0.655 | 0.644 | 0.560 | 0.747 | 0.837 | ours |
+| [2026-12-18](benchmarks/files/2026-12-18-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.6rc0 | 26.12.0 | `voyage-4-nano` | fast | 0.859 | 0.857 | 0.793 | 0.940 | 0.957 | ours |
+| [2026-12-18](benchmarks/files/2026-12-18-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.6rc0 | 26.12.0 | `voyage-4-nano` | exact | 0.518 | 0.512 | 0.453 | 0.603 | 0.643 | ours |
+| [2026-12-18](benchmarks/files/2026-12-18-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 0.1.6rc0 | 26.12.0 | `voyage-4-nano` | fused | 0.653 | 0.642 | 0.567 | 0.727 | 0.830 | ours |
+
+Test conditions of the run of [2026-12-17](benchmarks/files/2026-12-17-macbookair10-1-1.json) on Apple M1, 16 GB, MacBookAir10,1 with `f2llm-v2-0.6b`:
+
+| Condition | |
+|---|---|
+| The Mac | MacBook Air, Apple M1, 8 CPU cores (4 Efficiency, 4 Performance), 7 GPU cores, 16 GB, macOS 27.3 (26C62) |
+| Setup | on mains power, lid open, nice 0, scheduling priority 31 |
+| Started cool and idle | yes, after waiting 8044 s |
+| Chip temperature | 75.4 °C on average, 85 at most |
+| Fans | not recorded |
+| System power | 12.7 W on average, 19.4 at most; 9.23 Wh per 1,000 documents indexed and searched |
+| hayfind's peak memory | 1.68 GiB resident (RSS, which also counts the files it mapped) |
+| Sensors | the Mac's own sensors, read through IOKit and the SMC, without root |
+
+Test conditions of the run of [2026-12-18](benchmarks/files/2026-12-18-mac17-8-1.json) on Apple M5 Pro, 64 GB, Mac17,8 with `f2llm-v2-0.6b`:
+
+| Condition | |
+|---|---|
+| The Mac | MacBook Pro, Apple M5 Pro, 18 CPU cores (12 Performance, 6 Super), 20 GPU cores, 64 GB, macOS 27.3 (26C62) |
+| Setup | on mains power, Energy Mode high power, lid open, nice 0, scheduling priority 31 |
+| Started cool and idle | yes, after waiting 726 s |
+| Chip temperature | 54.2 °C on average, 67 at most |
+| Fans | 1618 rpm on average, 1958 at most |
+| System power | 38 W on average, 66.3 at most; 5.42 Wh per 1,000 documents indexed and searched |
+| hayfind's peak memory | 1.21 GiB resident (RSS, which also counts the files it mapped) |
+| Sensors | the Mac's own sensors, read through IOKit and the SMC, without root |
+
+Test conditions of the run of [2026-12-18](benchmarks/files/2026-12-18-mac17-8-2.json) on Apple M5 Pro, 64 GB, Mac17,8 with `voyage-4-nano`:
+
+| Condition | |
+|---|---|
+| The Mac | MacBook Pro, Apple M5 Pro, 18 CPU cores (12 Performance, 6 Super), 20 GPU cores, 64 GB, macOS 27.3 (26C62) |
+| Setup | on mains power, Energy Mode high power, lid open, nice 0, scheduling priority 31 |
+| Started cool and idle | yes, after waiting 1272 s |
+| Chip temperature | 51 °C on average, 64.3 at most |
+| Fans | 1460 rpm on average, 1464 at most |
+| System power | 27.4 W on average, 64.7 at most; 2.85 Wh per 1,000 documents indexed and searched |
+| hayfind's peak memory | 1.78 GiB resident (RSS, which also counts the files it mapped) |
+| Sensors | the Mac's own sensors, read through IOKit and the SMC, without root |
 
 ### Runner speed
 
