@@ -7,10 +7,12 @@ The guard follows every link before it judges a path (_resolve), so under a home
 link (a home under /tmp is under /private/tmp) a path reaches the rules spelled from the home's real path. Each test
 makes such a home, a temp folder and a link to it, never the account's home, and gives the guard the link as its home,
 as a HOME under /tmp does. The deny-list's paths and Safari's folder are then refused under the real path as under the
-link: by refuse(); by `--in` (cmd_search.resolve_in), a store and a link into one, with nothing in the store listed;
-by the collector's calls into the guard (check_root, walk, safe_read_bytes), with nothing in a store listed, stat'ed
-or opened; and in a fresh process whose HOME is the link, as the guard builds its lists on import. A home with no link
-on its path keeps its one spelling, and every entry the link's spelling gave is still listed, in the same order.
+link: by refuse(); by `--in` as the server resolves it (infolder.resolve): a store under a root by the guard's reason,
+a folder link in a root into one by the fixed sentence that never names it, and a store under no root by its text,
+with nothing in a store listed or stat'ed; by the collector's calls into the guard (check_root, walk,
+safe_read_bytes), with nothing in a store listed, stat'ed or opened; and in a fresh process whose HOME is the link,
+as the guard builds its lists on import. A home with no link on its path keeps its one spelling, and every entry the
+link's spelling gave is still listed, in the same order.
 
 Standard library only; runs on /usr/bin/python3 3.9.
 """
@@ -33,7 +35,7 @@ from _harness import SRC, require_temp_home   # noqa: E402
 require_temp_home("test_s_guard_home_link")
 
 from hayfind import common as C             # noqa: E402
-from hayfind import cmd_search, guard       # noqa: E402
+from hayfind import guard, infolder         # noqa: E402
 
 STORE = "credential store (deny-list)"
 SAFARI_ITEM = "browser profile (Safari, not one of the three allowed items)"
@@ -135,10 +137,16 @@ class TestRefuse(LinkedHome):
 
 
 class TestSearchIn(LinkedHome):
-    """`hayfind search --in FOLDER`, a profile root beside the home (root) or the home's real path itself."""
+    """`--in FOLDER` as the server resolves it (infolder.resolve), with a profile root beside the home (root), the
+    home through its link, or the home's real path. A folder under no root is refused by its text before the guard is
+    asked; under a root, a store is refused with the guard's reason under either spelling of the home, and a folder
+    link into one with the fixed sentence, which names neither the store nor the link's target."""
 
     def setUp(self):
         super().setUp()
+        p = mock.patch.dict(infolder._REAL_ROOTS, clear=True)          # each test's roots resolved afresh
+        p.start()
+        self.addCleanup(p.stop)
         self.r1 = Path(self.base) / "root"
         (self.r1 / "Shared").mkdir(parents=True)
         (self.r1 / "Link").symlink_to(os.path.join(self.real, ".ssh", "keys"))
@@ -149,17 +157,26 @@ class TestSearchIn(LinkedHome):
         for p in (mock.patch.object(C, "ROOT_PATHS", tuple(roots)), mock.patch.object(C, "FIRST_ROOT", roots[0])):
             p.start()
             self.addCleanup(p.stop)
+        infolder._REAL_ROOTS.clear()
+
+    def resolve(self, name):
+        return infolder.resolve([infolder.normalise(str(name))], [])
 
     def refused(self, name, inside=STORES):
-        """The FolderRefused message for --in `name`; no folder at or below a place of `inside` (under either
-        spelling of the home) was given to os.listdir, os.scandir or the guard's _kept_listing on the way."""
+        """The Refused detail for --in `name`; no folder at or below a place of `inside` (under either spelling of
+        the home) was given to os.listdir, os.scandir, os.lstat, os.stat or the guard's _kept_listing on the way."""
         asked = []
-        real_listdir, real_scandir, real_kept = os.listdir, os.scandir, guard._kept_listing
-        with mock.patch("os.listdir", lambda p=".": asked.append(p) or real_listdir(p)), \
-                mock.patch("os.scandir", lambda p=".": asked.append(p) or real_scandir(p)), \
-                mock.patch.object(guard, "_kept_listing", lambda real: asked.append(real) or real_kept(real)), \
-                self.assertRaises(C.FolderRefused) as cm:
-            cmd_search.resolve_in([str(name)])
+
+        def spy(real):
+            def f(p=".", *a, **k):
+                asked.append(p)
+                return real(p, *a, **k)
+            return f
+        with mock.patch("os.listdir", spy(os.listdir)), mock.patch("os.scandir", spy(os.scandir)), \
+                mock.patch("os.lstat", spy(os.lstat)), mock.patch("os.stat", spy(os.stat)), \
+                mock.patch.object(guard, "_kept_listing", spy(guard._kept_listing)), \
+                self.assertRaises(infolder.Refused) as cm:
+            self.resolve(name)
         places = [s for rel in inside for s in self.spellings(rel)]
         for d in asked:
             if isinstance(d, (str, bytes, os.PathLike)):
@@ -167,35 +184,47 @@ class TestSearchIn(LinkedHome):
                 self.assertFalse(any(d == s or d.startswith(s + "/") for s in places), d)
         return str(cm.exception)
 
-    def test_a_store_is_refused_under_either_spelling(self):
+    def test_a_store_under_no_root_is_refused_by_its_text(self):
         for p in self.spellings(".ssh/keys") + self.spellings("Library/Keychains"):
             with self.subTest(p=p):
-                self.assertIn("credential store", self.refused(p))
+                self.assertIn("is not a root, not inside one and holds none", self.refused(p))
 
-    def test_a_folder_link_in_a_root_into_the_real_paths_store_is_refused(self):
-        msg = self.refused(self.r1 / "Link")
-        self.assertIn(str(self.r1 / "Link"), msg)
-        self.assertIn("credential store", msg)
+    def test_a_store_in_a_root_at_the_home_is_refused_under_either_spelling(self):
+        self.roots(Path(self.home))
+        for p in self.spellings(".ssh/keys") + self.spellings("Library/Keychains"):
+            with self.subTest(p=p):
+                self.assertEqual(self.refused(p), "--in %s is refused: %s" % (p, STORE))
+        for p in self.spellings("docs"):                                             # controls
+            with self.subTest(p=p):
+                self.assertEqual(self.resolve(p), ["docs"])
 
-    def test_a_folder_below_that_link_is_refused(self):
-        msg = self.refused(self.r1 / "Link" / "sub")
-        self.assertIn("--in", msg)
-        self.assertIn("credential store", msg)
+    def test_a_folder_link_in_a_root_into_the_real_paths_store_gives_the_fixed_sentence(self):
+        for name in (self.r1 / "Link", self.r1 / "Link" / "sub"):
+            with self.subTest(name=name):
+                msg = self.refused(name)
+                self.assertEqual(msg, "--in %s is refused: it leads into a place the guard refuses" % name)
+                self.assertNotIn(".ssh", msg)
+                self.assertNotIn(self.real, msg)
 
     def test_a_store_in_a_root_at_the_homes_real_path_is_refused(self):
         self.roots(Path(self.real))
-        for p in self.spellings(".ssh/keys") + self.spellings("Library/Keychains"):
-            with self.subTest(p=p):
-                self.assertIn("credential store", self.refused(p))
-        self.assertEqual(cmd_search.resolve_in([os.path.join(self.real, "docs")]), ["docs"])     # a control
+        for rel in (".ssh/keys", "Library/Keychains"):
+            real_p, link_p = os.path.join(self.real, rel), os.path.join(self.home, rel)
+            with self.subTest(p=real_p):
+                self.assertEqual(self.refused(real_p), "--in %s is refused: %s" % (real_p, STORE))
+            with self.subTest(p=link_p):                     # the link's spelling is under no root: by its text
+                self.assertIn("is not a root, not inside one and holds none", self.refused(link_p))
+        self.assertEqual(self.resolve(os.path.join(self.real, "docs")), ["docs"])    # a control
 
     def test_safaris_folder_is_refused_under_either_spelling(self):
+        self.roots(Path(self.home))
         for p in self.spellings("Library/Safari/LocalStorage"):
             with self.subTest(p=p):
-                self.assertIn("browser profile", self.refused(p, inside=("Library/Safari/LocalStorage",)))
+                self.assertEqual(self.refused(p, inside=("Library/Safari/LocalStorage",)),
+                                 "--in %s is refused: %s" % (p, SAFARI_ITEM))
 
     def test_a_normal_folder_is_still_found(self):                                   # a control
-        self.assertEqual(cmd_search.resolve_in([str(self.r1 / "Shared")]), ["Shared"])
+        self.assertEqual(self.resolve(self.r1 / "Shared"), ["Shared"])
 
 
 class TestCollector(LinkedHome):
