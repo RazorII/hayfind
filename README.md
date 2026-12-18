@@ -157,7 +157,6 @@ Smaller things you can run into today, with what to do meanwhile, are in SUPPORT
 
 Nothing here has a date yet.
 
-- hayfind on PyPI, so it installs by name. The upload is the same wheel the GitHub release ships.
 - Spreadsheets and presentations: `.xlsx`, `.pptx`, `.xls`, `.ppt` and `.csv`. A sheet or CSV whose rows are records, such as orders or transactions, can also be read row by row, so a search lands on the one row. You choose which files, and `hayfind status` suggests ones that look like records.
 - Text in images and scans: screenshots, photos of documents or labels, and scanned PDFs without a text layer are read with OCR when they are indexed, so a search finds the words in them. The text goes into hayfind's index only: nothing is written beside your files and no copy is made. Photos without text are skipped.
 - Searchable PDFs, if you want them: in folders you name, hayfind runs [pdfintake](https://github.com/RazorII/pdfintake) on scanned PDFs, so each file gets its own text layer, in place. Files that must stay exactly as they are (signed or certified PDFs, PDF/A, password-protected files) are never changed: they get a searchable copy in hayfind's own folder that links back to the original.
