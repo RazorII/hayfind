@@ -45,7 +45,7 @@ class TestMcpFolders(M._Base, unittest.TestCase):
                 self.assertTrue(r["result"]["isError"])
                 self.assertEqual(f.calls, [])
         r, _ = self.search(["x"])
-        self.assertIn("absolute paths, such as /Users/you/Documents/project, or start with ~.", M.text_of(r))
+        self.assertIn("absolute paths or start with ~, such as ~/Documents/project.", M.text_of(r))
         r, f = self.search(5)
         self.assertTrue(r["result"]["isError"])
         self.assertEqual(f.calls, [])

@@ -172,8 +172,8 @@ def tool_list():
                                            % listed},
                 "folders": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 1024},
                             "maxItems": MAX_FOLDERS,
-                            "description": "Only files in these folders or below them. Absolute paths (such as "
-                                           "/Users/you/Projects/plan) or starting with ~. Notes, reminders and "
+                            "description": "Only files in these folders or below them. Absolute paths, or paths "
+                                           "starting with ~ (such as ~/Projects/plan). Notes, reminders and "
                                            "conversations are left out. Leave it out to search everywhere."},
             },
             "required": ["query"],
@@ -458,8 +458,8 @@ def _given_folders(value):
         if f == "~" or f.startswith("~/"):
             f = os.path.expanduser(f)
         if not f.startswith("/"):
-            raise ToolError("bad-input", "folders must be absolute paths, such as /Users/you/Documents/project, "
-                                         "or start with ~.")
+            raise ToolError("bad-input", "folders must be absolute paths or start with ~, such as "
+                                         "~/Documents/project.")
         f = os.path.normpath(C.nfc(f))
         if f.startswith("//"):
             f = "/" + f.lstrip("/")
