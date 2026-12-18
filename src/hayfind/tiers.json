@@ -26,7 +26,7 @@
    "reranker": null,
    "dtype": "float16",
    "reranker_min_free_gib": null,
-   "note": "Under 24 GiB. F2LLM-v2-0.6B is the default under 12 GiB and voyage-4-nano from 12 GiB; each is the other's option. float16 because bfloat16 is slow on an M1 (float16 ran 1.7 times faster there, with vectors at cosine 0.998 or more to bfloat16's); setup's timing probe may still choose bfloat16 where it runs as fast."
+   "note": "Under 24 GiB. Setup gives voyage-4-nano to Macs with 12 GiB or more and F2LLM-v2-0.6B to smaller ones. voyage-4-nano was measurably better on the public file and PDF questions and better in every Belebele language pair measured, but takes more memory to index (0.4 to 0.5 GiB more at its peak in each pair we measured). On a 16 GiB M1 both indexed with normal memory pressure and no swap; no 12 GiB or 8 GiB Mac has been measured. On a smaller Mac, voyage-4-nano is the option for collections mostly not in English. float16 because bfloat16 is slow on an M1 (float16 ran 1.7 times faster there, with vectors at cosine 0.998 or more to bfloat16's); setup's timing probe may still choose bfloat16 where it runs as fast."
   },
   {
    "tier": 2,

@@ -300,14 +300,15 @@ The state folder is excluded from Time Machine by default and must not sit insid
 
 ### 4.3 Tiers
 
-Picked at setup from the Mac's memory, changeable later; a change of tier is a change of embedder, which builds a new vector space beside the old one and switches only at full coverage.
+Picked at setup from the Mac's memory, changeable later; on tier 1 the memory also picks the embedder, voyage-4-nano from 12 GB and F2LLM-v2-0.6B below. A change of tier is a change of embedder, which builds a new vector space beside the old one and switches only at full coverage.
 
 | Tier | Mac memory | Embedder | Reranker | Indexing peak |
 |---|---|---|---|---|
 | 0 exact | any | none (full-text index) | — | — |
-| 1 small | under 24 GB | F2LLM-v2-0.6B under 12 GB, voyage-4-nano from 12 GB; each is the other's option | none | about 3 GB, about 4 GB with voyage-4-nano; no swap on a 16 GB Mac with either |
-| 2 medium | 24–47 GB | F2LLM-v2-4B | none, or a small reranker if an evaluation earns it | about 12 GB; not for 16 GB, where it brings swap and critical memory pressure |
-| 3 large | 48 GB and up | Nemotron-3-Embed-8B | Nemotron-3.5-Rerank-8B | 22–24 GB, the reranker about 25 GB more |
+| 1 small | under 12 GB | F2LLM-v2-0.6B; voyage-4-nano as the option for collections mostly not in English | none | about 3 GB, with no swap on a 16 GB Mac |
+| 1 small | 12 to 23 GB | voyage-4-nano; F2LLM-v2-0.6B as the option | none | about 4 GB, with no swap on a 16 GB Mac |
+| 2 medium | 24 to 47 GB | F2LLM-v2-4B | none, or a small reranker if an evaluation earns it | about 12 GB; not for 16 GB, where it brings swap and critical memory pressure |
+| 3 large | 48 GB and up | Nemotron-3-Embed-8B | Nemotron-3.5-Rerank-8B | 22 to 24 GB, the reranker about 25 GB more |
 
 Only one model process runs at a time on every tier; the GPU lock guarantees it. A model is pinned by repository, revision, prompts, token cap and dtype; any change gives a new vector space, never an in-place rewrite.
 

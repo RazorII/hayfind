@@ -31,7 +31,7 @@ hayfind setup --root ~/Notes --venv --load all
 `hayfind setup` makes the state folder `~/.hayfind` (private to you, and excluded from Time Machine), writes your profile to `~/.config/hayfind/profile.json`, copies hayfind's code from where uv installed it into the state folder, where the background jobs run it, and renders three background jobs: the index job (every 15 minutes), the search server (started when a search asks for it) and a daily freshness check. Each step is safe to run again.
 
 - `--root PATH` names a folder to index. Repeat it for more folders; run setup again with `--root` to add one later. Setup tells you which of them macOS protects (see Full Disk Access below).
-- `--venv` makes the model's Python environment with uv and downloads the pinned model weights for your tier (`--models` does the download on its own); on tier 1 that is about 1.3 GB in all. Leave it out for exact search only.
+- `--venv` makes the model's Python environment with uv and downloads the pinned model weights for your tier (`--models` does the download on its own); on tier 1 that is about 1.3 GB in all, or about 0.8 GB on a Mac with 12 GB or more, where tier 1 runs voyage-4-nano. Leave it out for exact search only.
 - `--load all` installs and starts the three jobs. Without it nothing is loaded: you can read the rendered jobs in `~/.hayfind/launchd/` first. `--unload` takes them out again.
 
 Then check it, and search:
@@ -48,7 +48,7 @@ hayfind show <id>                       # one result in full
 
 The first full index runs when the Mac is idle and on power. `hayfind status` shows how far it has got. Exact searches (`--exact`) work from the start; search by meaning works once the first embed has run, on whatever is embedded so far. To build the index now instead, or after a setup without `--load`, run `hayfind collect`, then `hayfind embed run --full` for search by meaning, with the Mac on power.
 
-The search server loads the model on the first search it answers, and leaves after 10 minutes without a request. So a search after a pause waits while the model loads: about 7 seconds for tier 1's model on an M1 MacBook Air. Searches less than 10 minutes apart don't wait.
+The search server loads the model on the first search it answers, and leaves after 10 minutes without a request. So a search after a pause waits while the model loads: about 7 seconds for tier 1's model on an M1 MacBook Air with 16 GB. Searches less than 10 minutes apart don't wait.
 
 ## Use it with Claude
 
@@ -77,16 +77,17 @@ Know what that hands over: an app connected to `hayfind mcp` can search and read
 
 ## Tiers
 
-Setup picks a tier from the Mac's memory. The tier decides which model embeds your text; you can change it later with `hayfind profile set-tier`, and hayfind then builds the new index beside the old one and switches only when it is complete.
+Setup picks a tier from the Mac's memory. The tier decides which model embeds your text, and on tier 1 the memory also decides which of its two models; you can change either later with `hayfind profile set-tier`, and hayfind then builds the new index beside the old one and switches only when it is complete.
 
 | Tier | Mac memory | Search by meaning | Peak memory while indexing | Disk for the model |
 |---|---|---|---|---|
 | 0, exact | any | none: exact search only, no model, no extra environment | none | none |
-| 1, small | under 24 GB | F2LLM-v2-0.6B under 12 GB, voyage-4-nano from 12 GB (each is the other's option) | about 3 GB, about 4 GB with voyage-4-nano | about 2.3 GB, about 1.8 GB with voyage-4-nano |
+| 1, small | under 12 GB | F2LLM-v2-0.6B (voyage-4-nano as an option for text mostly not in English) | about 3 GB | about 2.3 GB |
+| 1, small | 12 to 23 GB | voyage-4-nano (F2LLM-v2-0.6B as an option) | about 4 GB | about 1.8 GB |
 | 2, medium | 24 to 47 GB | F2LLM-v2-4B | about 12 GB | about 9 GB |
 | 3, large | 48 GB and up | Nemotron-3-Embed-8B, with the Nemotron-3.5-Rerank-8B reranker | about 24 GB, the reranker about 25 GB more | about 34 GB |
 
-The disk column is the model's Python environment, about 1.1 GB on every tier that runs a model, plus the tier's pinned weights: 1.2 GB on tier 1 (0.7 GB with voyage-4-nano), 8.1 GB on tier 2 and 32.7 GB on tier 3. `hayfind setup --plan` shows the download for your profile before anything is fetched.
+The disk column is the model's Python environment, about 1.1 GB on every tier that runs a model, plus the pinned weights: 1.2 GB for F2LLM-v2-0.6B and 0.7 GB for voyage-4-nano on tier 1, 8.1 GB on tier 2 and 32.7 GB on tier 3. `hayfind setup --plan` shows the download for your profile before anything is fetched.
 
 Every model is pinned to an exact revision, and the model libraries to exact versions, so an update can't quietly change your index. Only one model runs at a time. `hayfind models show` prints what your profile runs.
 

@@ -163,8 +163,8 @@ Together they tell us whether the file never made it into the index (a cloud pla
 
 Any Mac helps, and a test report is welcome when everything worked too. These help most, roughly in this order:
 
-1. **Macs with 8 GB of memory.** Tier 1 runs there, but its first build of search by meaning starts only while the Mac is idle, on power, cool, and has 7.2 GiB of memory available. We don't know how often an 8 GB Mac gets there.
-2. **16 GB laptops, fanless ones above all:** heat and memory pressure during the first build, and how long it takes.
+1. **Macs with 8 GB of memory.** Tier 1 runs there with `f2llm-v2-0.6b`, but its first build of search by meaning starts only while the Mac is idle, on power, cool, and has 7.2 GiB of memory available. We don't know how often an 8 GB Mac gets there.
+2. **16 GB laptops, fanless ones above all:** heat and memory pressure during the first build, and how long it takes. From 0.1.6 they get `voyage-4-nano`, whose first build waits for 7.8 GiB of memory available.
 3. **24 GB and 48 GB Macs,** the smallest that setup gives tier 2 and tier 3, where the model takes the largest share of memory; and larger Macs on tier 3, with the reranker.
 4. **Desktops left on, and laptops that sleep when idle.** Nothing keeps the Mac awake, so how long the first build takes depends on how the Mac is used.
 5. **Intel Macs,** with exact search (tier 0). `hayfind doctor` warns there; we'd like to know what else does or doesn't work.
@@ -172,7 +172,7 @@ Any Mac helps, and a test report is welcome when everything worked too. These he
 On any Mac:
 
 - **macOS versions.** CI tests on GitHub's virtual Macs, with fake models and no background jobs, so a real Mac on any version adds something, and one older than macOS 15 most of all.
-- **Text not in English.** Search by meaning on it, and tier 1's two embedders compared on the same text: `hayfind profile set-tier small --embedder voyage-4-nano`, then `hayfind setup --models`. Exact search has its own handling for Thai only, so we'd like to hear how it does on other scripts written without spaces between words (Chinese, Japanese, Khmer, Lao, Burmese) and on right-to-left scripts.
+- **Text not in English.** Search by meaning on it, and tier 1's two embedders compared on the same text: `hayfind profile set-tier small --embedder voyage-4-nano`, or `--embedder f2llm-v2-0.6b` on a Mac with 12 GB or more, then `hayfind setup --models`. Exact search has its own handling for Thai only, so we'd like to hear how it does on other scripts written without spaces between words (Chinese, Japanese, Khmer, Lao, Burmese) and on right-to-left scripts.
 - **Big folders:** 10,000 or 100,000 files, many PDFs, long Markdown or text files (over 100 KB), mail archives (`.eml`), years of Claude Code conversations.
 - **Cloud folders and other disks:** iCloud Drive with Optimize Mac Storage on, Dropbox, Google Drive and OneDrive files that are online only, external drives, network shares, exFAT and case-sensitive volumes, and file names that aren't plain ASCII.
 - **A gitleaks other than 8.30.1,** the version hayfind is tested with (`hayfind doctor` warns about any other). Homebrew installs the newest one. Tell us `gitleaks version`, whether the job log says `secret scan failed`, and the `ls-unsliceable` count on the redactions line (the one case where that line, or just that count, belongs in a report).
