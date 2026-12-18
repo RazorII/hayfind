@@ -285,6 +285,21 @@ class TestServerChecksPaths(unittest.TestCase):
         err, _ = self.check(["/" + "a" * 1023])
         self.assertIsNone(err)
 
+    def test_a_folder_that_nfc_makes_longer_than_1024_is_refused(self):
+        import unicodedata as U
+        grows = "/" + "\u0958" * 1023                   # 1024 as sent; NFC splits each letter in two
+        self.assertGreater(len(U.normalize("NFC", grows)), 1024)
+        err, _ = self.check([grows])
+        self.assertEqual(err and err["error"], "bad-request")
+        self.assertIn("1024", err["detail"])
+
+    def test_more_than_8192_characters_in_all_are_refused(self):
+        err, _ = self.check(["/%d" % i + "a" * 1000 for i in range(9)])
+        self.assertEqual(err and err["error"], "bad-request")
+        self.assertIn("8192", err["detail"])
+        err, _ = self.check(["/%d" % i + "a" * 1000 for i in range(8)])
+        self.assertIsNone(err)
+
     def test_a_folder_named_with_spaces_only_below_the_root_is_accepted(self):
         err, req = self.check(["/  "])
         self.assertIsNone(err)

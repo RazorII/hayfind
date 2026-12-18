@@ -26,7 +26,8 @@ _UNREADABLE = "--in %s is refused: it can't be read now"
 # reason is a name rule's, matched folded when nothing is read, which would refuse a user's own `Databases`: step 3
 # leaves those to the guard on the disk, where a name is matched as the volume holds it, as the collector does.
 _BY_TEXT = ("credential store (deny-list)", "browser profile (Safari")
-MAX_FOLDER = 1024             # characters in one folder as sent: the guard's resolve is quadratic in its parts
+MAX_FOLDER = 1024             # characters in one folder, NFC: the guard's resolve is quadratic in its parts
+MAX_FOLDERS_ALL = 8192        # characters in all of a search's folders (MCP's 8 of 1024): each costs that resolve
 
 
 class Refused(ValueError):
@@ -48,15 +49,16 @@ def normalise(p):
     p = str(p)
     if not p.startswith("/"):
         raise ValueError("scope.paths takes absolute folders")
-    if len(p) > MAX_FOLDER:
-        raise ValueError("scope.paths takes folders of at most %d characters" % MAX_FOLDER)
     if "\x00" in p:
         raise ValueError("scope.paths takes folders without a NUL")
     try:
         p.encode("utf-8")
     except UnicodeEncodeError:
         raise ValueError("scope.paths takes folders that can be written as UTF-8") from None
-    p = os.path.normpath(C.nfc(p))
+    p = C.nfc(p)
+    if len(p) > MAX_FOLDER:                              # after NFC, which can make a folder longer
+        raise ValueError("scope.paths takes folders of at most %d characters" % MAX_FOLDER)
+    p = os.path.normpath(p)
     if p.startswith("//"):
         p = "/" + p.lstrip("/")
     return p

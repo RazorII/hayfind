@@ -657,6 +657,8 @@ class Server(object):
             return infolder.resolve([infolder.normalise(p) for p in paths], known), None
         except infolder.Refused as e:
             return None, {"ok": False, "error": "refused", "detail": str(e)}
+        except ValueError as e:                           # _check_scope read them first: a backstop, said as there
+            return None, {"ok": False, "error": "bad-request", "detail": str(e)}
 
     @staticmethod
     def _unresolved(scope, forms):
@@ -735,6 +737,9 @@ class Server(object):
                     infolder.normalise(p)
                 except ValueError as e:
                     return {"ok": False, "error": "bad-request", "detail": str(e)}
+            if sum(len(C.nfc(p)) for p in paths) > infolder.MAX_FOLDERS_ALL:
+                return {"ok": False, "error": "bad-request",
+                        "detail": "scope.paths holds at most %d characters in all" % infolder.MAX_FOLDERS_ALL}
             if paths != [C.nfc(p) for p in paths]:          # as sent, NFC: the answer echoes it, never the normalised form
                 req["scope"] = dict(scope, paths=[C.nfc(p) for p in paths])
         return self._check_sources(req)

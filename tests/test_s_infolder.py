@@ -3,8 +3,9 @@
     scripts/run-tests.sh test_s_infolder
 
 A folder is judged by its text against the roots before the disk is touched (nothing of a folder under no root is
-stat'ed), the deny list by name, then links and browser profiles on disk (one fixed sentence, never what is behind
-it); names are respelled against the paths the index holds and no folder is ever listed.
+stat'ed), the deny list and Safari's folder by the text, then on the disk the name rules as the volume holds a name,
+links and browser profiles (one fixed sentence, never what is behind it); names are respelled against the paths the
+index holds, and no folder is listed to spell it.
 
 Standard library only; runs on /usr/bin/python3 3.9.
 """
