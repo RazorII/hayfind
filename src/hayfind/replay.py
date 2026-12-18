@@ -38,6 +38,7 @@ HERE = Path(__file__).resolve().parent
 from hayfind import common as C          # noqa: E402
 from hayfind import searchlog                  # noqa: E402
 from hayfind import report               # noqa: E402
+from hayfind.cli import term_text        # noqa: E402  (what history prints its folders through)
 
 EXIT_BUSY = 5
 
@@ -292,7 +293,7 @@ def sample_ranks(idx, found, new_chunks, encode_docs, space, table=None):
         nq = float(np.linalg.norm(q))
         q = q / nq if nq > 0 else q
         at = C.parse_ts(f["ts"])
-        cand = table.mask(C.Scope.from_json(f["scope"]), at.timestamp() if at else float("inf")) & have
+        cand = table.mask(C.Scope.from_json(f["scope"], row=True), at.timestamp() if at else float("inf")) & have
         ci = np.nonzero(cand)[0]
         if ci.size == 0:
             continue
@@ -462,16 +463,21 @@ def run(since=None, deadline=None, all_=False, wait_gpu=20, limit=None, out=prin
         for f in todo:
             missing = [d for d in f["answers"] if d not in table.doc_index]
             if missing:
-                out("replay: search %d dropped: its answer %s is no longer indexed" % (f["search_id"], ", ".join(missing)))
+                out("replay: search %d dropped: its answer %s is no longer indexed"
+                    % (f["search_id"], term_text(", ".join(missing))))
                 continue
             at = C.parse_ts(f["ts"])
-            scope = C.Scope.from_json(f["scope"])
+            scope = C.Scope.from_json(f["scope"], row=True)
             cand = table.mask(scope, at.timestamp()) & have_vec
             q = np.frombuffer(bytes(f["qvec"]), dtype=np.float32)
             if q.size != main.dim:
                 out("replay: search %d dropped: its query vector has %d dims, the main space %d"
                     % (f["search_id"], q.size, main.dim))
                 continue
+            if scope.paths:                          # said as history says it: the folders the search kept to
+                first = f["scope"].get("first_root") if isinstance(f["scope"], dict) else None
+                out("replay: search %d keeps to %s" % (f["search_id"], term_text(" ".join(
+                    "--in " + C.in_folder_text(p, first) for p in scope.paths))))
             work.append({"f": f, "cand": cand, "n_cand": int(cand.sum()),
                          "vec_main": vec_rank(idx, table, cand, rows_main, main, q)})
         if not work:

@@ -454,7 +454,7 @@ def _loads(s, default):
 def recent(limit=HISTORY_DEFAULT, db=None):
     """`history`: the newest `limit` searches (1 to HISTORY_MAX), newest first, each with what it showed and its
     outcomes, oldest first: [{search_id, ts, asker, initiator, session_id, query, mode, mode_used, k,
-    scope: {paths: [--in folders as logged]}, shown: [doc_id], notes: [...], outcomes: [{ts, outcome, doc_ids, ranks, inferred, by, note}]}]. No query
+    scope: {paths: [--in folders as logged], first_root: the first root's path then, or None}, shown: [doc_id], notes: [...], outcomes: [{ts, outcome, doc_ids, ranks, inferred, by, note}]}]. No query
     vector and no rankings. [] before anyone has searched. The owner's alone: the server answers it to nobody
     else."""
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= HISTORY_MAX:
@@ -468,8 +468,10 @@ def recent(limit=HISTORY_DEFAULT, db=None):
         for r in db.execute("SELECT %s, scope, shown, notes FROM searches ORDER BY search_id DESC LIMIT ?"
                             % ",".join(HISTORY_KEYS), (limit,)).fetchall():
             s = dict(zip(HISTORY_KEYS, r[:len(HISTORY_KEYS)]))
-            paths = _loads(r[-3], {}).get("paths")
-            s["scope"] = {"paths": [p for p in paths if isinstance(p, str)] if isinstance(paths, list) else []}
+            logged = _loads(r[-3], {})
+            paths, first = logged.get("paths"), logged.get("first_root")
+            s["scope"] = {"paths": [p for p in paths if isinstance(p, str)] if isinstance(paths, list) else [],
+                          "first_root": first if isinstance(first, str) and first else None}
             s["shown"] = _loads(r[-2], [])
             s["notes"] = _loads(r[-1], [])
             s["outcomes"] = []
@@ -614,6 +616,8 @@ def found_searches(modes=("full", "fast"), db=None):
                 scope = json.loads(s["scope"] or "{}")
             except ValueError:
                 scope = {}
+            if not isinstance(scope, dict):
+                scope = {}                       # a row holding null or a list
             out.append({"search_id": sid, "ts": s["ts"], "query": s["query"], "scope": scope, "mode": s["mode"],
                         "mode_used": s["mode_used"], "initiator": s["initiator"], "asker": s["asker"],
                         "session_id": s["session_id"], "qvec": s["qvec"], "embed_model": s["embed_model"],

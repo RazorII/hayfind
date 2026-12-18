@@ -235,7 +235,7 @@ class TestOlderServer(unittest.TestCase):
             asked.append(op)
             return dict(answers[len(asked) - 1])
         with mock.patch.object(client, "request", request), \
-                mock.patch.object(client, "wait_server_gone", lambda *x, **k: gone.append(1)), \
+                mock.patch.object(client, "wait_server_gone", lambda *x, **k: gone.append(1) or True), \
                 mock.patch.object(client, "format_results", lambda resp, j: "shown %s" % resp["results"][0]["doc_id"]), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             rc = handlers["search"](a)
@@ -309,14 +309,27 @@ class TestServerChecksPaths(unittest.TestCase):
         self.assertEqual(self.srv._check_scope({"scope": b'{"paths": [""]}'})["error"], "bad-request")
 
     def test_a_scope_without_paths_or_with_none_passes(self):
-        for scope in ({}, {"paths": []}, {"paths": None}):
+        for scope in ({}, {"paths": []}, {"paths": None}, None):
             self.assertIsNone(self.srv._check_scope({"scope": scope}))
+        self.assertIsNone(self.srv._check_scope({}))
+
+    def test_a_scope_that_is_no_object_is_refused_never_read_as_every_source(self):
+        for bad in ([1], ["file"], 5, True, False, 0, [], 1.5):
+            err = self.srv._check_scope({"scope": bad})
+            self.assertEqual(err and err["error"], "bad-request", bad)
+            self.assertIn("scope is a JSON object", err["detail"], bad)
+
+    def test_the_search_ops_answer_bad_request_for_such_a_scope(self):
+        for bad in ([1], ["file"], 5, True, []):
+            for mode in ("exact", "full", "fast"):
+                r = self.srv._search({"v": 1, "op": "search", "query": "q", "mode": mode, "scope": bad})
+                self.assertEqual((r["ok"], r.get("error")), (False, "bad-request"), (bad, mode))
 
 
 class TestHistoryLine(unittest.TestCase):
     def test_the_folders_are_shown(self):
         row = {"search_id": 1, "ts": "2026-01-02T03:04:05+00:00", "mode": "full", "initiator": "owner",
-               "query": "quokka", "scope": {"sources": ["file"], "paths": ["Shared", "/x/Other"]}}
+               "query": "quokka", "scope": {"sources": ["file"], "paths": ["Shared", "/x/Other"], "first_root": str(C.FIRST_ROOT)}}
         text = cmd_history.format_history([row])
         first = str(C.FIRST_ROOT)
         self.assertIn("--in %s/Shared" % first, text)
@@ -445,6 +458,17 @@ class TestEndToEnd(unittest.TestCase):
         self.assertNotIn("no such folder", r.stderr)
         json.loads(r.stdout)
 
+    def test_the_missing_folder_note_prints_the_folder_through_term_text(self):
+        # A folder under a root is accepted though it isn't there; its name never drives the terminal.
+        gone = str(self.one / "Shared" / "x\x1b]0;t\x07‮")
+        r = self.cli("search", "quokka", "--exact", "--no-log", "--in", gone)
+        self.assertEqual(r.returncode, cmd_search.EXIT_NONE, r.stderr)
+        self.assertIn("no such folder now", r.stderr)
+        self.assertNotIn("\x1b", r.stderr)
+        self.assertNotIn("\x07", r.stderr)
+        self.assertNotIn("‮", r.stderr)
+        self.assertIn("\\u202e", r.stderr)
+
     def test_a_folder_under_no_root_exits_5(self):
         (self.base / "elsewhere").mkdir(exist_ok=True)
         r = self.cli("search", "quokka", "--exact", "--no-log", "--in", str(self.base / "elsewhere"))
@@ -455,6 +479,27 @@ class TestEndToEnd(unittest.TestCase):
         r = self.cli("search", "quokka", "--exact", "--no-log", "--in", "~/nowhere")
         self.assertEqual(r.returncode, 5)               # the home is under no root
         self.assertIn(str(self.home / "nowhere"), r.stderr)
+
+
+class TestScopeFromJsonStrictness(unittest.TestCase):
+    """A request's scope is read strictly; a logged row (row=True) leniently."""
+
+    ODD = ([1], 5, "[1]", {"paths": "abc"}, {"paths": [1]}, {"paths": ["a", 1]}, '{"paths": "abc"}', b"[1]", "5")
+
+    def test_a_request_that_is_no_scope_raises(self):
+        for odd in self.ODD:
+            with self.assertRaises(ValueError, msg=repr(odd)):
+                C.Scope.from_json(odd)
+
+    def test_null_and_empty_are_no_scope(self):
+        for ok in (None, "null", {}, "{}", {"paths": None}, {"paths": []}):
+            self.assertEqual(C.Scope.from_json(ok).paths, [], ok)
+
+    def test_a_row_keeps_the_lenient_reading(self):
+        want = {"[1]": [], "5": [], '{"paths": "abc"}': [], '{"paths": ["a", 1]}': ["a"], "null": []}
+        for text, paths in want.items():
+            self.assertEqual(C.Scope.from_json(text, row=True).paths, paths, text)
+        self.assertEqual(C.Scope.from_json([1], row=True).paths, [])
 
 
 if __name__ == "__main__":
