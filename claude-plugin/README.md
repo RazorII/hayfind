@@ -7,16 +7,16 @@ It searches by meaning, so you can describe what you remember rather than guess 
 ## Requirements
 
 - Claude Code on a Mac, ideally with Apple silicon, which hayfind's model tiers are measured on. The plugin can't run in claude.ai's cloud sandbox: the index and everything it reads are on your Mac.
-- hayfind installed and set up on that Mac (below), with [uv](https://docs.astral.sh/uv/) to install it and the Command Line Tools (`xcode-select --install`), whose system Python runs the parts of hayfind that read your files. Searching by meaning needs its model environment (`hayfind setup --venv`); exact search needs nothing more.
-- [gitleaks](https://github.com/gitleaks/gitleaks), which hayfind scans every document for secrets with before it stores anything, and poppler, whose `pdftotext` reads PDFs: install both with [Homebrew](https://brew.sh) (`brew install gitleaks poppler`), or name your copies in the profile's `tools`. Without gitleaks `hayfind doctor` fails, and nothing is indexed; without poppler, PDFs are left out.
+- hayfind 0.1.5 or newer, installed and set up on that Mac as [its README says](https://github.com/RazorII/hayfind#install). The plugin doesn't install it. hayfind needs the Command Line Tools (`xcode-select --install`), whose system Python runs the parts of hayfind that read your files. Searching by meaning needs its model environment (`hayfind setup --venv`); exact search needs nothing more.
+- [gitleaks](https://github.com/gitleaks/gitleaks), which hayfind scans every document for secrets with before it stores anything, and poppler, whose `pdftotext` reads PDFs: install both with [Homebrew](https://brew.sh), as hayfind's README says, or name your copies in the profile's `tools`. Without gitleaks `hayfind doctor` fails, and nothing is indexed; without poppler, PDFs are left out.
 
 ## What the plugin runs and connects to
 
 - **The plugin is one skill**: instructions that tell Claude how to use the `hayfind` command. It has no hooks, no MCP servers and no background processes of its own.
-- **It runs one command, `hayfind`**, MIT licensed with one file under the Apache License 2.0, source at [github.com/RazorII/hayfind](https://github.com/RazorII/hayfind): `search`, `show`, `mark`, `history` and `doctor`. Claude installs or sets hayfind up only when you say yes.
+- **It runs one command, `hayfind`**, MIT licensed with one file under the Apache License 2.0, source at [github.com/RazorII/hayfind](https://github.com/RazorII/hayfind): `search`, `show`, `mark`, `history` and `doctor`. The plugin doesn't install it: if it's missing, Claude tells you and points you to the install instructions in hayfind's README.
 - **Searching never goes online.** The index, the model and the search log are on your Mac, and only your own user account can read the log back.
 - **Only installing and setting up hayfind downloads**, from these hosts and no others:
-  - Installing hayfind: the release's wheel from `github.com`, which sends the file from `release-assets.githubusercontent.com`, checked against the SHA-256 written into the skill before uv installs it. When the Mac has no Python 3.14 uv can use, uv downloads one from `releases.astral.sh`, Astral's mirror of the Python builds, and only if that fails from `github.com` and `release-assets.githubusercontent.com`.
+  - Installing hayfind, as its README says: the release's wheel from `github.com`, which sends the file from `release-assets.githubusercontent.com`. When the Mac has no Python 3.14 uv can use, uv downloads one from `releases.astral.sh`, Astral's mirror of the Python builds, and only if that fails from `github.com` and `release-assets.githubusercontent.com`.
   - `hayfind setup --venv`, the model environment for searching by meaning: a Python 3.14.8 that uv manages, downloaded the same way when uv doesn't have that version yet (this needs uv 0.12.22 or later; with an older uv, setup stops before it makes anything and says how to update it), the model libraries from `pypi.org` and `files.pythonhosted.org`, and then the profile's models from `huggingface.co` and the download hosts it sends their files from, under `hf.co`. `hayfind setup --models` downloads only the models.
   - gitleaks and poppler, when you install them with Homebrew: from `formulae.brew.sh` and `ghcr.io`, which sends the files from `pkg-containers.githubusercontent.com`.
 - **Fetching the web pages your conversations link to is off** unless you turn it on in hayfind's profile (`pages.fetch`); then those pages' addresses go to their sites.
@@ -37,16 +37,7 @@ claude plugin marketplace add RazorII/claude-plugins
 claude plugin install hayfind@razorii
 ```
 
-hayfind itself, if it isn't on the Mac yet (it needs [uv](https://docs.astral.sh/uv/)), pinned to the release this plugin belongs to and checked against its SHA-256 before uv installs it, with gitleaks and poppler, then set up with a folder to index (`~/Notes` stands for one of yours, and it must exist already):
-
-```
-mkdir -p ~/.local/bin && curl -fsSL -o ~/.local/bin/hayfind-0.1.5-py3-none-any.whl https://github.com/RazorII/hayfind/releases/download/v0.1.5/hayfind-0.1.5-py3-none-any.whl && echo "46f4442471ea9f0625343a65ecd94d33a4e5db9bb09e960f5f9b12b3c6e09379  $HOME/.local/bin/hayfind-0.1.5-py3-none-any.whl" | shasum -a 256 -c - && uv tool install --python 3.14 ~/.local/bin/hayfind-0.1.5-py3-none-any.whl && { rm -f ~/.local/bin/hayfind-0.1.5-py3-none-any.whl; true; } || { rm -f ~/.local/bin/hayfind-0.1.5-py3-none-any.whl; echo "Nothing was installed."; false; }
-brew install gitleaks poppler
-uv tool update-shell
-~/.local/bin/hayfind setup --root ~/Notes
-```
-
-uv puts the `hayfind` command in `~/.local/bin`. `uv tool update-shell` adds that folder to your PATH, so a new Terminal window finds `hayfind` by its name; until then, `~/.local/bin/hayfind` runs it. `hayfind setup --venv` adds the model environment for searching by meaning, and `hayfind setup --load all` installs the background jobs that keep the index fresh. Setup says which folders macOS protects and need Full Disk Access. A plain `uv tool upgrade` fails on an install made this way, because uv looks for the wheel file the line deleted: to move to a later release, ask Claude, whose skill installs it over the old one, checked the same way.
+Install hayfind itself, with gitleaks and poppler, and set it up as [hayfind's README says](https://github.com/RazorII/hayfind#install): the plugin doesn't install it, and if it's missing, Claude points you back there.
 
 To let Claude search without asking each time, allow the five commands the skill runs, in both forms it uses, in your Claude Code permission settings (`permissions.allow` in `~/.claude/settings.json`):
 

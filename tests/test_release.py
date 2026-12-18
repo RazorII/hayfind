@@ -3,8 +3,7 @@
 * **scripts/release.sh**, run by its path in its own checkout, takes the version, the wheel and the notes file,
   and refuses to tag unless, cheapest check first: HEAD says the version everywhere it writes it (the package, the
   plugin and every install pin), the wheel is exactly HEAD's src/hayfind/ at that version with the dist-info
-  hatchling writes from HEAD's pyproject.toml, the skill installs that wheel only after checking it against the
-  SHA-256 it pins (test_release_pin.py), the notes are there and hold no placeholder, the tree is clean on
+  hatchling writes from HEAD's pyproject.toml, the notes are there and hold no placeholder, the tree is clean on
   main, the tag will carry RazorII's name and noreply address, immutable releases are on, HEAD is GitHub's main
   (whose commits were checked where they were pushed) and ci-ok passed on it, the strict repo-level tests ran with
   nothing skipped, the real-model gate passed, voyage-4-nano gave the same Belebele vectors with this release's
@@ -349,8 +348,7 @@ description: Search the Mac.
 ---
 This skill needs **hayfind {v} or newer**.
 
-    mkdir -p ~/.local/bin && curl -fsSL -o ~/.local/bin/{file} {wheel} && echo "{sha}  $HOME/.local/bin/{file}" | shasum -a 256 -c - && uv tool install --python 3.14 ~/.local/bin/{file} && rm ~/.local/bin/{file} || {{ rm -f ~/.local/bin/{file}; false; }}
-    mkdir -p ~/.local/bin && curl -fsSL -o ~/.local/bin/{file} {wheel} && echo "{sha}  $HOME/.local/bin/{file}" | shasum -a 256 -c - && uv tool install --force --python 3.14 ~/.local/bin/{file} && rm ~/.local/bin/{file} || {{ rm -f ~/.local/bin/{file}; false; }}
+This plugin doesn't install hayfind: when it's missing, point to https://github.com/RazorII/hayfind#install and stop.
 """
 # The stand-in project, spelled unlike its METADATA (a name and extra in another case, spaces around ==,
 # Requires-Python in the other order, markers in double quotes), so a wheel passes only when the check compares
@@ -491,11 +489,8 @@ class Repo(object):
         (self.repo / "tests" / "test_release.py").write_text("# played by the pytest stand-in\n")
         (self.repo / "pyproject.toml").write_text(PYPROJECT_TEXT)
         (self.repo / "LICENSE").write_text(LICENSE_TEXT)
-        # The wheel is built from the package before the pins are written: it holds nothing of claude-plugin/, so
-        # the skill can pin its SHA-256 in the same commit, as a release's pin commit does.
         self.wheel = write_wheel(self.base / "dist" / ("hayfind-%s-py3-none-any.whl" % version), version,
                                  tree_files(pkg))
-        self.sha = hashlib.sha256(self.wheel.read_bytes()).hexdigest()
         self.write_pins(version)
         write_exec(self.stubs / "git", GIT_STUB)
         write_exec(self.stubs / "gh", GH_STUB)
@@ -517,8 +512,7 @@ class Repo(object):
         self.notes.write_text("hayfind %s\n\nThe first release: search the Mac from Claude.\n" % version)
 
     def write_pins(self, v, readme=None, plugin_readme=None, skill=None, plugin_version=None):
-        urls = {"v": v, "wheel": wheel_url(v), "archive": archive_url(v), "file": "hayfind-%s-py3-none-any.whl" % v,
-                "sha": self.sha}
+        urls = {"v": v, "wheel": wheel_url(v), "archive": archive_url(v)}
         (self.repo / "README.md").write_text((README_TEXT if readme is None else readme).format(**urls))
         plugin = self.repo / "claude-plugin"
         (plugin / ".claude-plugin").mkdir(parents=True, exist_ok=True)
@@ -780,7 +774,7 @@ class TestTheDocuments(unittest.TestCase):
             self.assertIn(needed.lower(), text.lower())
 
     def test_the_readme_installs_this_releases_wheel_then_puts_it_on_the_path(self):
-        import _plugin_checks as P       # the plugin's install rule, the one the README follows too
+        import _plugin_checks as P       # the README's install rule, kept with the plugin's checks
         text = self.read("README.md")
         version = VERSION_LINE.findall(self.read("src/hayfind/__init__.py"))[0]
         self.assertEqual(P.install_problems(text, version, "README.md"), [])
@@ -1179,7 +1173,7 @@ class TestThePins(Checks):
             ("a stale archive pin in the skill", "SKILL.md installs from %s" % archive_url("1.2.2"),
              {"skill": SKILL_TEXT + "    uv tool install --force --python 3.14 %s\n" % archive_url("1.2.2")}),
             ("a stale wheel pin in the skill", "SKILL.md installs from %s" % wheel_url("1.2.2"),
-             {"skill": SKILL_TEXT.replace("{wheel}", wheel_url("1.2.2"))}),
+             {"skill": SKILL_TEXT + "    uv tool install --python 3.14 %s\n" % wheel_url("1.2.2")}),
             ("an older named version in the skill", 'says "hayfind 1.2.2 or newer", not 1.2.3',
              {"skill": SKILL_TEXT.replace("hayfind {v} or newer", "hayfind 1.2.2 or newer")}),
             ("no named version in the skill", "doesn't say \"hayfind 1.2.3 or newer\"",
@@ -1202,7 +1196,7 @@ class TestThePins(Checks):
              {"plugin_readme": PLUGIN_README_TEXT.replace("{archive}",
                                                           "git+ssh://git@github.com:22/RazorII/hayfind@v0.0.9")}),
             ("a stale pin in bold in the skill", "SKILL.md installs from %s," % wheel_url("1.2.2"),
-             {"skill": SKILL_TEXT.replace("{wheel}", "**%s**" % wheel_url("1.2.2"))}),
+             {"skill": SKILL_TEXT + "Or **%s**.\n" % wheel_url("1.2.2")}),
             ("the plugin's version", "plugin.json is not at 1.2.3", {"plugin_version": "1.2.2"}),
         ]
         for what, said, pins in cases:
