@@ -258,7 +258,7 @@ def cmd_search(a):
         if not resp.get("ok"):
             return _search_failed(resp, a)
     for folder in scope.paths:                           # accepted (its documents stay searchable), said
-        if not os.path.isdir(folder):
+        if not os.path.exists(folder):                   # a file: --in on a file searches that one document
             print("note: --in %s: no such folder now; searching what the index holds under it" % term_text(folder),
                   file=sys.stderr)
     resp["query"] = query
