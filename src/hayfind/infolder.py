@@ -28,9 +28,9 @@ class Refused(ValueError):
 
 # Each root as the guard resolves its links, kept for the process: a later root on a dead volume would otherwise
 # make every --in search wait on it (the first search a process answers still resolves every root). A root is
-# resolved again when the target it kept may place a folder, and every root kept as a link before a folder is
-# refused, so a link moved while a server runs never places a folder its old target held, nor refuses one its new
-# target holds. What is left only narrows: a folder another root places gets no form from a link root's new target,
+# resolved again when the target it kept may place a folder, and every root kept as a link when nothing kept places
+# the folder, before it is refused (that search waits on those roots, accepted or not), so a link moved while a
+# server runs never places a folder its old target held, nor refuses one its new target holds. What is left only narrows: a folder another root places gets no form from a link root's new target,
 # and a root that was no link and became one isn't read again, until the next server.
 _REAL_ROOTS = {}
 
