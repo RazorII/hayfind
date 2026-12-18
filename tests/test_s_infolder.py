@@ -73,7 +73,7 @@ class Base(unittest.TestCase):
         return infolder.resolve([infolder.normalise(str(folder))], list(known))
 
     def spies(self):
-        """Every path os.lstat/stat/readlink/listdir/scandir and os.path.lexists/exists was asked for."""
+        """Every path os.lstat/stat/readlink/listdir/scandir/pathconf and os.path.lexists/exists was asked for."""
         seen = []
 
         def spy(real):
@@ -81,7 +81,8 @@ class Base(unittest.TestCase):
                 seen.append(str(p))
                 return real(p, *a, **k)
             return f
-        names = ["os.lstat", "os.stat", "os.readlink", "os.listdir", "os.scandir", "os.path.lexists", "os.path.exists"]
+        names = ["os.lstat", "os.stat", "os.readlink", "os.listdir", "os.scandir", "os.path.lexists", "os.path.exists",
+                 "os.pathconf"]
         ctx = [mock.patch(n, spy(eval(n))) for n in names]
         return seen, ctx
 
@@ -507,8 +508,7 @@ class TestARootsLinkMoves(Base):
     nor placed, by a target the link no longer has."""
 
     def setUp(self):
-        super().setUp()
-        self.fold(False)
+        super().setUp()                                # setup.ignores_case as it is: it reads the disk too
         self.old, self.new = self.base / "old", self.base / "new"
         (self.old / "x").mkdir(parents=True)
         (self.new / "x").mkdir(parents=True)
@@ -536,6 +536,44 @@ class TestARootsLinkMoves(Base):
                 self.res(self.old / "x")
         self.assertIn("not a root, not inside one", str(cm.exception))
         self.assertEqual(below_or_is(seen, self.old), [])     # refused by its text, never touched
+
+    def watched(self, fn):
+        seen, ctx = self.spies()
+        with contextlib.ExitStack() as stack:
+            for c in ctx:
+                stack.enter_context(c)
+            fn()
+        return seen
+
+    def test_a_refusal_reads_no_root_that_was_no_link(self):
+        (self.r1 / "Shared").mkdir()
+        self.set_roots(self.r1, self.lnk, self.r2)
+        self.assertEqual(self.res(self.r1 / "Shared"), ["Shared"])
+
+        def refused():
+            with self.assertRaises(infolder.Refused):
+                self.res(self.base / "elsewhere")
+        seen = self.watched(refused)
+        self.assertEqual(below_or_is(seen, self.r2), [])
+        self.assertNotEqual(below_or_is(seen, self.lnk), [])        # the root kept as a link is read again
+
+    def test_a_refusal_reads_each_root_once(self):
+        infolder._REAL_ROOTS.clear()
+        calls = []
+        real = guard._resolve
+
+        def spy(p, *a, **k):
+            calls.append(str(p))
+            return real(p, *a, **k)
+        with mock.patch.object(guard, "_resolve", spy), self.assertRaises(infolder.Refused):
+            self.res(self.base / "elsewhere")
+        self.assertEqual(calls.count(str(self.lnk)), 1)
+
+    def test_a_folder_link_into_the_old_target_loses_the_link_roots_form(self):
+        (self.r1 / "f").symlink_to(self.old / "x")
+        self.assertEqual(self.res(self.r1 / "f"), ["f", str(self.lnk / "x")])
+        self.move()
+        self.assertEqual(self.res(self.r1 / "f"), ["f"])
 
 
 class TestLazyRoots(Base):

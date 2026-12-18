@@ -28,8 +28,10 @@ class Refused(ValueError):
 
 # Each root as the guard resolves its links, kept for the process: a later root on a dead volume would otherwise
 # make every --in search wait on it (the first search a process answers still resolves every root). A root is
-# resolved again before a folder is refused, and when its kept target is what places the folder, so a link moved
-# while a server runs never refuses a folder its new target holds nor places one its old target held.
+# resolved again when the target it kept may place a folder, and every root kept as a link before a folder is
+# refused, so a link moved while a server runs never places a folder its old target held, nor refuses one its new
+# target holds. What is left only narrows: a folder another root places gets no form from a link root's new target,
+# and a root that was no link and became one isn't read again, until the next server.
 _REAL_ROOTS = {}
 
 
@@ -193,10 +195,11 @@ def resolve(folders, known, root_list=None):
         return _REAL_ROOTS[r]
 
     def again_where_kept_places(ws):
-        """Resolve again each root whose kept target places one of `ws`: a link moved since must not place it."""
+        """Resolve again each root whose kept target may place one of `ws` (by folded text alone: a kept target may
+        be a volume that died, so its case rule isn't asked), since a link moved since must not place it."""
         for r in root_list:
             rr = real_root(r)
-            if r not in fresh and rr != r and any(under(w, rr) or holds(rr, w) for w in ws):
+            if r not in fresh and rr != r and any(G._under_folded(w, rr) or G._under_folded(rr, w) for w in ws):
                 real_root(r, again=True)
 
     def placed_named(p):
@@ -210,13 +213,14 @@ def resolve(folders, known, root_list=None):
     out = []
     for folder in folders:
         # 1. the text, against each root as named, then resolved: no disk call on the folder. A root's link may have
-        # moved since this process resolved it: a kept target that places the folder is read again, and so is
-        # every root before a refusal.
+        # moved since this process resolved it: a kept target that may place the folder is read again, and so is
+        # every root kept as a link before a refusal (a root that was no link is not: it may be on a dead volume).
         if not placed_named(folder):
             again_where_kept_places([folder])
             if not placed_real(folder):
                 for r in root_list:
-                    real_root(r, again=True)
+                    if real_root(r) != r:
+                        real_root(r, again=True)
                 if not placed_real(folder):
                     raise Refused("--in %s is not a root, not inside one and holds none (roots: %s)"
                                   % (folder, ", ".join(root_list) or "none in the profile"))
