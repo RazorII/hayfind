@@ -731,22 +731,10 @@ def in_folder_hit(path, folders):
     return False
 
 
-def first_root_form(paths):
-    """True when a Scope.paths holds a first-root form: IN_FIRST_ROOT or a relative path."""
-    return any(isinstance(p, str) and not p.startswith("/") for p in paths or ())
-
-
-def in_folder_text(p, first_root=None):
-    """A logged --in folder as `--in` takes it, quoted for the shell, as history and replay print it: absolute
-    as it is, a first-root form joined to `first_root` (the first root's absolute path when the search was made;
-    IN_FIRST_ROOT is that root itself). Without one (a row logged before it was recorded) the folder stays as
-    logged, never joined to today's root."""
+def in_folder_text(p):
+    """A logged --in folder as `--in` takes it, quoted for the shell, as history and replay print it: as logged."""
     import shlex
-    p = str(p)
-    root = str(first_root).rstrip("/") if isinstance(first_root, str) and first_root else None
-    if p.startswith("/") or root is None:
-        return shlex.quote(p)
-    return shlex.quote(root or "/" if p == IN_FIRST_ROOT else root + "/" + p)
+    return shlex.quote(str(p))
 
 
 from hayfind.records import ScanCtx, Scope, ChunkIn, Link, FileRef, Doc, Seen, EvictedDoc  # noqa: E402,F401
