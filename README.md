@@ -180,6 +180,7 @@ Nothing here has a date yet.
 
 These depend on a test result, so they may never happen.
 
+- Shorter search results for the model to read, so answers come faster, only where tests show the answers keep their facts.
 - Osaurus without Ollama. On the Osaurus route today, Ollama runs the local model and Osaurus uses it. If a test on the same Mac shows Osaurus running the same model (Qwen or another) in its own engine about as fast as Ollama, or faster, the route drops Ollama and needs only Osaurus. Until then it keeps Ollama.
 
 If you have both apps on a Mac with Apple silicon, you can run that test yourself: [docs/runner-speed.md](docs/runner-speed.md) has the steps and the rules for a fair run. Send us what you get, faster or slower, in a [runner speed report](https://github.com/RazorII/hayfind/issues/new?template=4-runner-speed.yml).
