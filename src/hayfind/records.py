@@ -40,7 +40,7 @@ class Scope:
     since: str | None = None
     until: str | None = None
     exclude_sessions: list = field(default_factory=list)
-    paths: list = field(default_factory=list)         # --in folders as documents.path spells them; empty = any
+    paths: list = field(default_factory=list)         # --in folders as asked; a mask's: infolder's forms; empty = any
 
     def to_json(self):
         d = asdict(self)
