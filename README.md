@@ -101,10 +101,11 @@ On SciFact, a public retrieval benchmark of 5,183 scientific abstracts and 300 t
 
 | Run | Mac | Tier | nDCG@10 | Recall@10 | Index time (collect and embed) | First search (loads the model) | Later searches (median) |
 |---|---|---|---|---|---|---|---|
-| `air-t1` | MacBook Air, M1, 16 GB | 1 | 0.699 | 0.833 | 50.5 min (42.4 on its third build) | 7.44 s | 0.22 s |
+| `air-t1` | MacBook Air, M1, 16 GB | 1, F2LLM-v2-0.6B | 0.699 | 0.833 | 43.0 min | 4.70 s | 0.22 s |
+| `air-t1-voyage` | the same | 1, voyage-4-nano | 0.661 | 0.769 | 17.7 min | 6.69 s | 0.22 s |
 | `pro-full` | MacBook Pro, M5 Pro, 64 GB | 3, with the reranker | 0.835 | 0.944 | 29.5 min | 22.93 s | 7.92 s |
 | `pro-full` | the same | 3, fast (no reranker) | 0.826 | 0.940 | the same index | 7.42 s | 0.22 s |
-| `pro-t1` | the same | 1 | 0.699 | 0.833 | 5.0 min | 2.69 s | 0.11 s |
+| `pro-t1` | the same | 1, F2LLM-v2-0.6B | 0.699 | 0.833 | 5.0 min | 2.69 s | 0.11 s |
 
 [docs/benchmarks.md](docs/benchmarks.md) says how the runs went and how to rerun them, with the install, memory, disk and heat figures and what the numbers don't show, and the raw results are in [docs/benchmarks/scifact/](docs/benchmarks/scifact/), a file per run.
 
