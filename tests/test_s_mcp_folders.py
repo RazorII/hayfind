@@ -56,6 +56,20 @@ class TestMcpFolders(M._Base, unittest.TestCase):
         self.assertEqual(f.calls, [])
         r, f = self.search(["/a%d" % i for i in range(8)])
         self.assertFalse(r["result"]["isError"])
+        r, f = self.search(["/a%d" % i for i in range(8)] + ["/a0/"])     # nine sent, eight after dedupe
+        self.assertTrue(r["result"]["isError"])
+        self.assertEqual(f.calls, [])
+        with mock.patch.object(M.MCP.os.path, "normpath", side_effect=AssertionError("normalised")):
+            r, f = self.search(["x"] * 100000)                              # refused by its count, unread
+        self.assertIn("at most 8 folders", M.text_of(r))
+
+    def test_the_expanded_folder_is_checked_too(self):
+        # ~ expands from this process's HOME: a surrogate or an over-long HOME is caught after the expansion.
+        for home in ("/tmp/x\udcff", "/" + "h" * 1030):
+            with self.subTest(home=home[:12]), mock.patch.dict(os.environ, {"HOME": home}):
+                r, f = self.search(["~/plan"])
+                self.assertTrue(r["result"]["isError"])
+                self.assertEqual(f.calls, [])
 
     def test_a_string_is_a_list_of_one(self):
         r, f = self.search("/Users/example/plan")

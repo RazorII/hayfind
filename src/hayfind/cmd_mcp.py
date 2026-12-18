@@ -446,12 +446,15 @@ def _given_folders(value):
         value = [value]
     if not isinstance(value, list) or not all(isinstance(s, str) for s in value):
         raise ToolError("bad-input", "folders must be a list of absolute folder paths.")
+    if len(value) > MAX_FOLDERS:                         # counted as sent, before any is read
+        raise ToolError("bad-input", "folders takes at most %d folders." % MAX_FOLDERS)
+    too_long = ToolError("bad-input", "folders must be a list of absolute folder paths, each 1 to %d characters."
+                         % MAX_FOLDER)
     out = []
     for raw in value:
         f = raw.strip()
         if not f or len(f) > MAX_FOLDER or _SURROGATE.search(f):
-            raise ToolError("bad-input", "folders must be a list of absolute folder paths, each 1 to %d "
-                                         "characters." % MAX_FOLDER)
+            raise too_long
         if f == "~" or f.startswith("~/"):
             f = os.path.expanduser(f)
         if not f.startswith("/"):
@@ -462,10 +465,10 @@ def _given_folders(value):
             f = "/" + f.lstrip("/")
         if len(f) > 1:
             f = f.rstrip("/")
+        if len(f) > MAX_FOLDER or _SURROGATE.search(f):  # ~ expanded from HOME: checked again as it is sent
+            raise too_long
         if f not in out:
             out.append(f)
-    if len(out) > MAX_FOLDERS or len(value) > MAX_FOLDERS:
-        raise ToolError("bad-input", "folders takes at most %d folders." % MAX_FOLDERS)
     return out
 
 
