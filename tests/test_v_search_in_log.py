@@ -130,7 +130,6 @@ class ReplayLine(RP.Base):
             db.execute("UPDATE documents SET path='Elsewhere/new.md' WHERE doc_id='file:new.md'")
             db.commit()
             db.close()
-            table = RP.R.Table(C.open_index(readonly=True))
             seen = []
             real = RP.R.Table.mask
 
@@ -141,7 +140,6 @@ class ReplayLine(RP.Base):
             with mock.patch.object(RP.R.Table, "mask", spy):
                 self.lines()
             self.assertEqual(seen, [["Shared"]])
-            self.assertIsNotNone(table)
 
     def test_replay_drops_a_search_whose_folder_is_refused_today(self):
         with self.roots() as (now, _):
