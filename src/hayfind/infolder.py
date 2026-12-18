@@ -3,7 +3,8 @@ under them.
 
 A caller (the command line, replay, an LLM through MCP) sends absolute folders; the server can see more than any of
 them, so a folder is judged by its text against the profile's roots before the disk is touched, the guard's deny
-list is asked by name, then the disk (links, browser profiles), and names are respelled against the paths the index
+list and Safari's folder by the text, then the disk (the name rules as the volume holds each name, links, browser
+profiles; an error there refuses the folder), and names are respelled against the paths the index
 already holds, never by listing a folder (a dead network volume would hang a listing). A refusal never says what is
 in a folder the caller can't read: a folder's link target, a store's path and a marker's name stay out of it. Which
 folders are refused can tell a caller where a root's link target lies, since a root is read as named and resolved.
@@ -20,6 +21,13 @@ import os
 from hayfind import common as C
 
 _GUARD_SENTENCE = "--in %s is refused: it leads into a place the guard refuses"
+_UNREADABLE = "--in %s is refused: it can't be read now"
+# guard.refuse() asks the deny list and Safari's folder first, by the path's text; these are their reasons. Any other
+# reason is a name rule's, matched folded when nothing is read, which would refuse a user's own `Databases`: step 3
+# leaves those to the guard on the disk, where a name is matched as the volume holds it, as the collector does.
+_BY_TEXT = ("credential store (deny-list)", "browser profile (Safari")
+MAX_FOLDER = 1024             # characters in one folder, NFC: the guard's resolve is quadratic in its parts
+MAX_FOLDERS_ALL = 8192        # characters in all of a search's folders (MCP's 8 of 1024): each costs that resolve
 
 
 class Refused(ValueError):
@@ -47,7 +55,10 @@ def normalise(p):
         p.encode("utf-8")
     except UnicodeEncodeError:
         raise ValueError("scope.paths takes folders that can be written as UTF-8") from None
-    p = os.path.normpath(C.nfc(p))
+    p = C.nfc(p)
+    if len(p) > MAX_FOLDER:                              # after NFC, which can make a folder longer
+        raise ValueError("scope.paths takes folders of at most %d characters" % MAX_FOLDER)
+    p = os.path.normpath(p)
     if p.startswith("//"):
         p = "/" + p.lstrip("/")
     return p
@@ -106,12 +117,12 @@ def _index(known, root, first, fold, G, head):
             if not k.startswith("/"):
                 continue
             parts = _parts(k)
-            if len(parts) <= n + 1 or [key(x) for x in parts[:n]] != rkeys:
+            if len(parts) <= n or [key(x) for x in parts[:n]] != rkeys:
                 continue
             parts = parts[n:]
-        if len(parts) < 2 or key(parts[0]) != head:
+        if not parts or key(parts[0]) != head:
             continue
-        for i in range(len(parts) - 1):                   # the folders above the file, not the file itself
+        for i in range(len(parts)):                       # the folders above the file, and the file (--in may name it)
             out.setdefault(tuple(parts[:i]), {})[parts[i]] = None
     return out
 
@@ -192,6 +203,8 @@ def resolve(folders, known, root_list=None):
                 _REAL_ROOTS[r] = C.nfc(G._resolve(r, is_dir=True))
             except G.Refused:
                 _REAL_ROOTS[r] = r
+            except OSError:                               # can't be read now: as named, and kept for no later call
+                return r
         return _REAL_ROOTS[r]
 
     def again_where_kept_places(ws):
@@ -224,15 +237,18 @@ def resolve(folders, known, root_list=None):
                 if not placed_real(folder):
                     raise Refused("--in %s is not a root, not inside one and holds none (roots: %s)"
                                   % (folder, ", ".join(root_list) or "none in the profile"))
-        # 2. the deny list by name
+        # 2. the deny list and Safari's folder by the text (_BY_TEXT): the reason is said
         why = G.refuse(folder, is_dir=True, on_disk=False)
-        if why:
+        if why and why.startswith(_BY_TEXT):
             raise Refused("--in %s is refused: %s" % (folder, why))
-        # 3. the disk: links, then a browser profile above the resolved folder
+        # 3. the disk: the name rules as the volume holds each name, links, then a browser profile above the resolved
+        # folder; what the disk says is never repeated
         try:
             real = C.nfc(G._resolve(folder, is_dir=True))
         except G.Refused:
             raise Refused(_GUARD_SENTENCE % folder) from None
+        except OSError:
+            raise Refused(_UNREADABLE % folder) from None
         d = real
         while d not in ("/", G.HOME_DIR, ""):
             if G._profile_marker(d):
