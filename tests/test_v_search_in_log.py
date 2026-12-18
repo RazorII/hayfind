@@ -74,25 +74,43 @@ class ReplayLine(RP.Base):
             self.assertEqual(got, want, text)
 
 
-class ByMeaningLogsFirstRoot(RP.Base):
-    """op_search's own log row (not the exact one's) records the first root a relative folder meant."""
+class ByMeaningLogsTheFoldersAsAsked(RP.Base):
+    """op_search's own log row (not the exact one's) keeps the folders as asked, with no first root."""
 
-    def test_a_search_by_meaning_logs_the_first_root_with_a_relative_folder(self):
+    def test_the_log_row_keeps_the_folders_as_asked_and_no_first_root(self):
         srv = server.Server("bind", None, None, 600, 5, 0, 0)
         mx = mock.Mock(coverage=1.0, index_gen="3", vec_gen="1")
         mx.top.return_value = ([], [])
         srv.mx, srv.emb = mx, mock.Mock()
         srv.emb.encode_queries.return_value = np.zeros((1, 4), dtype=np.float32)
+        asked = ["/Users/example/Then/Shared/"]
         with mock.patch.object(srv, "ensure_embedder", return_value=None), \
                 mock.patch.object(srv, "ensure_matrix", return_value=None), \
                 mock.patch.object(C, "FIRST_ROOT", Path(ROOT_THEN)):
             for mode in ("fast", "full"):
                 r = srv.op_search({"query": "zebra crossing guide", "mode": mode, "initiator": "unknown",
-                                   "scope": {"sources": ["file"], "paths": ["Shared"]}})
+                                   "scope": {"sources": ["file"], "paths": asked}}, forms=["Shared"])
                 self.assertTrue(r["ok"], r)
+                self.assertEqual(r["paths"], asked, mode)
                 self.assertIsNotNone(r["search_id"], r)
-                row = [x for x in searchlog.recent(50) if x["search_id"] == r["search_id"]][0]
-                self.assertEqual(row["scope"], {"paths": ["Shared"], "first_root": ROOT_THEN}, mode)
+                seen = mx.mask.call_args[0][0]
+                self.assertEqual(seen.paths, ["Shared"], mode)               # the mask gets the forms
+                db = searchlog.open_log(readonly=True)
+                try:
+                    text = db.execute("SELECT scope FROM searches WHERE search_id=?", (r["search_id"],)).fetchone()[0]
+                finally:
+                    db.close()
+                self.assertEqual(json.loads(text)["paths"], asked, mode)
+                self.assertNotIn("first_root", json.loads(text), mode)
+
+    def test_folders_nobody_resolved_are_refused_not_masked(self):
+        srv = server.Server("bind", None, None, 600, 5, 0, 0)
+        mx = mock.Mock(coverage=1.0, index_gen="3", vec_gen="1")
+        srv.mx, srv.emb = mx, mock.Mock()
+        r = srv.op_search({"query": "zebra", "mode": "fast", "scope": {"paths": ["/Users/example/Then/Shared"]},
+                           "forms": ["."]})
+        self.assertEqual((r["ok"], r["error"]), (False, "refused"), r)
+        mx.mask.assert_not_called()
 
 
 if __name__ == "__main__":

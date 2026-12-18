@@ -3,7 +3,7 @@
     scripts/run-tests.sh test_s_search_in_log
 
 The command line's note and exit when an older server ignores --in, the first root recorded with the search (so
-history joins a relative folder to the root of that day, not today's), the one formatter history and replay
+the server keeps the folders as asked and no first root; history still joins an older row's relative folder to its root), the one formatter history and replay
 share, and the readers of a scope row that holds something other than an object. Replay's own line is in
 test_v_search_in_log.
 
@@ -87,45 +87,34 @@ class TestOlderServerWait(unittest.TestCase):
 
     def test_a_server_that_leaves_is_asked_again(self):
         new = dict(self.OLD, results=[{"doc_id": "file:new"}], paths=[str(self.base / "one" / "Shared")])
-        new["paths"] = ["Shared"]
         rc, out, err, asked, waited = self.search([self.OLD, new], True)
         self.assertEqual((rc, len(asked)), (cmd_search.EXIT_OK, 2), err)
         self.assertEqual(err.count("older code"), 1)
 
 
-class TestFirstRootRecorded(unittest.TestCase):
-    def logged(self, paths, first):
-        with mock.patch.object(C, "FIRST_ROOT", Path(first)):
-            return json.loads(server.logged_scope(C.Scope(sources=["file"], paths=paths)))
+class TestScopeRowHasNoFirstRoot(unittest.TestCase):
+    def test_the_server_no_longer_adds_first_root(self):
+        self.assertFalse(hasattr(server, "logged_scope"))
+        row = json.loads(C.Scope(sources=["file"], paths=["/Users/example/Then/Shared"]).to_json())
+        self.assertNotIn("first_root", row)
 
-    def test_a_relative_folder_records_the_first_root(self):
-        self.assertEqual(self.logged(["Shared"], ROOT_THEN)["first_root"], ROOT_THEN)
-        self.assertEqual(self.logged([C.IN_FIRST_ROOT], ROOT_THEN)["first_root"], ROOT_THEN)
-        self.assertEqual(self.logged(["/x/Other", "Shared"], ROOT_THEN)["first_root"], ROOT_THEN)
-
-    def test_absolute_folders_or_none_record_nothing(self):
-        self.assertNotIn("first_root", self.logged(["/x/Other"], ROOT_THEN))
-        self.assertNotIn("first_root", self.logged([], ROOT_THEN))
-
-    def test_no_root_is_never_recorded(self):
-        self.assertNotIn("first_root", self.logged(["Shared"], str(C.NO_ROOT)))
-
-    def test_the_scope_still_loads_without_the_extra_key(self):
+    def test_a_scope_logged_with_first_root_still_loads(self):
         text = json.dumps({"sources": ["file"], "paths": ["Shared"], "first_root": ROOT_THEN})
         s = C.Scope.from_json(text, row=True)
         self.assertEqual((s.paths, s.sources), (["Shared"], ["file"]))
         self.assertFalse(hasattr(s, "first_root"))
 
-    def test_the_exact_search_logs_it_and_recent_returns_it(self):
+    def test_the_exact_search_logs_the_folders_as_asked_and_recent_returns_them(self):
         db = C.open_index()
         db.close()
         srv = server.Server("bind", None, None, 600, 5, 0, 0)
-        with mock.patch.object(C, "FIRST_ROOT", Path(ROOT_THEN)):
-            r = srv.op_search_exact({"query": "quokka", "scope": {"sources": ["file"], "paths": ["Shared"]},
-                                     "initiator": "unknown"})
+        asked = ["/Users/example/Then/Shared/"]
+        r = srv.op_search_exact({"query": "quokka", "scope": {"sources": ["file"], "paths": asked},
+                                 "initiator": "unknown"}, forms=["Shared"])
         self.assertTrue(r["ok"], r)
+        self.assertEqual(r["paths"], asked)
         row = [s for s in searchlog.recent(50) if s["search_id"] == r["search_id"]][0]
-        self.assertEqual(row["scope"], {"paths": ["Shared"], "first_root": ROOT_THEN})
+        self.assertEqual(row["scope"]["paths"], asked)
 
 
 class TestHistoryJoin(unittest.TestCase):

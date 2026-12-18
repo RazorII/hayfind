@@ -116,6 +116,33 @@ class TestPlacing(Base):
         got = infolder.resolve([str(self.r1 / "a"), str(self.r1 / "a")], [])
         self.assertEqual(got, ["a"])
 
+    def test_a_link_outside_the_roots_is_refused_by_its_text_not_followed(self):
+        self.set_roots(self.r1, self.r2)
+        (self.r2 / "Other").mkdir()
+        (self.base / "link").symlink_to(self.r2)
+        with self.assertRaises(infolder.Refused) as cm:
+            self.res(self.base / "link" / "Other")
+        self.assertIn("is not a root, not inside one and holds none", str(cm.exception))
+
+    def test_a_trailing_slash_dots_and_a_deeper_folder_link_give_both_readings(self):
+        (self.r1 / "Real" / "sub").mkdir(parents=True)
+        (self.r1 / "Link").symlink_to(self.r1 / "Real")
+        self.assertEqual(self.res(str(self.r1 / "Link" / "sub") + "/"), ["Link/sub", "Real/sub"])
+        self.assertEqual(self.res(self.r1 / "Real" / ".." / "Real"), ["Real"])
+        self.assertEqual(self.res(self.r1 / "Real"), ["Real"])
+
+    def test_a_later_root_that_is_the_filesystem_root_has_no_double_slash(self):
+        self.set_roots(self.r1, Path("/"))
+        self.assertEqual(self.res("/usr/bin"), ["/usr/bin"])
+        self.assertEqual(self.res("/"), [".", "/"])
+
+    def test_two_folders_in_two_roots_join_in_order(self):
+        self.set_roots(self.r1, self.r2)
+        (self.r1 / "Shared").mkdir()
+        (self.r2 / "Other").mkdir()
+        got = infolder.resolve([str(self.r1 / "Shared"), str(self.r2 / "Other")], [])
+        self.assertEqual(got, ["Shared", str(self.r2 / "Other")])
+
 
 class TestText(Base):
     def test_a_folder_under_no_root_is_refused_by_text_without_touching_it(self):
@@ -208,6 +235,25 @@ class TestGuard(Base):
                              "--in %s is refused: it leads into a place the guard refuses" % folder)
             self.assertNotIn(marker, str(cm.exception))
 
+    def test_a_folder_below_a_link_into_a_store_gives_the_fixed_sentence(self):
+        store = make_store(self, "keys/sub") / "keys"
+        (self.r1 / "Link").symlink_to(store)
+        folder = str(self.r1 / "Link" / "sub")
+        with self.assertRaises(infolder.Refused) as cm:
+            self.res(folder)
+        self.assertEqual(str(cm.exception), "--in %s is refused: it leads into a place the guard refuses" % folder)
+
+    def test_a_refusal_lists_nothing_in_the_store(self):
+        store = make_store(self, "keys") / "keys"
+        (self.r1 / "Link").symlink_to(store)
+        asked = []
+        real_listdir, real_scandir = os.listdir, os.scandir
+        with mock.patch("os.listdir", lambda p=".": asked.append(str(p)) or real_listdir(p)), \
+                mock.patch("os.scandir", lambda p=".": asked.append(str(p)) or real_scandir(p)):
+            with self.assertRaises(infolder.Refused):
+                self.res(self.r1 / "Link")
+        self.assertEqual([a for a in asked if ".ssh" in a], [])
+
 
 class TestRespell(Base):
     def setUp(self):
@@ -258,6 +304,22 @@ class TestRespell(Base):
         self.fold(True)
         self.assertEqual(self.res(link / "shared", ["Shared/a.md"]), ["Shared"])
         self.assertEqual(self.res(real / "shared", ["Shared/a.md"]), ["Shared"])
+
+
+class TestCaseOfTheRoot(Base):
+    def test_a_case_sensitive_root_does_not_take_another_case(self):
+        root = self.base / "Dev"
+        (root / "x").mkdir(parents=True)
+        self.set_roots(root)
+        self.fold(False)
+        with self.assertRaises(infolder.Refused):
+            self.res(self.base / "dev" / "x")
+
+    def test_a_case_insensitive_volume_folds_the_root_and_the_names(self):
+        (self.r1 / "dev" / "x").mkdir(parents=True)
+        self.fold(True)
+        self.assertEqual(self.res(self.base / "ONE" / "dev" / "x", ["dev/x/a.md"]), ["dev/x"])
+        self.assertEqual(self.res(self.r1 / "DEV", ["dev/x/a.md"]), ["dev"])
 
 
 CHILD = r'''

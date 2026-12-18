@@ -219,16 +219,19 @@ class HistoryChecks(_Base):
 
     def test_the_in_folders_of_a_real_search_show_in_history_as_pasteable_folders(self):
         build_index()
-        for folders in (["yard", "/x/other root", "."], []):
-            r = self.ask({"v": 1, "op": "search", "mode": "exact", "query": "heron lantern", "k": 3, "asker": "cli",
-                          "initiator": OWNER_INIT, "scope": {"sources": ["file"], "paths": folders}})
-            self.assertEqual((r["ok"], r["paths"]), (True, folders), r)
+        first = str(C.FIRST_ROOT)
+        later = "/x/other root"
+        folders = [first + "/yard", later, first]            # absolute, as the command line sends them
+        with mock.patch.object(C, "ROOT_PATHS", (C.FIRST_ROOT, Path(later))):
+            for sent in (folders, []):
+                r = self.ask({"v": 1, "op": "search", "mode": "exact", "query": "heron lantern", "k": 3, "asker": "cli",
+                              "initiator": OWNER_INIT, "scope": {"sources": ["file"], "paths": sent}})
+                self.assertEqual((r["ok"], r["paths"]), (True, sent), r)
         rc, out, err = self.history("--json")
         self.assertEqual(rc, 0, err)
         rows = json.loads(out)["searches"]
-        self.assertEqual([s["scope"]["paths"] for s in rows], [[], ["yard", "/x/other root", "."]])
+        self.assertEqual([s["scope"]["paths"] for s in rows], [[], folders])
         rc, out, err = self.history()
-        first = str(C.FIRST_ROOT)
         lines = {l.split()[0]: l for l in out.splitlines()}
         self.assertTrue(lines["#1"].endswith("heron lantern  --in %s/yard  --in '/x/other root'  --in %s"
                                              % (first, first)), lines["#1"])

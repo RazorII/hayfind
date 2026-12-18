@@ -4,7 +4,7 @@
 
 --in keeps the documents whose path is the folder or lies below it, as a mask before ranking (like --ws). Here: the
 scope (an old logged one without `paths` still loads), the rule in SQL (exact.scope_sql), the folder the command
-line resolves (~, a trailing slash, symlinks, a folder under no root refused, a folder holding a root accepted), the
+line sends (absolute, normalised as text) and the server resolves (in-process: bad-request, refused, the echo, respelling), the
 exact search end to end over two roots, and the history line. The vector mask and replay's are in test_v_search_in.
 
 Standard library only; runs on /usr/bin/python3 3.9.
@@ -34,6 +34,8 @@ from hayfind import common as C             # noqa: E402
 from hayfind import client, cmd_history, cmd_search, exact, server   # noqa: E402
 from hayfind import cli          # noqa: E402
 from hayfind import searchlog    # noqa: E402,F401
+from hayfind import guard        # noqa: E402
+import _query_api_checks as Q    # noqa: E402  (its in-process server, invented index and owner uids)
 
 PY = "/usr/bin/python3"
 
@@ -114,80 +116,43 @@ class TestScopeSql(unittest.TestCase):
         self.assertEqual(under("Møter"), ["file:l.md"])
 
 
-class TestResolve(unittest.TestCase):
-    def setUp(self):
-        self.base = Path(os.path.realpath(tempfile.mkdtemp(prefix="hf-in-", dir="/tmp")))
-        self.addCleanup(shutil.rmtree, str(self.base), True)
-        self.r1, self.r2, self.home = self.base / "one", self.base / "two", self.base / "home"
-        for d in (self.r1 / "Shared" / "deep", self.r2 / "Other", self.home / "two-link-target"):
-            d.mkdir(parents=True)
-        (self.base / "elsewhere").mkdir()
-        (self.base / "link").symlink_to(self.r2)
-        for p in (mock.patch.object(C, "ROOT_PATHS", (self.r1, self.r2)), mock.patch.object(C, "FIRST_ROOT", self.r1),
-                  mock.patch.dict(os.environ, {"HOME": str(self.base)})):
-            p.start()
-            self.addCleanup(p.stop)
+class TestBuildScope(unittest.TestCase):
+    """What the command line sends for --in: absolute, NFC, textually normalised, no repeats; no disk, no guard."""
 
-    def one(self, name):
-        return cmd_search.resolve_in([name])
+    def paths(self, *folders):
+        handlers = {}
+        args = ["search", "quokka"]
+        for f in folders:
+            args += ["--in", f]
+        a = cli.parser(handlers).parse_args(args)
+        return cmd_search.build_scope(a)[0].paths
 
-    def test_forms_of_each_root(self):
-        self.assertEqual(self.one(str(self.r1 / "Shared")), ["Shared"])
-        self.assertEqual(self.one(str(self.r1 / "Shared" / "deep")), ["Shared/deep"])
-        self.assertEqual(self.one(str(self.r2 / "Other")), [str(self.r2 / "Other")])
+    def test_a_folder_is_made_absolute_and_normalised_as_text(self):
+        self.assertEqual(self.paths("/x/Shared/"), ["/x/Shared"])
+        self.assertEqual(self.paths("/x/a/../Shared//deep/."), ["/x/Shared/deep"])
+        self.assertEqual(self.paths("rel/dir"), [os.path.abspath("rel/dir")])
 
-    def test_a_root_itself(self):
-        self.assertEqual(self.one(str(self.r1)), ["."])
-        self.assertEqual(self.one(str(self.r2)), [str(self.r2)])
+    def test_tilde_is_expanded_here_never_by_the_server(self):
+        with mock.patch.dict(os.environ, {"HOME": "/Users/example"}):
+            self.assertEqual(self.paths("~/one/Shared"), ["/Users/example/one/Shared"])
 
-    def test_a_trailing_slash_and_dots_and_tilde(self):
-        self.assertEqual(self.one(str(self.r1 / "Shared") + "/"), ["Shared"])
-        self.assertEqual(self.one(str(self.r1 / "Shared" / ".." / "Shared")), ["Shared"])
-        self.assertEqual(self.one("~/one/Shared"), ["Shared"])
-
-    def test_a_link_to_a_root_resolves(self):
-        self.assertEqual(self.one(str(self.base / "link" / "Other")), [str(self.r2 / "Other")])
-
-    def test_the_name_as_the_volume_holds_it(self):
-        # Shared typed in another letter case names the same folder on a case-insensitive volume.
-        if not (self.r1 / "SHARED").exists():
-            self.skipTest("a case-sensitive volume")
-        self.assertEqual(self.one(str(self.r1 / "SHARED")), ["Shared"])
-
-    def test_a_folder_holding_roots_is_accepted(self):
-        self.assertEqual(self.one(str(self.base)), [".", str(self.r2)])
-
-    def test_a_folder_under_no_root_is_refused(self):
-        with self.assertRaises(C.FolderRefused) as cm:
-            self.one(str(self.base / "elsewhere"))
-        self.assertIn("not a root", str(cm.exception))
-        self.assertTrue(issubclass(C.FolderRefused, ValueError))
-
-    def test_two_folders_join(self):
-        self.assertEqual(cmd_search.resolve_in([str(self.r1 / "Shared"), str(self.r2 / "Other")]),
-                         ["Shared", str(self.r2 / "Other")])
-
-    def test_a_folder_link_inside_a_root_gives_both_readings(self):
-        # The files walk skips folder links and stores the documents under the real folder; a document that was
-        # reached by the link's name (an older walk) is under the link's: both are asked for.
-        (self.r1 / "Real" / "sub").mkdir(parents=True)
-        (self.r1 / "Link").symlink_to(self.r1 / "Real")
-        self.assertEqual(self.one(str(self.r1 / "Link")), ["Link", "Real"])
-        self.assertEqual(self.one(str(self.r1 / "Link" / "sub")), ["Link/sub", "Real/sub"])
-        self.assertEqual(self.one(str(self.r1 / "Real")), ["Real"])
-
-    def test_a_later_root_that_is_the_filesystem_root_has_no_double_slash(self):
-        with mock.patch.object(C, "ROOT_PATHS", (self.r1, Path("/"))):
-            self.assertEqual(self.one("/usr/bin"), ["/usr/bin"])
-            self.assertEqual(self.one("/"), [".", "/"])
-
-    def test_an_nfd_typed_folder_is_stored_nfc(self):
+    def test_nfd_is_sent_nfc_and_repeats_are_dropped_in_order(self):
         import unicodedata as U
-        for name in ("Året", "Møter", "Café ø"):
-            (self.r1 / name).mkdir()
-            nfd = U.normalize("NFD", name)
-            self.assertEqual(self.one(str(self.r1 / nfd)), [U.normalize("NFC", name)], name)
-            self.assertEqual(self.one(str(self.r1 / name)), [U.normalize("NFC", name)], name)
+        self.assertEqual(self.paths("/x/" + U.normalize("NFD", "Året"), "/y", "/x/Året/", "/y"),
+                         ["/x/" + U.normalize("NFC", "Året"), "/y"])
+
+    def test_an_empty_or_blank_folder_is_a_usage_error(self):
+        for bad in ("", "   "):
+            with self.assertRaises(ValueError) as cm:
+                self.paths(bad)
+            self.assertEqual(str(cm.exception), "--in takes a folder")
+
+    def test_nothing_is_stat_ed(self):
+        seen = []
+        real = os.stat
+        with mock.patch("os.stat", lambda p, *a, **k: seen.append(str(p)) or real(p, *a, **k)):
+            self.paths("/Users/example/nowhere/deep")
+        self.assertEqual([x for x in seen if "nowhere" in x], [])
 
 
 class TestOlderServer(unittest.TestCase):
@@ -242,7 +207,7 @@ class TestOlderServer(unittest.TestCase):
         return rc, out.getvalue(), err.getvalue(), asked, gone
 
     def test_a_server_that_answers_on_old_code_once_is_asked_again(self):
-        new = dict(self.OLD, results=[{"doc_id": "file:new"}], paths=["Shared"])
+        new = dict(self.OLD, results=[{"doc_id": "file:new"}], paths=[str(self.base / "one" / "Shared")])
         rc, out, err, asked, gone = self.search_twice([self.OLD, new], "--in", str(self.base / "one" / "Shared"))
         self.assertEqual(rc, cmd_search.EXIT_OK, err)
         self.assertIn("shown file:new", out)
@@ -260,7 +225,7 @@ class TestOlderServer(unittest.TestCase):
         self.assertEqual(rc, cmd_search.EXIT_SERVER, err)
 
     def test_an_answer_confirming_the_folders_is_shown(self):
-        rc, out, err = self.search(dict(self.OLD, paths=["Shared"]), "--in", str(self.base / "one" / "Shared"))
+        rc, out, err = self.search(dict(self.OLD, paths=[str(self.base / "one" / "Shared")]), "--in", str(self.base / "one" / "Shared"))
         self.assertEqual((rc, out.strip()), (cmd_search.EXIT_OK, "shown"), err)
 
     def test_without_in_the_confirmation_is_not_needed(self):
@@ -288,22 +253,27 @@ class TestServerChecksPaths(unittest.TestCase):
 
     def test_the_folders_are_made_nfc(self):
         import unicodedata as U
-        err, req = self.check([U.normalize("NFD", "Året"), "/x/Møter"])
+        err, req = self.check(["/x/" + U.normalize("NFD", "Året"), "/x/Møter"])
         self.assertIsNone(err)
-        self.assertEqual(req["scope"]["paths"], [U.normalize("NFC", "Året"), "/x/Møter"])
+        self.assertEqual(req["scope"]["paths"], ["/x/" + U.normalize("NFC", "Året"), "/x/Møter"])
 
-    def test_a_folder_named_with_spaces_only_is_accepted(self):
-        err, req = self.check(["  "])
+    def test_a_folder_named_with_spaces_only_below_the_root_is_accepted(self):
+        err, req = self.check(["/  "])
         self.assertIsNone(err)
-        self.assertEqual(req["scope"]["paths"], ["  "])
+        self.assertEqual(req["scope"]["paths"], ["/  "])
+
+    def test_the_folders_are_kept_as_sent_not_normalised(self):
+        err, req = self.check(["/x/Shared/", "/x/a/../b"])
+        self.assertIsNone(err)
+        self.assertEqual(req["scope"]["paths"], ["/x/Shared/", "/x/a/../b"])
 
     def test_a_scope_sent_as_a_json_string_is_checked_too(self):
         import unicodedata as U
         req = {"op": "search", "scope": json.dumps({"paths": [""]})}
         self.assertEqual(self.srv._check_scope(req)["error"], "bad-request")
-        req = {"op": "search", "scope": json.dumps({"paths": [U.normalize("NFD", "Året")]})}
+        req = {"op": "search", "scope": json.dumps({"paths": ["/x/" + U.normalize("NFD", "Året")]})}
         self.assertIsNone(self.srv._check_scope(req))
-        self.assertEqual(req["scope"], {"paths": [U.normalize("NFC", "Året")]})
+        self.assertEqual(req["scope"], {"paths": ["/x/" + U.normalize("NFC", "Året")]})
         for bad in ("[1]", "3", "not json", '"x"', "null"):
             self.assertEqual(self.srv._check_scope({"scope": bad})["error"], "bad-request", bad)
         self.assertEqual(self.srv._check_scope({"scope": b'{"paths": [""]}'})["error"], "bad-request")
@@ -469,7 +439,7 @@ class TestEndToEnd(unittest.TestCase):
         self.assertNotIn("‮", r.stderr)
         self.assertIn("\\u202e", r.stderr)
 
-    def test_a_folder_under_no_root_exits_5(self):
+    def test_a_folder_under_no_root_is_refused_exit_5(self):
         (self.base / "elsewhere").mkdir(exist_ok=True)
         r = self.cli("search", "quokka", "--exact", "--no-log", "--in", str(self.base / "elsewhere"))
         self.assertEqual(r.returncode, 5, r.stderr)
@@ -479,6 +449,275 @@ class TestEndToEnd(unittest.TestCase):
         r = self.cli("search", "quokka", "--exact", "--no-log", "--in", "~/nowhere")
         self.assertEqual(r.returncode, 5)               # the home is under no root
         self.assertIn(str(self.home / "nowhere"), r.stderr)
+
+
+FOLDER_WORDS = "heron lantern"
+
+
+class InProcess(unittest.TestCase):
+    """The server in this process (dispatch, as a peer's request arrives), over the invented index of
+    _query_api_checks and a root of its own; `mode` fast and full run as exact on a profile with no embedder."""
+
+    OWNER = Q.OWNER
+
+    def setUp(self):
+        Q.wipe_home()
+        Q.build_index()
+        self.base = Path(os.path.realpath(tempfile.mkdtemp(prefix="hf-in-ip-", dir="/tmp")))
+        self.addCleanup(shutil.rmtree, str(self.base), True)
+        self.one = self.base / "one"
+        (self.one / "Shared Notes").mkdir(parents=True)
+        for p in (mock.patch.object(C, "ROOT_PATHS", (self.one,)), mock.patch.object(C, "FIRST_ROOT", self.one),
+                  mock.patch.object(server, "exact_only_profile", lambda: True)):
+            p.start()
+            self.addCleanup(p.stop)
+        db = C.open_index()
+        Q.add_doc(db, "file:Shared Notes/a.md", "file", "a.md", ["File: Shared Notes/a.md › \nthe heron lantern recipe"],
+                  path="Shared Notes/a.md", extra={"ext": "md"})
+        Q.add_doc(db, "file:Shared Notes Private/b.md", "file", "b.md",
+                  ["File: Shared Notes Private/b.md › \nthe heron lantern private recipe"],
+                  path="Shared Notes Private/b.md", extra={"ext": "md"})
+        db.commit()
+        db.close()
+        self.srv = server.Server("bind", None, None, 600, 5, 0, 0)
+
+    def ask(self, folders, mode="exact", peer=None, **extra):
+        req = {"v": 1, "op": "search", "query": FOLDER_WORDS, "mode": mode, "k": 10, "asker": "test",
+               "initiator": "unknown", "scope": {"sources": ["file"], "paths": folders}}
+        req.update(extra)
+        return json.loads(json.dumps(self.srv.dispatch(json.loads(json.dumps(req)),
+                                                       self.OWNER if peer is None else peer)))
+
+    def ids(self, r):
+        self.assertTrue(r["ok"], r)
+        return sorted(x["doc_id"] for x in r["results"])
+
+    def test_a_relative_folder_is_bad_request(self):
+        for mode in ("exact", "fast", "full"):
+            for bad in ("Shared Notes", ".", "./x", "a/../b"):
+                r = self.ask([bad], mode)
+                self.assertEqual((r["ok"], r["error"]), (False, "bad-request"), (mode, bad, r))
+                self.assertEqual(r["detail"], "scope.paths takes absolute folders")
+
+    def test_a_tilde_folder_is_bad_request(self):
+        for mode in ("exact", "fast", "full"):
+            r = self.ask(["~/Shared Notes"], mode)
+            self.assertEqual((r["ok"], r["error"]), (False, "bad-request"), (mode, r))
+            r = self.ask([str(self.one / "Shared Notes"), "~"], mode)
+            self.assertEqual(r["error"], "bad-request", r)
+
+    def test_65_folders_are_bad_request(self):
+        many = ["/x/f%d" % i for i in range(65)]
+        for mode in ("exact", "fast", "full"):
+            r = self.ask(many, mode)
+            self.assertEqual((r["ok"], r["error"]), (False, "bad-request"), (mode, r))
+            self.assertIn("64", r["detail"])
+        self.assertIsNone(self.srv._check_scope({"scope": {"paths": many[:64]}}))
+        self.assertEqual(self.srv._check_scope({"scope": {"paths": many}})["error"], "bad-request")
+        # 65 is refused before anything is resolved
+        with mock.patch("hayfind.infolder.resolve", side_effect=AssertionError("resolved")):
+            self.assertEqual(self.ask(many)["error"], "bad-request")
+
+    def test_64_folders_are_judged_not_bad_request(self):
+        r = self.ask([str(self.one / "Shared Notes")] + [str(self.one / ("f%d" % i)) for i in range(63)])
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(self.ids(r), ["file:Shared Notes/a.md"])
+
+    def test_the_answer_echoes_the_folders_as_sent(self):
+        sent = [str(self.one / "Shared Notes") + "/", str(self.one / "x" / ".." / "Shared Notes")]   # not normalised
+        for mode in ("exact", "fast", "full"):
+            r = self.ask(sent, mode)
+            self.assertTrue(r["ok"], r)
+            self.assertEqual(r["paths"], sent, mode)
+            self.assertEqual(self.ids(r), ["file:Shared Notes/a.md"], mode)
+        self.assertEqual(self.ask([], "exact")["paths"], [])
+        self.assertEqual(self.ids(self.ask([])), ["file:Shared Notes Private/b.md", "file:Shared Notes/a.md"])
+
+    def test_the_answer_echoes_the_folders_as_sent_on_the_fallback_path(self):
+        sent = [str(self.one / "Shared Notes") + "/"]
+        with mock.patch.object(server, "exact_only_profile", lambda: False), \
+                mock.patch.object(self.srv, "venv_handover", lambda: None), \
+                mock.patch.object(self.srv, "no_vectors_why", lambda: "no vectors here"):
+            r = self.ask(sent, "full", fallback_exact=True)
+        self.assertEqual((r["ok"], r["mode_used"], r["paths"]), (True, "exact", sent), r)
+        self.assertEqual(self.ids(r), ["file:Shared Notes/a.md"])
+
+    def test_a_folder_under_no_root_is_refused_with_its_detail_for_everyone(self):
+        out = str(self.base / "elsewhere")
+        for peer in (self.OWNER, Q.OTHER):
+            for mode in ("exact", "fast", "full"):
+                r = self.ask([out], mode, peer=peer)
+                self.assertEqual((r["ok"], r["error"]), (False, "refused"), (peer, mode, r))
+                self.assertIn("is not a root, not inside one and holds none", r["detail"])
+                self.assertIn(str(self.one), r["detail"])
+
+    def make_store(self):
+        store = Path(guard.HOME_DIR) / ".ssh"
+        if not store.exists():
+            store.mkdir()
+            self.addCleanup(shutil.rmtree, str(store), True)
+        d = store / "keys"
+        if not d.exists():
+            d.mkdir()
+            self.addCleanup(shutil.rmtree, str(d), True)
+        return d
+
+    def test_a_link_into_a_store_is_refused_with_the_fixed_sentence_for_owner_and_others(self):
+        if not is_temp_home():
+            self.skipTest("the guard's home is not a temp folder")
+        store = self.make_store()
+        (self.one / "Link").symlink_to(store)
+        folder = str(self.one / "Link")
+        want = "--in %s is refused: it leads into a place the guard refuses" % folder
+        for peer in (self.OWNER, Q.OTHER):
+            for mode in ("exact", "fast", "full"):
+                r = self.ask([folder], mode, peer=peer)
+                self.assertEqual((r["ok"], r["error"], r["detail"]), (False, "refused", want), (peer, mode, r))
+                self.assertNotIn(str(store), json.dumps(r))
+                self.assertNotIn(".ssh", json.dumps(r))
+        # the non-owner's answer is what _for_others leaves of it
+        resp = {"ok": False, "error": "refused", "detail": want}
+        self.assertEqual(server._for_others("search", dict(resp)), resp)
+
+    def test_a_respelled_folder_finds_its_documents_in_every_mode(self):
+        typed = str(self.one / "SHARED notes")
+        for fold, want in ((True, ["file:Shared Notes/a.md"]), (False, [])):
+            with mock.patch("hayfind.setup.ignores_case", return_value=fold):
+                for mode in ("exact", "fast", "full"):
+                    r = self.ask([typed], mode)
+                    self.assertEqual(self.ids(r), want, (fold, mode))
+                    self.assertEqual(r["paths"], [typed])
+        with mock.patch("hayfind.setup.ignores_case", return_value=True):          # by meaning, through the mask
+            seen = []
+            mx = mock.Mock(coverage=1.0, index_gen="3", vec_gen="1")
+            mx.top.return_value = ([], [])
+            mx.mask.side_effect = lambda sc: seen.append(list(sc.paths))
+            self.srv.mx, self.srv.emb = mx, mock.Mock()
+            self.srv.emb.encode_queries.return_value = [[0.0]]
+            with mock.patch.object(server, "exact_only_profile", lambda: False), \
+                    mock.patch.object(self.srv, "ensure_embedder", return_value=None), \
+                    mock.patch.object(self.srv, "ensure_matrix", return_value=None), \
+                    mock.patch.object(self.srv, "venv_handover", return_value=None), \
+                    mock.patch.object(self.srv, "no_vectors_why", return_value=None), \
+                    mock.patch.object(server, "M"):
+                try:
+                    self.ask([typed], "fast", log=False)
+                except Exception:                                             # noqa: BLE001: past the mask is no concern
+                    pass
+        self.assertEqual(seen, [["Shared Notes"]])
+
+    def test_a_client_cannot_hand_the_masks_forms(self):
+        folder = str(self.one / "Shared Notes")
+        for field in ("forms", "_forms"):
+            r = self.ask([folder], "exact", **{field: [".", "Shared Notes Private"]})
+            self.assertEqual(self.ids(r), ["file:Shared Notes/a.md"], field)
+            r = self.ask([folder], "fast", **{field: ["."]})
+            self.assertEqual(self.ids(r), ["file:Shared Notes/a.md"], field)
+        # what reaches the two ops is the resolver's, whatever the request says
+        got = []
+        real = server.Server.op_search_exact
+
+        def spy(this, req, **kw):
+            got.append(kw.get("forms"))
+            return real(this, req, **kw)
+        with mock.patch.object(server.Server, "op_search_exact", spy):
+            self.ask([folder], "exact", forms=["."], _forms=["."])
+        self.assertEqual(got, [["Shared Notes"]])
+
+    def test_the_ops_refuse_folders_nobody_resolved(self):
+        req = {"query": FOLDER_WORDS, "scope": {"sources": ["file"], "paths": [str(self.one / "Shared Notes")]}}
+        for forms in (None, []):
+            for op in (self.srv.op_search_exact, self.srv.op_search):
+                r = op(dict(req), forms=forms)
+                self.assertEqual((r["ok"], r["error"]), (False, "refused"), (op, forms, r))
+        r = self.srv.op_search_exact(dict(req, forms=["."], _forms=["."]))        # a request field is no forms
+        self.assertEqual(r["error"], "refused")
+
+    def test_the_log_row_keeps_the_folders_as_asked_and_no_first_root(self):
+        sent = [str(self.one / "Shared Notes") + "/", str(self.one / "x" / ".." / "Shared Notes")]
+        r = self.ask(sent, "exact", log=True)
+        self.assertTrue(r["ok"], r)
+        db = searchlog.open_log(readonly=True)
+        try:
+            text = db.execute("SELECT scope FROM searches WHERE search_id=?", (r["search_id"],)).fetchone()[0]
+        finally:
+            db.close()
+        logged = json.loads(text)
+        self.assertEqual(logged["paths"], sent)
+        self.assertNotIn("first_root", logged)
+        self.assertEqual(text, C.Scope(sources=["file"], paths=sent).to_json())
+        self.assertFalse(hasattr(server, "logged_scope"))
+
+
+def is_temp_home():
+    from _harness import is_temp
+    return is_temp(guard.HOME_DIR)
+
+
+class TestNoSuchFolderNote(unittest.TestCase):
+    """The note is said after the final ok answer only, for each folder sent that isn't a folder now."""
+
+    def setUp(self):
+        self.base = Path(os.path.realpath(tempfile.mkdtemp(prefix="hf-in-note-", dir="/tmp")))
+        self.addCleanup(shutil.rmtree, str(self.base), True)
+        (self.base / "there").mkdir()
+        idx = C.P.index_db
+        if not idx.exists():
+            idx.parent.mkdir(parents=True, exist_ok=True)
+            idx.write_bytes(b"")
+            self.addCleanup(lambda: idx.unlink() if idx.exists() else None)
+
+    def run_search(self, answers, *folders):
+        handlers = {}
+        args = ["search", "quokka", "--no-log"]
+        for f in folders:
+            args += ["--in", str(f)]
+        a = cli.parser(handlers).parse_args(args)
+        out, err, asked = io.StringIO(), io.StringIO(), []
+
+        def request(op, **kw):
+            asked.append(kw)
+            return dict(answers[min(len(asked), len(answers)) - 1])
+        with mock.patch.object(client, "request", request), \
+                mock.patch.object(client, "wait_server_gone", lambda *x, **k: True), \
+                mock.patch.object(client, "format_results", lambda resp, j: "shown"), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                rc = handlers["search"](a)
+            except SystemExit as e:
+                rc = e.code
+        return rc, out.getvalue(), err.getvalue(), asked
+
+    def test_the_no_such_folder_note_comes_after_an_ok_answer_only(self):
+        gone, there = self.base / "gone", self.base / "there"
+        ok = {"ok": True, "results": [{"doc_id": "file:x"}], "notes": [], "mode_used": "exact", "paths": [str(gone), str(there)]}
+        rc, out, err, asked = self.run_search([ok], gone, there)
+        self.assertEqual(rc, cmd_search.EXIT_OK, err)
+        self.assertEqual(err.count("note: --in "), 1, err)
+        self.assertIn("note: --in %s: no such folder now; searching what the index holds under it" % gone, err)
+        self.assertLess(err.index("note:"), len(err))
+        # a refusal: exit 5 with the detail, and no note
+        refused = {"ok": False, "error": "refused", "detail": "--in %s is not a root, not inside one and holds none (roots: r)" % gone}
+        rc, out, err, asked = self.run_search([refused], gone, there)
+        self.assertEqual(rc, cmd_search.EXIT_REFUSED, err)
+        self.assertIn("is not a root, not inside one and holds none", err)
+        self.assertNotIn("no such folder", err)
+        self.assertNotIn("shown", out)
+        # an older server's answer, then the right one: one note, after the second
+        old = {"ok": True, "results": [{"doc_id": "file:x"}], "notes": [], "mode_used": "exact"}
+        rc, out, err, asked = self.run_search([old, ok], gone, there)
+        self.assertEqual((rc, len(asked), err.count("note: --in ")), (cmd_search.EXIT_OK, 2, 1), err)
+        self.assertGreater(err.index("note: --in"), err.index("older code"))
+        # an older server that never answers right: exit 4, no note
+        rc, out, err, asked = self.run_search([old, old], gone, there)
+        self.assertEqual(rc, cmd_search.EXIT_SERVER, err)
+        self.assertNotIn("no such folder", err)
+
+    def test_the_request_carries_the_normalised_absolute_folders(self):
+        folder = self.base / "there" / ".." / "there"
+        ok = {"ok": True, "results": [], "notes": [], "mode_used": "exact", "paths": [str(self.base / "there")]}
+        rc, out, err, asked = self.run_search([ok], str(folder) + "/", folder)
+        self.assertEqual(asked[0]["scope"]["paths"], [str(self.base / "there")])
 
 
 class TestScopeFromJsonStrictness(unittest.TestCase):

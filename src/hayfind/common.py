@@ -716,10 +716,6 @@ from hayfind.schema import SCHEMA_VERSION, SCHEMA, _migrate, meta_get, meta_set,
 IN_FIRST_ROOT = "."        # a Scope.paths entry for the whole first root, whose documents' paths are relative
 
 
-class FolderRefused(ValueError):
-    """An --in folder that is not a root, not inside one and holds none: refused, like a --ws matching nothing."""
-
-
 def in_folder_hit(path, folders):
     """True when a files document's `path` (as documents.path holds it: relative to the first root, or the absolute
     path of a later root's file) is one of `folders` (Scope.paths entries) or lies below it. Whole path parts: a
