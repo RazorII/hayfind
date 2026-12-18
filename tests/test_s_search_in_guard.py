@@ -180,6 +180,10 @@ class TestMissingFolderNote(Base):
         (self.r1 / "Shared").mkdir()
         self.assertNotIn("no such folder", self.run_search(self.r1 / "Shared")[1])
 
+    def test_an_existing_file_is_not_noted(self):
+        (self.r1 / "a.md").write_text("quokka\n", encoding="utf-8")     # --in naming a file: that one document
+        self.assertNotIn("no such folder", self.run_search(self.r1 / "a.md")[1])
+
 
 class TestCase(Base):
     def setUp(self):

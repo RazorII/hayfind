@@ -288,14 +288,15 @@ def gpu_holder():
 
 
 def _folder_exists(folder):
-    """Whether the --in folder is there now, asked of the path resolve_in judged (as it normalises and resolves it:
-    guard._resolve), never of the string as typed: the kernel follows a link before a `..`, so `<root>/lnk/../x`
-    typed would stat inside whatever `lnk` points to, a credential store among them. A folder the guard refuses
-    has been refused by resolve_in already: nothing is stat'ed, nothing more is said."""
+    """Whether the --in folder is there now (or the file it names: --in on a file searches that one document), asked
+    of the path resolve_in judged (as it normalises and resolves it: guard._resolve), never of the string as typed:
+    the kernel follows a link before a `..`, so `<root>/lnk/../x` typed would stat inside whatever `lnk` points to,
+    a credential store among them. A folder the guard refuses has been refused by resolve_in already: nothing is
+    stat'ed, nothing more is said."""
     from hayfind import guard as G
     p = os.path.normpath(os.path.abspath(C.nfc(os.path.expanduser(str(folder)))))
     try:
-        return os.path.isdir(G._resolve(p, is_dir=True))
+        return os.path.exists(G._resolve(p, is_dir=True))
     except G.Refused:
         return True
 
