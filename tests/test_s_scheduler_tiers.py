@@ -6,6 +6,9 @@ state home's vec/ folder:
 - a recorded space of a bigger model than the profile's embedder is the main space, sets the heavy floor (its
   measured indexing peak plus the margin), and the profile's embedder is the new space a heavy tick builds after it;
 - a stranger's default profile with nothing built is a first build, which waits for a heavy tick;
+- a first build waits for the indexing peak of the embedder `profile set-tier` wrote for the Mac's memory
+  (F2LLM-v2-0.6B under 16 GiB, voyage-4-nano from 16), and a profile that names F2LLM-v2-0.6B keeps that peak on
+  any memory;
 - tier 0 loads nothing and needs only the margin free;
 - why a light tick embeds with `--model main` and never a model's key: when the new space shares main's key (the
   same embedder in another dtype), embed resolves the key to the new space, `main` to the recorded one and `next`
@@ -23,7 +26,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from _harness import SRC, require_temp_home
+from _harness import LIBEXEC, SRC, require_temp_home
 
 os.environ.setdefault("HAYFIND_FAKE_MODELS", "1")
 require_temp_home("test_s_scheduler_tiers")
@@ -34,6 +37,7 @@ from hayfind import tiers                # noqa: E402
 
 PY = "/usr/bin/python3"
 SMALL = "f2llm-v2-0.6b"
+VOYAGE = "voyage-4-nano"                 # tier small's embedder from 16 GiB; SMALL's below
 LARGE = "nemotron3-8b"
 
 # embed's own resolution of a run's --model, with the rows' real locks (nothing is loaded): a space of SMALL
@@ -117,6 +121,48 @@ class TestTheRealSelection(unittest.TestCase):
         self.assertAlmostEqual(res["readings"]["floor_gib"], tiers.index_peak_gib(SMALL) + SC.HEAVY_MARGIN_GIB)
         res = self.tick(HAYFIND_FAKE_IDLE="5")
         self.assertEqual((res["state"], res["first_build"]), ("light", 1))
+
+    def set_tier(self, word, gib):
+        """`hayfind profile set-tier WORD` without --embedder, as the CLI runs it, on a Mac with `gib` GiB: the
+        embedder it wrote."""
+        r = subprocess.run([PY, "-I", "-B", str(LIBEXEC / "hayfind"), "profile", "set-tier", word, "--json"],
+                           env=self.env(HAYFIND_FAKE_MEMSIZE_GB=gib, HAYFIND_NO_LAUNCHD="1", LANG="en_US.UTF-8",
+                                        PYTHONDONTWRITEBYTECODE="1"),
+                           capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        return json.loads(self.prof.read_text())["models"]["embedder"]
+
+    def test_a_first_build_waits_for_the_peak_of_the_embedder_the_memory_gave(self):
+        small, voyage = tiers.index_peak_gib(SMALL), tiers.index_peak_gib(VOYAGE)
+        self.assertGreater(voyage, small, "the two floors differ, so the test tells them apart")
+        between = (small + voyage) / 2 + SC.HEAVY_MARGIN_GIB       # free enough for one, not the other
+        for gib, word, want in (("8", "auto", SMALL), ("8", "small", SMALL), ("15.99", "small", SMALL),
+                                ("16", "auto", VOYAGE), ("16", "small", VOYAGE), ("23.99", "auto", VOYAGE)):
+            with self.subTest(gib=gib, word=word):
+                shutil.rmtree(str(self.state))
+                self.state.mkdir(mode=0o700)
+                self.profile()
+                self.assertEqual(self.set_tier(word, gib), want)
+                res = self.tick(HAYFIND_FAKE_MEMSIZE_GB=gib)
+                self.assertEqual((res["state"], res["main_model"], res["next_model"], res["first_build"]),
+                                 ("heavy", want, SC.NO_MODEL, 1))
+                self.assertAlmostEqual(res["readings"]["floor_gib"], tiers.index_peak_gib(want) + SC.HEAVY_MARGIN_GIB)
+                self.assertTrue(res["readings"]["floor_note"].startswith(want + " "), res["readings"]["floor_note"])
+                res = self.tick(HAYFIND_FAKE_MEMSIZE_GB=gib, HAYFIND_FAKE_FREE_GIB=between)
+                self.assertEqual(res["state"], "heavy" if want == SMALL else "light")
+                if want == VOYAGE:
+                    self.assertEqual(res["reason"], "memory")
+
+    def test_a_profile_that_names_its_embedder_keeps_its_peak_on_any_memory(self):
+        self.profile(tier="small", models={"embedder": SMALL})
+        before = self.prof.read_bytes()
+        for gib in ("8", "16", "23.99", "64"):
+            with self.subTest(gib=gib):
+                res = self.tick(HAYFIND_FAKE_MEMSIZE_GB=gib)
+                self.assertEqual((res["state"], res["main_model"], res["next_model"], res["first_build"]),
+                                 ("heavy", SMALL, SC.NO_MODEL, 1))
+                self.assertAlmostEqual(res["readings"]["floor_gib"], tiers.index_peak_gib(SMALL) + SC.HEAVY_MARGIN_GIB)
+        self.assertEqual(self.prof.read_bytes(), before, "the tick reads the profile, never writes it")
 
     def test_tier_zero_loads_nothing(self):
         self.profile(tier="exact")
