@@ -69,7 +69,7 @@ case "$1" in
 esac
 '''
 SMALL = "voyage-4-nano"             # tier 1's embedder on the 16 GiB Mac these tests stand in for
-SMALL_8 = "f2llm-v2-0.6b"            # and under 16 GiB
+SMALL_8 = "f2llm-v2-0.6b"            # and under 12 GiB
 LARGE, RERANK = "nemotron3-8b", "nemotron35-rerank-8b"
 # In a child with a given environment: whether the weights of the profile's main model are there
 # (models.weights_present), and client.spawn_env() (the environment a direct server gets).
@@ -145,7 +145,7 @@ class TestTheModelsStep(unittest.TestCase):
         self.assertEqual([c[0] for c in w.hub_calls()], ["resolve"])
         self.assertIn("there already", r.stdout)
 
-    def test_tier_1_under_16_gib_downloads_the_other_embedder(self):
+    def test_tier_1_under_12_gib_downloads_the_other_embedder(self):
         w = self.w
         r = w.setup("--no-deploy", "--models", HAYFIND_FAKE_MEMSIZE_GB="8")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

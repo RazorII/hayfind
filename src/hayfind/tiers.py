@@ -206,7 +206,7 @@ def pick(memsize_bytes):
 def embedder_for(tier, memsize_bytes):
     """(embedder, options): the embedder a new profile on `tier` (its number or name, as tier_of takes it) gets
     on a Mac with `memsize_bytes` of memory, and the other embedders the tier offers (set-tier's --embedder).
-    From the tier's embedder_from.min_memsize_gib up (GiB as pick() counts them, so exactly 16 GiB reaches 16)
+    From the tier's embedder_from.min_memsize_gib up (GiB as pick() counts them, so exactly 12 GiB reaches 12)
     that is embedder_from's embedder; below it, without an embedder_from, or when the memory can't be read, the
     tier's own. The tier offers the same embedders either way. Tier 0: (None, []). ValueError for no such tier.
     The one answer to "which embedder does a new tier-N profile get here": setup (through pick) and set-tier

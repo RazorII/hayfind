@@ -22,11 +22,11 @@
    "min_memsize_gib": 0,
    "embedder": "f2llm-v2-0.6b",
    "embedder_options": ["voyage-4-nano"],
-   "embedder_from": {"min_memsize_gib": 16, "embedder": "voyage-4-nano"},
+   "embedder_from": {"min_memsize_gib": 12, "embedder": "voyage-4-nano"},
    "reranker": null,
    "dtype": "float16",
    "reranker_min_free_gib": null,
-   "note": "Under 24 GiB. F2LLM-v2-0.6B is the default under 16 GiB and voyage-4-nano from 16 GiB; each is the other's option. float16 because bfloat16 is slow on an M1 (float16 ran 1.7 times faster there, with vectors at cosine 0.998 or more to bfloat16's); setup's timing probe may still choose bfloat16 where it runs as fast."
+   "note": "Under 24 GiB. F2LLM-v2-0.6B is the default under 12 GiB and voyage-4-nano from 12 GiB; each is the other's option. float16 because bfloat16 is slow on an M1 (float16 ran 1.7 times faster there, with vectors at cosine 0.998 or more to bfloat16's); setup's timing probe may still choose bfloat16 where it runs as fast."
   },
   {
    "tier": 2,

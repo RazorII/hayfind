@@ -7,9 +7,9 @@
   the exact tier writes only the tier; --dry-run writes nothing; a challenger equal to the new embedder goes;
   a missing named profile is refused, a missing default one is made (0600). Usage errors exit 2.
 - Tier small's embedder by memory: without --embedder, set-tier small (and auto) writes F2LLM-v2-0.6B on an
-  8 GiB Mac and voyage-4-nano on a 16 GiB one, as setup does; --embedder writes either on both. A profile that
-  names F2LLM-v2-0.6B on a 16 GiB Mac keeps it: models show and status leave it as it is, and only set-tier
-  changes it, saying so, with the new space built beside the old one.
+  8 GiB Mac and voyage-4-nano from 12 GiB (a 16 GiB one too), as setup does; --embedder writes either on both.
+  A profile that names F2LLM-v2-0.6B on a 16 GiB Mac keeps it: models show and status leave it as it is, and
+  only set-tier changes it, saying so, with the new space built beside the old one.
 - It builds beside, never in place, and never moves searches to an incomplete space: the space searches use is
   recorded first (vec/main.json) when it holds vectors, complete or not, so after the change it is still `main`,
   the new embedder is `next`, and the old folder is untouched (every file's bytes) while no folder of the new one
@@ -40,7 +40,7 @@ require_temp_home("test_s_cmd_tier")
 
 PY = "/usr/bin/python3"
 RERANK = "nemotron35-rerank-8b"
-SMALL_8, SMALL_16 = "f2llm-v2-0.6b", "voyage-4-nano"   # tier small's embedder on an 8 GiB Mac, and on a 16 GiB one
+SMALL_8, SMALL_16 = "f2llm-v2-0.6b", "voyage-4-nano"   # tier small's embedder on an 8 GiB Mac, and from 12 GiB
 OWNER_SHAPED = {"contract": "profile", "contract_version": 1, "tier": "large",
                 "models": {"embedder": "nemotron3-8b", "challenger": "f2llm-v2-4b", "reranker": RERANK},
                 "memory": {"reranker_min_free_gib": 24}, "tags": {"depth": 2}, "roots": ["/tmp/nowhere-x"]}
@@ -250,8 +250,8 @@ class TestTierSmallByMemory(Base):
         return json.loads(profile.read_text(encoding="utf-8"))["models"]["embedder"]
 
     def test_without_the_option_the_memory_decides(self):
-        for gib, want, other in (("8", SMALL_8, SMALL_16), ("15.99", SMALL_8, SMALL_16), ("16", SMALL_16, SMALL_8),
-                                 ("23.99", SMALL_16, SMALL_8), ("64", SMALL_16, SMALL_8)):
+        for gib, want, other in (("8", SMALL_8, SMALL_16), ("11.99", SMALL_8, SMALL_16), ("12", SMALL_16, SMALL_8),
+                                 ("16", SMALL_16, SMALL_8), ("23.99", SMALL_16, SMALL_8), ("64", SMALL_16, SMALL_8)):
             for word in ("small", "1") + (("auto",) if float(gib) < 24 else ()):
                 with self.subTest(gib=gib, word=word):
                     p = self.w.write_profile({"contract": "profile", "contract_version": 1, "tier": "large",
