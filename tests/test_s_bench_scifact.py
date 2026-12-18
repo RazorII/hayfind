@@ -1502,7 +1502,6 @@ PINNED_OPTIONS = {
             ("idle_wait", ["--idle-wait"], 60.0, False, "_StoreAction", None, "float", None),
             ("sensors", ["--sensors"], None, False, "_StoreAction", None, None, None),
             ("sensors_label", ["--sensors-label"], None, False, "_StoreAction", None, None, None),
-            ("ambient", ["--ambient"], None, False, "_StoreAction", None, None, None),
             ("gate", ["--gate"], 5400.0, False, "_StoreAction", None, "float", None),
             ("no_conditions", ["--no-conditions"], False, False, "_StoreTrueAction", None, None, 0),
             ("dry_run", ["--dry-run"], False, False, "_StoreTrueAction", None, None, 0)],

@@ -9,7 +9,7 @@ Why the set is made up, what that gives and what it can't show: docs/benchmarks.
                                             --label NAME --out DIR
                                             (--wheel FILE | --fake-models --hayfind-src DIR --venv-python FILE)
                                             [--gpu-lock-dir DIR --share-gpu-lock]
-                                            [--sensors CMD --sensors-label TEXT] [--ambient CMD] [--gate S]
+                                            [--sensors CMD --sensors-label TEXT] [--gate S]
                                             [--no-conditions]
     python3 scripts/bench_files.py compare  RESULT.json|SET.json ...
     python3 scripts/bench_files.py grade    DIR ANSWERS.jsonl
@@ -91,15 +91,15 @@ pressure, CPU, load, and none of Apple's heavy background jobs running), then sa
 index is built and the questions are asked: CPU and GPU use, load, memory, thermal pressure, other busy processes,
 and with `--sensors` the die temperature, fans and system power (a command printing them, such as
 `python3 scripts/bench_conditions.py macmon`; `--sensors-label` says in words where they come from, and is needed
-unless the command is that built-in reader), with `--ambient` the room's temperature at the start and end. The
-hayfind server the run's commands start belongs to the run: the client starts it in its own session, so it is
-found by the socket it binds inside the test home (server_pids). result.json gets the block as a published set shows
-it (bench_conditions.public: the date with no time of day, other busy processes as a count, the room as a
-temperature only), and says whether the run was clean: a run that didn't start cool and idle, ran on battery or in
-Low Power Mode, at a low scheduling priority, beside another logged-in account, or shared the Mac with other busy
-processes or Apple's background jobs keeps its figures in the file, but its timed, energy and memory figures don't go
-on the benchmarks page. OUT/conditions-full.json keeps the whole block and OUT/conditions-series.csv every sample.
-`--no-conditions` records none, for a trial run; a run with fake models records none either.
+unless the command is that built-in reader). The hayfind server the run's commands start belongs to the run: the
+client starts it in its own session, so it is found by the socket it binds inside the test home (server_pids).
+result.json gets the block as a published set shows it (bench_conditions.public: the date with no time of day, other
+busy processes as a count; never the ambient field a recorder before 0.1.9 writes), and says whether the run was
+clean: a run that didn't start cool and idle, ran on battery or in Low Power Mode, at a low scheduling priority,
+beside another logged-in account, or shared the Mac with other busy processes or Apple's background jobs keeps its
+figures in the file, but its timed, energy and memory figures don't go on the benchmarks page.
+OUT/conditions-full.json keeps the whole block and OUT/conditions-series.csv every sample. `--no-conditions` records
+none, for a trial run; a run with fake models records none either.
 
 What it never does. It refuses a test home that is the account's home folder, holds it, or lies inside hayfind's
 own state or profile folders, the uv, cache or config folders, ~/Library, ~/Documents, ~/Desktop, ~/Downloads or a
@@ -124,8 +124,8 @@ result.json (contract "hayfind-bench-files", version 1):
     ranks{fast[...], exact[...], fused[...], full[...] or null},
     quality{<phase or fused>{all{mrr, mrr@10, recall@1, recall@5, recall@10}, kind{...}, pair{...}, format{...}}},
     notes[], script_sha256,
-    conditions{schema, recorder_version, machine, setup, start{date, gate}, idle_before, run, ambient, sensors, work,
-               clean, not_clean, published} (bench_conditions.py's block, reduced; only a run that recorded them)
+    conditions{schema, recorder_version, machine, setup, start{date, gate}, idle_before, run, sensors, work, clean,
+               not_clean, published} (bench_conditions.py's block, reduced; only a run that recorded them)
 
 The ranks and groups are in the order of the questions' ids sorted (the SHA-256 of that list is ids_sha256), a
 rank being the right document's place among the first 50 results, or 0, so two runs compare question by
@@ -2168,6 +2168,16 @@ def bench_conditions():
     return mod
 
 
+def published_conditions(block):
+    """bench_conditions.public() of a conditions block, as result.json holds it, without the ambient and
+    ambient_failure fields: a recorder before 0.1.9 writes them in every block ("not recorded" when nothing read the
+    room), and no run file of hayfind's holds anything about the room a run was made in."""
+    out = bench_conditions().public(block)
+    for k in ("ambient", "ambient_failure"):
+        out.pop(k, None)
+    return out
+
+
 def server_pids(*homes):
     """The pids of the hayfind servers started from state folders inside `homes`. The client starts a server in its
     own session and lets it go (client.py), so it is nobody's child; it is found by the direct socket it binds. pgrep
@@ -2533,7 +2543,7 @@ class Runner(object):
         return self.make_recorder()
 
     def make_recorder(self):
-        """The recorder itself, from the options' --sensors, --sensors-label and --ambient."""
+        """The recorder itself, from the options' --sensors and --sensors-label."""
         a = self.a
         bc = bench_conditions()
         sensors = getattr(a, "sensors", None) or os.environ.get(SENSORS_ENV) or None
@@ -2541,7 +2551,7 @@ class Runner(object):
         if sensors and not label and not bc._builtin_macmon(sensors):
             raise CheckFailed("--sensors needs --sensors-label: the words the run file says its temperatures came "
                               "from (the command itself can name a path)")
-        rec = bc.Recorder(interval=2, sensors=sensors, sensors_label=label, ambient=getattr(a, "ambient", None),
+        rec = bc.Recorder(interval=2, sensors=sensors, sensors_label=label,
                           series=str(self.out / "conditions-series.csv"), also=lambda: server_pids(self.th))
         problems = rec.probe()
         if problems:
@@ -2549,11 +2559,11 @@ class Runner(object):
         return rec
 
     def conditions(self, rec):
-        """The block result.json holds: bench_conditions.public() of it, since a published set is made from
+        """The block result.json holds: published_conditions() of it, since a published set is made from
         result.json. The whole block goes to OUT/conditions-full.json, local only like the logs."""
         block = rec.result(work={"documents": self.docs})
         write_json(self.out / "conditions-full.json", block)
-        return bench_conditions().public(block)
+        return published_conditions(block)
 
     # -- the whole run
 
@@ -3040,9 +3050,6 @@ def build_parser():
     p.add_argument("--sensors-label", metavar="TEXT",
                    help="where --sensors' readings come from, in words, for the run file (needed unless --sensors is "
                         "bench_conditions.py's built-in macmon reader)")
-    p.add_argument("--ambient", metavar="CMD",
-                   help="a command printing the room's temperature as JSON ({\"room\", \"temp_c\", "
-                        "\"humidity_pct\"}), read at the start and the end")
     p.add_argument("--gate", type=float, default=COOL_WAIT_S, metavar="S",
                    help="after the install, wait at most this long for the Mac to be cool and idle before timing "
                         "(default %(default)g; a run that starts without it isn't clean)")

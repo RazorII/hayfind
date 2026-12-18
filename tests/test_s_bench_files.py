@@ -1921,11 +1921,11 @@ class TestCommandLine(Script):
         self.assertEqual(sorted(sub.choices), ["combine", "compare", "generate", "grade", "run", "table"])
         run = sub.choices["run"]
         opts = sorted(o for a in run._actions for o in a.option_strings if o.startswith("--"))
-        self.assertEqual(opts, ["--accept-other-data", "--ambient", "--embedder", "--fake-models", "--gate",
-                                "--gpu-lock-dir", "--hayfind-src", "--help", "--hub-from", "--label",
-                                "--no-conditions", "--no-sandbox", "--out", "--python-from", "--sensors",
-                                "--sensors-label", "--share-gpu-lock", "--test-home", "--tier", "--uv",
-                                "--uv-cache-from", "--venv-python", "--wheel"])
+        self.assertEqual(opts, ["--accept-other-data", "--embedder", "--fake-models", "--gate", "--gpu-lock-dir",
+                                "--hayfind-src", "--help", "--hub-from", "--label", "--no-conditions",
+                                "--no-sandbox", "--out", "--python-from", "--sensors", "--sensors-label",
+                                "--share-gpu-lock", "--test-home", "--tier", "--uv", "--uv-cache-from",
+                                "--venv-python", "--wheel"])
         a = run.parse_args(["--test-home", "/tmp/x", "--tier", "small", "--label", "l", "--out", "/tmp/o"])
         self.assertEqual((a.sandbox, a.accept_other_data, a.embedder, a.fake_models, a.share_gpu_lock),
                          (True, False, None, False, False))

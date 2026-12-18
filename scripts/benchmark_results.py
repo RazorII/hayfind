@@ -54,6 +54,10 @@ differs. tests/test_s_benchmark_results.py fails then too.
 Exit codes: 0 done; 1 a check failed; 2 usage; 3 refused for what the file holds. When the benchmark script's
 combine fails or refuses the runs, check passes on its line and its exit code as they are.
 
+No file holds anything about the room a run was made in: check, add and page refuse (exit 3) a file that holds a
+room reader's field (ROOM_FIELDS) at any depth, naming the file and the field, and the page draws no row for the
+room.
+
 Standard library only; Python 3.9 and later (the Mac's /usr/bin/python3 runs it). check and add need git and the
 repository's history.
 """
@@ -758,6 +762,40 @@ def names_in_history(root, ref, folder):
 
 # ------------------------------------------------------------------ the files in docs/benchmarks/
 
+# No run file holds anything about the room a run was made in. These are a room reader's fields: the ambient and
+# ambient_failure that bench_conditions.py 0.1.8 and earlier write in every conditions block ("not recorded" when no
+# reader ran), and the fields such a reader prints. check, add and page refuse a file that holds one at any depth.
+ROOM_FIELDS = ("ambient", "ambient_failure", "room", "temp_c", "humidity_pct")
+# The row bench_conditions.py 0.1.8 and earlier draw for the room in a Test conditions table; the page leaves it out.
+ROOM_ROW = re.compile(r"\|\s*The room\s*\|", re.I)
+
+
+def room_fields(value):
+    """Where the JSON value `value` holds a field of ROOM_FIELDS, at any depth, as sorted dotted paths (a field's own
+    fields aren't listed again). A key from the file shows as _shown() shows a value."""
+    found, stack = [], [("", value)]
+    while stack:
+        at, v = stack.pop()
+        if isinstance(v, dict):
+            for k, x in v.items():
+                here = "%s.%s" % (at, _shown(k)) if at else _shown(k)
+                if k in ROOM_FIELDS:
+                    found.append(here)
+                else:
+                    stack.append((here, x))
+        elif isinstance(v, list):
+            stack.extend(("%s[%d]" % (at, i), x) for i, x in enumerate(v))
+    return sorted(found)
+
+
+def refuse_room(rel, value, where):
+    """Stop (refused, exit 3) when the file `rel`, holding `value`, holds a field of ROOM_FIELDS, naming each and
+    `where` it is to be taken out."""
+    found = room_fields(value)
+    if found:
+        raise refused("%s holds %s: no run file may hold anything about the room a run was made in; take %s out of %s"
+                      % (rel, ", ".join(found), "it" if len(found) == 1 else "them", where))
+
 
 def read_envelope(path):
     """The envelope a file in docs/benchmarks/ holds, or None when it isn't one."""
@@ -788,6 +826,8 @@ def accepted(root):
         for name in sorted(os.listdir(path)):
             frel = "%s/%s" % (rel, name)
             env = read_envelope(os.path.join(path, name))
+            if env is not None:
+                refuse_room(frel, env, "the file")
             if name.startswith(".") or not FILE_NAME.fullmatch(name) or env is None \
                     or os.path.islink(os.path.join(path, name)) or not envelope_ok(entry, env):
                 raise failed("%s isn't a benchmark's file" % frel)
@@ -864,7 +904,8 @@ def render(root):
                     lines += rows("benchmarks/%s/%s" % (b, name), env)
             for name, env in files[b]:
                 if env["result_version"] == v and conditions_of(env) is not None:
-                    lines += conditions_lines(b, "benchmarks/%s/%s" % (b, name), env)
+                    lines += [line for line in conditions_lines(b, "benchmarks/%s/%s" % (b, name), env)
+                              if not ROOM_ROW.match(line)]
     lines += ["", END]
     return "\n".join(lines) + "\n"
 
@@ -1053,6 +1094,7 @@ def check(root, o, say=print):
     [(path in the repository, envelope)]. Stop when it fails."""
     check_options(o)
     name, raw, doc = read_attachment(o.file)
+    refuse_room(name, doc, "each run's result.json and combine again")
     benchmark = kind_of(name, doc)
     spec = BENCHMARKS[benchmark]
     november = benchmark == "scifact" and sha256_of(raw) == NOVEMBER_SET_SHA256

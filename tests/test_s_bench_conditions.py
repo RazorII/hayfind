@@ -47,7 +47,7 @@ MODS = {name: load(name) for name in SCRIPTS}
 
 
 def options(**kw):
-    a = dict(no_conditions=False, fake_models=False, sensors=None, sensors_label=None, ambient=None, gate=0)
+    a = dict(no_conditions=False, fake_models=False, sensors=None, sensors_label=None, gate=0)
     a.update(kw)
     return SimpleNamespace(**a)
 
@@ -196,7 +196,8 @@ class TestTheRecorderIsMade(unittest.TestCase):
                         self.cls(mod).make_recorder(self.runner(mod, options()))
                 self.assertIn("the conditions readers: processes: /bin/ps listed no processes", str(cm.exception))
 
-    def test_the_words_and_the_room_reach_the_recorder(self):
+    def test_the_words_reach_the_recorder_and_nothing_reads_the_room(self):
+        # a recorder before 0.1.9 has a room reader, unset here; 0.1.9 has none at all
         bc = MODS["bench_scifact"].bench_conditions()
         for name in SCRIPTS:
             mod = MODS[name]
@@ -204,9 +205,9 @@ class TestTheRecorderIsMade(unittest.TestCase):
                 with mock.patch.object(mod, "bench_conditions", return_value=bc), \
                         mock.patch.object(bc.Recorder, "probe", return_value=[]):
                     rec = self.cls(mod).make_recorder(self.runner(
-                        mod, options(sensors="/usr/bin/true", sensors_label="a stand-in", ambient="/usr/bin/true")))
-                self.assertEqual((rec.sensors, rec.sensors_label, rec.ambient_cmd),
-                                 ("/usr/bin/true", "a stand-in", "/usr/bin/true"))
+                        mod, options(sensors="/usr/bin/true", sensors_label="a stand-in")))
+                self.assertEqual((rec.sensors, rec.sensors_label, getattr(rec, "ambient_cmd", None),
+                                  getattr(rec, "_read_ambient", None)), ("/usr/bin/true", "a stand-in", None, None))
 
     def test_run_takes_the_flags(self):
         for name in SCRIPTS:
@@ -216,10 +217,11 @@ class TestTheRecorderIsMade(unittest.TestCase):
                 sub = next(a for a in ap._actions if a.__class__.__name__ == "_SubParsersAction")
                 run = sub.choices["run"]
                 got = {a.dest: a.default for a in run._actions}
-                self.assertEqual({k: got.get(k, "missing") for k in ("sensors", "sensors_label", "ambient", "gate",
+                self.assertEqual({k: got.get(k, "missing") for k in ("sensors", "sensors_label", "gate",
                                                                       "no_conditions")},
-                                 {"sensors": None, "sensors_label": None, "ambient": None,
-                                  "gate": mod.COOL_WAIT_S, "no_conditions": False})
+                                 {"sensors": None, "sensors_label": None, "gate": mod.COOL_WAIT_S,
+                                  "no_conditions": False})
+                self.assertNotIn("ambient", got)
 
 
 if __name__ == "__main__":
