@@ -82,7 +82,7 @@ Setup picks a tier from the Mac's memory. The tier decides which model embeds yo
 | Tier | Mac memory | Search by meaning | Peak memory while indexing | Disk for the model |
 |---|---|---|---|---|
 | 0, exact | any | none: exact search only, no model, no extra environment | none | none |
-| 1, small | under 24 GB | F2LLM-v2-0.6B (voyage-4-nano as an option for text mostly not in English) | about 3 GB | about 2.3 GB |
+| 1, small | under 24 GB | F2LLM-v2-0.6B under 16 GB, voyage-4-nano from 16 GB (each is the other's option) | about 3 GB, about 4 GB with voyage-4-nano | about 2.3 GB, about 1.8 GB with voyage-4-nano |
 | 2, medium | 24 to 47 GB | F2LLM-v2-4B | about 12 GB | about 9 GB |
 | 3, large | 48 GB and up | Nemotron-3-Embed-8B, with the Nemotron-3.5-Rerank-8B reranker | about 24 GB, the reranker about 25 GB more | about 34 GB |
 

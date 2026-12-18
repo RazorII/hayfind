@@ -1,14 +1,20 @@
 """tiers.py: the hardware tiers (tiers.json beside this file), the Mac's memory, and which models a profile selects.
 
-    pick(memsize_bytes) -> dict       the tier for a Mac with that much memory (setup's choice)
+    pick(memsize_bytes) -> dict       the tier for a Mac with that much memory (setup's choice), with its embedder
+                                      as embedder_for() gives it
+    embedder_for(tier, memsize_bytes) -> (key, options)
+                                      the embedder a new profile on that tier gets on a Mac with that much memory
     tier_of(name_or_int) -> dict      one tier by number (0-3) or name (exact, small, medium, large)
     index_peak_gib(key) -> float      a model's measured indexing peak in GiB (None: not measured, or no such model)
     select(profile, vec_dir) -> dict  the models a profile selects, and the vector space searches use
     current() -> dict                 select() for this process's profile and state home
 
 A tier is a memory class and the models setup writes for it (embedder, reranker, dtype, the reranker's memory
-floor). What runs is the profile's models.* keys; `hayfind profile set-tier` writes a tier's models into the
-profile. Tier 0 ("exact") runs no model at all: exact search only, no venv.
+floor). A tier's embedder_from, where it has one, moves the default inside the tier: from its min_memsize_gib
+up, a new profile gets embedder_from's embedder (one of the tier's embedder_options) and the tier's own embedder
+is the option; the tier offers the same embedders either way. What runs is the profile's models.* keys, so a
+profile already written keeps its embedder whatever the memory; `hayfind profile set-tier` writes a tier's
+models into the profile. Tier 0 ("exact") runs no model at all: exact search only, no venv.
 
 Changing the embedder never rebuilds a vector space in place, and searches never move to a space that is
 still being built. A vector space is an embedder's key plus its lock (model.json: the row's model, revision,
@@ -72,18 +78,56 @@ def _check(d):
             v = t.get(k)
             if v is not None and (ms.get(v) or {}).get("kind") != k:
                 out.append("tier %d: %s %r is no %s in models" % (t["tier"], k, v, k))
-        for v in t.get("embedder_options") or []:
+        opts = t.get("embedder_options") or []
+        for v in opts:
             if (ms.get(v) or {}).get("kind") != "embedder":
                 out.append("tier %d: option %r is no embedder in models" % (t["tier"], v))
+        if t.get("embedder") is not None and t.get("embedder") in opts:
+            out.append("tier %d: %r is its embedder and one of its options too" % (t["tier"], t["embedder"]))
+        if len(set(opts)) != len(opts):
+            out.append("tier %d: an option is listed twice" % t["tier"])
         if t["tier"] and t.get("dtype") not in DTYPES:
             out.append("tier %d: dtype must be one of %s" % (t["tier"], ", ".join(DTYPES)))
     mins = [t.get("min_memsize_gib") for t in ts[1:]]
-    if ts[0].get("min_memsize_gib") is not None or not all(isinstance(m, (int, float)) for m in mins) \
-            or mins != sorted(mins) or len(set(mins)) != len(mins):
+    mins_ok = ts[0].get("min_memsize_gib") is None and all(isinstance(m, (int, float)) for m in mins) \
+        and mins == sorted(mins) and len(set(mins)) == len(mins)
+    if not mins_ok:
         out.append("min_memsize_gib: null for tier 0, rising numbers for tiers 1 to 3")
+    for t in ts:
+        out += _check_from(t, ts, ms, mins_ok)
     for k, m in ms.items():
         if not isinstance(m, dict) or m.get("kind") not in ("embedder", "reranker"):
             out.append("model %r: kind must be embedder or reranker" % k)
+    return out
+
+
+def _check_from(t, ts, ms, mins_ok):
+    """The problems of tier `t`'s embedder_from: null (or left out), or {min_memsize_gib, embedder} on a tier
+    other than 0 with an embedder, its embedder one of the tier's embedder_options (so it is a known embedder,
+    not the tier's own, and the tier offers the same embedders on either side), its threshold a number inside
+    the tier's memory: above the tier's own min_memsize_gib and below the next tier's."""
+    split = t.get("embedder_from")
+    if split is None:
+        return []
+    where = "tier %d: embedder_from" % t["tier"]
+    if t["tier"] == 0 or not t.get("embedder"):
+        return ["%s on a tier that runs no embedder" % where]
+    if not isinstance(split, dict):
+        return ["%s must be null or an object {min_memsize_gib, embedder}" % where]
+    out = []
+    emb, gib = split.get("embedder"), split.get("min_memsize_gib")
+    if not isinstance(emb, str) or (ms.get(emb) or {}).get("kind") != "embedder":
+        out.append("%s: embedder %r is no embedder in models" % (where, emb))
+    elif emb not in (t.get("embedder_options") or []):
+        out.append("%s: embedder %r is not one of the tier's embedder_options" % (where, emb))
+    if isinstance(gib, bool) or not isinstance(gib, (int, float)) or not math.isfinite(gib):
+        out.append("%s: min_memsize_gib must be a number" % where)
+    elif mins_ok:
+        low = t["min_memsize_gib"]
+        high = ts[t["tier"] + 1]["min_memsize_gib"] if t["tier"] + 1 < len(ts) else None
+        if not (gib > low and (high is None or gib < high)):
+            out.append("%s: min_memsize_gib %g isn't inside the tier's memory (above %g%s)"
+                       % (where, gib, low, ", below %g" % high if high is not None else ""))
     return out
 
 
@@ -120,7 +164,8 @@ def model_info(key):
 
 
 def tier_of(name_or_int):
-    """One tier (a copy) by its number (0-3, or its digit as a string) or its name; ValueError otherwise."""
+    """One tier (a copy) by its number (0-3, or its digit as a string) or its name, as tiers.json has it (its
+    embedder is the one below any embedder_from; embedder_for() gives a Mac's); ValueError otherwise."""
     t = name_or_int
     if isinstance(t, str):
         s = t.strip().lower()
@@ -130,14 +175,21 @@ def tier_of(name_or_int):
     return copy.deepcopy(data()["tiers"][t])
 
 
-def pick(memsize_bytes):
-    """The tier for a Mac with `memsize_bytes` of memory: the highest whose min_memsize_gib it reaches (tier 0
-    is never picked this way). Memory that can't be read gives tier 0, with `why` saying so."""
+def _gib(memsize_bytes):
+    """`memsize_bytes` in GiB; None when it isn't a number above 0."""
     try:
         gib = float(memsize_bytes) / GIB
     except (TypeError, ValueError):
-        gib = None
-    if gib is None or math.isnan(gib) or gib <= 0:
+        return None
+    return None if math.isnan(gib) or gib <= 0 else gib
+
+
+def pick(memsize_bytes):
+    """The tier for a Mac with `memsize_bytes` of memory: the highest whose min_memsize_gib it reaches (tier 0
+    is never picked this way), with embedder and embedder_options as embedder_for() gives them for that memory.
+    Memory that can't be read gives tier 0, with `why` saying so."""
+    gib = _gib(memsize_bytes)
+    if gib is None:
         out = tier_of(0)
         out["why"] = "the Mac's memory can't be read: exact search only"
         return out
@@ -146,8 +198,25 @@ def pick(memsize_bytes):
         if gib >= t["min_memsize_gib"]:
             best = t
     out = copy.deepcopy(best)
+    out["embedder"], out["embedder_options"] = embedder_for(best["tier"], memsize_bytes)
     out["memsize_gib"] = round(gib, 1)
     return out
+
+
+def embedder_for(tier, memsize_bytes):
+    """(embedder, options): the embedder a new profile on `tier` (its number or name, as tier_of takes it) gets
+    on a Mac with `memsize_bytes` of memory, and the other embedders the tier offers (set-tier's --embedder).
+    From the tier's embedder_from.min_memsize_gib up (GiB as pick() counts them, so exactly 16 GiB reaches 16)
+    that is embedder_from's embedder; below it, without an embedder_from, or when the memory can't be read, the
+    tier's own. The tier offers the same embedders either way. Tier 0: (None, []). ValueError for no such tier.
+    The one answer to "which embedder does a new tier-N profile get here": setup (through pick) and set-tier
+    without --embedder ask it; a profile already written keeps the embedder it names."""
+    t = data()["tiers"][tier_of(tier)["tier"]]
+    offered = ([t["embedder"]] if t["embedder"] else []) + list(t["embedder_options"] or [])
+    emb, split, gib = t["embedder"], t.get("embedder_from"), _gib(memsize_bytes)
+    if split and gib is not None and gib >= split["min_memsize_gib"]:
+        emb = split["embedder"]
+    return emb, [k for k in offered if k != emb]
 
 
 def index_peak_gib(model_key):

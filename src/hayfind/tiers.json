@@ -2,7 +2,7 @@
  "contract": "tiers",
  "version": 1,
  "measured": "2026-11-18",
- "about": "The hardware tiers. Setup picks one from the Mac's memory (hw.memsize, in GiB) and writes its models into the profile; `hayfind profile set-tier` changes it later. The profile's models.* keys are what runs; a tier's own values are the defaults setup and set-tier write. Memory figures are GiB (a process's phys_footprint in MiB, divided by 1024): index_peak_gib is the largest footprint seen while indexing in the core's own encode loop (calls of 32 texts at batch 8, padding to 64, a 1,024-token cap), query_gib the footprint of a loaded model answering searches. A model's download is what setup's models step fetches of its pinned revision (models.py's row: the same repository and revision), the files its loader reads, in bytes; `setup --plan` and the step itself show it.",
+ "about": "The hardware tiers. Setup picks one from the Mac's memory (hw.memsize, in GiB) and writes its models into the profile; `hayfind profile set-tier` changes it later. The profile's models.* keys are what runs; a tier's own values are the defaults setup and set-tier write, except that a tier's embedder_from, where it has one, gives the embedder they write from that much memory up, with the tier's own embedder then its option. Memory figures are GiB (a process's phys_footprint in MiB, divided by 1024): index_peak_gib is the largest footprint seen while indexing in the core's own encode loop (calls of 32 texts at batch 8, padding to 64, a 1,024-token cap), query_gib the footprint of a loaded model answering searches. A model's download is what setup's models step fetches of its pinned revision (models.py's row: the same repository and revision), the files its loader reads, in bytes; `setup --plan` and the step itself show it.",
  "tiers": [
   {
    "tier": 0,
@@ -10,6 +10,7 @@
    "min_memsize_gib": null,
    "embedder": null,
    "embedder_options": [],
+   "embedder_from": null,
    "reranker": null,
    "dtype": null,
    "reranker_min_free_gib": null,
@@ -21,10 +22,11 @@
    "min_memsize_gib": 0,
    "embedder": "f2llm-v2-0.6b",
    "embedder_options": ["voyage-4-nano"],
+   "embedder_from": {"min_memsize_gib": 16, "embedder": "voyage-4-nano"},
    "reranker": null,
    "dtype": "float16",
    "reranker_min_free_gib": null,
-   "note": "Under 24 GiB. F2LLM-v2-0.6B is the default: measurably better on file and PDF questions, and the least memory. voyage-4-nano is the option for collections mostly not in English (better in every language pair measured). float16 because bfloat16 is slow on an M1 (float16 ran 1.7 times faster there, with vectors at cosine 0.998 or more to bfloat16's); setup's timing probe may still choose bfloat16 where it runs as fast."
+   "note": "Under 24 GiB. F2LLM-v2-0.6B is the default under 16 GiB and voyage-4-nano from 16 GiB; each is the other's option. float16 because bfloat16 is slow on an M1 (float16 ran 1.7 times faster there, with vectors at cosine 0.998 or more to bfloat16's); setup's timing probe may still choose bfloat16 where it runs as fast."
   },
   {
    "tier": 2,
@@ -32,6 +34,7 @@
    "min_memsize_gib": 24,
    "embedder": "f2llm-v2-4b",
    "embedder_options": [],
+   "embedder_from": null,
    "reranker": null,
    "dtype": "bfloat16",
    "reranker_min_free_gib": null,
@@ -43,6 +46,7 @@
    "min_memsize_gib": 48,
    "embedder": "nemotron3-8b",
    "embedder_options": [],
+   "embedder_from": null,
    "reranker": "nemotron35-rerank-8b",
    "dtype": "bfloat16",
    "reranker_min_free_gib": 24,

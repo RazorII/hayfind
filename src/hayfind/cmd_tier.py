@@ -6,9 +6,10 @@
     models challenger-ready [--json]
 
 set-tier writes a tier (0-3, exact, small, medium or large; auto: the tier for this Mac's memory) and its models
-into the profile in use (HAYFIND_PROFILE, else ~/.config/hayfind/profile.json): models.embedder (the tier's,
-or --embedder, one of the tier's options), models.reranker (the tier's), and drops a models.challenger that
-would equal the new embedder. Every other key is kept as written. It never rebuilds a vector space in place
+into the profile in use (HAYFIND_PROFILE, else ~/.config/hayfind/profile.json): models.embedder (the one
+tiers.embedder_for gives the tier for this Mac's memory, as setup would, or --embedder, one of the others the
+tier offers), models.reranker (the tier's), and drops a models.challenger that would equal the new embedder.
+Every other key is kept as written. It never rebuilds a vector space in place
 and never moves searches to an incomplete space: first it records the space searches use now (vec/main.json)
 if nothing is recorded yet and that space holds vectors, at any coverage (models.keep_main), so searches keep
 it while the embed job (`embed run --model next`) builds the new space in its own folder beside it; the new one
@@ -143,7 +144,8 @@ def set_tier(word, embedder=None, dry_run=False, env=None):
     if str(word).strip().lower() == "auto":
         tier = tiers.pick(tiers.memsize_bytes())
     else:
-        tier = tiers.tier_of(word)
+        tier = tiers.tier_of(word)                            # with the embedder this Mac's memory gives it
+        tier["embedder"], tier["embedder_options"] = tiers.embedder_for(tier["tier"], tiers.memsize_bytes())
     path, named = profile_path(env)
     raw = _read_raw(path, named)
     new, changes = tier_changes(raw, tier, embedder)

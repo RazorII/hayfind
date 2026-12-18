@@ -6,6 +6,10 @@
   the file's mode; a link keeps pointing at the file it names); --embedder takes one of the tier's options only;
   the exact tier writes only the tier; --dry-run writes nothing; a challenger equal to the new embedder goes;
   a missing named profile is refused, a missing default one is made (0600). Usage errors exit 2.
+- Tier small's embedder by memory: without --embedder, set-tier small (and auto) writes F2LLM-v2-0.6B on an
+  8 GiB Mac and voyage-4-nano on a 16 GiB one, as setup does; --embedder writes either on both. A profile that
+  names F2LLM-v2-0.6B on a 16 GiB Mac keeps it: models show and status leave it as it is, and only set-tier
+  changes it, saying so, with the new space built beside the old one.
 - It builds beside, never in place, and never moves searches to an incomplete space: the space searches use is
   recorded first (vec/main.json) when it holds vectors, complete or not, so after the change it is still `main`,
   the new embedder is `next`, and the old folder is untouched (every file's bytes) while no folder of the new one
@@ -36,6 +40,7 @@ require_temp_home("test_s_cmd_tier")
 
 PY = "/usr/bin/python3"
 RERANK = "nemotron35-rerank-8b"
+SMALL_8, SMALL_16 = "f2llm-v2-0.6b", "voyage-4-nano"   # tier small's embedder on an 8 GiB Mac, and on a 16 GiB one
 OWNER_SHAPED = {"contract": "profile", "contract_version": 1, "tier": "large",
                 "models": {"embedder": "nemotron3-8b", "challenger": "f2llm-v2-4b", "reranker": RERANK},
                 "memory": {"reranker_min_free_gib": 24}, "tags": {"depth": 2}, "roots": ["/tmp/nowhere-x"]}
@@ -140,7 +145,7 @@ class TestSetTier(Base):
 
     def test_numbers_and_names(self):
         p = self.w.write_profile({"contract": "profile", "contract_version": 1})
-        for word, name, emb, rr in (("3", "large", "nemotron3-8b", RERANK), ("1", "small", "f2llm-v2-0.6b", None),
+        for word, name, emb, rr in (("3", "large", "nemotron3-8b", RERANK), ("1", "small", SMALL_16, None),
                                     ("LARGE", "large", "nemotron3-8b", RERANK), ("2", "medium", "f2llm-v2-4b", None)):
             self.w.json_cli(p, "profile", "set-tier", word, "--json")
             got = json.loads(p.read_text(encoding="utf-8"))
@@ -149,7 +154,7 @@ class TestSetTier(Base):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("already tier 2 (medium); nothing changed", r.stdout)
         q = self.w.write_profile({"contract": "profile", "contract_version": 1, "tier": "small",
-                                  "models": {"embedder": "f2llm-v2-0.6b"}}, name="q.json")
+                                  "models": {"embedder": SMALL_16}}, name="q.json")
         before = q.read_bytes()
         self.assertEqual(self.w.json_cli(q, "profile", "set-tier", "small", "--json")["changes"], {},
                          "a reranker left out is null already")
@@ -193,7 +198,7 @@ class TestSetTier(Base):
         self.w.space(p, "nemotron3-8b")
         out = self.w.json_cli(p, "profile", "set-tier", "small", "--dry-run", "--json")
         self.assertTrue(out["dry_run"])
-        self.assertEqual(out["changes"]["models.embedder"]["now"], "f2llm-v2-0.6b")
+        self.assertEqual(out["changes"]["models.embedder"]["now"], SMALL_16)
         self.assertEqual(p.read_bytes(), before)
         self.assertFalse((self.w.vec / "main.json").exists(), "nothing recorded on a dry run")
         r = self.w.cli(p, "profile", "set-tier", "small", "--dry-run")
@@ -203,7 +208,7 @@ class TestSetTier(Base):
         self.assertEqual(real["pinned"], "pinned")
         self.assertEqual(out["selection"], real["selection"], "the dry run reports what the real run does")
         self.assertEqual((real["selection"]["main"], real["selection"]["main_from"], real["selection"]["next"]),
-                         ("nemotron3-8b", "record", "f2llm-v2-0.6b"))
+                         ("nemotron3-8b", "record", SMALL_16))
 
     def test_a_missing_named_profile_is_refused_and_a_missing_default_made(self):
         r = self.w.cli(self.w.base / "nope.json", "profile", "set-tier", "small")
@@ -235,6 +240,73 @@ class TestSetTier(Base):
         self.assertNotEqual(r.returncode, 0)
         self.assertEqual(p.read_text(), "{not json")
 
+
+
+class TestTierSmallByMemory(Base):
+    """Tier small's embedder follows the Mac's memory when set-tier writes it (tiers.embedder_for), and a
+    profile that already names one keeps it."""
+
+    def written(self, profile):
+        return json.loads(profile.read_text(encoding="utf-8"))["models"]["embedder"]
+
+    def test_without_the_option_the_memory_decides(self):
+        for gib, want, other in (("8", SMALL_8, SMALL_16), ("15.99", SMALL_8, SMALL_16), ("16", SMALL_16, SMALL_8),
+                                 ("23.99", SMALL_16, SMALL_8), ("64", SMALL_16, SMALL_8)):
+            for word in ("small", "1") + (("auto",) if float(gib) < 24 else ()):
+                with self.subTest(gib=gib, word=word):
+                    p = self.w.write_profile({"contract": "profile", "contract_version": 1, "tier": "large",
+                                              "models": {"embedder": "nemotron3-8b", "reranker": RERANK}})
+                    out = self.w.json_cli(p, "profile", "set-tier", word, "--json", HAYFIND_FAKE_MEMSIZE_GB=gib)
+                    self.assertEqual((out["tier_name"], out["changes"]["models.embedder"]["now"]), ("small", want))
+                    self.assertEqual(self.written(p), want)
+                    self.assertEqual((out["selection"]["target"], out["warnings"]), (want, []))
+                    r = self.w.cli(p, "profile", "set-tier", "small", "--embedder", "f2llm-v2-4b",
+                                   HAYFIND_FAKE_MEMSIZE_GB=gib)
+                    self.assertEqual(r.returncode, 2, r.stderr)
+                    self.assertIn("tier small offers %s or %s, not f2llm-v2-4b" % (want, other), r.stderr)
+                    self.assertEqual(self.written(p), want, "refused: nothing written")
+
+    def test_the_option_writes_either_on_both(self):
+        for gib in ("8", "16"):
+            for emb in (SMALL_8, SMALL_16):
+                with self.subTest(gib=gib, emb=emb):
+                    p = self.w.write_profile({"contract": "profile", "contract_version": 1}, name="p%s.json" % gib)
+                    out = self.w.json_cli(p, "profile", "set-tier", "small", "--embedder", emb, "--json",
+                                          HAYFIND_FAKE_MEMSIZE_GB=gib)
+                    self.assertEqual((out["tier_name"], self.written(p), out["warnings"]), ("small", emb, []))
+                    again = self.w.json_cli(p, "profile", "set-tier", "small", "--embedder", emb, "--json",
+                                            HAYFIND_FAKE_MEMSIZE_GB=gib)
+                    self.assertEqual(again["changes"], {}, "asked for what it has: nothing changes")
+
+    def test_a_profile_already_written_keeps_its_embedder(self):
+        old = {"contract": "profile", "contract_version": 1, "tier": "small", "models": {"embedder": SMALL_8}}
+        p = self.w.write_profile(old)
+        before = p.read_bytes()
+        for gib in ("8", "16", "64"):
+            with self.subTest(gib=gib):
+                show = self.w.json_cli(p, "models", "show", "--json", HAYFIND_FAKE_MEMSIZE_GB=gib)
+                self.assertEqual((show["tier"], show["main"], show["next"]), (1, SMALL_8, None))
+                st = self.w.json_cli(p, "status", "--json", "--no-scan", HAYFIND_FAKE_MEMSIZE_GB=gib)
+                self.assertEqual((st["models"]["tier"], st["models"]["main"], st["models"]["next"]), (1, SMALL_8, None))
+                self.assertNotIn("warnings", st)
+                text = self.w.cli(p, "status", "--no-scan", HAYFIND_FAKE_MEMSIZE_GB=gib).stdout
+                self.assertNotIn(SMALL_16, text)
+                kept = self.w.json_cli(p, "profile", "set-tier", "small", "--embedder", SMALL_8, "--json",
+                                       HAYFIND_FAKE_MEMSIZE_GB=gib)
+                self.assertEqual(kept["changes"], {})
+                self.assertEqual(p.read_bytes(), before, "nothing reads the memory into a profile already written")
+        # set-tier without --embedder on a 16 GiB Mac: the change is the command's, and it says so, beside.
+        old_space = self.w.space(p, SMALL_8)
+        dry = self.w.json_cli(p, "profile", "set-tier", "small", "--dry-run", "--json", HAYFIND_FAKE_MEMSIZE_GB="16")
+        self.assertEqual(dry["changes"], {"models.embedder": {"was": SMALL_8, "now": SMALL_16}})
+        self.assertEqual(p.read_bytes(), before)
+        out = self.w.json_cli(p, "profile", "set-tier", "small", "--json", HAYFIND_FAKE_MEMSIZE_GB="16")
+        self.assertEqual(out["changes"], {"models.embedder": {"was": SMALL_8, "now": SMALL_16}})
+        self.assertEqual((out["pinned"], out["selection"]["main"], out["selection"]["next"]),
+                         ("pinned", SMALL_8, SMALL_16))
+        self.assertIn("searches keep %s (%s) until %s" % (SMALL_8, old_space.name, SMALL_16), out["notes"][0])
+        self.assertEqual(self.written(p), SMALL_16)
+
 # ====================================================================== beside, never in place
 
 
@@ -248,17 +320,17 @@ class TestBesideNeverInPlace(Base):
         self.assertEqual(out["pinned"], "pinned")
         sel = out["selection"]
         self.assertEqual((sel["main"], sel["main_from"], sel["next"], sel["target"]),
-                         ("nemotron3-8b", "record", "f2llm-v2-0.6b", "f2llm-v2-0.6b"))
-        self.assertIn("searches keep nemotron3-8b (%s) until f2llm-v2-0.6b (f2llm-v2-0.6b-" % old.name, out["notes"][0])
+                         ("nemotron3-8b", "record", SMALL_16, SMALL_16))
+        self.assertIn("searches keep nemotron3-8b (%s) until %s (%s-" % (old.name, SMALL_16, SMALL_16), out["notes"][0])
         rec = json.loads((self.w.vec / "main.json").read_text())
         self.assertEqual((rec["key"], rec["dtype"], rec["folder"]), ("nemotron3-8b", "bfloat16", old.name))
         after = tree_digest(self.w.vec)
         self.assertEqual(sorted(set(after) - set(before)), ["main.json"], "only the record is new")
         self.assertEqual({k: v for k, v in after.items() if k != "main.json"}, before, "no old file touched")
-        self.assertFalse(any(k.startswith("f2llm-v2-0.6b") for k in after), "nothing of the new space yet")
+        self.assertFalse(any(k.startswith(SMALL_16) for k in after), "nothing of the new space yet")
         show = self.w.json_cli(p, "models", "show", "--json")
         self.assertEqual((show["main"], show["next"], show["dtype"], show["main_dtype"]),
-                         ("nemotron3-8b", "f2llm-v2-0.6b", "float16", "bfloat16"))
+                         ("nemotron3-8b", SMALL_16, "float16", "bfloat16"))
         self.assertEqual(show["spaces"]["main"]["folder"], old.name)
         # Back again before the new space was complete: nothing to build, the record still names it.
         out = self.w.json_cli(p, "profile", "set-tier", "large", "--json")
