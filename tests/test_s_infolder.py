@@ -171,23 +171,29 @@ class TestText(Base):
 
     def test_no_folder_is_ever_listed(self):
         (self.r1 / "Shared" / "deep").mkdir(parents=True)
-        seen, ctx = self.spies()
+        (self.r1 / "Shared" / "other").mkdir()
         self.fold(True)
-        for c in ctx:
-            c.start()
-            self.addCleanup(c.stop)
-        got = self.res(self.r1 / "Shared" / "deep", ["Shared/deep/a.md"])
-        for c in ctx:
-            c.stop()
-        self.assertEqual(got, ["Shared/deep"])
-        listed = []
-        real_listdir, real_scandir = os.listdir, os.scandir
-        with mock.patch("os.listdir", lambda p=".": listed.append(str(p)) or real_listdir(p)), \
-                mock.patch("os.scandir", lambda p=".": listed.append(str(p)) or real_scandir(p)):
-            self.res(self.r1 / "Shared" / "deep", ["Shared/deep/a.md"])
-            self.res(self.base, ["Shared/deep/a.md"])
-        self.assertEqual(below_or_is(listed, self.r1 / "Shared"), [])
-        self.assertEqual(below_or_is(listed, self.r1), [])
+        opened = []
+
+        def spy(real):
+            def f(p=".", *a, **k):
+                if isinstance(p, (str, bytes, os.PathLike)):
+                    opened.append(os.fsdecode(os.fspath(p)))
+                return real(p, *a, **k)
+            return f
+
+        def boom(*a, **k):
+            raise AssertionError("the guard listed a folder: %r" % (a[:1],))
+        known = ["Shared/deep/a.md", "shared/other/b.md"]
+        with mock.patch.object(guard, "_listing", boom), mock.patch.object(guard, "_kept_listing", boom), \
+                mock.patch("os.listdir", spy(os.listdir)), mock.patch("os.scandir", spy(os.scandir)), \
+                mock.patch("os.open", spy(os.open)):
+            got = self.res(self.r1 / "Shared" / "deep", known)
+            self.res(self.r1 / "Shared", known)
+            self.res(self.base, known)
+            self.assertEqual(got, ["Shared/deep"])
+        self.assertEqual(below_or_is(opened, self.r1 / "Shared"), [])
+        self.assertEqual(below_or_is(opened, self.r1), [])
 
     def test_normalise_refuses_relative_and_tilde(self):
         for p in ("~/x", "x", "./x", ""):
@@ -320,6 +326,149 @@ class TestCaseOfTheRoot(Base):
         self.fold(True)
         self.assertEqual(self.res(self.base / "ONE" / "dev" / "x", ["dev/x/a.md"]), ["dev/x"])
         self.assertEqual(self.res(self.r1 / "DEV", ["dev/x/a.md"]), ["dev"])
+
+
+class TestWhole(Base):
+    """Folders are normalised by resolve itself and never reach the disk when the text is bad."""
+
+    def spied(self):
+        seen, ctx = self.spies()
+        for c in ctx:
+            c.start()
+            self.addCleanup(c.stop)
+        return seen
+
+    def test_dotdot_is_judged_as_the_folder_it_names(self):
+        (self.base / "elsewhere").mkdir()
+        seen = self.spied()
+        with self.assertRaises(infolder.Refused) as cm:
+            infolder.resolve([str(self.r1) + "/../elsewhere"], [])
+        self.assertIn("is not a root", str(cm.exception))
+        self.assertIn("--in %s " % (self.base / "elsewhere"), str(cm.exception))
+        self.assertEqual(below_or_is(seen, self.base / "elsewhere"), [])
+
+    def test_dotdot_inside_a_root_is_normalised(self):
+        (self.r1 / "a").mkdir()
+        self.assertEqual(infolder.resolve([str(self.r1) + "/a/../a/"], []), ["a"])
+
+    def test_a_nul_is_refused_without_a_disk_call(self):
+        seen = self.spied()
+        with self.assertRaises(infolder.Refused) as cm:
+            infolder.resolve([str(self.r1) + "/a\x00b"], [])
+        self.assertIn("scope.paths takes folders without a NUL", str(cm.exception))
+        self.assertNotIn("\x00", str(cm.exception))
+        self.assertEqual(below_or_is(seen, self.r1), [])
+
+    def test_a_lone_surrogate_is_refused_without_a_disk_call(self):
+        seen = self.spied()
+        with self.assertRaises(infolder.Refused) as cm:
+            infolder.resolve([str(self.r1) + "/a\udc80b"], [])
+        self.assertIn("scope.paths takes folders that can be written as UTF-8", str(cm.exception))
+        str(cm.exception).encode("utf-8")
+        self.assertEqual(below_or_is(seen, self.r1), [])
+
+    def test_normalise_raises_value_error_for_both(self):
+        with self.assertRaises(ValueError) as cm:
+            infolder.normalise("/a\x00")
+        self.assertEqual(str(cm.exception), "scope.paths takes folders without a NUL")
+        with self.assertRaises(ValueError) as cm:
+            infolder.normalise("/a\ud800")
+        self.assertEqual(str(cm.exception), "scope.paths takes folders that can be written as UTF-8")
+
+    def test_a_relative_folder_is_refused_not_raised(self):
+        with self.assertRaises(infolder.Refused) as cm:
+            infolder.resolve(["x/y"], [])
+        self.assertIn("scope.paths takes absolute folders", str(cm.exception))
+
+
+class TestFoldedLengths(Base):
+    def below(self, rootname, typed, known=()):
+        root = self.base / rootname
+        root.mkdir()
+        self.set_roots(root)
+        self.fold(True)
+        return infolder.resolve([infolder.normalise(str(self.base) + "/" + typed)], list(known))
+
+    def test_a_root_that_folds_longer_than_typed(self):
+        self.assertEqual(self.below("Stra\u00dfe", "STRASSE/docs"), ["docs"])
+
+    def test_a_typed_part_that_folds_longer_than_the_root(self):
+        self.assertEqual(self.below("ssss", "\u00df\u00df/a"), ["a"])
+
+    def test_a_deeper_one(self):
+        self.assertEqual(self.below("ssss", "\u00df\u00df/a/b"), ["a/b"])
+
+    def test_a_ligature(self):
+        self.assertEqual(self.below("\ufb01", "FI/x"), ["x"])
+
+
+class TestSiblings(Base):
+    def test_many_sibling_folders_resolve_quickly(self):
+        import time
+        self.fold(True)
+        known = ["Mail/m%d/f%d.eml" % (i // 2, i) for i in range(40000)]
+        t = time.time()
+        got = infolder.resolve([str(self.r1 / "mail")], known)
+        self.assertEqual(got, ["Mail"])
+        self.assertLess(time.time() - t, 2.0)
+
+    def test_a_deep_name_is_still_respelled_among_many_siblings(self):
+        self.fold(True)
+        known = ["Mail/m%d/f.eml" % i for i in range(2000)] + ["Other/x/y.md"]
+        self.assertEqual(infolder.resolve([str(self.r1 / "mail" / "m7")], known), ["Mail/m7"])
+
+
+class TestFirstRoot(Base):
+    def test_a_relative_first_root_is_refused_not_dropped(self):
+        for p in (mock.patch.object(C, "ROOT_PATHS", (Path("rel/root"), self.r2)),
+                  mock.patch.object(C, "FIRST_ROOT", Path("rel/root"))):
+            p.start()
+            self.addCleanup(p.stop)
+        with self.assertRaises(infolder.Refused) as cm:
+            self.res(self.r2)
+        self.assertEqual(str(cm.exception),
+                         "--in %s is refused: the first root rel/root is not an absolute path" % self.r2)
+
+    def test_no_first_root_gives_no_relative_form(self):
+        for p in (mock.patch.object(C, "ROOT_PATHS", (C.NO_ROOT, self.r2)),
+                  mock.patch.object(C, "FIRST_ROOT", C.NO_ROOT)):
+            p.start()
+            self.addCleanup(p.stop)
+        (self.r2 / "docs").mkdir()
+        self.assertEqual(self.res(self.r2 / "docs"), [str(self.r2 / "docs")])
+        self.assertEqual(self.res(self.r2), [str(self.r2)])
+
+    def test_first_root_not_the_profiles_first_path_is_still_first(self):
+        # HAYFIND_FIRST_ROOT may name a root that ROOT_PATHS lists later: it is the one with relative forms
+        for p in (mock.patch.object(C, "ROOT_PATHS", (self.r1, self.r2)),
+                  mock.patch.object(C, "FIRST_ROOT", self.r2)):
+            p.start()
+            self.addCleanup(p.stop)
+        (self.r2 / "docs").mkdir()
+        self.assertEqual(self.res(self.r2 / "docs"), ["docs"])
+
+
+class TestLazyRoots(Base):
+    def test_a_later_unrelated_root_is_never_resolved_or_asked_about_case(self):
+        dead = self.base / "dead"
+        self.set_roots(self.r1, dead)
+        (self.r1 / "Docs").mkdir()
+        resolved, asked = [], []
+        real_resolve = guard._resolve
+
+        def spy_resolve(p, *a, **k):
+            resolved.append(str(p))
+            return real_resolve(p, *a, **k)
+
+        def spy_case(p):
+            asked.append(str(p))
+            return True
+        with mock.patch.object(guard, "_resolve", spy_resolve), mock.patch("hayfind.setup.ignores_case", spy_case):
+            got = self.res(self.r1 / "docs", ["Docs/a.md"])
+        self.assertEqual(got, ["Docs"])
+        self.assertNotIn(str(dead), resolved)
+        self.assertNotIn(str(dead), asked)
+        self.assertIn(str(self.r1), asked)
 
 
 CHILD = r'''

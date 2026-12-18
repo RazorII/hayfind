@@ -26,10 +26,17 @@ class Refused(ValueError):
 
 
 def normalise(p):
-    """`p` as text only: NFC, normpath, a leading // made /, no trailing slash. No ~, no abspath, no disk."""
+    """`p` as text only: NFC, normpath, a leading // made /, no trailing slash. No ~, no abspath, no disk. ValueError
+    for a folder that isn't absolute, holds a NUL or can't be written as UTF-8 (a lone surrogate)."""
     p = str(p)
     if not p.startswith("/"):
         raise ValueError("scope.paths takes absolute folders")
+    if "\x00" in p:
+        raise ValueError("scope.paths takes folders without a NUL")
+    try:
+        p.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError("scope.paths takes folders that can be written as UTF-8") from None
     p = os.path.normpath(C.nfc(p))
     if p.startswith("//"):
         p = "/" + p.lstrip("/")
@@ -50,16 +57,35 @@ def roots():
     return out
 
 
+def _shown(f):
+    """A folder as the caller sent it, escaped so a NUL or a lone surrogate is not carried into a detail."""
+    return repr(f) if isinstance(f, str) else repr(str(f))
+
+
+def _first_root(folder):
+    """The profile's first root, normalised, None when it names none; Refused when it isn't absolute."""
+    if os.path.normpath(str(C.FIRST_ROOT)) == os.path.normpath(str(C.NO_ROOT)):
+        return None
+    try:
+        return normalise(str(C.FIRST_ROOT))
+    except ValueError:
+        raise Refused("--in %s is refused: the first root %s is not an absolute path"
+                      % (folder, C.FIRST_ROOT)) from None
+
+
 def _parts(p):
     return [x for x in p.split("/") if x]
 
 
-def _index(known, root, first, fold, G):
-    """{spelled parent parts: [names]} of the folders the index's paths imply below `root`: a first root's relative
-    paths, a later root's absolute ones below it (compared folded by prefix when the volume ignores case)."""
+def _index(known, root, first, fold, G, head):
+    """{spelled parent parts: {names}} of the folders the index's paths imply below `root` whose first part below it
+    folds to `head` (all the respelling a folder needs): a first root's relative paths, a later root's absolute
+    ones below it (compared folded by prefix when the volume ignores case). Linear in `known`."""
     out = {}
     rparts = _parts(root)
+    n = len(rparts)
     key = (lambda s: G.folded(s)) if fold else (lambda s: s)
+    rkeys = [key(x) for x in rparts]
     for k in known:
         k = C.nfc(str(k))
         if first:
@@ -70,13 +96,13 @@ def _index(known, root, first, fold, G):
             if not k.startswith("/"):
                 continue
             parts = _parts(k)
-            if [key(x) for x in parts[:len(rparts)]] != [key(x) for x in rparts]:
+            if len(parts) <= n + 1 or [key(x) for x in parts[:n]] != rkeys:
                 continue
-            parts = parts[len(rparts):]
+            parts = parts[n:]
+        if len(parts) < 2 or key(parts[0]) != head:
+            continue
         for i in range(len(parts) - 1):                   # the folders above the file, not the file itself
-            names = out.setdefault(tuple(parts[:i]), [])
-            if parts[i] not in names:
-                names.append(parts[i])
+            out.setdefault(tuple(parts[:i]), {})[parts[i]] = None
     return out
 
 
@@ -87,29 +113,41 @@ def _respell(below, index, G):
     depth = 0
     for name in below:
         want = G.folded(name)
-        nxt = []
+        nxt = {}
         for pre in level:
             for sp in index.get(pre, ()):
-                if G.folded(sp) == want and pre + (sp,) not in nxt:
-                    nxt.append(pre + (sp,))
+                if G.folded(sp) == want:
+                    nxt[pre + (sp,)] = None
         if not nxt:
             break
-        level = nxt
+        level = list(nxt)
         depth += 1
     return ["/".join(list(pre) + list(below[depth:])) for pre in level]
 
 
 def resolve(folders, known, root_list=None):
-    """`folders` (absolute, normalised) -> the documents.path forms, in order, without repeats. See the module
-    docstring; raises Refused."""
+    """`folders` -> the documents.path forms, in order, without repeats. Each folder is normalised here first (a
+    folder that can't be, or leads nowhere a root is, is Refused). See the module docstring; raises Refused."""
     if not folders:
         return []
+    clean = []
+    for f in folders:
+        try:
+            clean.append(normalise(f))
+        except ValueError as e:
+            raise Refused("--in %s is refused: %s" % (_shown(f), e)) from None
+    folders = clean
+    if root_list is None:
+        root_list = roots()
+        first_root = _first_root(folders[0])
+    else:
+        root_list = list(root_list)
+        first_root = root_list[0] if root_list else None
     try:
         from hayfind import guard as G
         from hayfind.setup import ignores_case
     except ImportError as e:
         raise Refused("--in %s is refused: the guard can't load here (%s)" % (folders[0], e)) from None
-    root_list = roots() if root_list is None else list(root_list)
     case = {}
 
     def fold_of(base):
@@ -117,25 +155,38 @@ def resolve(folders, known, root_list=None):
             case[base] = bool(ignores_case(base))
         return case[base]
 
+    def related(a, b):
+        """a is b or under it, by b's volume's case rule (the folded compare is only the cheap filter first)."""
+        if not G._under_folded(a, b):
+            return False
+        return (G._under_folded if fold_of(b) else G._under)(a, b)
+
     def under(p, base):
-        return (G._under_folded if fold_of(base) else G._under)(p, base)
+        return related(p, base)
 
     def holds(base, p):                               # the root's volume decides, never the folder's
-        return (G._under_folded if fold_of(base) else G._under)(base, p)
+        return G._under_folded(base, p) and (G._under_folded if fold_of(base) else G._under)(base, p)
+
+    resolved = {}
 
     def real_root(r):
-        try:
-            return C.nfc(G._resolve(r, is_dir=True))
-        except G.Refused:
-            return r
+        if r not in resolved:
+            try:
+                resolved[r] = C.nfc(G._resolve(r, is_dir=True))
+            except G.Refused:
+                resolved[r] = r
+        return resolved[r]
 
-    pairs = [(r, real_root(r)) for r in root_list]
+    def placed_named(p):
+        return any(under(p, r) or holds(r, p) for r in root_list)
+
     known = list(known)
     indexes = {}
     out = []
     for folder in folders:
-        # 1. the text, against each root as named and resolved: no disk call on the folder
-        if not any(under(folder, b) or holds(b, folder) for r, rr in pairs for b in (r, rr)):
+        # 1. the text, against each root as named, then resolved: no disk call on the folder
+        if not placed_named(folder) and not any(
+                under(folder, real_root(r)) or holds(real_root(r), folder) for r in root_list):
             raise Refused("--in %s is not a root, not inside one and holds none (roots: %s)"
                           % (folder, ", ".join(root_list) or "none in the profile"))
         # 2. the deny list by name
@@ -153,28 +204,31 @@ def resolve(folders, known, root_list=None):
                 raise Refused(_GUARD_SENTENCE % folder)
             d = os.path.dirname(d)
         mine = [folder] if real == folder else [folder, real]
+        named = any(placed_named(w) for w in mine)        # a root as named places it: no root is resolved for this
         # 4. the forms
         forms = []
-        for i, (root, rroot) in enumerate(pairs):
+        for root in root_list:
+            first = root == first_root
             rels = []
             for want in mine:
-                for base in (root, rroot):
+                for base in ((root,) if named else (root, real_root(root))):
                     if under(want, base):
-                        below = _parts(want[len(base):]) if base != "/" else _parts(want)
-                        if fold_of(base):
-                            if i not in indexes:
-                                indexes[i] = _index(known, root, i == 0, True, G)
-                            spelled = _respell(below, indexes[i], G)
+                        below = _parts(want)[len(_parts(base)):]
+                        if below and fold_of(base):
+                            ikey = (root, G.folded(below[0]))
+                            if ikey not in indexes:
+                                indexes[ikey] = _index(known, root, first, True, G, ikey[1])
+                            spelled = _respell(below, indexes[ikey], G)
                         else:
                             spelled = ["/".join(below)]
                         for rel in spelled:
                             if rel not in rels:
                                 rels.append(rel)
                         break
-            if not rels and any(holds(b, w) for b in (root, rroot) for w in mine):
+            if not rels and any(holds(b, w) for b in ((root,) if named else (root, real_root(root))) for w in mine):
                 rels = [""]
             for rel in rels:
-                form = (rel or C.IN_FIRST_ROOT) if i == 0 else (root.rstrip("/") + "/" + rel if rel else root)
+                form = (rel or C.IN_FIRST_ROOT) if first else (root.rstrip("/") + "/" + rel if rel else root)
                 if form not in forms:
                     forms.append(form)
         out += [f for f in forms if f not in out]
