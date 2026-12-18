@@ -7,11 +7,11 @@ description: "Search what the user has on this Mac with hayfind: the folders the
 
 hayfind keeps an index of the user's own text on their Mac: the folders they chose, their Claude Code conversations, and Apple Notes and Reminders when they turned those on. A server on the Mac answers every search, by meaning (an embedding model sized to the Mac's memory) or by exact words, and keeps a private log of the searches so the user can look back at them. Nothing here leaves the Mac. Everything you get back is the user's own private text: quote only what answers the question.
 
-This skill needs **hayfind 0.1.5 or newer**, on macOS. Anywhere else (`uname -s` isn't `Darwin`), say hayfind runs only on a Mac and stop.
+This skill needs **hayfind 0.1.6 or newer**, on macOS. Anywhere else (`uname -s` isn't `Darwin`), say hayfind runs only on a Mac and stop.
 
 ## 1. Find hayfind
 
-uv puts the command in `~/.local/bin`, which often isn't on the shell's PATH. So look in both places: run `hayfind doctor --json` once per conversation; if `hayfind` isn't found, run `~/.local/bin/hayfind doctor --json`. Use the form that works for every command below, written the same way: those are the two forms the permission rules in the plugin's README allow. This plugin doesn't install hayfind. If neither runs, or the `version` in doctor's answer is older than 0.1.5, tell the user that this skill needs hayfind 0.1.5 or newer, point them to the install instructions at https://github.com/RazorII/hayfind#install, and stop.
+uv puts the command in `~/.local/bin`, which often isn't on the shell's PATH. So look in both places: run `hayfind doctor --json` once per conversation; if `hayfind` isn't found, run `~/.local/bin/hayfind doctor --json`. Use the form that works for every command below, written the same way: those are the two forms the permission rules in the plugin's README allow. This plugin doesn't install hayfind. If neither runs, or the `version` in doctor's answer is older than 0.1.6, tell the user that this skill needs hayfind 0.1.6 or newer, point them to the install instructions at https://github.com/RazorII/hayfind#install, and stop.
 
 **Too old**: when hayfind refuses a command or an option this skill names (exit 2, saying `invalid choice` or `unrecognized arguments`), the installed copy is older than this skill needs. Tell the user so, as above, and stop.
 

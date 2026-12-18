@@ -7,7 +7,7 @@ It searches by meaning, so you can describe what you remember rather than guess 
 ## Requirements
 
 - Claude Code on a Mac, ideally with Apple silicon, which hayfind's model tiers are measured on. The plugin can't run in claude.ai's cloud sandbox: the index and everything it reads are on your Mac.
-- hayfind 0.1.5 or newer, installed and set up on that Mac as [its README says](https://github.com/RazorII/hayfind#install). The plugin doesn't install it. hayfind needs the Command Line Tools (`xcode-select --install`), whose system Python runs the parts of hayfind that read your files. Searching by meaning needs its model environment (`hayfind setup --venv`); exact search needs nothing more.
+- hayfind 0.1.6 or newer, installed and set up on that Mac as [its README says](https://github.com/RazorII/hayfind#install). The plugin doesn't install it. hayfind needs the Command Line Tools (`xcode-select --install`), whose system Python runs the parts of hayfind that read your files. Searching by meaning needs its model environment (`hayfind setup --venv`); exact search needs nothing more.
 - [gitleaks](https://github.com/gitleaks/gitleaks), which hayfind scans every document for secrets with before it stores anything, and poppler, whose `pdftotext` reads PDFs: install both with [Homebrew](https://brew.sh), as hayfind's README says, or name your copies in the profile's `tools`. Without gitleaks `hayfind doctor` fails, and nothing is indexed; without poppler, PDFs are left out.
 
 ## What the plugin runs and connects to
