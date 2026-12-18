@@ -245,6 +245,35 @@ class TestGuard(Base):
                              "--in %s is refused: it leads into a place the guard refuses" % folder)
             self.assertNotIn(marker, str(cm.exception))
 
+    def test_a_users_own_folder_named_like_a_store_is_searched(self):
+        """By text only the deny list and Safari's folder refuse; the name rules are matched on the disk, as the
+        volume holds the name, as the collector does (only `databases` and `Cookies` are stores there)."""
+        for name in ("Databases", "cookies"):
+            (self.r1 / name / "deep").mkdir(parents=True)
+            self.assertEqual(self.res(self.r1 / name), [name])
+            self.assertEqual(self.res(self.r1 / name / "deep"), [name + "/deep"])
+
+    def test_a_store_named_folder_on_the_disk_gives_the_fixed_sentence(self):
+        for name in ("databases", "Cookies"):
+            (self.r1 / ("in-" + name) / name / "deep").mkdir(parents=True)
+            for folder in (self.r1 / ("in-" + name) / name, self.r1 / ("in-" + name) / name / "deep"):
+                with self.assertRaises(infolder.Refused) as cm:
+                    self.res(folder)
+                self.assertEqual(str(cm.exception), "--in %s is refused: it leads into a place the guard refuses"
+                                 % folder)
+
+    def test_safari_by_text_gives_the_reason_without_touching_it(self):
+        self.set_roots(Path(guard.HOME_DIR))
+        folder = os.path.join(guard.SAFARI, "Other")
+        seen, ctx = self.spies()
+        with contextlib.ExitStack() as stack:
+            for c in ctx:
+                stack.enter_context(c)
+            with self.assertRaises(infolder.Refused) as cm:
+                self.res(folder)
+        self.assertIn("--in %s is refused: browser profile (Safari" % folder, str(cm.exception))
+        self.assertEqual(below_or_is(seen, guard.SAFARI), [])
+
     def test_a_folder_below_a_link_into_a_store_gives_the_fixed_sentence(self):
         store = make_store(self, "keys/sub") / "keys"
         (self.r1 / "Link").symlink_to(store)
@@ -273,6 +302,16 @@ class TestRespell(Base):
     def test_respelled_from_the_index_on_a_volume_that_ignores_case(self):
         self.fold(True)
         self.assertEqual(self.res(self.r1 / "shared", ["Shared/a.md"]), ["Shared"])
+
+    def test_a_file_typed_in_another_case_is_respelled(self):
+        self.fold(True)
+        self.assertEqual(self.res(self.r1 / "shared" / "plan.md", ["Shared/Plan.md"]), ["Shared/Plan.md"])
+        self.assertEqual(self.res(self.r1 / "plan.md", ["Plan.md"]), ["Plan.md"])
+
+    def test_a_file_of_a_later_root_typed_in_another_case_is_respelled(self):
+        self.fold(True)
+        self.set_roots(self.r1, self.r2)
+        self.assertEqual(self.res(self.r2 / "plan.md", [str(self.r2 / "Plan.md")]), [str(self.r2 / "Plan.md")])
 
     def test_two_spellings_in_the_index_give_both(self):
         self.fold(True)
@@ -574,6 +613,37 @@ class TestARootsLinkMoves(Base):
         self.assertEqual(self.res(self.r1 / "f"), ["f", str(self.lnk / "x")])
         self.move()
         self.assertEqual(self.res(self.r1 / "f"), ["f"])
+
+
+class TestTheDiskFails(Base):
+    """An OSError while the guard resolves a folder (a link removed mid-search, a volume that answers with an error)
+    is a refusal that says nothing the error said, never an internal error naming a path."""
+
+    def test_an_os_error_on_the_folder_is_refused_without_its_words(self):
+        (self.r1 / "Shared").mkdir()
+        real = guard._resolve
+        folder = str(self.r1 / "Shared")
+
+        def failing(p, *a, **k):
+            if str(p) == folder:
+                raise OSError(5, "Input/output error", "/Volumes/Secret/thing")
+            return real(p, *a, **k)
+        with mock.patch.object(guard, "_resolve", failing), self.assertRaises(infolder.Refused) as cm:
+            self.res(folder)
+        self.assertEqual(str(cm.exception), "--in %s is refused: it can't be read now" % folder)
+
+    def test_an_os_error_on_a_root_reads_it_as_named_and_keeps_nothing(self):
+        (self.r1 / "Shared").mkdir()
+        self.set_roots(self.r1, self.r2)
+        real = guard._resolve
+
+        def failing(p, *a, **k):
+            if str(p) == str(self.r2):
+                raise OSError(5, "Input/output error")
+            return real(p, *a, **k)
+        with mock.patch.object(guard, "_resolve", failing):
+            self.assertEqual(self.res(self.r1 / "Shared"), ["Shared"])
+        self.assertNotIn(str(self.r2), infolder._REAL_ROOTS)
 
 
 class TestLazyRoots(Base):
