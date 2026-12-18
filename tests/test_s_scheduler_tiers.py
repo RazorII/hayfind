@@ -7,7 +7,7 @@ state home's vec/ folder:
   measured indexing peak plus the margin), and the profile's embedder is the new space a heavy tick builds after it;
 - a stranger's default profile with nothing built is a first build, which waits for a heavy tick;
 - a first build waits for the indexing peak of the embedder `profile set-tier` wrote for the Mac's memory
-  (F2LLM-v2-0.6B under 16 GiB, voyage-4-nano from 16), and a profile that names F2LLM-v2-0.6B keeps that peak on
+  (F2LLM-v2-0.6B under 12 GiB, voyage-4-nano from 12), and a profile that names F2LLM-v2-0.6B keeps that peak on
   any memory;
 - tier 0 loads nothing and needs only the margin free;
 - why a light tick embeds with `--model main` and never a model's key: when the new space shares main's key (the
@@ -37,7 +37,7 @@ from hayfind import tiers                # noqa: E402
 
 PY = "/usr/bin/python3"
 SMALL = "f2llm-v2-0.6b"
-VOYAGE = "voyage-4-nano"                 # tier small's embedder from 16 GiB; SMALL's below
+VOYAGE = "voyage-4-nano"                 # tier small's embedder from 12 GiB; SMALL's below
 LARGE = "nemotron3-8b"
 
 # embed's own resolution of a run's --model, with the rows' real locks (nothing is loaded): a space of SMALL
@@ -136,8 +136,9 @@ class TestTheRealSelection(unittest.TestCase):
         small, voyage = tiers.index_peak_gib(SMALL), tiers.index_peak_gib(VOYAGE)
         self.assertGreater(voyage, small, "the two floors differ, so the test tells them apart")
         between = (small + voyage) / 2 + SC.HEAVY_MARGIN_GIB       # free enough for one, not the other
-        for gib, word, want in (("8", "auto", SMALL), ("8", "small", SMALL), ("15.99", "small", SMALL),
-                                ("16", "auto", VOYAGE), ("16", "small", VOYAGE), ("23.99", "auto", VOYAGE)):
+        for gib, word, want in (("8", "auto", SMALL), ("8", "small", SMALL), ("11.99", "small", SMALL),
+                                ("12", "small", VOYAGE), ("16", "auto", VOYAGE), ("16", "small", VOYAGE),
+                                ("23.99", "auto", VOYAGE)):
             with self.subTest(gib=gib, word=word):
                 shutil.rmtree(str(self.state))
                 self.state.mkdir(mode=0o700)
@@ -156,7 +157,7 @@ class TestTheRealSelection(unittest.TestCase):
     def test_a_profile_that_names_its_embedder_keeps_its_peak_on_any_memory(self):
         self.profile(tier="small", models={"embedder": SMALL})
         before = self.prof.read_bytes()
-        for gib in ("8", "16", "23.99", "64"):
+        for gib in ("8", "12", "16", "23.99", "64"):
             with self.subTest(gib=gib):
                 res = self.tick(HAYFIND_FAKE_MEMSIZE_GB=gib)
                 self.assertEqual((res["state"], res["main_model"], res["next_model"], res["first_build"]),

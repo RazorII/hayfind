@@ -3,10 +3,10 @@ the source switches, on the system Python (3.9).
 
     scripts/run-tests.sh test_s_setup_wiring
 
-- setup writes the tier the tier table picks for the Mac's memory (8, 16, 32 and 64 GiB here), with its models
-  (tier small: F2LLM-v2-0.6B on 8 GiB, voyage-4-nano on 16) and the reranker's memory floor, and tiers.select
-  reads that profile back as the same tier and embedder with no warning; a profile setup wrote on 8 GiB is kept
-  as it is when setup runs again on 16, and still runs F2LLM-v2-0.6B;
+- setup writes the tier the tier table picks for the Mac's memory (8, 12, 16, 32 and 64 GiB here), with its
+  models (tier small: F2LLM-v2-0.6B on 8 GiB, voyage-4-nano on 12 and 16) and the reranker's memory floor, and
+  tiers.select reads that profile back as the same tier and embedder with no warning; a profile setup wrote on
+  8 GiB is kept as it is when setup runs again on 16, and still runs F2LLM-v2-0.6B;
 - on the profile setup wrote, the freshness check looks for that tier's weights and no others;
 - the index job setup renders has the launchd keys the scheduler asks for (scheduler.AGENT_KEYS) and none it
   must not have (AGENT_ABSENT_KEYS);
@@ -43,6 +43,7 @@ from hayfind import tiers         # noqa: E402
 
 # (memory in GiB, tier name, embedder, reranker, the tier's reranker floor; setup writes no floor of its own)
 CASES = ((8, "small", "f2llm-v2-0.6b", None, None),
+         (12, "small", "voyage-4-nano", None, None),
          (16, "small", "voyage-4-nano", None, None),
          (32, "medium", "f2llm-v2-4b", None, None),
          (64, "large", "nemotron3-8b", "nemotron35-rerank-8b", 24))

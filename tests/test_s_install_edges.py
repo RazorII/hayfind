@@ -579,7 +579,7 @@ class TestThePlanNamesTheModels(unittest.TestCase):
         self.assertIn("  models: %s: the files a model's loader reads" % named("voyage-4-nano"), r.stdout)
         self.assertEqual(w.listing(), before, "nothing written")
         self.assertEqual(w.lines("hub.txt"), [], "the hub never asked")
-        r = w.setup("--plan", "--models", HAYFIND_FAKE_MEMSIZE_GB="8")         # tier 1 under 16 GiB
+        r = w.setup("--plan", "--models", HAYFIND_FAKE_MEMSIZE_GB="8")         # tier 1 under 12 GiB
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("  models: %s: the files a model's loader reads" % named("f2llm-v2-0.6b"), r.stdout)
         self.assertEqual(w.listing(), before, "nothing written")

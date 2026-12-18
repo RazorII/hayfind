@@ -3,16 +3,16 @@
     scripts/run-tests.sh test_s_tiers
 
 - tiers.json: the four tiers in order (exact, small, medium, large) with their cut-offs (under 24 GiB, 24 to
-  47, 48 and up), models, dtypes and the reranker's floor, and tier 1's embedder_from (voyage-4-nano from 16
+  47, 48 and up), models, dtypes and the reranker's floor, and tier 1's embedder_from (voyage-4-nano from 12
   GiB); every model it names is a row in models and every row is in it; the measured indexing peaks; the
   profile's default tier and embedder are tier 1's own; a malformed embedder_from is refused like any other bad
   data (a model nobody knows, the tier's own embedder, one the tier doesn't offer, a threshold outside the
   tier's memory or not a number, one on tier 0).
 - pick(): 8, 16, 32 and 64 GiB pick tiers 1, 1, 2 and 3 (with a fake memsize and HAYFIND_FAKE_FREE_GB, through
   the CLI's set-tier auto as well), the boundaries, and tier 0 when the memory can't be read. embedder_for():
-  tier 1's embedder by memory, F2LLM-v2-0.6B below 16 GiB and voyage-4-nano from exactly 16 GiB (17179869184
-  bytes) up to tier 2's 24, each the other's option; a tier without embedder_from, tier 0, and memory that
-  can't be read.
+  tier 1's embedder by memory, F2LLM-v2-0.6B below 12 GiB and voyage-4-nano from exactly 12 GiB (12884901888
+  bytes; 16 GiB is 17179869184) up to tier 2's 24, each the other's option; a tier without embedder_from, tier
+  0, and memory that can't be read.
 - The memory probes: hw.memsize, kern.memorystatus_level times memsize, vm_stat's sum as the fallback, and their
   stand-ins under fake models only.
 - select(): a stranger's default profile, the owner's shape (tier large with its three models), the exact tier,
@@ -51,7 +51,7 @@ from hayfind import config, tiers   # noqa: E402
 PY = "/usr/bin/python3"
 GIB = 2 ** 30
 EMBEDDERS = ("nemotron3-8b", "f2llm-v2-4b", "f2llm-v2-0.6b", "voyage-4-nano")
-F2, VOYAGE = "f2llm-v2-0.6b", "voyage-4-nano"   # tier 1's embedder below 16 GiB, and from 16 GiB up
+F2, VOYAGE = "f2llm-v2-0.6b", "voyage-4-nano"   # tier 1's embedder below 12 GiB, and from 12 GiB up
 RERANK = "nemotron35-rerank-8b"
 
 # The owner's profile, as far as the models go: tier large, its three models named, the reranker's floor.
@@ -165,7 +165,7 @@ class TestTheData(unittest.TestCase):
             self.assertEqual((t["embedder"], t["embedder_options"], t["reranker"], t["dtype"],
                               t["reranker_min_free_gib"]), (emb, opts, rr, dtype, floor), n)
         self.assertEqual([t["embedder_from"] for t in tiers.tiers()],
-                         [None, {"min_memsize_gib": 16, "embedder": VOYAGE}, None, None])
+                         [None, {"min_memsize_gib": 12, "embedder": VOYAGE}, None, None])
 
     def test_measured_peaks(self):
         self.assertEqual([tiers.index_peak_gib(k) for k in ("f2llm-v2-0.6b", "voyage-4-nano", "f2llm-v2-4b",
@@ -230,12 +230,12 @@ class TestTheData(unittest.TestCase):
                 (split(min_memsize_gib=0), "isn't inside the tier's memory"),            # the tier's own floor
                 (split(min_memsize_gib=24), "isn't inside the tier's memory"),           # tier 2's
                 (split(min_memsize_gib=-1), "isn't inside the tier's memory"),
-                (split(min_memsize_gib="16"), "must be a number"),
+                (split(min_memsize_gib="12"), "must be a number"),
                 (split(min_memsize_gib=True), "must be a number"),
                 (split(min_memsize_gib=float("inf")), "must be a number"),
                 (lambda d: d["tiers"][1]["embedder_from"].pop("embedder"), "is no embedder in models"),
-                (lambda d: d["tiers"][1].update(embedder_from=[16, VOYAGE]), "must be null or an object"),
-                (lambda d: d["tiers"][0].update(embedder_from={"min_memsize_gib": 16, "embedder": VOYAGE}),
+                (lambda d: d["tiers"][1].update(embedder_from=[12, VOYAGE]), "must be null or an object"),
+                (lambda d: d["tiers"][0].update(embedder_from={"min_memsize_gib": 12, "embedder": VOYAGE}),
                  "on a tier that runs no embedder"),
                 (lambda d: d["tiers"][3].update(embedder_from={"min_memsize_gib": 64, "embedder": VOYAGE}),
                  "not one of the tier's embedder_options"),
@@ -272,11 +272,11 @@ class TestPick(unittest.TestCase):
             self.assertEqual(tiers.pick(int(gib * GIB))["tier"], want, gib)
 
     def test_tier_ones_embedder_by_memory(self):
-        """F2LLM-v2-0.6B below 16 GiB, voyage-4-nano from exactly 16 GiB up to tier 2's 24; each the other's
+        """F2LLM-v2-0.6B below 12 GiB, voyage-4-nano from exactly 12 GiB up to tier 2's 24; each the other's
         option. pick() and embedder_for() answer alike, and the tier itself (tier_of) is as tiers.json has it."""
-        self.assertEqual(16 * GIB, 17179869184)
-        for n, want in ((8 * GIB, F2), (int(15.99 * GIB), F2), (16 * GIB - 1, F2), (16 * GIB, VOYAGE),
-                        (18 * GIB, VOYAGE), (int(23.99 * GIB), VOYAGE)):
+        self.assertEqual((12 * GIB, 16 * GIB), (12884901888, 17179869184))   # 16: what a 16 GB Mac reports
+        for n, want in ((8 * GIB, F2), (int(11.99 * GIB), F2), (12 * GIB - 1, F2), (12 * GIB, VOYAGE),
+                        (16 * GIB, VOYAGE), (18 * GIB, VOYAGE), (int(23.99 * GIB), VOYAGE)):
             other = VOYAGE if want == F2 else F2
             self.assertEqual(tiers.embedder_for(1, n), (want, [other]), n)
             self.assertEqual(tiers.embedder_for("small", n), (want, [other]), n)
@@ -284,7 +284,7 @@ class TestPick(unittest.TestCase):
             self.assertEqual((t["tier"], t["embedder"], t["embedder_options"]), (1, want, [other]), n)
         t = tiers.pick(24 * GIB)
         self.assertEqual((t["tier"], t["embedder"], t["embedder_options"]), (2, "f2llm-v2-4b", []), "tier 2 as before")
-        self.assertEqual(tiers.embedder_for(1, 64 * GIB), (VOYAGE, [F2]), "set-tier small on a bigger Mac: from 16 up")
+        self.assertEqual(tiers.embedder_for(1, 64 * GIB), (VOYAGE, [F2]), "set-tier small on a bigger Mac: from 12 up")
         for v in (None, 0, -GIB, "lots", float("nan")):
             self.assertEqual(tiers.embedder_for(1, v), (F2, [VOYAGE]), "unreadable memory: the tier's own (%r)" % v)
         for n in (8 * GIB, 16 * GIB, 64 * GIB):
@@ -491,7 +491,7 @@ class TestSelect(unittest.TestCase):
     def test_a_profile_keeps_its_tier_one_embedder_whatever_the_memory(self):
         """The tier's default only decides what setup and set-tier write; a profile runs the embedder it names
         (or the profile default's, F2LLM-v2-0.6B, when it names none), on any memory, with no warning."""
-        for gib in ("8", "15.99", "16", "23.99", "64"):
+        for gib in ("8", "11.99", "12", "16", "23.99", "64"):
             for over, want in (({}, F2), ({"tier": "small", "models": {"embedder": F2}}, F2),
                                ({"tier": "small", "models": {"embedder": VOYAGE}}, VOYAGE)):
                 with mock.patch.dict(os.environ, {"HAYFIND_FAKE_MODELS": "1", "HAYFIND_FAKE_MEMSIZE_GB": gib}):
