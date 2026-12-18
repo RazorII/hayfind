@@ -18,7 +18,10 @@ Nothing inside a credential store (deny-list, password-manager or browser-store 
 or opened: _resolve() checks each path component by name before it lstat()s it. The deny-list's paths are found
 however a path spells them: in any letter case, through the data volume (/System/Volumes/Data/...), and, in the
 walk, under a root reached through a link (each entry is also checked as the resolved root spells it); and so is
-the store copies' folder. The name rules (store folders, manager and keychain names, credential file names) match
+the store copies' folder. When the path to the home folder runs through a link (a home under /tmp is under
+/private/tmp), the deny-list's paths under the home, and Safari's folder, are found under the home's real path too:
+_resolve() follows every link, so a path reaches the rules spelled from the real path (_home_spellings).
+The name rules (store folders, manager and keychain names, credential file names) match
 a name as the volume holds it: a path may spell one another way and still reach it on a case-insensitive volume
 (a link may write 'webkit' for 'WebKit'; a long s is an s, a sharp s is "ss"), so such a spelling is matched by
 the name its folder's listing holds for it. A user's own folder named like a store in another letter case is read;
@@ -135,14 +138,44 @@ _KEPT_MAX = 64                                          # folders whose listing 
 _SETTLED = 3.0                                          # seconds: a folder changed more recently is listed every time
 
 
+def _home_spellings(home=None):
+    """The home folder `home` (default HOME_DIR) as spelled, normalised, and, when the path to it runs through a
+    link (a home under /tmp is under /private/tmp), its real path too. _resolve follows every link before a path
+    is judged, so a place under the home must be found under either spelling. A home with no link on its path (as a
+    home under /Users usually is) has one spelling. os.path.realpath looks only at the folders on the home's own path,
+    never at anything inside the home."""
+    spelled = os.path.normpath(home or HOME_DIR)
+    real = os.path.normpath(os.path.realpath(spelled))
+    return (spelled,) if real == spelled else (spelled, real)
+
+
+def _home_forms(path, homes):
+    """`path`, and, when it is at or under the home as spelled (homes[0]), the same place under each other spelling
+    of the home (_home_spellings)."""
+    out, first = [path], homes[0]
+    if path == first or path.startswith(first.rstrip("/") + "/"):
+        out += [os.path.normpath(h + path[len(first):]) for h in homes[1:]]
+    return out
+
+
 def deny_paths(home=None):
-    """The deny-list's CREDENTIAL_PATHS plus LOCAL_DENY, expanded against `home` (default: the real one).
+    """The deny-list's CREDENTIAL_PATHS plus LOCAL_DENY, expanded against `home` (default: HOME_DIR), each
+    under both spellings of the home when the path to it runs through a link (_home_spellings), so an entry is
+    found as _resolve spells it too. Only adds: the entries as spelled are all there, as before.
     The tests add a fake home's copy to CRED_PATHS, as the sweep's selftest does."""
-    home = os.path.normpath(home or HOME_DIR)
+    homes = _home_spellings(home)
     out = []
     for p in list(S.CREDENTIAL_PATHS) + LOCAL_DENY:
-        out.append(os.path.normpath(home + p[1:]) if p.startswith("~") else os.path.normpath(p))
+        out += _home_forms(os.path.normpath(homes[0] + p[1:]) if p.startswith("~") else os.path.normpath(p), homes)
     return out
+
+
+@functools.lru_cache(maxsize=16)
+def _safari_dirs(safari, home):
+    """Safari's folder `safari` (SAFARI) and, when it is under the home folder `home` (HOME_DIR) and the path to the
+    home runs through a link, the same folder under the home's real path, as deny_paths spells the deny-list's
+    paths. Found once for each pair, so refuse() pays for the home's realpath once."""
+    return tuple(_home_forms(os.path.normpath(safari), _home_spellings(home)))
 
 
 CRED_PATHS = deny_paths()
@@ -197,7 +230,8 @@ def refuse(path, is_dir=None, on_disk=False, _seen=None):
     is_dir None, the path's own lstat, as in the sweep: callers here always pass is_dir). The deny-list's paths and
     Safari's folder are compared folded (folded(), or casefolded as before), as a case-insensitive volume (APFS's
     default) finds them: ~/.SSH/config is ~/.ssh/config there; and without a leading /System/Volumes/Data, the data
-    volume's own spelling of the same path.
+    volume's own spelling of the same path. Both are listed under the home folder as spelled and, when the path to it
+    runs through a link, under its real path too (deny_paths, _safari_dirs).
 
     The name rules match a name as the volume holds it: the browser-store folders as written, the manager and
     keychain names and the credential file names folded or lower-cased. A path may spell a name another way and
@@ -211,10 +245,11 @@ def refuse(path, is_dir=None, on_disk=False, _seen=None):
     qn = folded(q)                                       # folded, and casefolded as before (kept beside it)
     qf = None if q.isascii() else q.casefold()           # (an ASCII path: the fold alone, the note at folded())
     if _deny_listed(q, p, qn, qf): return "credential store (deny-list)"  # RULE deny-list
-    if qn.startswith(_path_key(SAFARI) + "/") or (qf is not None and qf.startswith(SAFARI.casefold() + "/")):
-        first = q.split("/")[SAFARI.count("/") + 1]      # neither fold adds or drops a "/"
-        if first not in S.SAFARI_ALLOWED:
-            return "browser profile (Safari, not one of the three allowed items)"
+    for safari in _safari_dirs(SAFARI, HOME_DIR):       # as spelled, and under the home's real path (_home_spellings)
+        if qn.startswith(_path_key(safari) + "/") or (qf is not None and qf.startswith(safari.casefold() + "/")):
+            first = q.split("/")[safari.count("/") + 1]  # neither fold adds or drops a "/"
+            if first not in S.SAFARI_ALLOWED:
+                return "browser profile (Safari, not one of the three allowed items)"
     if on_disk and _seen is None:
         _seen = {}
     parts = p.split("/")
