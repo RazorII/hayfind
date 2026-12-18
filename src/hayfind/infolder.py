@@ -25,6 +25,12 @@ class Refused(ValueError):
     """A folder the server won't search; str(e) is the detail it sends."""
 
 
+# Each root as the guard resolves its links, kept for the process: a later root on a dead volume would otherwise
+# make every --in search wait on it. A server leaves when its profile moves; a root's link retargeted while one runs
+# is read again by the next server.
+_REAL_ROOTS = {}
+
+
 def normalise(p):
     """`p` as text only: NFC, normpath, a leading // made /, no trailing slash. No ~, no abspath, no disk. ValueError
     for a folder that isn't absolute, holds a NUL or can't be written as UTF-8 (a lone surrogate)."""
@@ -171,15 +177,13 @@ def resolve(folders, known, root_list=None):
     def holds(base, p):                               # the root's volume decides, never the folder's
         return G._under_folded(base, p) and (G._under_folded if fold_of(base) else G._under)(base, p)
 
-    resolved = {}
-
     def real_root(r):
-        if r not in resolved:
+        if r not in _REAL_ROOTS:
             try:
-                resolved[r] = C.nfc(G._resolve(r, is_dir=True))
+                _REAL_ROOTS[r] = C.nfc(G._resolve(r, is_dir=True))
             except G.Refused:
-                resolved[r] = r
-        return resolved[r]
+                _REAL_ROOTS[r] = r
+        return _REAL_ROOTS[r]
 
     def placed_named(p):
         return any(under(p, r) or holds(r, p) for r in root_list)

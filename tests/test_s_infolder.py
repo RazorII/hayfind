@@ -48,6 +48,8 @@ def make_store(case, *subs):
 
 class Base(unittest.TestCase):
     def setUp(self):
+        infolder._REAL_ROOTS.clear()                  # each test's roots resolved afresh
+        self.addCleanup(infolder._REAL_ROOTS.clear)
         self.base = Path(os.path.realpath(tempfile.mkdtemp(prefix="hf-inf-", dir="/tmp")))
         self.addCleanup(shutil.rmtree, str(self.base), True)
         self.r1 = self.base / "one"
@@ -500,6 +502,22 @@ class TestLinkRoots(Base):
 
 
 class TestLazyRoots(Base):
+    def test_each_root_is_resolved_once_per_process(self):
+        """A later root on a dead volume would hang every --in search if each one resolved it again: the server
+        resolves a root once and keeps it."""
+        (self.r1 / "Shared").mkdir()
+        self.set_roots(self.r1, self.r2)
+        self.assertEqual(self.res(self.r1 / "Shared"), ["Shared"])
+        seen = []
+        real_lstat = os.lstat
+
+        def spy(p, *a, **k):
+            seen.append(str(p))
+            return real_lstat(p, *a, **k)
+        with mock.patch("os.lstat", spy):
+            self.assertEqual(self.res(self.r1 / "Shared"), ["Shared"])
+        self.assertEqual([p for p in seen if p == str(self.r2) or p.startswith(str(self.r2) + "/")], [])
+
     def test_a_later_unrelated_root_is_never_asked_about_case(self):
         dead = self.base / "dead"
         self.set_roots(self.r1, dead)
