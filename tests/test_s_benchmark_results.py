@@ -2549,7 +2549,9 @@ class TestTheConditions(unittest.TestCase):
         bc = BR._bench_conditions()
         self.assertEqual("\n".join(lines[3:]), bc.table(env["result"]["conditions"], "hayfind",
                                                         ("documents", 1000, "1,000 documents indexed and searched")))
-        self.assertIn("| Not clean, so its timings aren't published | thermal pressure above nominal |", lines)
+        self.assertIn("| Not clean, so its timings, energy and memory aren't published | thermal pressure above nominal |",
+                      lines)
+        self.assertIn("| hayfind's peak memory | not published: the run wasn't clean |", lines)
 
     def test_the_page_puts_each_table_under_its_versions_rows(self):
         clean, dirty = sf_page_env(conditions_block(clean=True)), sf_page_env(conditions_block(clean=False))
