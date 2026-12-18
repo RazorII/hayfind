@@ -1,0 +1,271 @@
+"""infolder.py: the folders of a search's `scope.paths`, judged by the server, as `documents.path` spells the files
+under them.
+
+A caller (the command line, replay, an LLM through MCP) sends absolute folders; the server can see more than any of
+them, so a folder is judged by its text against the profile's roots before the disk is touched, the guard's deny
+list is asked by name, then the disk (links, browser profiles), and names are respelled against the paths the index
+already holds, never by listing a folder (a dead network volume would hang a listing). A refusal never says what is
+in a folder the caller can't read: a folder's link target, a store's path and a marker's name stay out of it. Which
+folders are refused can tell a caller where a root's link target lies, since a root is read as named and resolved.
+
+    resolve(folders, known) -> the documents.path forms (the first root's relative, a later root's absolute)
+
+Standard library only (Python 3.9, the system Python): hayfind.guard and hayfind.setup are imported inside resolve,
+and only when there are folders.
+"""
+from __future__ import annotations
+
+import os
+
+from hayfind import common as C
+
+_GUARD_SENTENCE = "--in %s is refused: it leads into a place the guard refuses"
+
+
+class Refused(ValueError):
+    """A folder the server won't search; str(e) is the detail it sends."""
+
+
+# Each root as the guard resolves its links, kept for the process: a later root on a dead volume would otherwise
+# make every --in search wait on it (the first search a process answers still resolves every root). A root is
+# resolved again when the target it kept may place a folder, and every root kept as a link when nothing kept places
+# the folder, before it is refused (that search waits on those roots, accepted or not), so a link moved while a
+# server runs never places a folder its old target held, nor refuses one its new target holds. What is left only narrows: a folder another root places gets no form from a link root's new target,
+# and a root that was no link and became one isn't read again, until the next server.
+_REAL_ROOTS = {}
+
+
+def normalise(p):
+    """`p` as text only: NFC, normpath, a leading // made /, no trailing slash. No ~, no abspath, no disk. ValueError
+    for a folder that isn't absolute, holds a NUL or can't be written as UTF-8 (a lone surrogate)."""
+    p = str(p)
+    if not p.startswith("/"):
+        raise ValueError("scope.paths takes absolute folders")
+    if "\x00" in p:
+        raise ValueError("scope.paths takes folders without a NUL")
+    try:
+        p.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError("scope.paths takes folders that can be written as UTF-8") from None
+    p = os.path.normpath(C.nfc(p))
+    if p.startswith("//"):
+        p = "/" + p.lstrip("/")
+    return p
+
+
+def roots():
+    """The profile's roots, normalised, first root first, without C.NO_ROOT and duplicates."""
+    no_root = os.path.normpath(str(C.NO_ROOT))
+    out = []
+    for r in [C.FIRST_ROOT] + list(C.ROOT_PATHS[1:]):
+        try:
+            r = normalise(str(r))
+        except ValueError:
+            continue
+        if r != no_root and r not in out:
+            out.append(r)
+    return out
+
+
+def _shown(f):
+    """A folder as the caller sent it, escaped so a NUL or a lone surrogate is not carried into a detail."""
+    return repr(f) if isinstance(f, str) else repr(str(f))
+
+
+def _first_root(folder):
+    """The profile's first root, normalised, None when it names none; Refused when it isn't absolute."""
+    if os.path.normpath(str(C.FIRST_ROOT)) == os.path.normpath(str(C.NO_ROOT)):
+        return None
+    try:
+        return normalise(str(C.FIRST_ROOT))
+    except ValueError:
+        raise Refused("--in %s is refused: the first root %s is not an absolute path"
+                      % (folder, C.FIRST_ROOT)) from None
+
+
+def _parts(p):
+    return [x for x in p.split("/") if x]
+
+
+def _index(known, root, first, fold, G, head):
+    """{spelled parent parts: {names}} of the folders the index's paths imply below `root` whose first part below it
+    folds to `head` (all the respelling a folder needs): a first root's relative paths, a later root's absolute
+    ones below it (compared folded by prefix when the volume ignores case). Linear in `known`."""
+    out = {}
+    rparts = _parts(root)
+    n = len(rparts)
+    key = (lambda s: G.folded(s)) if fold else (lambda s: s)
+    rkeys = [key(x) for x in rparts]
+    for k in known:
+        k = C.nfc(str(k))
+        if first:
+            if k.startswith("/"):
+                continue
+            parts = _parts(k)
+        else:
+            if not k.startswith("/"):
+                continue
+            parts = _parts(k)
+            if len(parts) <= n + 1 or [key(x) for x in parts[:n]] != rkeys:
+                continue
+            parts = parts[n:]
+        if len(parts) < 2 or key(parts[0]) != head:
+            continue
+        for i in range(len(parts) - 1):                   # the folders above the file, not the file itself
+            out.setdefault(tuple(parts[:i]), {})[parts[i]] = None
+    return out
+
+
+def _respell(below, index, G):
+    """`below` (parts as typed) as the index spells them, part by part folded: every distinct spelled prefix found
+    at the deepest part it reaches, then the rest as typed. None found: the parts as typed."""
+    level = [()]
+    depth = 0
+    for name in below:
+        want = G.folded(name)
+        nxt = {}
+        for pre in level:
+            for sp in index.get(pre, ()):
+                if G.folded(sp) == want:
+                    nxt[pre + (sp,)] = None
+        if not nxt:
+            break
+        level = list(nxt)
+        depth += 1
+    return ["/".join(list(pre) + list(below[depth:])) for pre in level]
+
+
+def resolve(folders, known, root_list=None):
+    """`folders` -> the documents.path forms, in order, without repeats. Each folder is normalised here first (a
+    folder that can't be, or leads nowhere a root is, is Refused). See the module docstring; raises Refused."""
+    if not folders:
+        return []
+    clean = []
+    for f in folders:
+        try:
+            clean.append(normalise(f))
+        except ValueError as e:
+            raise Refused("--in %s is refused: %s" % (_shown(f), e)) from None
+    folders = clean
+    if root_list is None:
+        root_list = roots()
+        first_root = _first_root(folders[0])
+    else:
+        root_list = list(root_list)
+        first_root = root_list[0] if root_list else None
+    try:
+        from hayfind import guard as G
+        from hayfind.setup import ignores_case
+    except ImportError as e:
+        # The import error may name a plug-in folder or quote a deny-list entry: what the disk told this process.
+        # It goes to the owner's event log; the refusal, which a server sends to any caller, says where to look.
+        C.log_event("infolder-guard", error="%s: %s" % (type(e).__name__, str(e)[:300]))
+        raise Refused("--in %s is refused: the guard can't load here (`hayfind doctor` says why)"
+                      % folders[0]) from None
+    case = {}
+
+    def fold_of(base):
+        if base not in case:
+            case[base] = bool(ignores_case(base))
+        return case[base]
+
+    def related(a, b):
+        """a is b or under it, by b's volume's case rule (the folded compare is only the cheap filter first)."""
+        if not G._under_folded(a, b):
+            return False
+        return (G._under_folded if fold_of(b) else G._under)(a, b)
+
+    def under(p, base):
+        return related(p, base)
+
+    def holds(base, p):                               # the root's volume decides, never the folder's
+        return G._under_folded(base, p) and (G._under_folded if fold_of(base) else G._under)(base, p)
+
+    fresh = set()                                   # the roots resolved on the disk in this call
+
+    def real_root(r, again=False):
+        if again and r not in fresh:
+            _REAL_ROOTS.pop(r, None)
+        if r not in _REAL_ROOTS:
+            fresh.add(r)
+            try:
+                _REAL_ROOTS[r] = C.nfc(G._resolve(r, is_dir=True))
+            except G.Refused:
+                _REAL_ROOTS[r] = r
+        return _REAL_ROOTS[r]
+
+    def again_where_kept_places(ws):
+        """Resolve again each root whose kept target may place one of `ws` (by folded text alone: a kept target may
+        be a volume that died, so its case rule isn't asked), since a link moved since must not place it."""
+        for r in root_list:
+            rr = real_root(r)
+            if r not in fresh and rr != r and any(G._under_folded(w, rr) or G._under_folded(rr, w) for w in ws):
+                real_root(r, again=True)
+
+    def placed_named(p):
+        return any(under(p, r) or holds(r, p) for r in root_list)
+
+    def placed_real(p):
+        return any(under(p, real_root(r)) or holds(real_root(r), p) for r in root_list)
+
+    known = list(known)
+    indexes = {}
+    out = []
+    for folder in folders:
+        # 1. the text, against each root as named, then resolved: no disk call on the folder. A root's link may have
+        # moved since this process resolved it: a kept target that may place the folder is read again, and so is
+        # every root kept as a link before a refusal (a root that was no link is not: it may be on a dead volume).
+        if not placed_named(folder):
+            again_where_kept_places([folder])
+            if not placed_real(folder):
+                for r in root_list:
+                    if real_root(r) != r:
+                        real_root(r, again=True)
+                if not placed_real(folder):
+                    raise Refused("--in %s is not a root, not inside one and holds none (roots: %s)"
+                                  % (folder, ", ".join(root_list) or "none in the profile"))
+        # 2. the deny list by name
+        why = G.refuse(folder, is_dir=True, on_disk=False)
+        if why:
+            raise Refused("--in %s is refused: %s" % (folder, why))
+        # 3. the disk: links, then a browser profile above the resolved folder
+        try:
+            real = C.nfc(G._resolve(folder, is_dir=True))
+        except G.Refused:
+            raise Refused(_GUARD_SENTENCE % folder) from None
+        d = real
+        while d not in ("/", G.HOME_DIR, ""):
+            if G._profile_marker(d):
+                raise Refused(_GUARD_SENTENCE % folder)
+            d = os.path.dirname(d)
+        mine = [folder] if real == folder else [folder, real]
+        # 4. the forms, after the kept targets that place the folder or its resolved path are read again (the
+        # folder is placed by now, so only roots that relate to it are read)
+        again_where_kept_places(mine)
+        forms = []
+        for root in root_list:
+            first = root == first_root
+            rels = []
+            for want in mine:
+                for base in (root, real_root(root)):   # a link root files its documents under its own name
+                    if under(want, base):
+                        below = _parts(want)[len(_parts(base)):]
+                        if below and fold_of(base):
+                            ikey = (root, G.folded(below[0]))
+                            if ikey not in indexes:
+                                indexes[ikey] = _index(known, root, first, True, G, ikey[1])
+                            spelled = _respell(below, indexes[ikey], G)
+                        else:
+                            spelled = ["/".join(below)]
+                        for rel in spelled:
+                            if rel not in rels:
+                                rels.append(rel)
+                        break
+            if not rels and any(holds(b, w) for b in (root, real_root(root)) for w in mine):
+                rels = [""]
+            for rel in rels:
+                form = (rel or C.IN_FIRST_ROOT) if first else (root.rstrip("/") + "/" + rel if rel else root)
+                if form not in forms:
+                    forms.append(form)
+        out += [f for f in forms if f not in out]
+    return out

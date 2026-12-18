@@ -67,7 +67,7 @@ def format_history(searches):
             who += " via " + s["asker"]
         scope = s.get("scope") if isinstance(s.get("scope"), dict) else {}
         paths = scope.get("paths") if isinstance(scope.get("paths"), list) else []
-        in_ = "".join("  --in " + C.in_folder_text(p, scope.get("first_root")) for p in paths if isinstance(p, str))
+        in_ = "".join("  --in " + C.in_folder_text(p) for p in paths if isinstance(p, str))
         lines.append("#%-5s %s  %-11s %-22s %-24s %s%s" % (s.get("search_id"), _when(s.get("ts")), mode, who,
                                                           _marked(s.get("outcomes")), _one_line(s.get("query")), in_))
     return "\n".join(lines)

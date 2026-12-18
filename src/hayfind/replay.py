@@ -25,6 +25,7 @@ Runs on the venv (numpy, sqlite-vec). Vectors are read straight from vec/<key>-<
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import gc
 import json
 import sqlite3
@@ -181,6 +182,43 @@ class Table:
 
 # ------------------------------------------------------------------ ranking
 
+class Unresolved(Exception):
+    """A logged --in folder that can't be resolved today: args are (the folders as logged, why)."""
+
+
+def scope_today(raw, table, cache):
+    """(the folders as logged, the scope row's Scope with `paths` as today's documents.path forms). The folders are
+    resolved against today's roots (infolder.resolve over the files documents' paths in `table`), once per distinct
+    list (`cache`). A scope row that is no object, or has no `paths`, has no folders. Raises Unresolved for a `paths`
+    that is no list of strings, a folder that is not absolute or doesn't normalise, or one resolve refuses: a search
+    is never replayed wider, nor with the folders as asked used as forms."""
+    from hayfind import infolder
+    scope = C.Scope.from_json(raw, row=True)
+    paths = raw.get("paths") if isinstance(raw, dict) else None
+    if paths is None or paths == []:
+        return [], scope
+    if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
+        raise Unresolved(json.dumps(paths, ensure_ascii=False), "scope.paths is not a list of folders")
+    key = tuple(paths)
+    if key not in cache:
+        shown = ", ".join(paths)
+        try:
+            clean = [infolder.normalise(p) for p in paths]
+        except ValueError as e:
+            cache[key] = Unresolved(shown, str(e))
+        else:
+            try:
+                known = [p for p in table.doc_paths if p is not None]
+                forms = infolder.resolve(clean, known)
+                cache[key] = forms if forms else Unresolved(shown, "no form of it leads into an indexed root")
+            except infolder.Refused as e:
+                cache[key] = Unresolved(shown, str(e))
+    got = cache[key]
+    if isinstance(got, Unresolved):
+        raise got
+    return list(paths), dataclasses.replace(scope, paths=list(got))
+
+
 def vec_rank(idx, table, cand, rows, space, q):
     """Top POOL candidate chunks by cosine → fold_and_group → the top TOP_LOGGED groups."""
     import numpy as np
@@ -282,7 +320,7 @@ def sample_ranks(idx, found, new_chunks, encode_docs, space, table=None):
     table = table or Table(idx)
     rows = table.rows_in(space)
     have = rows >= 0
-    out, new_best = [], {}
+    out, new_best, cache = [], {}, {}
     for f in found:
         docs = [d for d in f["answers"] if d in new_chunks and d in table.doc_index]
         if not docs or not f.get("qvec"):
@@ -293,7 +331,11 @@ def sample_ranks(idx, found, new_chunks, encode_docs, space, table=None):
         nq = float(np.linalg.norm(q))
         q = q / nq if nq > 0 else q
         at = C.parse_ts(f["ts"])
-        cand = table.mask(C.Scope.from_json(f["scope"], row=True), at.timestamp() if at else float("inf")) & have
+        try:
+            _, scope = scope_today(f["scope"], table, cache)
+        except Unresolved:
+            continue                                       # a folder it can't resolve today: never replayed wider
+        cand = table.mask(scope, at.timestamp() if at else float("inf")) & have
         ci = np.nonzero(cand)[0]
         if ci.size == 0:
             continue
@@ -459,6 +501,7 @@ def run(since=None, deadline=None, all_=False, wait_gpu=20, limit=None, out=prin
         models_mrr = json.dumps([main_tag, rr_tag])
         ch_tag = lock_tag(ch_key) if ch else None
 
+        folder_cache = {}
         work = []                                   # [{f, cand, n_cand, lists}]
         for f in todo:
             missing = [d for d in f["answers"] if d not in table.doc_index]
@@ -467,17 +510,21 @@ def run(since=None, deadline=None, all_=False, wait_gpu=20, limit=None, out=prin
                     % (f["search_id"], term_text(", ".join(missing))))
                 continue
             at = C.parse_ts(f["ts"])
-            scope = C.Scope.from_json(f["scope"], row=True)
+            try:
+                asked, scope = scope_today(f["scope"], table, folder_cache)
+            except Unresolved as e:
+                out("replay: search %d dropped: its --in folder %s can't be resolved today: %s"
+                    % (f["search_id"], term_text(e.args[0]), term_text(e.args[1])))
+                continue
             cand = table.mask(scope, at.timestamp()) & have_vec
             q = np.frombuffer(bytes(f["qvec"]), dtype=np.float32)
             if q.size != main.dim:
                 out("replay: search %d dropped: its query vector has %d dims, the main space %d"
                     % (f["search_id"], q.size, main.dim))
                 continue
-            if scope.paths:                          # said as history says it: the folders the search kept to
-                first = f["scope"].get("first_root") if isinstance(f["scope"], dict) else None
+            if asked:                                # said as history says it: the folders as logged
                 out("replay: search %d keeps to %s" % (f["search_id"], term_text(" ".join(
-                    "--in " + C.in_folder_text(p, first) for p in scope.paths))))
+                    "--in " + C.in_folder_text(p) for p in asked))))
             work.append({"f": f, "cand": cand, "n_cand": int(cand.sum()),
                          "vec_main": vec_rank(idx, table, cand, rows_main, main, q)})
         if not work:

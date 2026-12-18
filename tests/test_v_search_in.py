@@ -8,8 +8,10 @@ Both masks are built from a small index made here (invented paths), so they run 
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import unittest
+from pathlib import Path
 
 from _harness import require_temp_home   # noqa: E402
 
@@ -100,7 +102,7 @@ class Masks(unittest.TestCase):
 
     def test_aring_and_oslash_folders_in_the_form_the_command_line_stores(self):
         import unicodedata as U
-        from hayfind import cmd_search
+        from hayfind import infolder
         self.check(["Året"], ["file:Året/k.md"])
         self.check(["Møter"], ["file:Møter/l.md"])
         # --in typed decomposed (the folder on disk is what the volume holds, here made temporarily) is stored NFC
@@ -111,13 +113,13 @@ class Masks(unittest.TestCase):
         self.addCleanup(shutil.rmtree, str(base), True)
         (base / "Året").mkdir()
         with mock.patch.object(C, "ROOT_PATHS", (base,)), mock.patch.object(C, "FIRST_ROOT", base):
-            stored = cmd_search.resolve_in([str(base / U.normalize("NFD", "Året"))])
+            stored = infolder.resolve([infolder.normalise(str(base / U.normalize("NFD", "Året")))], [])
         self.assertEqual(stored, ["Året"])
         self.assertEqual(stored[0], U.normalize("NFC", stored[0]))
         self.check(stored, ["file:Året/k.md"])
 
     def test_the_filesystem_root_keeps_every_later_root_file_in_all_four_places(self):
-        # resolve_in gives "/" for a later root that is the filesystem root: below it is every absolute path
+        # infolder.resolve gives "/" for a later root that is the filesystem root: below it is every absolute path
         want = ["file:/x/Shared-private/j.md", "file:/x/Shared/i.md"]
         self.check(["/"], want)
         from hayfind import exact
@@ -163,43 +165,80 @@ class Replay(unittest.TestCase):
 
 
 QUERY = "quokka lantern beeswax cotton wick trimmed sunday"
-WORLD = [  # (doc_id, path, text): the better matches sit outside the folders asked for
-    ("file:Notes/a.md", "Notes/a.md", "quokka lantern beeswax"),
-    ("file:Other/b.md", "Other/b.md", QUERY),
-    ("file:/x/two/Shared/c.md", "/x/two/Shared/c.md", "lantern wick sunday"),
-    ("file:/x/two/Elsewhere/d.md", "/x/two/Elsewhere/d.md", QUERY),
-]
+
+
+def world(two):
+    """(doc_id, path, text): the better matches sit outside the folders asked for; `two` is the later root."""
+    return [("file:Notes/a.md", "Notes/a.md", "quokka lantern beeswax"),
+            ("file:Other/b.md", "Other/b.md", QUERY),
+            ("file:%s/Shared/c.md" % two, "%s/Shared/c.md" % two, "lantern wick sunday"),
+            ("file:%s/Elsewhere/d.md" % two, "%s/Elsewhere/d.md" % two, QUERY)]
 
 
 class ByMeaning(V.Base):
     """`--in` in a search by meaning, through a server on the fake models: fast (the vector mask) and full (the
-    same mask, then the reranker). The request is the one the command line builds from --in."""
+    same mask, then the reranker). The request is the one the command line builds from --in: absolute folders."""
 
     def setUp(self):
         super().setUp()
         w = self.w
+        self.one, self.two = w.t / "root", w.t / "two"
+        profile = json.loads(Path(os.environ["HAYFIND_PROFILE"]).read_text(encoding="utf-8"))
+        profile["roots"] = [str(self.one), str(self.two)]
+        pf = w.t / "profile-two-roots.json"
+        pf.write_text(json.dumps(profile), encoding="utf-8")
+        self.world = world(self.two)
         w.index([(doc, "file", path.rsplit("/", 1)[1], "2026-08-20", zoned("2026-08-20T00:00:00"), path, "h-" + doc,
-                  ["File: %s › \n%s" % (path, text)], [], {"ext": "md"}, None) for doc, path, text in WORLD])
+                  ["File: %s › \n%s" % (path, text)], [], {"ext": "md"}, None) for doc, path, text in self.world])
         self.assertEqual(w.embed("--model", "main")[0], 0)
-        w.server()
+        w.server(env_extra={"HAYFIND_PROFILE": str(pf)})
 
-    def ids(self, mode, *folders):
-        r = self.w.search(QUERY, mode=mode, k=10, log=False, scope={"sources": ["file"], "paths": list(folders)})
+    def ids(self, mode, *folders, **extra):
+        r = self.w.search(QUERY, mode=mode, k=10, log=False, scope={"sources": ["file"], "paths": list(folders)},
+                          **extra)
         self.assertTrue(r["ok"], r)
         self.assertEqual(r["mode_used"], mode)
-        self.assertEqual(r["paths"], list(folders))          # the folders the server applied, for the command line
+        self.assertEqual(r["paths"], list(folders))          # the folders as sent, for the command line
         return [x["doc_id"] for x in r["results"]]
 
     def test_only_documents_under_the_folders_come_back(self):
+        notes, shared = str(self.one / "Notes"), str(self.two / "Shared")
         for mode in ("fast", "full"):
             everything = self.ids(mode)
-            self.assertEqual(len(everything), len(WORLD), mode)
-            self.assertIn(everything[0], ("file:Other/b.md", "file:/x/two/Elsewhere/d.md"), mode)   # better, outside
-            self.assertEqual(self.ids(mode, "Notes"), ["file:Notes/a.md"], mode)
-            self.assertEqual(self.ids(mode, "/x/two/Shared"), ["file:/x/two/Shared/c.md"], mode)
-            self.assertEqual(sorted(self.ids(mode, "Notes", "/x/two/Shared")),
-                             ["file:/x/two/Shared/c.md", "file:Notes/a.md"], mode)
-            self.assertEqual(self.ids(mode, "nowhere"), [], mode)
+            self.assertEqual(len(everything), len(self.world), mode)
+            self.assertIn(everything[0], ("file:Other/b.md", "file:%s/Elsewhere/d.md" % self.two), mode)   # better, outside
+            self.assertEqual(self.ids(mode, notes), ["file:Notes/a.md"], mode)
+            self.assertEqual(self.ids(mode, shared), ["file:%s/Shared/c.md" % self.two], mode)
+            self.assertEqual(sorted(self.ids(mode, notes, shared)),
+                             ["file:%s/Shared/c.md" % self.two, "file:Notes/a.md"], mode)
+            self.assertEqual(self.ids(mode, str(self.one / "nowhere")), [], mode)
+
+    def test_the_answer_echoes_the_folders_as_sent(self):
+        for mode in ("fast", "full"):
+            sent = [str(self.one / "Notes") + "/", str(self.one / "x" / ".." / "Notes")]
+            self.assertEqual(self.ids(mode, *sent), ["file:Notes/a.md"], mode)
+
+    def test_a_relative_tilde_or_unroot_folder_is_refused_in_both_modes(self):
+        for mode in ("fast", "full"):
+            for bad, error in (("Notes", "bad-request"), ("~/Notes", "bad-request"),
+                               (str(self.w.t / "elsewhere"), "refused")):
+                r = self.w.search(QUERY, mode=mode, log=False, scope={"paths": [bad]})
+                self.assertEqual((r["ok"], r["error"]), (False, error), (mode, bad, r))
+
+    def test_a_client_cannot_hand_the_masks_forms(self):
+        notes = str(self.one / "Notes")
+        for mode in ("fast", "full"):
+            for field in ("forms", "_forms"):
+                self.assertEqual(self.ids(mode, notes, **{field: [".", str(self.two)]}), ["file:Notes/a.md"],
+                                 (mode, field))
+
+    def test_a_respelled_folder_finds_its_documents_in_both_modes(self):
+        from hayfind import setup
+        typed = str(self.one / "NOTES")
+        if not setup.ignores_case(self.one):
+            self.skipTest("a case-sensitive volume: a folder typed in another letter case is another folder")
+        for mode in ("fast", "full"):
+            self.assertEqual(self.ids(mode, typed), ["file:Notes/a.md"], mode)
 
 
 POOL_DOCS = 330                    # more than C.POOL (300) chunks that match the question better than Notes/a.md
@@ -222,7 +261,7 @@ class BeforeRanking(V.Base):
         w.server()
         self.assertGreater(POOL_DOCS, C.POOL)
         for mode in ("fast", "full"):
-            r = w.search(QUERY, mode=mode, k=10, log=False, scope={"sources": ["file"], "paths": ["Notes"]})
+            r = w.search(QUERY, mode=mode, k=10, log=False, scope={"sources": ["file"], "paths": [str(w.t / "root" / "Notes")]})
             self.assertTrue(r["ok"], r)
             self.assertEqual([x["doc_id"] for x in r["results"]], ["file:Notes/a.md"], mode)
             r = w.search(QUERY, mode=mode, k=10, log=False, scope={"sources": ["file"]})
@@ -231,7 +270,7 @@ class BeforeRanking(V.Base):
 
 class OnlyFiles(V.Base):
     """The server's matrix keeps a path only for files documents: a conversation whose stored path lies under the
-    folder stays out, in fast and full."""
+    folder stays out, in fast and full. The folder goes as the command line sends it: absolute."""
 
     def test_a_conversation_under_the_folder_stays_out(self):
         w = self.w
@@ -243,7 +282,7 @@ class OnlyFiles(V.Base):
         self.assertEqual(w.embed("--model", "main")[0], 0)
         w.server()
         for mode in ("fast", "full"):
-            r = w.search(QUERY, mode=mode, k=10, log=False, scope={"paths": ["Notes"]})
+            r = w.search(QUERY, mode=mode, k=10, log=False, scope={"paths": [str(w.t / "root" / "Notes")]})
             self.assertTrue(r["ok"], r)
             self.assertEqual([x["doc_id"] for x in r["results"]], ["file:Notes/a.md"], mode)
 

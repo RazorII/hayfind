@@ -42,6 +42,7 @@ hayfind status                          # what is indexed, when the job last ran
 hayfind search "the butter churn that fit the pantry shelf"
 hayfind search --exact "QT-2718"
 hayfind search --source chat --since 2026-01-01 "grinder settings"
+hayfind search --in ~/Projects/plan "grinder settings"
 hayfind show <id>                       # one result in full
 ```
 

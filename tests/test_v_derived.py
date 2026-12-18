@@ -82,6 +82,16 @@ class TestSampleRanks(unittest.TestCase):
             short = self.found("file:a.pdf", qvec=np.ones(8, dtype=np.float32))
             self.assertEqual(RP.sample_ranks(db, [short], {"file:a.pdf": garbage}, encode, space), [])
 
+    def test_sample_ranks_skips_unresolvable_folders(self):
+        with world():
+            db, space = self.index()
+            ok = self.found("file:a.pdf")
+            self.assertEqual(len(RP.sample_ranks(db, [ok], {"file:a.pdf": ["File: a.pdf\nkettle"]}, encode, space)), 1)
+            for paths in ("abc", [1], ["/x", 1], ["Shared"], ["/nowhere/at/all"], ["/x/a\x00b"]):
+                f = dict(self.found("file:a.pdf"), scope={"paths": paths})
+                self.assertEqual(RP.sample_ranks(db, [f], {"file:a.pdf": ["File: a.pdf\nkettle"]}, encode, space), [],
+                                 paths)
+
     def test_the_gates_ranker_on_fake_models_without_vectors(self):
         with world() as t:
             t.tools.set("pdftotext", "mode", "clean")

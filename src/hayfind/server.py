@@ -58,6 +58,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import dataclasses
 import errno
 import fcntl
 import json
@@ -67,6 +68,7 @@ import re
 import select
 import signal
 import socket
+import sqlite3
 import struct
 import subprocess
 import sys
@@ -88,6 +90,7 @@ RERANKER_MIN_FREE_GIB = C.reranker_floor_gib()   # GiB available (free_gib); pro
 COVERAGE_NOTE_BELOW = 0.95          # "index building: NN%" while fewer chunks than this have a vector
 MAX_LINE = 1 << 20
 MAX_K = 50
+MAX_PATHS = 64                # scope.paths: folders in one search
 SOCK_MAX = 103                      # sun_path is 104 bytes with its NUL
 OWNER_ONLY = ("forget", "shutdown", "replay", "report", "history")   # the only ops `forbidden` ever answers
 FALLBACK_ERRORS = ("busy", "no-vectors", "lock-mismatch", "sanity", "internal")   # fallback_exact answers these
@@ -429,16 +432,6 @@ def _ms(t0):
     return int(round((time.perf_counter() - t0) * 1000))
 
 
-def logged_scope(scope):
-    """The scope as the log keeps it (JSON): with `first_root`, the first root's absolute path now, when
-    `scope.paths` holds a first-root form (a relative path or C.IN_FIRST_ROOT), so history and replay can say
-    which folder a relative one meant on the day. Never C.NO_ROOT: with no first root there is nothing to record."""
-    d = json.loads(scope.to_json())
-    if C.first_root_form(scope.paths) and str(C.FIRST_ROOT) != str(C.NO_ROOT):
-        d["first_root"] = str(C.FIRST_ROOT)
-    return json.dumps(d, ensure_ascii=False, sort_keys=True)
-
-
 def record_search(row):
     """The search log's record_search; imported late, so a logging problem never stops the server starting."""
     from hayfind import searchlog
@@ -602,14 +595,17 @@ class Server(object):
         err = self._check_scope(req)
         if err:
             return err
+        forms, err = self._resolve_folders(req)
+        if err:
+            return err
         if req.get("mode") == "exact":
-            return self.op_search_exact(req)
+            return self.op_search_exact(req, forms=forms)
         unable = None
         query = C.nfc(str(req.get("query") or "")).strip()
         by_meaning = req.get("mode") in (None, "", "full", "fast") and bool(query)
         if by_meaning and exact_only_profile():           # exact is all this profile runs
             why = (getattr(M, "SELECTION", None) or {}).get("exact_why")
-            return self.op_search_exact(req, notes=[why] if why and owner else ())
+            return self.op_search_exact(req, notes=[why] if why and owner else (), forms=forms)
         if by_meaning:
             leaving = self.venv_handover()
             if leaving:
@@ -619,7 +615,7 @@ class Server(object):
             resp = {"ok": False, "error": "no-vectors", "detail": unable}
         else:
             try:
-                resp = self.op_search(req)
+                resp = self.op_search(req, forms=forms)
             except Exception as e:                                # noqa: BLE001
                 resp = self._internal("search", e)
         if resp.get("ok") or not req.get("fallback_exact") or resp.get("error") not in FALLBACK_ERRORS:
@@ -634,7 +630,41 @@ class Server(object):
         elif unable and owner:
             why = unable
         return self.op_search_exact(req, logged_mode=req.get("mode") or "full",
-                                    notes=["%s; answered in exact mode" % why])
+                                    notes=["%s; answered in exact mode" % why], forms=forms)
+
+    def _resolve_folders(self, req):
+        """(forms, None) for the scope's folders as documents.path spells them (infolder.resolve, against the paths
+        the index holds), ([], None) when there are none, or (None, a `refused` answer) for a folder this server
+        won't search. The detail says nothing the disk told the server (infolder.Refused)."""
+        scope = req.get("scope")
+        paths = scope.get("paths") if isinstance(scope, dict) else None
+        if not paths:
+            return [], None
+        from hayfind import infolder
+        known = []
+        if C.P.index_db.exists():
+            db = C.open_index(readonly=True)
+            try:
+                known = [r[0] for r in db.execute("SELECT DISTINCT path FROM documents WHERE source = 'file' "
+                                                  "AND path IS NOT NULL AND path <> ''")]
+            except sqlite3.OperationalError as e:         # an index with no tables yet holds no paths; a lock
+                if "no such table" not in str(e):         # or an I/O error is an error, never the typed spelling
+                    raise
+                known = []
+            finally:
+                db.close()
+        try:
+            return infolder.resolve([infolder.normalise(p) for p in paths], known), None
+        except infolder.Refused as e:
+            return None, {"ok": False, "error": "refused", "detail": str(e)}
+
+    @staticmethod
+    def _unresolved(scope, forms):
+        """A `refused` answer when the scope names folders and `forms` (what _resolve_folders made of them) is
+        missing or empty: a mask is never made from the folders as asked, and never widened to every folder."""
+        if scope.paths and not forms:
+            return {"ok": False, "error": "refused", "detail": "scope.paths was not resolved by the server"}
+        return None
 
     def venv_handover(self):
         """Why this server leaves instead of answering a search by meaning, or None: the client started it on
@@ -696,7 +726,16 @@ class Server(object):
             if not isinstance(paths, list) or not all(isinstance(p, str) and p != "" for p in paths):
                 return {"ok": False, "error": "bad-request",
                         "detail": "scope.paths is a list of folders, none empty"}
-            if paths != [C.nfc(p) for p in paths]:
+            if len(paths) > MAX_PATHS:
+                return {"ok": False, "error": "bad-request",
+                        "detail": "scope.paths takes at most %d folders" % MAX_PATHS}
+            from hayfind import infolder
+            for p in paths:
+                try:
+                    infolder.normalise(p)
+                except ValueError as e:
+                    return {"ok": False, "error": "bad-request", "detail": str(e)}
+            if paths != [C.nfc(p) for p in paths]:          # as sent, NFC: the answer echoes it, never the normalised form
                 req["scope"] = dict(scope, paths=[C.nfc(p) for p in paths])
         return self._check_sources(req)
 
@@ -871,7 +910,7 @@ class Server(object):
         st["server"] = {}
         return {"status": st}
 
-    def op_search(self, req):
+    def op_search(self, req, forms=None):
         t_all = time.perf_counter()
         query = C.nfc(str(req.get("query") or "")).strip()
         if not query:
@@ -884,6 +923,10 @@ class Server(object):
             k = max(1, min(MAX_K, int(req.get("k") or 8)))
         except (TypeError, ValueError) as e:
             return {"ok": False, "error": "bad-request", "detail": str(e)}
+        err = self._unresolved(scope, forms)
+        if err:
+            return err
+        mask_scope = dataclasses.replace(scope, paths=list(forms or []) if scope.paths else [])
         notes, timings = [], {"load_ms": 0}
         t0 = time.perf_counter()
         err = self.ensure_embedder() or self.ensure_matrix()
@@ -895,7 +938,7 @@ class Server(object):
         qv = self.emb.encode_queries([query])[0]
         timings["embed_ms"] = _ms(t0)
         t0 = time.perf_counter()
-        ids, scores = mx.top(qv, mx.mask(scope), C.POOL)
+        ids, scores = mx.top(qv, mx.mask(mask_scope), C.POOL)
         timings["knn_ms"] = _ms(t0)
         ix = C.open_index(readonly=True)
         try:
@@ -945,7 +988,7 @@ class Server(object):
             initiator = req.get("initiator") if req.get("initiator") in known else "unknown"
             row = {"ts": C.now_iso(), "asker": str(req.get("asker") or "cli"), "initiator": initiator,
                    "session_id": req.get("session_id") or None, "query": query, "mode": mode,
-                   "mode_used": mode_used, "scope": logged_scope(scope), "k": k,
+                   "mode_used": mode_used, "scope": scope.to_json(), "k": k,
                    "index_gen": str(mx.index_gen), "vec_gen": str(mx.vec_gen),
                    "embed_model": M.model_tag(M.MAIN), "rerank_model": M.model_tag(M.RERANK) if rr_used else None,
                    "qvec": qv.astype("float32").tobytes(),
@@ -966,7 +1009,7 @@ class Server(object):
                 "index": {"coverage": round(mx.coverage, 4), "index_gen": mx.index_gen, "vec_gen": mx.vec_gen},
                 "results": results}
 
-    def op_search_exact(self, req, logged_mode="exact", notes=()):
+    def op_search_exact(self, req, logged_mode="exact", notes=(), forms=None):
         """The exact mode (exact.py: FTS5 phrases, no model, no GPU lock), answered and logged as the command
         line answered it before it moved here: the same notes, the index block holds index_gen only, and the log
         row has no query vector. `logged_mode` is the mode asked for when this answers a fallback."""
@@ -979,12 +1022,16 @@ class Server(object):
             k = max(1, min(MAX_K, int(req.get("k") or 8)))
         except (TypeError, ValueError) as e:
             return {"ok": False, "error": "bad-request", "detail": str(e)}
+        err = self._unresolved(scope, forms)
+        if err:
+            return err
+        mask_scope = dataclasses.replace(scope, paths=list(forms or []) if scope.paths else [])
         if not C.P.index_db.exists():
             return {"ok": False, "error": "no-vectors", "detail": "no index yet: run collect"}
         from hayfind import exact
         db = C.open_index(readonly=True)
         try:
-            groups, strings, how = exact.exact_groups(db, query, scope, n=max(k, C.TOP_LOGGED))
+            groups, strings, how = exact.exact_groups(db, query, mask_scope, n=max(k, C.TOP_LOGGED))
             results = exact.results(db, groups, strings, k)
             index_gen = C.meta_get(db, "index_gen")
         finally:
@@ -1002,7 +1049,7 @@ class Server(object):
                 resp["search_id"] = searchlog.record_search({
                     "asker": str(req.get("asker") or "cli"), "initiator": initiator,
                     "session_id": req.get("session_id") or None, "query": query, "mode": logged_mode,
-                    "mode_used": "exact", "scope": logged_scope(scope), "k": k, "index_gen": index_gen, "qvec": None,
+                    "mode_used": "exact", "scope": scope.to_json(), "k": k, "index_gen": index_gen, "qvec": None,
                     "vec_top": [[g["rep"], g["best_chunk"], g.get("bm25")] for g in groups[:C.TOP_LOGGED]],
                     "rr_top": None, "shown": [r["doc_id"] for r in results], "timings": {"total_ms": total_ms},
                     "notes": notes})

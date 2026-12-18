@@ -454,7 +454,7 @@ def _loads(s, default):
 def recent(limit=HISTORY_DEFAULT, db=None):
     """`history`: the newest `limit` searches (1 to HISTORY_MAX), newest first, each with what it showed and its
     outcomes, oldest first: [{search_id, ts, asker, initiator, session_id, query, mode, mode_used, k,
-    scope: {paths: [--in folders as logged], first_root: the first root's path then, or None}, shown: [doc_id], notes: [...], outcomes: [{ts, outcome, doc_ids, ranks, inferred, by, note}]}]. No query
+    scope: {paths: [the --in folders it was asked with, as logged: the entries that are strings]}, shown: [doc_id], notes: [...], outcomes: [{ts, outcome, doc_ids, ranks, inferred, by, note}]}]. No query
     vector and no rankings. [] before anyone has searched. The owner's alone: the server answers it to nobody
     else."""
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= HISTORY_MAX:
@@ -469,9 +469,8 @@ def recent(limit=HISTORY_DEFAULT, db=None):
                             % ",".join(HISTORY_KEYS), (limit,)).fetchall():
             s = dict(zip(HISTORY_KEYS, r[:len(HISTORY_KEYS)]))
             logged = _loads(r[-3], {})
-            paths, first = logged.get("paths"), logged.get("first_root")
-            s["scope"] = {"paths": [p for p in paths if isinstance(p, str)] if isinstance(paths, list) else [],
-                          "first_root": first if isinstance(first, str) and first else None}
+            paths = logged.get("paths") if isinstance(logged, dict) else None
+            s["scope"] = {"paths": [p for p in paths if isinstance(p, str)] if isinstance(paths, list) else []}
             s["shown"] = _loads(r[-2], [])
             s["notes"] = _loads(r[-1], [])
             s["outcomes"] = []
