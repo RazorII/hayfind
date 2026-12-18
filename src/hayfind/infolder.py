@@ -5,7 +5,8 @@ A caller (the command line, replay, an LLM through MCP) sends absolute folders; 
 them, so a folder is judged by its text against the profile's roots before the disk is touched, the guard's deny
 list is asked by name, then the disk (links, browser profiles), and names are respelled against the paths the index
 already holds, never by listing a folder (a dead network volume would hang a listing). A refusal never says what is
-in a folder the caller can't read: a link's target, a store's path and a marker's name stay out of it.
+in a folder the caller can't read: a folder's link target, a store's path and a marker's name stay out of it. Which
+folders are refused can tell a caller where a root's link target lies, since a root is read as named and resolved.
 
     resolve(folders, known) -> the documents.path forms (the first root's relative, a later root's absolute)
 
@@ -26,8 +27,9 @@ class Refused(ValueError):
 
 
 # Each root as the guard resolves its links, kept for the process: a later root on a dead volume would otherwise
-# make every --in search wait on it. A server leaves when its profile moves; a root's link retargeted while one runs
-# is read again by the next server.
+# make every --in search wait on it (the first search a process answers still resolves every root). A root is
+# resolved again before a folder is refused, and when its kept target is what places the folder, so a link moved
+# while a server runs never refuses a folder its new target holds nor places one its old target held.
 _REAL_ROOTS = {}
 
 
@@ -177,26 +179,47 @@ def resolve(folders, known, root_list=None):
     def holds(base, p):                               # the root's volume decides, never the folder's
         return G._under_folded(base, p) and (G._under_folded if fold_of(base) else G._under)(base, p)
 
-    def real_root(r):
+    fresh = set()                                   # the roots resolved on the disk in this call
+
+    def real_root(r, again=False):
+        if again and r not in fresh:
+            _REAL_ROOTS.pop(r, None)
         if r not in _REAL_ROOTS:
+            fresh.add(r)
             try:
                 _REAL_ROOTS[r] = C.nfc(G._resolve(r, is_dir=True))
             except G.Refused:
                 _REAL_ROOTS[r] = r
         return _REAL_ROOTS[r]
 
+    def again_where_kept_places(ws):
+        """Resolve again each root whose kept target places one of `ws`: a link moved since must not place it."""
+        for r in root_list:
+            rr = real_root(r)
+            if r not in fresh and rr != r and any(under(w, rr) or holds(rr, w) for w in ws):
+                real_root(r, again=True)
+
     def placed_named(p):
         return any(under(p, r) or holds(r, p) for r in root_list)
+
+    def placed_real(p):
+        return any(under(p, real_root(r)) or holds(real_root(r), p) for r in root_list)
 
     known = list(known)
     indexes = {}
     out = []
     for folder in folders:
-        # 1. the text, against each root as named, then resolved: no disk call on the folder
-        if not placed_named(folder) and not any(
-                under(folder, real_root(r)) or holds(real_root(r), folder) for r in root_list):
-            raise Refused("--in %s is not a root, not inside one and holds none (roots: %s)"
-                          % (folder, ", ".join(root_list) or "none in the profile"))
+        # 1. the text, against each root as named, then resolved: no disk call on the folder. A root's link may have
+        # moved since this process resolved it: a kept target that places the folder is read again, and so is
+        # every root before a refusal.
+        if not placed_named(folder):
+            again_where_kept_places([folder])
+            if not placed_real(folder):
+                for r in root_list:
+                    real_root(r, again=True)
+                if not placed_real(folder):
+                    raise Refused("--in %s is not a root, not inside one and holds none (roots: %s)"
+                                  % (folder, ", ".join(root_list) or "none in the profile"))
         # 2. the deny list by name
         why = G.refuse(folder, is_dir=True, on_disk=False)
         if why:
@@ -212,7 +235,9 @@ def resolve(folders, known, root_list=None):
                 raise Refused(_GUARD_SENTENCE % folder)
             d = os.path.dirname(d)
         mine = [folder] if real == folder else [folder, real]
-        # 4. the forms
+        # 4. the forms, after the kept targets that place the folder or its resolved path are read again (the
+        # folder is placed by now, so only roots that relate to it are read)
+        again_where_kept_places(mine)
         forms = []
         for root in root_list:
             first = root == first_root

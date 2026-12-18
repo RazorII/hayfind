@@ -10,10 +10,11 @@ Standard library only; runs on /usr/bin/python3 3.9.
 """
 from __future__ import annotations
 
+import contextlib
+import json
 import os
 import shutil
 import subprocess
-import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -501,6 +502,42 @@ class TestLinkRoots(Base):
         self.assertEqual(got, ["x"])
 
 
+class TestARootsLinkMoves(Base):
+    """A root that is a link, pointed elsewhere while a process keeps what it resolved: a folder is never refused,
+    nor placed, by a target the link no longer has."""
+
+    def setUp(self):
+        super().setUp()
+        self.fold(False)
+        self.old, self.new = self.base / "old", self.base / "new"
+        (self.old / "x").mkdir(parents=True)
+        (self.new / "x").mkdir(parents=True)
+        self.lnk = self.base / "lnk"
+        self.lnk.symlink_to(self.old)
+        self.set_roots(self.r1, self.lnk)
+
+    def move(self):
+        self.lnk.unlink()
+        self.lnk.symlink_to(self.new)
+
+    def test_the_new_target_is_placed(self):
+        self.assertEqual(self.res(self.old / "x"), [str(self.lnk / "x")])
+        self.move()
+        self.assertEqual(self.res(self.new / "x"), [str(self.lnk / "x")])
+
+    def test_the_old_target_is_no_longer_placed(self):
+        self.assertEqual(self.res(self.old / "x"), [str(self.lnk / "x")])
+        self.move()
+        seen, ctx = self.spies()
+        with contextlib.ExitStack() as stack:
+            for c in ctx:
+                stack.enter_context(c)
+            with self.assertRaises(infolder.Refused) as cm:
+                self.res(self.old / "x")
+        self.assertIn("not a root, not inside one", str(cm.exception))
+        self.assertEqual(below_or_is(seen, self.old), [])     # refused by its text, never touched
+
+
 class TestLazyRoots(Base):
     def test_each_root_is_resolved_once_per_process(self):
         """A later root on a dead volume would hang every --in search if each one resolved it again: the server
@@ -508,15 +545,17 @@ class TestLazyRoots(Base):
         (self.r1 / "Shared").mkdir()
         self.set_roots(self.r1, self.r2)
         self.assertEqual(self.res(self.r1 / "Shared"), ["Shared"])
-        seen = []
-        real_lstat = os.lstat
+        seen, ctx = self.spies()
+        real_pathconf = os.pathconf
 
-        def spy(p, *a, **k):
+        def pathconf(p, *a, **k):
             seen.append(str(p))
-            return real_lstat(p, *a, **k)
-        with mock.patch("os.lstat", spy):
+            return real_pathconf(p, *a, **k)
+        with contextlib.ExitStack() as stack:
+            for c in ctx + [mock.patch("os.pathconf", pathconf)]:
+                stack.enter_context(c)
             self.assertEqual(self.res(self.r1 / "Shared"), ["Shared"])
-        self.assertEqual([p for p in seen if p == str(self.r2) or p.startswith(str(self.r2) + "/")], [])
+        self.assertEqual(below_or_is(seen, self.r2), [])
 
     def test_a_later_unrelated_root_is_never_asked_about_case(self):
         dead = self.base / "dead"
