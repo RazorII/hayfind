@@ -647,7 +647,9 @@ class Server(object):
             try:
                 known = [r[0] for r in db.execute("SELECT DISTINCT path FROM documents WHERE source = 'file' "
                                                   "AND path IS NOT NULL AND path <> ''")]
-            except sqlite3.OperationalError:              # an index with no tables yet holds no paths
+            except sqlite3.OperationalError as e:         # an index with no tables yet holds no paths; a lock
+                if "no such table" not in str(e):         # or an I/O error is an error, never the typed spelling
+                    raise
                 known = []
             finally:
                 db.close()

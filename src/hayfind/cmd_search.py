@@ -236,20 +236,7 @@ def cmd_search(a):
     except client.ServerError as e:
         return die(EXIT_SERVER, str(e))
     if not resp.get("ok"):
-        why = resp.get("error") or "the server refused"
-        if why == "refused":
-            return die(EXIT_REFUSED, resp.get("detail") or "refused")
-        if why in ("bad-request", "empty-query"):
-            return die(EXIT_USAGE, resp.get("detail") or why)
-        if why == "busy":
-            why = gpu_busy_why(gpu_holder())
-            if not a.fallback_exact:            # a session reading this should know its next move
-                return die(EXIT_SERVER, "busy: %s. Rerun with --fallback-exact (exact words, at once) "
-                                        "or later for a search by meaning" % why)
-            return die(EXIT_SERVER, "busy: %s" % why)
-        if why == "no-vectors" and NO_VECTORS_YET.fullmatch(str(resp.get("detail") or "")):
-            return die(EXIT_SERVER, "%s. %s" % (_with_detail(why, resp), first_embed_next()))
-        return die(EXIT_SERVER, _with_detail(why, resp))
+        return _search_failed(resp, a)
     if scope.paths and resp.get("paths") != scope.paths:
         # A server on older code drops scope.paths and answers over every folder: its answer is not this search.
         # Usually a warm server that answers once on the code before the deploy it is about to notice: wait for
@@ -266,7 +253,7 @@ def cmd_search(a):
             # Exit 4 like the other answers of a server that can't run the request (busy, no-vectors, restarting).
             return die(EXIT_SERVER, "the running server doesn't apply --in: rerun; if it repeats, run `hayfind deploy`")
         if not resp.get("ok"):
-            return die(EXIT_SERVER, _with_detail(resp.get("error") or "the server refused", resp))
+            return _search_failed(resp, a)
     for folder in scope.paths:                           # accepted (its documents stay searchable), said
         if not os.path.isdir(folder):
             print("note: --in %s: no such folder now; searching what the index holds under it" % term_text(folder),
@@ -277,6 +264,25 @@ def cmd_search(a):
     out = client.format_results(resp, a.json)
     print(json_text(out) if a.json else term_text(out))
     return EXIT_OK if resp.get("results") else EXIT_NONE
+
+
+def _search_failed(resp, a):
+    """The exit for a search answer with ok false, the first answer or the one after waiting for an older server:
+    refused 5, a request the server can't take 2, the rest 4."""
+    why = resp.get("error") or "the server refused"
+    if why == "refused":
+        return die(EXIT_REFUSED, resp.get("detail") or "refused")
+    if why in ("bad-request", "empty-query"):
+        return die(EXIT_USAGE, resp.get("detail") or why)
+    if why == "busy":
+        why = gpu_busy_why(gpu_holder())
+        if not a.fallback_exact:                # a session reading this should know its next move
+            return die(EXIT_SERVER, "busy: %s. Rerun with --fallback-exact (exact words, at once) "
+                                    "or later for a search by meaning" % why)
+        return die(EXIT_SERVER, "busy: %s" % why)
+    if why == "no-vectors" and NO_VECTORS_YET.fullmatch(str(resp.get("detail") or "")):
+        return die(EXIT_SERVER, "%s. %s" % (_with_detail(why, resp), first_embed_next()))
+    return die(EXIT_SERVER, _with_detail(why, resp))
 
 
 def _with_detail(why, resp):

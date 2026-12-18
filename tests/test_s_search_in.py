@@ -220,6 +220,18 @@ class TestOlderServer(unittest.TestCase):
         self.assertNotIn("shown", out)
         self.assertEqual(len(asked), 2)
 
+    def test_after_the_wait_an_error_answer_keeps_its_own_exit_code(self):
+        folder = str(self.base / "one" / "Shared")
+        for second, code in (({"ok": False, "error": "refused", "detail": "--in /x is refused: not a root"},
+                              cmd_search.EXIT_REFUSED),
+                             ({"ok": False, "error": "bad-request", "detail": "scope.paths takes absolute folders"},
+                              cmd_search.EXIT_USAGE),
+                             ({"ok": False, "error": "internal", "detail": "boom"}, cmd_search.EXIT_SERVER)):
+            rc, out, err, asked, gone = self.search_twice([self.OLD, second], "--in", folder)
+            self.assertEqual(rc, code, (second, err))
+            self.assertIn(second["detail"], err)
+            self.assertEqual(len(asked), 2)
+
     def test_an_answer_with_other_folders_is_refused_too(self):
         rc, out, err = self.search(dict(self.OLD, paths=[]), "--in", str(self.base / "one" / "Shared"))
         self.assertEqual(rc, cmd_search.EXIT_SERVER, err)
@@ -294,6 +306,83 @@ class TestServerChecksPaths(unittest.TestCase):
             for mode in ("exact", "full", "fast"):
                 r = self.srv._search({"v": 1, "op": "search", "query": "q", "mode": mode, "scope": bad})
                 self.assertEqual((r["ok"], r.get("error")), (False, "bad-request"), (bad, mode))
+
+
+class TestServerReadsTheIndexPaths(unittest.TestCase):
+    """The server spells the folders from the paths the index holds: an index with no tables yet holds none, but
+    any other failure to read them (a lock held past the timeout, an I/O error) is an error, never a search whose
+    folders keep the spelling as typed and silently find nothing."""
+
+    def setUp(self):
+        self.base = Path(os.path.realpath(tempfile.mkdtemp(prefix="hf-in-idx-", dir="/tmp")))
+        self.addCleanup(shutil.rmtree, str(self.base), True)
+        (self.base / "one" / "Shared").mkdir(parents=True)
+        idx = C.P.index_db
+        if not idx.exists():
+            idx.parent.mkdir(parents=True, exist_ok=True)
+            idx.write_bytes(b"")
+            self.addCleanup(lambda: idx.unlink() if idx.exists() else None)
+        for p in (mock.patch.object(C, "ROOT_PATHS", (self.base / "one",)),
+                  mock.patch.object(C, "FIRST_ROOT", self.base / "one")):
+            p.start()
+            self.addCleanup(p.stop)
+        self.srv = server.Server("bind", None, None, 600, 5, 0, 0)
+        self.req = {"scope": {"paths": [str(self.base / "one" / "Shared")]}}
+
+    def failing_index(self, message):
+        class DB:
+            def execute(self, *a, **k):
+                raise sqlite3.OperationalError(message)
+
+            def close(self):
+                pass
+        return mock.patch.object(C, "open_index", lambda *a, **k: DB())
+
+    def test_an_index_with_no_tables_holds_no_paths(self):
+        with self.failing_index("no such table: documents"):
+            forms, refused = self.srv._resolve_folders(self.req)
+        self.assertEqual((forms, refused), (["Shared"], None))
+
+    def test_a_locked_or_failing_index_is_an_error_not_a_search_by_the_typed_spelling(self):
+        for message in ("database is locked", "disk I/O error"):
+            with self.failing_index(message), self.assertRaises(sqlite3.OperationalError):
+                self.srv._resolve_folders(self.req)
+
+
+class TestTheCommandLineNeverJudgesTheFolder(unittest.TestCase):
+    """The command line only sends the folders: no guard call (by name or on the disk) ever names an --in folder
+    or anything below it there; the server judges them."""
+
+    def test_no_guard_call_names_the_folder(self):
+        base = Path(os.path.realpath(tempfile.mkdtemp(prefix="hf-in-cli-", dir="/tmp")))
+        self.addCleanup(shutil.rmtree, str(base), True)
+        folder = base / "one" / "Shared"
+        folder.mkdir(parents=True)
+        idx = C.P.index_db
+        if not idx.exists():
+            idx.parent.mkdir(parents=True, exist_ok=True)
+            idx.write_bytes(b"")
+            self.addCleanup(lambda: idx.unlink() if idx.exists() else None)
+        seen = []
+
+        def spy(name):
+            real = getattr(guard, name)
+
+            def call(p, *a, **k):
+                seen.append((name, str(p)))
+                return real(p, *a, **k)
+            return mock.patch.object(guard, name, call)
+        handlers = {}
+        a = cli.parser(handlers).parse_args(["search", "quokka", "--no-log", "--exact", "--in", str(folder)])
+        answer = {"ok": True, "results": [], "notes": [], "mode_used": "exact", "paths": [str(folder)]}
+        with spy("refuse"), spy("refuse_deep"), spy("_resolve"), spy("_listing"), spy("_kept_listing"), \
+                spy("_profile_marker"), mock.patch.object(client, "request", lambda op, **kw: dict(answer)), \
+                mock.patch.object(client, "format_results", lambda resp, j: ""), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            rc = handlers["search"](a)
+        self.assertEqual(rc, cmd_search.EXIT_NONE)
+        named = [(n, p) for n, p in seen if p == str(folder) or p.startswith(str(folder) + "/")]
+        self.assertEqual(named, [])
 
 
 class TestHistoryLine(unittest.TestCase):

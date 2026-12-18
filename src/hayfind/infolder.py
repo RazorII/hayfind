@@ -147,7 +147,11 @@ def resolve(folders, known, root_list=None):
         from hayfind import guard as G
         from hayfind.setup import ignores_case
     except ImportError as e:
-        raise Refused("--in %s is refused: the guard can't load here (%s)" % (folders[0], e)) from None
+        # The import error may name a plug-in folder or quote a deny-list entry: what the disk told this process.
+        # It goes to the owner's event log; the refusal, which a server sends to any caller, says where to look.
+        C.log_event("infolder-guard", error="%s: %s" % (type(e).__name__, str(e)[:300]))
+        raise Refused("--in %s is refused: the guard can't load here (`hayfind doctor` says why)"
+                      % folders[0]) from None
     case = {}
 
     def fold_of(base):
