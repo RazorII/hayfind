@@ -152,7 +152,7 @@ body:
     id: benchmark
     attributes:
       label: Benchmark result
-      description: A benchmark's file goes in that benchmark's own form, such as a [SciFact report](https://github.com/RazorII/hayfind/issues/new?template=5-scifact.yml), so we can add it to [All runs](https://github.com/RazorII/hayfind/blob/main/docs/benchmarks.md#all-runs). Link that issue here.
+      description: A benchmark's file goes in that benchmark's own form, such as a [SciFact report](https://github.com/RazorII/hayfind/issues/new?template=5-scifact.yml), so we can add it to [All runs](https://github.com/RazorII/hayfind/blob/main/docs/benchmarks.md#all-runs). Link that issue here. A Files and PDFs file has no form of its own, so drag it here and say whether we may add it to All runs, with or without your GitHub username.
   - type: textarea
     id: reranker
     attributes:
