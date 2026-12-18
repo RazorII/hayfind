@@ -204,14 +204,13 @@ def resolve(folders, known, root_list=None):
                 raise Refused(_GUARD_SENTENCE % folder)
             d = os.path.dirname(d)
         mine = [folder] if real == folder else [folder, real]
-        named = any(placed_named(w) for w in mine)        # a root as named places it: no root is resolved for this
         # 4. the forms
         forms = []
         for root in root_list:
             first = root == first_root
             rels = []
             for want in mine:
-                for base in ((root,) if named else (root, real_root(root))):
+                for base in (root, real_root(root)):   # a link root files its documents under its own name
                     if under(want, base):
                         below = _parts(want)[len(_parts(base)):]
                         if below and fold_of(base):
@@ -225,7 +224,7 @@ def resolve(folders, known, root_list=None):
                             if rel not in rels:
                                 rels.append(rel)
                         break
-            if not rels and any(holds(b, w) for b in ((root,) if named else (root, real_root(root))) for w in mine):
+            if not rels and any(holds(b, w) for b in (root, real_root(root)) for w in mine):
                 rels = [""]
             for rel in rels:
                 form = (rel or C.IN_FIRST_ROOT) if first else (root.rstrip("/") + "/" + rel if rel else root)

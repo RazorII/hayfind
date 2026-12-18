@@ -448,25 +448,70 @@ class TestFirstRoot(Base):
         self.assertEqual(self.res(self.r2 / "docs"), ["docs"])
 
 
+class TestLinkRoots(Base):
+    """A root that is a link: its resolved path places a folder even when another root places it as named, since
+    the files reader may keep the documents under the link root (files.py leaves a later root nothing at or below
+    an earlier one)."""
+
+    def setUp(self):
+        super().setUp()
+        self.fold(False)
+
+    def link(self, name, target):
+        target.mkdir(parents=True, exist_ok=True)
+        lnk = self.base / name
+        lnk.parent.mkdir(parents=True, exist_ok=True)
+        lnk.symlink_to(target)
+        return lnk
+
+    def test_a_first_root_that_links_into_a_later_root(self):
+        lnk = self.link("lnk", self.r2 / "sub")
+        (self.r2 / "sub" / "x").mkdir()
+        self.set_roots(lnk, self.r2)
+        self.assertEqual(self.res(self.r2 / "sub" / "x", ["x/a.md"]), ["x", str(self.r2 / "sub" / "x")])
+
+    def test_a_later_link_root_whose_target_a_third_root_holds_as_named(self):
+        lnk = self.link("lnk", self.base / "elsewhere")
+        (self.base / "elsewhere" / "x").mkdir()
+        self.set_roots(self.r1, lnk, self.base)
+        self.assertEqual(self.res(self.base / "elsewhere" / "x"),
+                         [str(lnk / "x"), str(self.base / "elsewhere" / "x")])
+
+    def test_a_folder_holding_a_link_roots_target_and_another_root_as_named(self):
+        two = self.base / "sub" / "two"
+        two.mkdir(parents=True)
+        lnk = self.link("away/lnk", self.base / "sub" / "real")
+        self.set_roots(two, lnk)
+        self.assertEqual(self.res(self.base / "sub"), [".", str(lnk)])
+        self.set_roots(lnk, two)
+        self.assertEqual(self.res(self.base / "sub"), [".", str(two)])
+
+    def test_a_folder_link_in_the_first_root_into_a_later_link_roots_target(self):
+        lnk = self.link("lnk", self.base / "out")
+        (self.base / "out" / "x").mkdir()
+        (self.r1 / "l").symlink_to(self.base / "out" / "x")
+        self.set_roots(self.r1, lnk)
+        self.assertEqual(self.res(self.r1 / "l"), ["l", str(lnk / "x")])
+
+    def test_an_explicit_root_list_takes_its_first_entry_as_the_first_root(self):
+        (self.r2 / "x").mkdir()
+        got = infolder.resolve([str(self.r2 / "x")], [], root_list=[str(self.r2), str(self.r1)])
+        self.assertEqual(got, ["x"])
+
+
 class TestLazyRoots(Base):
-    def test_a_later_unrelated_root_is_never_resolved_or_asked_about_case(self):
+    def test_a_later_unrelated_root_is_never_asked_about_case(self):
         dead = self.base / "dead"
         self.set_roots(self.r1, dead)
         (self.r1 / "Docs").mkdir()
-        resolved, asked = [], []
-        real_resolve = guard._resolve
-
-        def spy_resolve(p, *a, **k):
-            resolved.append(str(p))
-            return real_resolve(p, *a, **k)
+        asked = []
 
         def spy_case(p):
             asked.append(str(p))
             return True
-        with mock.patch.object(guard, "_resolve", spy_resolve), mock.patch("hayfind.setup.ignores_case", spy_case):
+        with mock.patch("hayfind.setup.ignores_case", spy_case):
             got = self.res(self.r1 / "docs", ["Docs/a.md"])
         self.assertEqual(got, ["Docs"])
-        self.assertNotIn(str(dead), resolved)
         self.assertNotIn(str(dead), asked)
         self.assertIn(str(self.r1), asked)
 
