@@ -140,7 +140,7 @@ There is no list of allowed sources in the database schema: the registry is the 
 Two more fields serve particular readers (amendment 2):
 
 - **`db`**: a read-only connection to the index, for a reader that builds its documents from what the index already holds (pages linked from conversations, say). It may be `None`; the reader then opens its own read-only connection. A reader never writes through it.
-- **`stores`**: a folder in the state folder where a reader keeps lasting copies between runs (a backup copy of an app's database that must not be read in place, say). Unlike `staging` it is not emptied between runs, and only the reader that owns a copy reads it.
+- **`stores`**: a folder in the state folder where a reader keeps lasting copies between runs (a backup copy of an app's database that must not be read in place, say). Unlike `staging` it is not emptied between runs, and only the reader that owns a copy reads it. The guard refuses every other caller a copy, however the path spells it: in any letter case, through the data volume, and under the folder's real path when the home folder, the state folder or `stores/` itself is reached through a link.
 
 It yields, in any order:
 

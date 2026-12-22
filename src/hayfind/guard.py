@@ -20,7 +20,9 @@ however a path spells them: in any letter case, through the data volume (/System
 walk, under a root reached through a link (each entry is also checked as the resolved root spells it); and so is
 the store copies' folder. When the path to the home folder runs through a link (a home under /tmp is under
 /private/tmp), the deny-list's paths under the home, and Safari's folder, are found under the home's real path too:
-_resolve() follows every link, so a path reaches the rules spelled from the real path (_home_spellings).
+_resolve() follows every link, so a path reaches the rules spelled from the real path (_home_spellings). The store
+copies' folder is found under its real path too when the home, the state folder or stores/ itself is reached through a
+link (_stores_spellings), and its owners are found under either spelling alike.
 The name rules (store folders, manager and keychain names, credential file names) match
 a name as the volume holds it: a path may spell one another way and still reach it on a case-insensitive volume
 (a link may write 'webkit' for 'WebKit'; a long s is an s, a sharp s is "ss"), so such a spelling is matched by
@@ -597,16 +599,39 @@ def _profile_marker(d):
     return None
 
 
+def _stores_spellings():
+    """The store copies' folder as spelled, normalised, and, when the path to it runs through a link (a home folder or
+    a state folder reached through one, or stores/ itself a link), its real path too: _resolve follows every link
+    before a path is judged, so a copy must be found under either, as _home_spellings has it for the home. Looked up
+    on every call, never kept, so a link moved while a process runs is followed to where it leads now."""
+    spelled = os.path.normpath(C.nfc(str(C.P.stores)))
+    real = os.path.normpath(C.nfc(os.path.realpath(str(C.P.stores))))
+    return (spelled,) if real == spelled else (spelled, real)
+
+
+def _as_spelled(p, spellings):
+    """`p`, or, when it is at or under one of `spellings` (one folder's, _stores_spellings), the same place under the
+    first of them."""
+    for s in spellings:
+        if _under(p, s):
+            return os.path.normpath(os.path.join(spellings[0], os.path.relpath(p, s)))
+    return p
+
+
 def _store_owners(p):
     """The modules of the readers whose named places (C.ROOTS) put p in stores/: a root at or inside stores/
     that holds p; and, for a copy in a plug-in reader's own folder (stores/readers/<name>/, its ctx.stores),
-    that reader. Only they open a copy there. None found, or a registry that can't answer: no owner."""
-    stores = os.path.normpath(C.nfc(str(C.P.stores)))
+    that reader. Only they open a copy there. None found, or a registry that can't answer: no owner. p and each root
+    are compared as the stores folder is spelled, whichever of its spellings they come in (_stores_spellings), so a
+    copy has the same owners under each."""
     try:
+        spellings = _stores_spellings()
+        stores = spellings[0]
+        p = _as_spelled(p, spellings)
         names = []
         for name, roots in C.ROOTS.items():
             for r in roots:
-                r = os.path.normpath(C.nfc(str(r)))
+                r = _as_spelled(os.path.normpath(C.nfc(str(r))), spellings)
                 if _under(r, stores) and _under(p, r) and name not in names:
                     names.append(name)
             if _under(p, os.path.join(stores, "readers", name)) and name not in names:
@@ -648,9 +673,10 @@ def refuse_deep(path, _owner_check=True, on_disk=False, _seen=None):
 
 def _in_stores(p):
     """True when `p` is in the store copies' folder however it spells it: in any letter case and Unicode form, or
-    through the data volume, as refuse() finds the deny-list's paths."""
-    stores = os.path.normpath(C.nfc(str(C.P.stores)))
-    return _under_either(_without_data_volume(p), _without_data_volume(stores))
+    through the data volume, as refuse() finds the deny-list's paths; and under the folder's real path as well as
+    its own spelling when the way to it runs through a link (_stores_spellings)."""
+    q = _without_data_volume(p)
+    return any(_under_either(q, _without_data_volume(s)) for s in _stores_spellings())
 
 
 def check_root(path):
