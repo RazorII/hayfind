@@ -947,6 +947,92 @@ class TestARootThatDoesNotAnswer(Base):
         self.assertEqual(self.res(self.r1 / "Shared"), ["Shared"])
 
 
+class TestARootNeverRead(Base):
+    """Roots X/a and LB -> X/b in a process that has read neither, as every new server is, with LB's link not
+    answering: what LB holds can't be known, so a search that may be missing it says so."""
+
+    NOTE = ("documents may be missing: a root of the profile didn't answer; if it links into a searched folder, "
+            "its documents are not in these results: %s")
+    hold, come_back, limits = (TestARootThatDoesNotAnswer.hold, TestARootThatDoesNotAnswer.come_back,
+                               TestARootThatDoesNotAnswer.limits)
+
+    def setUp(self):
+        super().setUp()
+        self.release, self.started = threading.Event(), []
+        for d in (getattr(infolder, "_WAITING", {}), getattr(infolder, "_LAST", {})):
+            d.clear()
+            self.addCleanup(d.clear)
+        self.addCleanup(self.come_back)
+        self.limits(wait=0.5, budget=2, grace=0.3)
+        self.x = self.base / "X"
+        (self.x / "a").mkdir(parents=True)
+        (self.x / "b").mkdir()
+        self.lb = self.base / "LB"
+        self.lb.symlink_to(self.x / "b")
+        self.set_roots(self.x / "a", self.lb)
+
+    def noted(self, folder):
+        notes = []
+        return infolder.resolve([str(folder)], [], notes=notes), notes
+
+    def test_the_answer_says_that_the_root_may_be_missing(self):
+        self.hold(self.lb)
+        for _ in range(2):
+            self.assertEqual(self.noted(self.x), (["."], [self.NOTE % self.lb]))
+
+    def test_a_root_is_noted_once_however_many_folders(self):
+        self.hold(self.lb)
+        notes = []
+        infolder.resolve([str(self.x), str(self.x / "a")], [], notes=notes)
+        self.assertEqual(notes, [self.NOTE % self.lb])
+
+    def test_no_note_when_every_root_answers(self):
+        self.assertEqual(self.noted(self.x), ([".", str(self.lb)], []))
+
+    def test_no_note_when_the_target_read_earlier_does_not_relate(self):
+        self.noted(self.x)
+        infolder._REAL_ROOTS.clear()                  # as after a failed re-read: only what was last read is left
+        self.hold(self.lb)
+        self.assertEqual(self.noted(self.x / "a"), (["."], []))
+
+    def test_no_note_when_the_folder_holds_the_root_by_its_name(self):
+        self.hold(self.lb)
+        self.assertEqual(self.noted(self.base), ([".", str(self.lb)], []))
+
+    def test_a_folder_that_may_be_in_the_unread_root_is_not_called_outside_the_roots(self):
+        self.hold(self.lb)
+        with self.assertRaises(infolder.Refused) as cm:
+            self.res(self.x / "b")
+        self.assertEqual(str(cm.exception), "--in %s is refused: it can't be read now" % (self.x / "b"))
+
+    def test_spellings_of_a_stuck_folder_that_holds_a_root_share_one_cap(self):
+        inner = self.base / "abcdefgh" / "root"
+        inner.mkdir(parents=True)
+        self.set_roots(inner)
+        self.fold(True)
+        real, stuck = guard._resolve, str(inner.parent).lower()
+
+        def held(path, _seen=None, is_dir=False):
+            if str(path).lower() == stuck:
+                self.started.append(str(path))
+                self.release.wait(30)
+            return real(path, _seen, is_dir)
+        with mock.patch.object(guard, "_resolve", held):
+            for n in range(12):
+                name = "".join(c.upper() if n >> i & 1 else c for i, c in enumerate("abcdefgh"))
+                with self.assertRaises(infolder.Refused):
+                    self.res(self.base / name)
+        self.assertEqual(len(self.started), infolder.MAX_STUCK_FOLDERS)
+
+    def test_replay_drops_the_search_rather_than_replay_it_narrower(self):
+        from hayfind import replay
+        self.hold(self.lb)
+        table = mock.Mock(doc_paths=[])
+        with self.assertRaises(replay.Unresolved) as cm:
+            replay.scope_today({"paths": [str(self.x)]}, table, {})
+        self.assertEqual(cm.exception.args, (str(self.x), self.NOTE % self.lb))
+
+
 class TestPathconf(unittest.TestCase):
     """setup.ignores_case asks pathconf through ctypes: os.pathconf keeps the GIL while it blocks, so the wait for
     it in infolder could never time out and every thread of the process would stand still."""

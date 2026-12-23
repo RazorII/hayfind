@@ -19,7 +19,8 @@ and while one is out no folder step starts under that root: a root on a dead net
 a search. A folder's step has a key of its own, so one that hangs below a root that answers leaves the rest of the
 root searchable, with at most MAX_STUCK_FOLDERS such steps out under one root. Nothing is answered from less than
 was asked for: when the result depends on a case rule that isn't known, or on a link root's target that can't be
-read again, the folder is refused as one that can't be read now.
+read again, the folder is refused as one that can't be read now. A link root this process never read can't be judged
+so: the search is answered without it, with a note (ROOT_NOTE).
 
 Standard library only (Python 3.9, the system Python): hayfind.guard and hayfind.setup are imported inside resolve,
 and only when there are folders.
@@ -34,6 +35,10 @@ from hayfind import common as C
 
 _GUARD_SENTENCE = "--in %s is refused: it leads into a place the guard refuses"
 _UNREADABLE = "--in %s is refused: it can't be read now"
+# For a search's answer (resolve's `notes`): a root that didn't answer and was never read, so where it links isn't
+# known. The root comes last, so that a client that cuts a long note cuts the path.
+ROOT_NOTE = ("documents may be missing: a root of the profile didn't answer; if it links into a searched folder, "
+             "its documents are not in these results: %s")
 # guard.refuse() asks the deny list and Safari's folder first, by the path's text; these are their reasons. Any other
 # reason is a name rule's, matched folded when nothing is read, which would refuse a user's own `Databases`: step 3
 # leaves those to the guard on the disk, where a name is matched as the volume holds it, as the collector does.
@@ -210,9 +215,11 @@ def _respell(below, index, G):
     return ["/".join(list(pre) + list(below[depth:])) for pre in level]
 
 
-def resolve(folders, known, root_list=None):
+def resolve(folders, known, root_list=None, notes=None):
     """`folders` -> the documents.path forms, in order, without repeats. Each folder is normalised here first (a
-    folder that can't be, or leads nowhere a root is, is Refused). See the module docstring; raises Refused."""
+    folder that can't be, or leads nowhere a root is, is Refused). See the module docstring; raises Refused. A list
+    given as `notes` gets ROOT_NOTE once for each root the forms may be missing: one that couldn't be read in this
+    call, was never read, and that no folder holds by its name."""
     if not folders:
         return []
     clean = []
@@ -238,7 +245,6 @@ def resolve(folders, known, root_list=None):
         raise Refused("--in %s is refused: the guard can't load here (`hayfind doctor` says why)"
                       % folders[0]) from None
     case = {}
-    unknown = set()                                  # the bases whose case rule didn't answer
     left = [DISK_BUDGET_S]                           # seconds of waiting on the disk left to this call
 
     def owner(base):
@@ -248,33 +254,29 @@ def resolve(folders, known, root_list=None):
         return next((r for r in root_list if _LAST.get(r) == base), base)
 
     def fold_of(base):
+        """The case rule of `base`'s volume; None when it didn't answer (sure refuses what depends on it)."""
         if base not in case:
             try:
                 case[base] = bool(_disk((owner(base), None), lambda: ignores_case(base), left))
-            except _NoAnswer:                         # the narrower rule; what depends on it is refused (unsure)
-                case[base] = False
-                unknown.add(base)
+            except _NoAnswer:
+                case[base] = None
         return case[base]
 
-    def unsure(want, base):
-        """True when what `want` is under `base` depends on a case rule that didn't answer: it is under it only if
-        names compare without case, or names below it would be respelled then."""
-        if not G._under_folded(want, base):
-            return False
-        fold_of(base)
-        return base in unknown and not (G._under(want, base) and len(_parts(want)) == len(_parts(base)))
+    def sure(fold):
+        if fold is None:
+            raise Refused(_UNREADABLE % folder)
+        return fold
 
-    def related(a, b):
-        """a is b or under it, by b's volume's case rule (the folded compare is only the cheap filter first)."""
-        if not G._under_folded(a, b):
+    def under(p, base, of=None):
+        """p is base or under it, by the case rule of `of` (default: base's volume), which is asked also when the
+        names are the same: a root that doesn't answer is found out here, before the folder's step."""
+        if not G._under_folded(p, base):              # only the cheap filter first
             return False
-        return (G._under_folded if fold_of(b) else G._under)(a, b)
-
-    def under(p, base):
-        return related(p, base)
+        fold = fold_of(of or base)
+        return G._under(p, base) or sure(fold)
 
     def holds(base, p):                               # the root's volume decides, never the folder's
-        return G._under_folded(base, p) and (G._under_folded if fold_of(base) else G._under)(base, p)
+        return under(base, p, of=base)
 
     fresh = set()                                   # the roots resolved on the disk in this call
 
@@ -328,10 +330,10 @@ def resolve(folders, known, root_list=None):
         return real, False
 
     def root_of(folder):
-        """The root the folder's step counts under: the deepest that holds it, as named or as last read, else
-        itself."""
+        """The root the folder's step counts under: the deepest that holds it, as named or as last read; "/" for
+        every folder under none, so that one cap bounds them all however they are spelled."""
         near = [(len(b), r) for r in root_list for b in (r, _LAST.get(r, r)) if G._under_folded(folder, b)]
-        return max(near)[1] if near else folder
+        return max(near)[1] if near else "/"
 
     known = list(known)
     indexes = {}
@@ -347,9 +349,7 @@ def resolve(folders, known, root_list=None):
                     if real_root(r) != r:
                         real_root(r, again=True)
                 if not placed_real(folder):
-                    bases = [b for r in root_list for b in (r, real_root(r))]
-                    if lost([folder]) or any(b in unknown and (G._under_folded(folder, b)
-                                                               or G._under_folded(b, folder)) for b in bases):
+                    if any(r not in _REAL_ROOTS for r in root_list):    # one couldn't be read in this call
                         raise Refused(_UNREADABLE % folder)    # not known to be outside the roots
                     raise Refused("--in %s is not a root, not inside one and holds none (roots: %s)"
                                   % (folder, ", ".join(root_list) or "none in the profile"))
@@ -373,18 +373,20 @@ def resolve(folders, known, root_list=None):
         again_where_kept_places(mine)
         if lost(mine):
             raise Refused(_UNREADABLE % folder)
+        if notes is not None:
+            for r in root_list:                       # each was asked just above: not kept means not read
+                if r not in _REAL_ROOTS and r not in _LAST and not any(G._under(r, w) for w in mine):
+                    if ROOT_NOTE % r not in notes:
+                        notes.append(ROOT_NOTE % r)
         forms = []
         for root in root_list:
             first = root == first_root
             rels = []
             for want in mine:
                 for base in (root, real_root(root)):   # a link root files its documents under its own name
-                    placed = under(want, base)
-                    if unsure(want, base):
-                        raise Refused(_UNREADABLE % folder)
-                    if placed:
+                    if under(want, base):
                         below = _parts(want)[len(_parts(base)):]
-                        if below and fold_of(base):
+                        if below and sure(fold_of(base)):
                             ikey = (root, G.folded(below[0]))
                             if ikey not in indexes:
                                 indexes[ikey] = _index(known, root, first, True, G, ikey[1])
@@ -395,12 +397,8 @@ def resolve(folders, known, root_list=None):
                             if rel not in rels:
                                 rels.append(rel)
                         break
-            if not rels:
-                pairs = [(b, w) for b in (root, real_root(root)) for w in mine]
-                if any(holds(b, w) for b, w in pairs):
-                    rels = [""]
-                elif any(b in unknown and G._under_folded(b, w) for b, w in pairs):
-                    raise Refused(_UNREADABLE % folder)
+            if not rels and any(holds(b, w) for b in (root, real_root(root)) for w in mine):
+                rels = [""]
             for rel in rels:
                 form = (rel or C.IN_FIRST_ROOT) if first else (root.rstrip("/") + "/" + rel if rel else root)
                 if form not in forms:
