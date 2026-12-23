@@ -986,6 +986,34 @@ class TestARootNeverRead(Base):
         infolder.resolve([str(self.x), str(self.x / "a")], [], notes=notes)
         self.assertEqual(notes, [self.NOTE % self.lb])
 
+    def test_no_note_when_another_folder_of_the_search_holds_the_root_by_its_name(self):
+        top = self.base / "Links"
+        top.mkdir()
+        lb = top / "LB"
+        lb.symlink_to(self.x / "b")
+        self.set_roots(self.x / "a", lb)
+        self.hold(lb)
+        for folders in ((self.x, top), (top, self.x)):
+            notes = []
+            forms = infolder.resolve([str(f) for f in folders], [], notes=notes)
+            self.assertEqual((sorted(forms), notes), ([".", str(lb)], []))
+
+    def test_a_root_that_answers_only_for_a_later_folder_is_still_noted(self):
+        later, real, back = self.x / "a" / "later", guard._resolve, []
+        later.mkdir()
+
+        def resolve(path, _seen=None, is_dir=False):
+            if str(path) == str(later):
+                back.append(path)                    # the second folder is asked about: LB answers from here on
+            if str(path) == str(self.lb) and not back:
+                raise OSError("not now")
+            return real(path, _seen, is_dir)
+        notes = []
+        with mock.patch.object(guard, "_resolve", resolve):
+            forms = infolder.resolve([str(self.x), str(later)], [], notes=notes)
+        self.assertEqual((forms, notes), ([".", "later"], [self.NOTE % self.lb]))
+        self.assertIn(str(self.lb), infolder._REAL_ROOTS)
+
     def test_no_note_when_every_root_answers(self):
         self.assertEqual(self.noted(self.x), ([".", str(self.lb)], []))
 
