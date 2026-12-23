@@ -725,6 +725,44 @@ class InProcess(unittest.TestCase):
             self.assertEqual(len(self.ids(self.ask([]))), 2)
             self.assertLess(time.monotonic() - t0, 15)
 
+    def test_a_root_never_read_that_does_not_answer_is_noted_in_the_answer_and_on_the_command_line(self):
+        dead, real, release = self.base / "LB", guard._resolve, threading.Event()
+        want = ("documents may be missing: a root of the profile didn't answer; if it links into a searched folder, "
+                "its documents are not in these results: %s" % dead)
+
+        def held(path, _seen=None, is_dir=False):
+            if str(path).startswith(str(dead)):
+                release.wait(30)
+            return real(path, _seen, is_dir)
+
+        def come_back():
+            release.set()
+            for t in threading.enumerate():
+                if t.name == "hayfind-disk":
+                    t.join(10)
+        for d in (infolder._REAL_ROOTS, infolder._LAST, infolder._WAITING):
+            d.clear()
+            self.addCleanup(d.clear)
+        self.addCleanup(come_back)
+
+        def request(op, **fields):
+            return self.srv.dispatch(json.loads(json.dumps(dict(fields, v=1, op=op))), self.OWNER)
+        folder = str(self.one / "Shared Notes")
+        with mock.patch.object(C, "ROOT_PATHS", (self.one, dead)), mock.patch.object(guard, "_resolve", held), \
+                mock.patch.object(infolder, "DISK_WAIT_S", 0.5):
+            for mode in ("exact", "fast", "full"):
+                r = self.ask([folder], mode)
+                self.assertEqual(self.ids(r), ["file:Shared Notes/a.md"], mode)
+                self.assertIn(want, r["notes"], mode)
+            self.assertNotIn(want, self.ask([])["notes"])
+            handlers, out = {}, io.StringIO()
+            a = cli.parser(handlers).parse_args(["search", "quokkaless", "--exact", "--no-log", "--in", folder])
+            with mock.patch.object(client, "request", request), contextlib.redirect_stdout(out), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                rc = handlers["search"](a)
+        self.assertEqual(rc, cmd_search.EXIT_NONE, out.getvalue())
+        self.assertIn("note: %s" % want, out.getvalue())
+
     def test_a_respelled_folder_finds_its_documents_in_every_mode(self):
         typed = str(self.one / "SHARED notes")
         for fold, want in ((True, ["file:Shared Notes/a.md"]), (False, [])):

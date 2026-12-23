@@ -595,9 +595,17 @@ class Server(object):
         err = self._check_scope(req)
         if err:
             return err
-        forms, err = self._resolve_folders(req)
+        missing = []                                  # infolder.ROOT_NOTE for each root the folders may lack
+        forms, err = self._resolve_folders(req, missing)
         if err:
             return err
+        resp = self._search_resolved(req, owner, forms)
+        if missing and resp.get("ok"):
+            resp["notes"] = list(resp.get("notes") or []) + missing
+        return resp
+
+    def _search_resolved(self, req, owner, forms):
+        """_search once the scope is checked and its folders are `forms`."""
         if req.get("mode") == "exact":
             return self.op_search_exact(req, forms=forms)
         unable = None
@@ -632,10 +640,11 @@ class Server(object):
         return self.op_search_exact(req, logged_mode=req.get("mode") or "full",
                                     notes=["%s; answered in exact mode" % why], forms=forms)
 
-    def _resolve_folders(self, req):
+    def _resolve_folders(self, req, notes=None):
         """(forms, None) for the scope's folders as documents.path spells them (infolder.resolve, against the paths
         the index holds), ([], None) when there are none, or (None, a `refused` answer) for a folder this server
-        won't search. The detail says nothing the disk told the server (infolder.Refused)."""
+        won't search. The detail says nothing the disk told the server (infolder.Refused). `notes` gets
+        infolder.resolve's."""
         scope = req.get("scope")
         paths = scope.get("paths") if isinstance(scope, dict) else None
         if not paths:
@@ -654,7 +663,7 @@ class Server(object):
             finally:
                 db.close()
         try:
-            return infolder.resolve([infolder.normalise(p) for p in paths], known), None
+            return infolder.resolve([infolder.normalise(p) for p in paths], known, notes=notes), None
         except infolder.Refused as e:
             return None, {"ok": False, "error": "refused", "detail": str(e)}
         except ValueError as e:                           # _check_scope read them first: a backstop, said as there

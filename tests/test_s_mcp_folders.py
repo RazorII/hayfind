@@ -23,6 +23,10 @@ def echo(op, fields):
     return ans
 
 
+MISSING = ("documents may be missing: a root of the profile didn't answer; if it links into a searched folder, its "
+           "documents are not in these results: /x/LB")
+
+
 class TestMcpFolders(M._Base, unittest.TestCase):
     def search(self, folders, fn=echo):
         srv = M.new_server()
@@ -42,6 +46,16 @@ class TestMcpFolders(M._Base, unittest.TestCase):
         r, f = self.search(["/a/Plan ", "\t/a/b\r\n"])
         self.assertFalse(r["result"]["isError"], r)
         self.assertEqual(f.calls[0]["scope"]["paths"], ["/a/Plan ", "/a/b"])
+
+    def test_the_note_about_an_unread_root_is_shown_with_results_and_without(self):
+        for hits in ((M.hit(1, M.SHED),), ()):
+            def answer(op, fields, hits=hits):
+                ans = M.found(*hits, notes=[MISSING, "exact: another note"])
+                ans["paths"] = fields["scope"]["paths"]
+                return ans
+            r, _ = self.search(["/a"], answer)
+            self.assertIn(MISSING, M.text_of(r), hits)
+            self.assertEqual("another note" in M.text_of(r), bool(hits), hits)
 
     def test_a_relative_folder_is_bad_input(self):
         for bad in ("x", "./x", "~other/x", "", "   ", "a" * 1025, "/a/\ud800"):

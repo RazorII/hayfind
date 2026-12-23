@@ -565,11 +565,14 @@ def tool_search(srv, args, deadline, call=None):
                                   "deploy` in Terminal, then ask again.")
     res = resp.get("results") or []
     if not res:
+        from hayfind import infolder                      # a root that wasn't searched is said with "nothing" too
+        missing = "".join("\nnote: %s" % _one_line(n, NOTE_WIDTH) for n in resp.get("notes") or []
+                          if str(n).startswith(infolder.ROOT_NOTE.split("%s")[0]))
         if mode != "exact" and any(NO_VECTORS_NOTE.fullmatch(str(n)) for n in resp.get("notes") or []):
             job = NO_VECTORS_JOB if C.SETTINGS.get("schedule.policy", "idle") == "idle" else ""
-            raise ToolError("no-vectors", NO_VECTORS_NONE % job)
+            raise ToolError("no-vectors", NO_VECTORS_NONE % job + missing)
         raise ToolError("none", "No results for that search. Try other words, or mode exact for a name, a number "
-                                "or a phrase.")
+                                "or a phrase." + missing)
     found, n, problem = L.for_answer(res, deadline)
     _keep_links(call, n, problem)
     return format_results(resp, mode, found), len(res), mode
