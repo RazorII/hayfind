@@ -224,6 +224,7 @@ def resolve(folders, known, root_list=None):
     known = list(known)
     indexes = {}
     out = []
+    stops = G._walk_stops(G.HOME_DIR)
     for folder in folders:
         # 1. the text, against each root as named, then resolved: no disk call on the folder. A root's link may have
         # moved since this process resolved it: a kept target that may place the folder is read again, and so is
@@ -250,7 +251,7 @@ def resolve(folders, known, root_list=None):
         except OSError:
             raise Refused(_UNREADABLE % folder) from None
         d = real
-        while d not in ("/", G.HOME_DIR, ""):
+        while d not in stops:
             if G._profile_marker(d):
                 raise Refused(_GUARD_SENTENCE % folder)
             d = os.path.dirname(d)
