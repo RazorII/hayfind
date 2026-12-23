@@ -340,6 +340,42 @@ class TestServerChecksPaths(unittest.TestCase):
                 self.assertEqual((r["ok"], r.get("error")), (False, "bad-request"), (bad, mode))
 
 
+LIST_DETAILS = {"sources": "scope.sources is a list of names", "ws": "scope.ws is a list of tags",
+                "tags": "scope.tags is a list of tags", "exclude_sessions": "scope.exclude_sessions is a list of sessions"}
+NO_LISTS = ("Home", "", 5, 0, 1.5, True, False, {}, {"a": 1}, [1], ["file", None], [["file"]])
+
+
+class TestServerChecksLists(unittest.TestCase):
+    """sources, ws (or tags) and exclude_sessions are lists of strings: never a string read letter by letter."""
+
+    def setUp(self):
+        self.srv = server.Server("bind", None, None, 600, 5, 0, 0)
+
+    def test_what_is_no_list_of_strings_is_refused(self):
+        for field, detail in LIST_DETAILS.items():
+            for bad in NO_LISTS:
+                for scope in ({field: bad}, json.dumps({field: bad})):
+                    err = self.srv._check_scope({"scope": scope})
+                    self.assertEqual(err, {"ok": False, "error": "bad-request", "detail": detail}, (field, bad))
+
+    def test_null_empty_and_missing_mean_none(self):
+        for field in LIST_DETAILS:
+            for scope in ({field: None}, {field: []}, {}):
+                self.assertIsNone(self.srv._check_scope({"scope": scope}), scope)
+                self.assertIsNone(self.srv._check_scope({"scope": json.dumps(scope)}), scope)
+
+    def test_a_ws_string_beside_the_same_tags_is_refused(self):
+        err = self.srv._check_scope({"scope": {"tags": ["garden"], "ws": "garden"}})
+        self.assertEqual(err and err["detail"], LIST_DETAILS["ws"])
+
+    def test_the_search_ops_answer_bad_request(self):
+        for field in ("sources", "ws", "exclude_sessions"):
+            for mode in ("exact", "full", "fast"):
+                r = self.srv._search({"v": 1, "op": "search", "query": "q", "mode": mode, "scope": {field: "abc"}})
+                self.assertEqual(r, {"ok": False, "error": "bad-request", "detail": LIST_DETAILS[field]},
+                                 (field, mode))
+
+
 class TestServerReadsTheIndexPaths(unittest.TestCase):
     """The server spells the folders from the paths the index holds: an index with no tables yet holds none, but
     any other failure to read them (a lock held past the timeout, an I/O error) is an error, never a search whose
@@ -923,6 +959,25 @@ class TestScopeFromJsonStrictness(unittest.TestCase):
         for text, paths in want.items():
             self.assertEqual(C.Scope.from_json(text, row=True).paths, paths, text)
         self.assertEqual(C.Scope.from_json([1], row=True).paths, [])
+
+    def test_a_request_whose_lists_are_no_lists_of_strings_raises(self):
+        for field in ("sources", "ws", "exclude_sessions"):
+            for bad in NO_LISTS:
+                for scope in ({field: bad}, json.dumps({field: bad})):
+                    with self.assertRaisesRegex(ValueError, "scope.%s is a list of " % field, msg=repr(scope)):
+                        C.Scope.from_json(scope)
+
+    def test_a_request_with_a_null_empty_or_missing_list_has_none(self):
+        for field in ("sources", "ws", "exclude_sessions"):
+            for scope in ({field: None}, {field: []}, {}):
+                self.assertEqual(C.Scope.from_json(scope), C.Scope(), scope)
+
+    def test_a_row_keeps_only_the_strings_of_its_lists(self):
+        for bad in NO_LISTS + (None, []):
+            kept = [v for v in bad if isinstance(v, str)] if isinstance(bad, list) else []
+            for field in ("sources", "ws", "exclude_sessions"):
+                got = getattr(C.Scope.from_json(json.dumps({field: bad}), row=True), field)
+                self.assertEqual(got, kept or getattr(C.Scope(), field), (field, bad))
 
 
 if __name__ == "__main__":

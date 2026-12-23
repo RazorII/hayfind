@@ -191,8 +191,9 @@ def scope_today(raw, table, cache):
     resolved against today's roots (infolder.resolve over the files documents' paths in `table`), once per distinct
     list (`cache`). A scope row that is no object, or has no `paths`, has no folders. Raises Unresolved for a `paths`
     that is no list of strings, a folder that is not absolute or doesn't normalise, one resolve refuses, or one whose
-    forms resolve says may be missing a root: a search is never replayed wider, or knowingly narrower, nor with the
-    folders as asked used as forms."""
+    forms resolve says may be missing a root: a search is never replayed in more folders than it named, or knowingly
+    in fewer, nor with the folders as asked used as forms. In the row's other lists what is no string is dropped
+    (Scope.from_json, row=True)."""
     from hayfind import infolder
     scope = C.Scope.from_json(raw, row=True)
     paths = raw.get("paths") if isinstance(raw, dict) else None
