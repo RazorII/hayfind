@@ -171,6 +171,14 @@ def deny_paths(home=None):
 
 
 @functools.lru_cache(maxsize=16)
+def _walk_stops(home):
+    """Where a look up the parents for a browser-profile marker (_listing, refuse_deep, infolder.resolve) ends: the
+    filesystem root and the home folder `home` (HOME_DIR) under each spelling (_home_spellings), so a resolved path
+    doesn't climb past a home reached through a link. Found once for each home: refuse_deep runs for every file."""
+    return frozenset(("/", "") + _home_spellings(home))
+
+
+@functools.lru_cache(maxsize=16)
 def _safari_dirs(safari, home):
     """Safari's folder `safari` (SAFARI) and, when it is under the home folder `home` (HOME_DIR) and the path to the
     home runs through a link, the same folder under the home's real path, as deny_paths spells the deny-list's
@@ -450,8 +458,8 @@ def _listing(folder, seen):
         real = _resolve(folder, seen, is_dir=True)
     except Refused:
         return None
-    d = real
-    while d not in ("/", HOME_DIR, ""):                  # never a browser profile's folder or one inside it
+    d, stops = real, _walk_stops(HOME_DIR)
+    while d not in stops:                                # never a browser profile's folder or one inside it
         if _profile_marker(d):
             return None
         d = os.path.dirname(d)
@@ -637,8 +645,8 @@ def refuse_deep(path, _owner_check=True, on_disk=False, _seen=None):
     why = refuse(p, is_dir=False, on_disk=on_disk, _seen=_seen)
     if why:
         return why
-    d = os.path.dirname(p)
-    while d not in ("/", HOME_DIR, ""):
+    d, stops = os.path.dirname(p), _walk_stops(HOME_DIR)
+    while d not in stops:
         m = _profile_marker(d)
         if m: return "inside a browser profile (%s has %s)" % (d, m)  # RULE profile-marker
         d = os.path.dirname(d)
