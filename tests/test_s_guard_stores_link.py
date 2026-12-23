@@ -8,7 +8,8 @@ its real path, whatever way the state folder was named. Each layout below makes 
 folder, one or both reached through a link, or stores/ itself a link, and names the state folder by the link or by
 the real path. In each, a caller other than the Apple reader is refused a copy under every spelling of it and through
 a file link in a root of its own, and the Apple reader's own code still copies a database there and reads it back. An
-ordinary home, with no link, behaves as before. A plug-in reader's own folder in stores/ keeps its one owner too.
+ordinary home, with no link, behaves as before. A plug-in reader's own folder in stores/ keeps its one owner too. A
+".." after a link, and a stores/ linked only after a first look, are followed as the disk has them.
 
 Every folder is made for the test, every text is invented, and the account's home is never used. Standard library
 only; runs on /usr/bin/python3 3.9.
@@ -266,6 +267,75 @@ class TestOwners(Case):
             os.unlink(lay.state)
             os.symlink(new, lay.state)
             self.assertEqual(G.refuse_deep(p), STORE_COPY)
+
+    @in_each_layout
+    def test_a_plug_in_with_a_named_place_opens_its_own_copy(self, lay):
+        """The place a plug-in names is its own folder in stores/, and no other root holds the copy."""
+        names = {"zz-mine": "zz_mine_plugin", "zz-other": "zz_other_plugin"}
+        p = os.path.join(lay.stores, self.put(lay, "readers/zz-mine/copy.db"))
+        roots = {"zz-mine": [Path(os.path.dirname(p))], "zz-other": []}
+        with mock.patch.object(C, "ROOTS", roots), mock.patch.object(sources, "module_of", names.get):
+            self.assertEqual(reader("zz_mine_plugin")(G.safe_read_bytes, p), b"quokka")
+            with self.assertRaises(G.Refused) as cm:
+                reader("zz_other_plugin")(G.safe_read_bytes, p)
+            self.assertIn(STORE_COPY, cm.exception.reason)
+
+    @in_each_layout
+    def test_a_root_that_is_a_link_to_anothers_folder_owns_nothing_there(self, lay):
+        """A root is moved between the folder's spellings by its text, never resolved: resolved, this one would be the
+        other plug-in's folder."""
+        names = {"zz-mine": "zz_mine_plugin", "zz-other": "zz_other_plugin"}
+        rel = self.put(lay, "readers/zz-other/copy.db")
+        self.put(lay, "readers/zz-mine/own.db")
+        peek = os.path.join(lay.stores, "readers", "zz-mine", "peek")
+        os.symlink(os.path.join("..", "zz-other"), peek)
+        with self.roots(lay, **{"zz-mine": [Path(peek)], "zz-other": []}), \
+                mock.patch.object(sources, "module_of", names.get):
+            for s in (lay.stores, lay.real):
+                p = os.path.join(s, rel)
+                with self.subTest(p=os.path.relpath(p, lay.base)):
+                    self.assertEqual(reader("zz_mine_plugin")(G.refuse_deep, p), STORE_COPY)
+                    self.assertIsNone(reader("zz_other_plugin")(G.refuse_deep, p))               # a control
+
+    def test_a_stores_folder_linked_after_a_first_look_is_found(self):
+        base = os.path.realpath(tempfile.mkdtemp(prefix="hf-sl-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, base, True)
+        stores, first, then = (os.path.join(base, n) for n in ("stores", "first", "then"))
+        os.mkdir(first)
+        os.mkdir(then)
+        with mock.patch.object(C.P, "stores", Path(stores)), mock.patch.object(C, "ROOTS", {}):
+            self.assertIsNone(G.refuse_deep(os.path.join(first, "a.md")))                        # not made yet
+            os.symlink(first, stores)
+            self.assertEqual(G.refuse_deep(os.path.join(first, "a.md")), STORE_COPY)
+            os.unlink(stores)
+            os.symlink(then, stores)
+            self.assertEqual(G.refuse_deep(os.path.join(then, "a.md")), STORE_COPY)
+            self.assertIsNone(G.refuse_deep(os.path.join(first, "a.md")))                        # no longer the copies'
+
+    def test_the_folder_the_disk_reaches_is_the_one_guarded(self):
+        """A state folder spelled way/../state, `way` a link to disk/x: the disk takes ".." after the link, so the
+        copies are in disk/state, not in the state/ the text alone collapses to."""
+        base = os.path.realpath(tempfile.mkdtemp(prefix="hf-sl-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, base, True)
+        for d in ("disk/x", "disk/state/stores/raw", "docs"):
+            os.makedirs(os.path.join(base, d))
+        os.symlink(os.path.join("disk", "x"), os.path.join(base, "way"))
+        stores = os.path.join(base, "way", "..", "state", "stores")
+        copy = os.path.join(base, "disk", "state", "stores", "raw", NAME)
+        with open(copy, "wb") as f:
+            f.write(b"quokka")
+        link = os.path.join(base, "docs", "n.md")
+        os.symlink(copy, link)
+        self.assertEqual(os.path.realpath(stores), os.path.dirname(os.path.dirname(copy)))       # a control
+        roots = {"file": [Path(base)], "note": [Path(stores)]}
+        with mock.patch.object(C.P, "stores", Path(stores)), mock.patch.object(C, "ROOTS", roots):
+            self.assertEqual(G.refuse_deep(copy), STORE_COPY)
+            for p in (copy, link):
+                with self.subTest(p=p), self.assertRaises(G.Refused) as cm:
+                    G.safe_read_bytes(p)
+                self.assertIn(STORE_COPY, cm.exception.reason)
+            self.assertIsNone(reader("hayfind.readers.apple")(G.refuse_deep, copy))              # the owner keeps it
+            self.assertEqual(reader("hayfind.readers.apple")(G.safe_read_bytes, copy), b"quokka")
 
     def test_an_ordinary_home_has_one_spelling(self):
         lay = Layout(self, "an ordinary home")
