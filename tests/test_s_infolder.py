@@ -17,6 +17,8 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -729,6 +731,137 @@ class TestWithoutTheGuard(unittest.TestCase):
         self.assertEqual(got["folder"], "Refused")
         self.assertIn("guard", got["msg"])
         self.assertIn("--in " + folder, got["msg"])
+
+
+class TestARootThatDoesNotAnswer(Base):
+    """A disk step that blocks, as on a network drive that stopped answering, held on an Event: no real volume. A
+    step is held 5 s at most, so code that waits on it fails these tests by the clock and never hangs them."""
+
+    def setUp(self):
+        super().setUp()
+        self.release = threading.Event()
+        self.started = []                               # the paths a held step was started for
+        self.addCleanup(getattr(infolder, "_WAITING", {}).clear)
+        self.addCleanup(self.come_back)                  # first out: no thread outlives its test
+        self.limits(wait=0.05, budget=0.2, grace=0.02)
+        (self.r1 / "Shared").mkdir()
+        (self.r2 / "Other").mkdir()
+        self.set_roots(self.r1, self.r2)
+
+    def limits(self, wait, budget, grace):
+        for name, value in (("DISK_WAIT_S", wait), ("DISK_BUDGET_S", budget), ("DISK_GRACE_S", grace)):
+            p = mock.patch.object(infolder, name, value, create=True)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def come_back(self):
+        self.release.set()
+        for t in threading.enumerate():
+            if t.name == "hayfind-disk":
+                t.join(10)
+
+    def hold(self, *dead):
+        """guard._resolve of anything at or below one of `dead` answers only once released: with what the disk
+        said when the step started."""
+        real = guard._resolve
+        dead = [str(d) for d in dead]
+
+        def held(path, _seen=None, is_dir=False):
+            p = str(path)
+            if not any(p == d or p.startswith(d + "/") for d in dead):
+                return real(path, _seen, is_dir)
+            self.started.append(p)
+            got = real(path, _seen, is_dir)
+            self.release.wait(5)
+            return got
+        p = mock.patch.object(guard, "_resolve", held)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def timed(self, folder, known=()):
+        t0 = time.monotonic()
+        try:
+            return self.res(folder, known), time.monotonic() - t0
+        except infolder.Refused as e:
+            return str(e), time.monotonic() - t0
+
+    def test_a_folder_on_a_live_root_is_answered_beside_a_dead_one(self):
+        self.hold(self.r2)
+        got, took = self.timed(self.r1 / "Shared")
+        self.assertEqual(got, ["Shared"])
+        self.assertLess(took, 2)
+
+    def test_the_next_search_neither_waits_again_nor_starts_a_second_step(self):
+        self.hold(self.r2)
+        self.timed(self.r1 / "Shared")
+        self.limits(wait=3, budget=3, grace=0.02)
+        for _ in range(3):
+            got, took = self.timed(self.r1 / "Shared")
+            self.assertEqual(got, ["Shared"])
+            self.assertLess(took, 1)
+        self.assertEqual(self.started, [str(self.r2)])
+        self.assertEqual(len([t for t in threading.enumerate() if t.name == "hayfind-disk"]), 1)
+
+    def test_a_root_that_answers_again_is_used_by_the_next_search(self):
+        self.hold(self.r2)
+        got, took = self.timed(self.r2 / "Other")
+        self.assertIsInstance(got, str)
+        self.come_back()
+        self.assertEqual(self.res(self.r2 / "Other"), [str(self.r2 / "Other")])
+
+    def test_a_folder_on_the_dead_root_is_refused_with_the_fixed_sentence(self):
+        self.hold(self.r2)
+        folder = self.r2 / "Other"
+        for _ in range(2):
+            got, took = self.timed(folder)
+            self.assertEqual(got, "--in %s is refused: it can't be read now" % folder)
+            self.assertLess(took, 2)
+        self.assertEqual(len(self.started), 1)
+
+    def test_several_dead_roots_stay_within_the_calls_budget(self):
+        dead = [self.base / ("dead%d" % i) for i in range(6)]
+        self.set_roots(self.r1, *dead)
+        self.limits(wait=0.4, budget=0.5, grace=0.02)
+        self.hold(*dead)
+        got, took = self.timed(self.r1 / "Shared")
+        self.assertEqual(got, ["Shared"])
+        self.assertLess(took, 1.5)                       # one wait each would be 2.4 s
+
+    def test_a_late_result_does_not_bring_back_an_old_link_target(self):
+        old, new = self.base / "old", self.base / "new"
+        (old / "in").mkdir(parents=True)
+        (new / "in").mkdir(parents=True)
+        link = self.base / "link"
+        link.symlink_to(old)
+        self.set_roots(self.r1, link)
+        self.hold(link)
+        self.timed(self.r1 / "Shared")                   # the root's step starts, with the old target
+        link.unlink()
+        link.symlink_to(new)
+        self.come_back()
+        self.assertNotIn(old, [Path(v) for v in infolder._REAL_ROOTS.values()])
+        self.assertIn("is not a root", self.timed(old / "in")[0])
+        self.assertEqual(self.res(new / "in"), [str(link / "in")])
+
+    def test_what_a_step_raises_comes_back_as_it_was(self):
+        for err in (guard.Refused("/x", "no"), OSError(5, "io"), ValueError("v")):
+            def step(err=err):
+                raise err
+            with self.assertRaises(type(err)) as cm:
+                infolder._disk("/x", step, [1.0])
+            self.assertIs(cm.exception, err)
+
+    def test_a_case_rule_that_cant_be_asked_compares_names_exactly(self):
+        def held(path):
+            self.release.wait(5)
+            return True
+        p = mock.patch("hayfind.setup.ignores_case", held)
+        p.start()
+        self.addCleanup(p.stop)
+        got, took = self.timed(self.base / "ONE" / "Shared")
+        self.assertIsInstance(got, str)
+        self.assertIn("is not a root", got)
+        self.assertLess(took, 2)
 
 
 if __name__ == "__main__":
