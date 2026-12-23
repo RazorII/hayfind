@@ -698,8 +698,9 @@ class Server(object):
         return "no venv at %s: `hayfind setup --venv` makes it" % venv
 
     def _check_scope(self, req):
-        """None when the scope is one the search can run as asked; else a bad-request saying why. `tags`, the
-        contract's name for what Scope calls `ws`, is taken as `ws`; both, differing, is refused. Every source
+        """None when the scope is one the search can run as asked; else a bad-request saying why. `sources`, `ws`,
+        `exclude_sessions`, `tags` and `paths` are each null or a list of strings. `tags`, the contract's name for
+        what Scope calls `ws`, is taken as `ws`; both, differing, is refused. Every source
         the scope names must be an installed reader's name or alias, or a source the index holds whose reader
         is gone (its documents stay searchable); an alias is given as its reader's name."""
         scope = req.get("scope")
@@ -713,11 +714,15 @@ class Server(object):
             req["scope"] = scope
         elif scope is not None and not isinstance(scope, dict):    # [1], 5, true, []: no object, never read as {}
             return {"ok": False, "error": "bad-request", "detail": "scope is a JSON object"}
+        if isinstance(scope, dict):
+            for name, what in (("sources", "names"), ("ws", "tags"), ("tags", "tags"),
+                               ("exclude_sessions", "sessions")):
+                v = scope.get(name)
+                if v is not None and (not isinstance(v, list) or not all(isinstance(x, str) for x in v)):
+                    return {"ok": False, "error": "bad-request", "detail": "scope.%s is a list of %s" % (name, what)}
         if isinstance(scope, dict) and "tags" in scope:
             tags, ws = scope.get("tags"), scope.get("ws")
-            if tags is not None and (not isinstance(tags, list) or not all(isinstance(t, str) for t in tags)):
-                return {"ok": False, "error": "bad-request", "detail": "scope.tags is a list of tags"}
-            if tags and ws and set(tags) != set(ws if isinstance(ws, list) else [ws]):
+            if tags and ws and set(tags) != set(ws):
                 return {"ok": False, "error": "bad-request", "detail": "scope.tags and scope.ws differ: give one"}
             scope = {k: v for k, v in scope.items() if k != "tags"}
             if tags and not ws:
@@ -748,10 +753,8 @@ class Server(object):
         """The source half of _check_scope."""
         scope = req.get("scope")
         asked = scope.get("sources") if isinstance(scope, dict) else None
-        if not asked:
+        if not asked:                                  # null or []: _check_scope has refused what is no list
             return None
-        if not isinstance(asked, list) or not all(isinstance(s, str) for s in asked):
-            return {"ok": False, "error": "bad-request", "detail": "scope.sources is a list of names"}
         from hayfind import sources as S
         out, held = [], None
         for s in asked:

@@ -199,6 +199,17 @@ class TestOddScopeRows(unittest.TestCase):
             self.assertEqual(C.Scope.from_json(f["scope"], row=True).paths, want[text], text)
             self.assertEqual(C.Scope.from_json(text, row=True).paths, want[text], text)
 
+    def test_bad_lists_in_a_row_are_read_by_history_and_replays_scope_without_raising(self):
+        for field in ("sources", "ws", "exclude_sessions"):
+            for bad in ("Home", "", 5, 0, True, False, None, {"a": 1}, [1], ["note", 3]):
+                sid = self.put(json.dumps({field: bad, "paths": ["/x/a"]}))
+                row = [s for s in searchlog.recent(1000, db=self.db) if s["search_id"] == sid][0]
+                self.assertEqual(row["scope"], {"paths": ["/x/a"]}, (field, bad))
+                self.assertIn("--in /x/a", cmd_history.format_history([row]))
+                f = [x for x in searchlog.found_searches(db=self.db) if x["search_id"] == sid][0]
+                want = ["note"] if bad == ["note", 3] else getattr(C.Scope(), field)
+                self.assertEqual(getattr(C.Scope.from_json(f["scope"], row=True), field), want, (field, bad))
+
 
 if __name__ == "__main__":
     unittest.main()
