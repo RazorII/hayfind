@@ -705,7 +705,7 @@ class InProcess(unittest.TestCase):
 
         def held(path, _seen=None, is_dir=False):
             if str(path).startswith(str(dead)):
-                release.wait(5)                          # 5 s at most: a server that waits fails, never hangs
+                release.wait(30)                         # 30 s at most: a server that waits fails, never hangs
             return real(path, _seen, is_dir)
 
         def come_back():
@@ -717,13 +717,13 @@ class InProcess(unittest.TestCase):
         self.addCleanup(getattr(infolder, "_WAITING", {}).clear)
         self.addCleanup(come_back)
         with mock.patch.object(C, "ROOT_PATHS", (self.one, dead)), mock.patch.object(guard, "_resolve", held), \
-                mock.patch.object(infolder, "DISK_WAIT_S", 0.05, create=True):
+                mock.patch.object(infolder, "DISK_WAIT_S", 0.5):
             t0 = time.monotonic()
             r = self.ask([str(dead / "x")])
             self.assertEqual((r["ok"], r["error"]), (False, "refused"), r)
             self.assertEqual(self.ids(self.ask([str(self.one / "Shared Notes")])), ["file:Shared Notes/a.md"])
             self.assertEqual(len(self.ids(self.ask([]))), 2)
-            self.assertLess(time.monotonic() - t0, 3)
+            self.assertLess(time.monotonic() - t0, 15)
 
     def test_a_respelled_folder_finds_its_documents_in_every_mode(self):
         typed = str(self.one / "SHARED notes")

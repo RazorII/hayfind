@@ -348,6 +348,30 @@ def real(p):
     return _nfc(os.path.realpath(str(p)))
 
 
+def _libc_pathconf():
+    """libSystem's pathconf through ctypes.CDLL, whose calls release the GIL."""
+    import ctypes
+    fn = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True).pathconf
+    fn.argtypes = [ctypes.c_char_p, ctypes.c_int]
+    fn.restype = ctypes.c_long
+    return fn
+
+
+def _pathconf(path, name):
+    """os.pathconf(path, name), with its values and errors, for a numeric `name`: os.pathconf keeps the GIL, so
+    one that blocks on a network volume that stopped answering would stop every thread of the process."""
+    import ctypes
+    raw = os.fsencode(path)
+    if b"\0" in raw:                                    # c_char_p would cut the path there
+        raise ValueError("embedded null byte")
+    fn = _libc_pathconf()
+    ctypes.set_errno(0)
+    value = fn(raw, name)
+    if value == -1 and ctypes.get_errno():               # -1 with no error: no limit
+        raise OSError(ctypes.get_errno(), os.strerror(ctypes.get_errno()), path)
+    return value
+
+
 def ignores_case(path):
     """True when the volume holding `path` (its deepest folder that exists) compares names without letter case,
     as APFS and HFS+ do by default; True too when that can't be told, so a refusal errs on the safe side."""
@@ -355,7 +379,7 @@ def ignores_case(path):
     while not os.path.exists(p) and os.path.dirname(p) != p:
         p = os.path.dirname(p)
     try:
-        return os.pathconf(p, _PC_CASE_SENSITIVE) == 0
+        return _pathconf(p, _PC_CASE_SENSITIVE) == 0
     except (OSError, ValueError):
         return True
 
