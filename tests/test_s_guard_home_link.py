@@ -13,6 +13,7 @@ with nothing in a store listed or stat'ed; by the collector's calls into the gua
 safe_read_bytes), with nothing in a store listed, stat'ed or opened; and in a fresh process whose HOME is the link,
 as the guard builds its lists on import. A home with no link on its path keeps its one spelling, and every entry the
 link's spelling gave is still listed, in the same order.
+The look up the parents for a browser-profile marker stops at the home under either spelling.
 
 Standard library only; runs on /usr/bin/python3 3.9.
 """
@@ -41,6 +42,7 @@ STORE = "credential store (deny-list)"
 SAFARI_ITEM = "browser profile (Safari, not one of the three allowed items)"
 ITEM = "zz-item.db"                                    # in Safari's folder, and not one of the three allowed items
 ALLOWED = sorted(guard.S.SAFARI_ALLOWED)[0]
+MARKER = sorted(guard.S.BROWSER_PROFILE_MARKERS)[0]
 STORES = (".ssh", "Library/Keychains")                 # two deny-listed folders: one a dot-folder, one not
 FILES = {
     ".ssh/keys/notes.txt": "quokka\n",                 # a name no other rule refuses: only the deny-list does
@@ -225,6 +227,104 @@ class TestSearchIn(LinkedHome):
 
     def test_a_normal_folder_is_still_found(self):                                   # a control
         self.assertEqual(self.resolve(self.r1 / "Shared"), ["Shared"])
+
+
+class TestProfileWalk(LinkedHome):
+    """The look up the parents for a browser-profile marker (refuse_deep, and `--in`'s in infolder.resolve) stops at
+    the home under either spelling: a marker above the home's real path, or in the home itself, refuses nothing in
+    the home, and a profile inside the home is still refused."""
+
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.dict(infolder._REAL_ROOTS, clear=True)          # each test's roots resolved afresh
+        p.start()
+        self.addCleanup(p.stop)
+        os.makedirs(os.path.join(self.real, "Profile", "sub"))
+        self.mark(os.path.join(self.real, "Profile"))
+
+    def mark(self, folder):
+        with open(os.path.join(folder, MARKER), "w", encoding="utf-8") as f:
+            f.write("x")
+
+    def roots(self, root):
+        for p in (mock.patch.object(C, "ROOT_PATHS", (Path(root),)), mock.patch.object(C, "FIRST_ROOT", Path(root))):
+            p.start()
+            self.addCleanup(p.stop)
+        infolder._REAL_ROOTS.clear()
+
+    def resolve(self, name):
+        return infolder.resolve([infolder.normalise(name)], [])
+
+    def check(self, spellings, roots):
+        """For --in, a root at the home's real path places only the real spelling (the link's is under no root)."""
+        for root in roots:
+            self.roots(root)
+            for p in spellings("docs"):
+                if root == self.home or p.startswith(self.real + "/"):
+                    with self.subTest(root=root, p=p):
+                        self.assertEqual(self.resolve(p), ["docs"])
+            for p in spellings("Profile/sub"):
+                if root == self.home or p.startswith(self.real + "/"):
+                    with self.subTest(root=root, p=p):
+                        with self.assertRaises(infolder.Refused) as cm:
+                            self.resolve(p)
+                        self.assertEqual(str(cm.exception),
+                                         "--in %s is refused: it leads into a place the guard refuses" % p)
+        for p in spellings("docs/a.md"):
+            with self.subTest(p=p):
+                self.assertIsNone(guard.refuse_deep(p))
+                self.assertIsNone(guard.refuse_deep(p, on_disk=True))
+        for p in spellings("Profile/sub/a.md"):
+            with self.subTest(p=p):
+                self.assertIn("inside a browser profile", guard.refuse_deep(p))
+        for p in spellings("Profile/sub"):
+            with self.subTest(p=p):
+                self.assertIsNone(guard._listing(p, {}))             # the names' listing: none in a profile
+
+    def test_a_marker_above_the_homes_real_path_refuses_nothing_in_the_home(self):
+        self.mark(self.base)
+        self.check(self.spellings, (self.home, self.real))
+
+    def test_the_home_itself_is_not_checked_under_either_spelling(self):
+        self.mark(self.real)
+        self.check(self.spellings, (self.home, self.real))
+
+    def test_a_home_with_no_link_behaves_as_before(self):
+        self.mark(self.base)
+        self.mark(self.real)
+        with mock.patch.object(guard, "HOME_DIR", self.real):
+            self.check(lambda rel: [os.path.join(self.real, rel)], (self.real,))
+
+    def test_a_marker_above_the_homes_real_path_leaves_the_names_matched_as_the_volume_holds_them(self):
+        """A name the rules meet in some spelling is matched as its folder's listing holds it, and the listing's look
+        up the parents stops at the home too: a user's own `Databases` is not the store `databases`."""
+        if not os.path.exists(os.path.join(self.real, "DOCS")):
+            self.skipTest("the temp volume is case-sensitive")
+        self.mark(self.base)
+        for rel in ("mine/Databases/deep", "app/databases/deep"):
+            os.makedirs(os.path.join(self.real, rel))
+        self.roots(self.home)
+        for p in self.spellings("mine/Databases/deep"):
+            with self.subTest(p=p):
+                self.assertIsNone(guard.refuse(p, is_dir=True, on_disk=True))
+                self.assertIsNone(guard.refuse_deep(p + "/a.md", on_disk=True))
+                self.assertEqual(self.resolve(p), ["mine/Databases/deep"])
+        for p in self.spellings("app/databases/deep") + self.spellings("app/Databases/deep"):
+            with self.subTest(p=p):
+                self.assertEqual(guard.refuse(p, is_dir=True, on_disk=True), "browser storage (databases)")
+                self.assertEqual(guard.refuse_deep(p + "/a.md", on_disk=True), "browser storage (databases)")
+
+    def test_the_homes_real_path_is_read_once_for_many_files(self):
+        asked, realpath = [], os.path.realpath
+
+        def spy(p, *a, **k):
+            asked.append(os.fspath(p))
+            return realpath(p, *a, **k)
+        p = os.path.join(self.real, "docs", "a.md")
+        with mock.patch("os.path.realpath", spy):
+            for _ in range(3):
+                self.assertIsNone(guard.refuse_deep(p))
+        self.assertLessEqual(asked.count(self.home), 2)                    # once for Safari's folder, once for the walk
 
 
 class TestCollector(LinkedHome):
