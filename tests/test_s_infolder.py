@@ -12,11 +12,14 @@ Standard library only; runs on /usr/bin/python3 3.9.
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import json
 import os
 import shutil
 import subprocess
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -26,7 +29,7 @@ from _harness import PKG, is_temp, require_temp_home   # noqa: E402
 require_temp_home("test_s_infolder")
 
 from hayfind import common as C             # noqa: E402
-from hayfind import denylist, guard, infolder   # noqa: E402
+from hayfind import denylist, guard, infolder, setup   # noqa: E402
 
 if not is_temp(guard.HOME_DIR):
     raise SystemExit("test_s_infolder refuses to run with the guard's home %s outside the temp folders: "
@@ -74,7 +77,7 @@ class Base(unittest.TestCase):
         return infolder.resolve([infolder.normalise(str(folder))], list(known))
 
     def spies(self):
-        """Every path os.lstat/stat/readlink/listdir/scandir/pathconf and os.path.lexists/exists was asked for."""
+        """Every path os.lstat/stat/readlink/listdir/scandir, setup._pathconf and os.path.lexists/exists was asked for."""
         seen = []
 
         def spy(real):
@@ -83,8 +86,8 @@ class Base(unittest.TestCase):
                 return real(p, *a, **k)
             return f
         names = ["os.lstat", "os.stat", "os.readlink", "os.listdir", "os.scandir", "os.path.lexists", "os.path.exists",
-                 "os.pathconf"]
-        ctx = [mock.patch(n, spy(eval(n))) for n in names]
+                 "setup._pathconf"]
+        ctx = [mock.patch("hayfind." + n if n.startswith("setup.") else n, spy(eval(n))) for n in names]
         return seen, ctx
 
 
@@ -655,15 +658,11 @@ class TestLazyRoots(Base):
         self.set_roots(self.r1, self.r2)
         self.assertEqual(self.res(self.r1 / "Shared"), ["Shared"])
         seen, ctx = self.spies()
-        real_pathconf = os.pathconf
-
-        def pathconf(p, *a, **k):
-            seen.append(str(p))
-            return real_pathconf(p, *a, **k)
         with contextlib.ExitStack() as stack:
-            for c in ctx + [mock.patch("os.pathconf", pathconf)]:
+            for c in ctx:
                 stack.enter_context(c)
             self.assertEqual(self.res(self.r1 / "Shared"), ["Shared"])
+        self.assertNotEqual(below_or_is(seen, self.r1), [])        # the spies see the calls
         self.assertEqual(below_or_is(seen, self.r2), [])
 
     def test_a_later_unrelated_root_is_never_asked_about_case(self):
@@ -729,6 +728,376 @@ class TestWithoutTheGuard(unittest.TestCase):
         self.assertEqual(got["folder"], "Refused")
         self.assertIn("guard", got["msg"])
         self.assertIn("--in " + folder, got["msg"])
+
+
+class TestARootThatDoesNotAnswer(Base):
+    """A disk step that blocks, as on a network drive that stopped answering, held on an Event: no real volume. A
+    step is held 30 s at most, so code that waits on it fails these tests by the clock and never hangs them."""
+
+    def setUp(self):
+        super().setUp()
+        self.release = threading.Event()
+        self.started = []                               # the paths a held step was started for
+        self.addCleanup(getattr(infolder, "_WAITING", {}).clear)
+        self.addCleanup(self.come_back)                  # first out: no thread outlives its test
+        self.limits(wait=0.5, budget=2, grace=0.3)
+        infolder._REAL_ROOTS.clear()
+        getattr(infolder, "_LAST", {}).clear()
+        self.addCleanup(getattr(infolder, "_LAST", {}).clear)
+        (self.r1 / "Shared").mkdir()
+        (self.r2 / "Other").mkdir()
+        self.set_roots(self.r1, self.r2)
+
+    def limits(self, wait, budget, grace):
+        for name, value in (("DISK_WAIT_S", wait), ("DISK_BUDGET_S", budget), ("DISK_GRACE_S", grace)):
+            p = mock.patch.object(infolder, name, value, create=True)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def come_back(self):
+        self.release.set()
+        for t in threading.enumerate():
+            if t.name == "hayfind-disk":
+                t.join(10)
+
+    def hold(self, *dead):
+        """guard._resolve of anything at or below one of `dead` answers only once released: with what the disk
+        said when the step started."""
+        real = guard._resolve
+        dead = [str(d) for d in dead]
+
+        def held(path, _seen=None, is_dir=False):
+            p = str(path)
+            if not any(p == d or p.startswith(d + "/") for d in dead):
+                return real(path, _seen, is_dir)
+            self.started.append(p)
+            got = real(path, _seen, is_dir)
+            self.release.wait(30)
+            return got
+        p = mock.patch.object(guard, "_resolve", held)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def timed(self, folder, known=()):
+        t0 = time.monotonic()
+        try:
+            return self.res(folder, known), time.monotonic() - t0
+        except infolder.Refused as e:
+            return str(e), time.monotonic() - t0
+
+    def test_a_folder_on_a_live_root_is_answered_beside_a_dead_one(self):
+        self.hold(self.r2)
+        got, took = self.timed(self.r1 / "Shared")
+        self.assertEqual(got, ["Shared"])
+        self.assertLess(took, 10)
+
+    def test_the_next_search_neither_waits_again_nor_starts_a_second_step(self):
+        self.hold(self.r2)
+        self.timed(self.r1 / "Shared")
+        self.limits(wait=20, budget=20, grace=0.3)
+        for _ in range(3):
+            got, took = self.timed(self.r1 / "Shared")
+            self.assertEqual(got, ["Shared"])
+            self.assertLess(took, 10)
+        self.assertEqual(self.started, [str(self.r2)])
+        self.assertEqual(len([t for t in threading.enumerate() if t.name == "hayfind-disk"]), 1)
+
+    def test_a_root_that_answers_again_is_used_by_the_next_search(self):
+        self.hold(self.r2)
+        got, took = self.timed(self.r2 / "Other")
+        self.assertIsInstance(got, str)
+        self.come_back()
+        self.assertEqual(self.res(self.r2 / "Other"), [str(self.r2 / "Other")])
+
+    def test_a_folder_on_the_dead_root_is_refused_with_the_fixed_sentence(self):
+        self.hold(self.r2)
+        folder = self.r2 / "Other"
+        for _ in range(2):
+            got, took = self.timed(folder)
+            self.assertEqual(got, "--in %s is refused: it can't be read now" % folder)
+            self.assertLess(took, 10)
+        self.assertEqual(len(self.started), 1)
+
+    def test_several_dead_roots_stay_within_the_calls_budget(self):
+        dead = [self.base / ("dead%d" % i) for i in range(10)]
+        self.set_roots(self.r1, *dead)
+        self.limits(wait=1, budget=1.5, grace=0.3)
+        self.hold(*dead)
+        got, took = self.timed(self.r1 / "Shared")
+        self.assertEqual(got, ["Shared"])
+        self.assertLess(took, 8)                         # one wait each would be 10 s
+
+    def test_a_late_result_does_not_bring_back_an_old_link_target(self):
+        old, new = self.base / "old", self.base / "new"
+        (old / "in").mkdir(parents=True)
+        (new / "in").mkdir(parents=True)
+        link = self.base / "link"
+        link.symlink_to(old)
+        self.set_roots(self.r1, link)
+        self.hold(link)
+        self.timed(self.r1 / "Shared")                   # the root's step starts, with the old target
+        link.unlink()
+        link.symlink_to(new)
+        self.come_back()
+        self.assertNotIn(old, [Path(v) for v in infolder._REAL_ROOTS.values()])
+        self.assertIn("is not a root", self.timed(old / "in")[0])
+        self.assertEqual(self.res(new / "in"), [str(link / "in")])
+
+    def test_what_a_step_raises_comes_back_as_it_was(self):
+        for err in (guard.Refused("/x", "no"), OSError(5, "io"), ValueError("v")):
+            def step(err=err):
+                raise err
+            with self.assertRaises(type(err)) as cm:
+                infolder._disk(("/x", None), step, [1.0])
+            self.assertIs(cm.exception, err)
+
+    def slow_case(self, *dead):
+        """The case rule of the volume of exactly these paths answers only once released."""
+        real, dead = setup.ignores_case, [str(d) for d in dead]
+
+        def held(path):
+            if str(path) in dead:
+                self.release.wait(30)
+            return real(path)
+        p = mock.patch("hayfind.setup.ignores_case", held)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def unreadable(self, folder, known=()):
+        got, took = self.timed(folder, known)
+        self.assertEqual(got, "--in %s is refused: it can't be read now" % folder)
+        self.assertLess(took, 10)
+
+    def test_a_case_rule_that_cant_be_asked_refuses_a_folder_that_needs_it(self):
+        self.slow_case(self.r1)
+        self.unreadable(self.base / "ONE" / "Shared")        # placed only if the volume ignores case
+        self.unreadable(self.r1 / "Shared")                  # respelled only if it does
+
+    def test_a_case_rule_that_cant_be_asked_is_not_needed_to_take_a_root_whole(self):
+        self.slow_case(self.r2)
+        self.assertEqual(self.timed(self.base)[0], [".", str(self.r2)])    # the folder holds the root as typed
+
+    def test_a_slow_case_rule_of_a_link_roots_target_never_gives_a_form_unrespelled(self):
+        ext = self.base / "Ext"
+        (ext / "Shared").mkdir(parents=True)
+        link = self.base / "L"
+        link.symlink_to(ext)
+        self.set_roots(self.r1, link)
+        self.slow_case(ext)
+        self.unreadable(ext / "shared", [str(link) + "/Shared/a.md"])
+
+    def test_a_slow_case_rule_of_an_outer_root_never_gives_a_form_unrespelled(self):
+        outer = self.base / "Ext"
+        inner = outer / "Shared"
+        (inner / "Deep").mkdir(parents=True)
+        self.set_roots(outer, inner)
+        self.slow_case(outer)
+        self.unreadable(inner / "deep", ["Shared/Deep/a.md"])
+
+    def live_link_root(self):
+        """Roots X/a and LB -> X/b, both live; what is at or below LB/share* is stuck."""
+        self.x = self.base / "X"
+        (self.x / "a").mkdir(parents=True)
+        for i in range(6):
+            (self.x / "b" / ("share%d" % i)).mkdir(parents=True)
+        (self.x / "b" / "fine").mkdir()
+        self.lb = self.base / "LB"
+        self.lb.symlink_to(self.x / "b")
+        self.set_roots(self.x / "a", self.lb)
+        self.assertEqual(self.res(self.x), [".", str(self.lb)])
+        self.hold(*[self.lb / ("share%d" % i) for i in range(6)])
+
+    def test_a_stuck_folder_leaves_the_rest_of_its_live_root_searchable(self):
+        self.live_link_root()
+        self.unreadable(self.lb / "share0")
+        self.assertEqual(self.timed(self.lb)[0], [str(self.lb)])
+        self.assertEqual(self.timed(self.x / "b")[0], [str(self.lb)])
+        self.assertEqual(self.timed(self.x)[0], [".", str(self.lb)])
+
+    def test_a_kept_target_that_cant_be_read_again_refuses_every_time_never_drops_the_root(self):
+        self.live_link_root()
+        self.hold(self.lb)                                   # now the root's link itself doesn't answer
+        for folder in (self.x, self.x / "b", self.x / "b" / "fine"):
+            for _ in range(2):                               # also once nothing is kept for the root
+                self.unreadable(folder)
+        self.assertEqual(self.timed(self.x / "a")[0], ["."])     # unrelated to that target
+        self.assertEqual(self.timed(self.base)[0], [".", str(self.lb)])   # holds the root by name: whole
+
+    def test_one_root_has_at_most_four_stuck_folders_and_others_still_answer(self):
+        self.live_link_root()
+        for i in range(6):
+            self.unreadable(self.lb / ("share%d" % i))
+        self.assertEqual(len(self.started), infolder.MAX_STUCK_FOLDERS)
+        self.assertEqual(infolder.MAX_STUCK_FOLDERS, 4)
+        self.unreadable(self.lb / "fine")
+        self.assertEqual(self.timed(self.x / "a")[0], ["."])
+        self.come_back()
+        self.assertEqual(self.res(self.lb / "fine"), [str(self.lb / "fine")])
+
+    def test_no_folder_step_starts_while_the_roots_own_step_is_out(self):
+        self.slow_case(self.r2)
+        self.hold(self.r2 / "Other")
+        self.unreadable(self.r2 / "Other")
+        self.assertEqual(self.started, [])
+
+    def test_a_thread_that_cant_start_is_a_refusal_and_leaves_nothing_outstanding(self):
+        with mock.patch.object(threading.Thread, "start", side_effect=RuntimeError("can't start new thread")):
+            self.unreadable(self.r1 / "Shared")
+        self.assertEqual(infolder._WAITING, {})
+        self.assertEqual(self.res(self.r1 / "Shared"), ["Shared"])
+
+
+class TestARootNeverRead(Base):
+    """Roots X/a and LB -> X/b in a process that has read neither, as every new server is, with LB's link not
+    answering: what LB holds can't be known, so a search that may be missing it says so."""
+
+    NOTE = ("documents may be missing: a root of the profile didn't answer; if it links into a searched folder, "
+            "its documents are not in these results: %s")
+    hold, come_back, limits = (TestARootThatDoesNotAnswer.hold, TestARootThatDoesNotAnswer.come_back,
+                               TestARootThatDoesNotAnswer.limits)
+
+    def setUp(self):
+        super().setUp()
+        self.release, self.started = threading.Event(), []
+        for d in (getattr(infolder, "_WAITING", {}), getattr(infolder, "_LAST", {})):
+            d.clear()
+            self.addCleanup(d.clear)
+        self.addCleanup(self.come_back)
+        self.limits(wait=0.5, budget=2, grace=0.3)
+        self.x = self.base / "X"
+        (self.x / "a").mkdir(parents=True)
+        (self.x / "b").mkdir()
+        self.lb = self.base / "LB"
+        self.lb.symlink_to(self.x / "b")
+        self.set_roots(self.x / "a", self.lb)
+
+    def noted(self, folder):
+        notes = []
+        return infolder.resolve([str(folder)], [], notes=notes), notes
+
+    def test_the_answer_says_that_the_root_may_be_missing(self):
+        self.hold(self.lb)
+        for _ in range(2):
+            self.assertEqual(self.noted(self.x), (["."], [self.NOTE % self.lb]))
+
+    def test_a_root_is_noted_once_however_many_folders(self):
+        self.hold(self.lb)
+        notes = []
+        infolder.resolve([str(self.x), str(self.x / "a")], [], notes=notes)
+        self.assertEqual(notes, [self.NOTE % self.lb])
+
+    def test_no_note_when_another_folder_of_the_search_holds_the_root_by_its_name(self):
+        top = self.base / "Links"
+        top.mkdir()
+        lb = top / "LB"
+        lb.symlink_to(self.x / "b")
+        self.set_roots(self.x / "a", lb)
+        self.hold(lb)
+        for folders in ((self.x, top), (top, self.x)):
+            notes = []
+            forms = infolder.resolve([str(f) for f in folders], [], notes=notes)
+            self.assertEqual((sorted(forms), notes), ([".", str(lb)], []))
+
+    def test_a_root_that_answers_only_for_a_later_folder_is_still_noted(self):
+        later, real, back = self.x / "a" / "later", guard._resolve, []
+        later.mkdir()
+
+        def resolve(path, _seen=None, is_dir=False):
+            if str(path) == str(later):
+                back.append(path)                    # the second folder is asked about: LB answers from here on
+            if str(path) == str(self.lb) and not back:
+                raise OSError("not now")
+            return real(path, _seen, is_dir)
+        notes = []
+        with mock.patch.object(guard, "_resolve", resolve):
+            forms = infolder.resolve([str(self.x), str(later)], [], notes=notes)
+        self.assertEqual((forms, notes), ([".", "later"], [self.NOTE % self.lb]))
+        self.assertIn(str(self.lb), infolder._REAL_ROOTS)
+
+    def test_no_note_when_every_root_answers(self):
+        self.assertEqual(self.noted(self.x), ([".", str(self.lb)], []))
+
+    def test_no_note_when_the_target_read_earlier_does_not_relate(self):
+        self.noted(self.x)
+        infolder._REAL_ROOTS.clear()                  # as after a failed re-read: only what was last read is left
+        self.hold(self.lb)
+        self.assertEqual(self.noted(self.x / "a"), (["."], []))
+
+    def test_no_note_when_the_folder_holds_the_root_by_its_name(self):
+        self.hold(self.lb)
+        self.assertEqual(self.noted(self.base), ([".", str(self.lb)], []))
+
+    def test_a_folder_that_may_be_in_the_unread_root_is_not_called_outside_the_roots(self):
+        self.hold(self.lb)
+        with self.assertRaises(infolder.Refused) as cm:
+            self.res(self.x / "b")
+        self.assertEqual(str(cm.exception), "--in %s is refused: it can't be read now" % (self.x / "b"))
+
+    def test_spellings_of_a_stuck_folder_that_holds_a_root_share_one_cap(self):
+        inner = self.base / "abcdefgh" / "root"
+        inner.mkdir(parents=True)
+        self.set_roots(inner)
+        self.fold(True)
+        real, stuck = guard._resolve, str(inner.parent).lower()
+
+        def held(path, _seen=None, is_dir=False):
+            if str(path).lower() == stuck:
+                self.started.append(str(path))
+                self.release.wait(30)
+            return real(path, _seen, is_dir)
+        with mock.patch.object(guard, "_resolve", held):
+            for n in range(12):
+                name = "".join(c.upper() if n >> i & 1 else c for i, c in enumerate("abcdefgh"))
+                with self.assertRaises(infolder.Refused):
+                    self.res(self.base / name)
+        self.assertEqual(len(self.started), infolder.MAX_STUCK_FOLDERS)
+
+    def test_replay_drops_the_search_rather_than_replay_it_narrower(self):
+        from hayfind import replay
+        self.hold(self.lb)
+        table = mock.Mock(doc_paths=[])
+        with self.assertRaises(replay.Unresolved) as cm:
+            replay.scope_today({"paths": [str(self.x)]}, table, {})
+        self.assertEqual(cm.exception.args, (str(self.x), self.NOTE % self.lb))
+
+
+class TestPathconf(unittest.TestCase):
+    """setup.ignores_case asks pathconf through ctypes: os.pathconf keeps the GIL while it blocks, so the wait for
+    it in infolder could never time out and every thread of the process would stand still."""
+
+    def test_the_case_rule_is_asked_on_a_route_that_releases_the_gil(self):
+        asked = []
+        real = setup._pathconf
+
+        def spy(p, name):
+            asked.append(p)
+            return real(p, name)
+        folder = os.path.realpath(tempfile.gettempdir())
+        with mock.patch("os.pathconf", side_effect=AssertionError("holds the GIL")), \
+                mock.patch.object(setup, "_pathconf", spy):
+            self.assertIn(setup.ignores_case(folder), (True, False))
+        self.assertEqual(asked, [folder])
+        self.assertFalse(setup._libc_pathconf()._flags_ & ctypes._FUNCFLAG_PYTHONAPI)   # ctypes drops the GIL
+
+    def test_it_answers_as_os_pathconf_does(self):
+        base = tempfile.mkdtemp(prefix="hf-pc-", dir="/tmp")
+        self.addCleanup(shutil.rmtree, base, True)
+        odd = os.path.join(base, "m\u00f8te r")
+        os.mkdir(odd)
+        for path in (base, odd, os.fsencode(odd), "/"):
+            for name in (setup._PC_CASE_SENSITIVE, os.pathconf_names["PC_NAME_MAX"],
+                         os.pathconf_names["PC_PATH_MAX"]):
+                self.assertEqual(setup._pathconf(path, name), os.pathconf(path, name), (path, name))
+        missing = os.path.join(base, "gone")
+        with self.assertRaises(OSError) as want:
+            os.pathconf(missing, setup._PC_CASE_SENSITIVE)
+        with self.assertRaises(OSError) as got:
+            setup._pathconf(missing, setup._PC_CASE_SENSITIVE)
+        self.assertEqual((type(got.exception), got.exception.errno, got.exception.filename),
+                         (type(want.exception), want.exception.errno, want.exception.filename))
+        for bad in ("a\x00b", "\ud800"):
+            with self.assertRaises(ValueError):
+                setup._pathconf(bad, setup._PC_CASE_SENSITIVE)
 
 
 if __name__ == "__main__":

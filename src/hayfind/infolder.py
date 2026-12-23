@@ -11,36 +11,105 @@ folders are refused can tell a caller where a root's link target lies, since a r
 
     resolve(folders, known) -> the documents.path forms (the first root's relative, a later root's absolute)
 
+The server answers one client at a time, so each step here that asks the disk (a root's links, its volume's case
+rule, the folder itself) runs in a thread and is waited for only so long (_disk): DISK_WAIT_S a step, DISK_BUDGET_S
+in one call (past it, DISK_GRACE_S a step, so a volume that does answer is still asked). A step that doesn't come
+back is left behind, and until it does it isn't started again. A root's own steps (links, case rule) share one key,
+and while one is out no folder step starts under that root: a root on a dead network volume costs one wait, not one
+a search. A folder's step has a key of its own, so one that hangs below a root that answers leaves the rest of the
+root searchable, with at most MAX_STUCK_FOLDERS such steps out under one root. Nothing is answered from less than
+was asked for: when the result depends on a case rule that isn't known, or on a link root's target that can't be
+read again, the folder is refused as one that can't be read now. A link root this process never read can't be judged
+so: the search is answered without it, with a note (ROOT_NOTE).
+
 Standard library only (Python 3.9, the system Python): hayfind.guard and hayfind.setup are imported inside resolve,
 and only when there are folders.
 """
 from __future__ import annotations
 
 import os
+import threading
+import time
 
 from hayfind import common as C
 
 _GUARD_SENTENCE = "--in %s is refused: it leads into a place the guard refuses"
 _UNREADABLE = "--in %s is refused: it can't be read now"
+# For a search's answer (resolve's `notes`): a root that didn't answer and was never read, so where it links isn't
+# known. The root comes last, so that a client that cuts a long note cuts the path.
+ROOT_NOTE = ("documents may be missing: a root of the profile didn't answer; if it links into a searched folder, "
+             "its documents are not in these results: %s")
 # guard.refuse() asks the deny list and Safari's folder first, by the path's text; these are their reasons. Any other
 # reason is a name rule's, matched folded when nothing is read, which would refuse a user's own `Databases`: step 3
 # leaves those to the guard on the disk, where a name is matched as the volume holds it, as the collector does.
 _BY_TEXT = ("credential store (deny-list)", "browser profile (Safari")
 MAX_FOLDER = 1024             # characters in one folder, NFC: the guard's resolve is quadratic in its parts
 MAX_FOLDERS_ALL = 8192        # characters in all of a search's folders (MCP's 8 of 1024): each costs that resolve
+DISK_WAIT_S = 2.0             # seconds one step on the disk is waited for (_disk)
+DISK_BUDGET_S = 6.0           # seconds of such waits in one resolve(): three dead roots' full waits
+DISK_GRACE_S = 0.1            # a step's wait once that is spent: enough for a volume that answers
+MAX_STUCK_FOLDERS = 4         # folder steps of one root that may be out at once, each a thread
 
 
 class Refused(ValueError):
     """A folder the server won't search; str(e) is the detail it sends."""
 
 
-# Each root as the guard resolves its links, kept for the process: a later root on a dead volume would otherwise
+# Each root as the guard resolves its links, kept for the process: a later root on a slow volume would otherwise
 # make every --in search wait on it (the first search a process answers still resolves every root). A root is
 # resolved again when the target it kept may place a folder, and every root kept as a link when nothing kept places
 # the folder, before it is refused (that search waits on those roots, accepted or not), so a link moved while a
 # server runs never places a folder its old target held, nor refuses one its new target holds. What is left only narrows: a folder another root places gets no form from a link root's new target,
 # and a root that was no link and became one isn't read again, until the next server.
+# A root that doesn't answer in time (_disk) is kept for no later call, and only resolve()'s own thread writes here:
+# what a step left behind finds later, maybe a target from before its link moved, is dropped. _LAST keeps what each
+# root was last read as, only to refuse a folder that target relates to while the root can't be read: it places none.
 _REAL_ROOTS = {}
+_LAST = {}
+_WAITING = {}                 # (root, folder; None: the root's own steps) -> Event, set when the step comes back
+
+
+class _NoAnswer(OSError):
+    """A step on the disk that didn't come back in time, or one under its key that still hasn't."""
+
+
+def _disk(key, step, left):
+    """step()'s result, or what it raised, from a daemon thread waited for at most DISK_WAIT_S and no more than
+    `left` ([seconds], reduced by the wait; never under DISK_GRACE_S). `key` is (root, folder), the folder None for
+    a root's own step. Raises _NoAnswer when the wait ends first or no thread can start, and at once, starting
+    nothing, while the step of `key` is still out; for a folder's step also while its root's own is, or
+    MAX_STUCK_FOLDERS folder steps of that root are. The step's calls must release the GIL, or the wait can't end
+    while one blocks (os.pathconf keeps it: setup._pathconf). Call from one thread."""
+    root, folder = key
+    for k in [k for k, done in _WAITING.items() if done.is_set()]:
+        del _WAITING[k]
+    if key in _WAITING or (folder is not None and (
+            (root, None) in _WAITING
+            or sum(1 for r, f in _WAITING if r == root and f is not None) >= MAX_STUCK_FOLDERS)):
+        raise _NoAnswer("no answer from %s" % root)
+    done, got = threading.Event(), []
+
+    def run():
+        try:
+            got.append((step(), None))
+        except BaseException as e:                       # noqa: B036: raised again in the caller
+            got.append((None, e))
+        finally:
+            done.set()
+    try:
+        threading.Thread(target=run, name="hayfind-disk", daemon=True).start()
+    except RuntimeError:                                 # the system gives no more threads
+        raise _NoAnswer("no thread to ask %s" % root) from None
+    start = time.monotonic()
+    answered = done.wait(min(DISK_WAIT_S, max(DISK_GRACE_S, left[0])))
+    left[0] -= time.monotonic() - start
+    if not answered:
+        _WAITING[key] = done
+        raise _NoAnswer("no answer from %s" % root)
+    value, error = got[0]
+    if error is not None:
+        raise error
+    return value
 
 
 def normalise(p):
@@ -146,9 +215,11 @@ def _respell(below, index, G):
     return ["/".join(list(pre) + list(below[depth:])) for pre in level]
 
 
-def resolve(folders, known, root_list=None):
+def resolve(folders, known, root_list=None, notes=None):
     """`folders` -> the documents.path forms, in order, without repeats. Each folder is normalised here first (a
-    folder that can't be, or leads nowhere a root is, is Refused). See the module docstring; raises Refused."""
+    folder that can't be, or leads nowhere a root is, is Refused). See the module docstring; raises Refused. A list
+    given as `notes` gets ROOT_NOTE once for each root the forms may be missing: one that couldn't be read in this
+    call, was never read, and that no folder holds by its name."""
     if not folders:
         return []
     clean = []
@@ -174,23 +245,38 @@ def resolve(folders, known, root_list=None):
         raise Refused("--in %s is refused: the guard can't load here (`hayfind doctor` says why)"
                       % folders[0]) from None
     case = {}
+    left = [DISK_BUDGET_S]                           # seconds of waiting on the disk left to this call
+
+    def owner(base):
+        """The root whose own step a question about `base` is: `base`, or the link root it is the target of."""
+        if base in root_list:
+            return base
+        return next((r for r in root_list if _LAST.get(r) == base), base)
 
     def fold_of(base):
+        """The case rule of `base`'s volume; None when it didn't answer (sure refuses what depends on it)."""
         if base not in case:
-            case[base] = bool(ignores_case(base))
+            try:
+                case[base] = bool(_disk((owner(base), None), lambda: ignores_case(base), left))
+            except _NoAnswer:
+                case[base] = None
         return case[base]
 
-    def related(a, b):
-        """a is b or under it, by b's volume's case rule (the folded compare is only the cheap filter first)."""
-        if not G._under_folded(a, b):
-            return False
-        return (G._under_folded if fold_of(b) else G._under)(a, b)
+    def sure(fold):
+        if fold is None:
+            raise Refused(_UNREADABLE % folder)
+        return fold
 
-    def under(p, base):
-        return related(p, base)
+    def under(p, base, of=None):
+        """p is base or under it, by the case rule of `of` (default: base's volume), which is asked also when the
+        names are the same: a root that doesn't answer is found out here, before the folder's step."""
+        if not G._under_folded(p, base):              # only the cheap filter first
+            return False
+        fold = fold_of(of or base)
+        return G._under(p, base) or sure(fold)
 
     def holds(base, p):                               # the root's volume decides, never the folder's
-        return G._under_folded(base, p) and (G._under_folded if fold_of(base) else G._under)(base, p)
+        return under(base, p, of=base)
 
     fresh = set()                                   # the roots resolved on the disk in this call
 
@@ -200,11 +286,12 @@ def resolve(folders, known, root_list=None):
         if r not in _REAL_ROOTS:
             fresh.add(r)
             try:
-                _REAL_ROOTS[r] = C.nfc(G._resolve(r, is_dir=True))
+                _REAL_ROOTS[r] = _disk((r, None), lambda: C.nfc(G._resolve(r, is_dir=True)), left)
             except G.Refused:
                 _REAL_ROOTS[r] = r
             except OSError:                               # can't be read now: as named, and kept for no later call
                 return r
+            _LAST[r] = _REAL_ROOTS[r]
         return _REAL_ROOTS[r]
 
     def again_where_kept_places(ws):
@@ -215,15 +302,44 @@ def resolve(folders, known, root_list=None):
             if r not in fresh and rr != r and any(G._under_folded(w, rr) or G._under_folded(rr, w) for w in ws):
                 real_root(r, again=True)
 
+    def lost(ws):
+        """True when a link root that can't be read now was last read as a target one of `ws` relates to, and no
+        `ws` holds the root by its name (that takes it whole): its forms would be missing. Ask after the roots."""
+        for r in root_list:
+            old = _LAST.get(r, r)
+            if r in _REAL_ROOTS or old == r or any(G._under(r, w) for w in ws):
+                continue
+            if any(G._under_folded(w, old) or G._under_folded(old, w) for w in ws):
+                return True
+        return False
+
     def placed_named(p):
         return any(under(p, r) or holds(r, p) for r in root_list)
 
     def placed_real(p):
         return any(under(p, real_root(r)) or holds(real_root(r), p) for r in root_list)
 
+    def on_disk(folder):
+        """(the folder with its links resolved, whether a browser profile's folder is it or holds it)."""
+        real = C.nfc(G._resolve(folder, is_dir=True))
+        d = real
+        while d not in stops:
+            if G._profile_marker(d):
+                return real, True
+            d = os.path.dirname(d)
+        return real, False
+
+    def root_of(folder):
+        """The root the folder's step counts under: the deepest that holds it, as named or as last read; "/" for
+        every folder under none, so that one cap bounds them all however they are spelled."""
+        near = [(len(b), r) for r in root_list for b in (r, _LAST.get(r, r)) if G._under_folded(folder, b)]
+        return max(near)[1] if near else "/"
+
     known = list(known)
     indexes = {}
     out = []
+    searched, unread = [], set()                     # for `notes`
+    stops = G._walk_stops(G.HOME_DIR)
     for folder in folders:
         # 1. the text, against each root as named, then resolved: no disk call on the folder. A root's link may have
         # moved since this process resolved it: a kept target that may place the folder is read again, and so is
@@ -235,6 +351,8 @@ def resolve(folders, known, root_list=None):
                     if real_root(r) != r:
                         real_root(r, again=True)
                 if not placed_real(folder):
+                    if any(r not in _REAL_ROOTS for r in root_list):    # one couldn't be read in this call
+                        raise Refused(_UNREADABLE % folder)    # not known to be outside the roots
                     raise Refused("--in %s is not a root, not inside one and holds none (roots: %s)"
                                   % (folder, ", ".join(root_list) or "none in the profile"))
         # 2. the deny list and Safari's folder by the text (_BY_TEXT): the reason is said
@@ -244,29 +362,31 @@ def resolve(folders, known, root_list=None):
         # 3. the disk: the name rules as the volume holds each name, links, then a browser profile above the resolved
         # folder; what the disk says is never repeated
         try:
-            real = C.nfc(G._resolve(folder, is_dir=True))
+            real, profile = _disk((root_of(folder), folder), lambda: on_disk(folder), left)
         except G.Refused:
             raise Refused(_GUARD_SENTENCE % folder) from None
         except OSError:
             raise Refused(_UNREADABLE % folder) from None
-        d = real
-        while d not in ("/", G.HOME_DIR, ""):
-            if G._profile_marker(d):
-                raise Refused(_GUARD_SENTENCE % folder)
-            d = os.path.dirname(d)
+        if profile:
+            raise Refused(_GUARD_SENTENCE % folder)
         mine = [folder] if real == folder else [folder, real]
         # 4. the forms, after the kept targets that place the folder or its resolved path are read again (the
         # folder is placed by now, so only roots that relate to it are read)
         again_where_kept_places(mine)
+        if lost(mine):
+            raise Refused(_UNREADABLE % folder)
+        searched += mine
         forms = []
         for root in root_list:
-            first = root == first_root
+            first, target = root == first_root, real_root(root)     # read once, so the forms and the note agree
+            if root not in _REAL_ROOTS and root not in _LAST:
+                unread.add(root)
             rels = []
             for want in mine:
-                for base in (root, real_root(root)):   # a link root files its documents under its own name
+                for base in (root, target):   # a link root files its documents under its own name
                     if under(want, base):
                         below = _parts(want)[len(_parts(base)):]
-                        if below and fold_of(base):
+                        if below and sure(fold_of(base)):
                             ikey = (root, G.folded(below[0]))
                             if ikey not in indexes:
                                 indexes[ikey] = _index(known, root, first, True, G, ikey[1])
@@ -277,11 +397,13 @@ def resolve(folders, known, root_list=None):
                             if rel not in rels:
                                 rels.append(rel)
                         break
-            if not rels and any(holds(b, w) for b in (root, real_root(root)) for w in mine):
+            if not rels and any(holds(b, w) for b in (root, target) for w in mine):
                 rels = [""]
             for rel in rels:
                 form = (rel or C.IN_FIRST_ROOT) if first else (root.rstrip("/") + "/" + rel if rel else root)
                 if form not in forms:
                     forms.append(form)
         out += [f for f in forms if f not in out]
+    if notes is not None:
+        notes += [ROOT_NOTE % r for r in root_list if r in unread and not any(G._under(r, w) for w in searched)]
     return out

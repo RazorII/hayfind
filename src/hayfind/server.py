@@ -595,17 +595,18 @@ class Server(object):
         err = self._check_scope(req)
         if err:
             return err
-        forms, err = self._resolve_folders(req)
+        missing = []                                  # infolder.ROOT_NOTE for each root the folders may lack
+        forms, err = self._resolve_folders(req, missing)
         if err:
             return err
         if req.get("mode") == "exact":
-            return self.op_search_exact(req, forms=forms)
+            return self.op_search_exact(req, notes=missing, forms=forms)
         unable = None
         query = C.nfc(str(req.get("query") or "")).strip()
         by_meaning = req.get("mode") in (None, "", "full", "fast") and bool(query)
         if by_meaning and exact_only_profile():           # exact is all this profile runs
             why = (getattr(M, "SELECTION", None) or {}).get("exact_why")
-            return self.op_search_exact(req, notes=[why] if why and owner else (), forms=forms)
+            return self.op_search_exact(req, notes=([why] if why and owner else []) + missing, forms=forms)
         if by_meaning:
             leaving = self.venv_handover()
             if leaving:
@@ -615,7 +616,7 @@ class Server(object):
             resp = {"ok": False, "error": "no-vectors", "detail": unable}
         else:
             try:
-                resp = self.op_search(req, forms=forms)
+                resp = self.op_search(req, notes=missing, forms=forms)
             except Exception as e:                                # noqa: BLE001
                 resp = self._internal("search", e)
         if resp.get("ok") or not req.get("fallback_exact") or resp.get("error") not in FALLBACK_ERRORS:
@@ -630,12 +631,13 @@ class Server(object):
         elif unable and owner:
             why = unable
         return self.op_search_exact(req, logged_mode=req.get("mode") or "full",
-                                    notes=["%s; answered in exact mode" % why], forms=forms)
+                                    notes=["%s; answered in exact mode" % why] + missing, forms=forms)
 
-    def _resolve_folders(self, req):
+    def _resolve_folders(self, req, notes=None):
         """(forms, None) for the scope's folders as documents.path spells them (infolder.resolve, against the paths
         the index holds), ([], None) when there are none, or (None, a `refused` answer) for a folder this server
-        won't search. The detail says nothing the disk told the server (infolder.Refused)."""
+        won't search. The detail says nothing the disk told the server (infolder.Refused). `notes` gets
+        infolder.resolve's."""
         scope = req.get("scope")
         paths = scope.get("paths") if isinstance(scope, dict) else None
         if not paths:
@@ -654,7 +656,7 @@ class Server(object):
             finally:
                 db.close()
         try:
-            return infolder.resolve([infolder.normalise(p) for p in paths], known), None
+            return infolder.resolve([infolder.normalise(p) for p in paths], known, notes=notes), None
         except infolder.Refused as e:
             return None, {"ok": False, "error": "refused", "detail": str(e)}
         except ValueError as e:                           # _check_scope read them first: a backstop, said as there
@@ -698,8 +700,9 @@ class Server(object):
         return "no venv at %s: `hayfind setup --venv` makes it" % venv
 
     def _check_scope(self, req):
-        """None when the scope is one the search can run as asked; else a bad-request saying why. `tags`, the
-        contract's name for what Scope calls `ws`, is taken as `ws`; both, differing, is refused. Every source
+        """None when the scope is one the search can run as asked; else a bad-request saying why. `sources`, `ws`,
+        `exclude_sessions`, `tags` and `paths` are each null or a list of strings. `tags`, the contract's name for
+        what Scope calls `ws`, is taken as `ws`; both, differing, is refused. Every source
         the scope names must be an installed reader's name or alias, or a source the index holds whose reader
         is gone (its documents stay searchable); an alias is given as its reader's name."""
         scope = req.get("scope")
@@ -713,11 +716,15 @@ class Server(object):
             req["scope"] = scope
         elif scope is not None and not isinstance(scope, dict):    # [1], 5, true, []: no object, never read as {}
             return {"ok": False, "error": "bad-request", "detail": "scope is a JSON object"}
+        if isinstance(scope, dict):
+            for name, what in (("sources", "names"), ("ws", "tags"), ("tags", "tags"),
+                               ("exclude_sessions", "sessions")):
+                v = scope.get(name)
+                if v is not None and (not isinstance(v, list) or not all(isinstance(x, str) for x in v)):
+                    return {"ok": False, "error": "bad-request", "detail": "scope.%s is a list of %s" % (name, what)}
         if isinstance(scope, dict) and "tags" in scope:
             tags, ws = scope.get("tags"), scope.get("ws")
-            if tags is not None and (not isinstance(tags, list) or not all(isinstance(t, str) for t in tags)):
-                return {"ok": False, "error": "bad-request", "detail": "scope.tags is a list of tags"}
-            if tags and ws and set(tags) != set(ws if isinstance(ws, list) else [ws]):
+            if tags and ws and set(tags) != set(ws):
                 return {"ok": False, "error": "bad-request", "detail": "scope.tags and scope.ws differ: give one"}
             scope = {k: v for k, v in scope.items() if k != "tags"}
             if tags and not ws:
@@ -748,10 +755,8 @@ class Server(object):
         """The source half of _check_scope."""
         scope = req.get("scope")
         asked = scope.get("sources") if isinstance(scope, dict) else None
-        if not asked:
+        if not asked:                                  # null or []: _check_scope has refused what is no list
             return None
-        if not isinstance(asked, list) or not all(isinstance(s, str) for s in asked):
-            return {"ok": False, "error": "bad-request", "detail": "scope.sources is a list of names"}
         from hayfind import sources as S
         out, held = [], None
         for s in asked:
@@ -915,7 +920,7 @@ class Server(object):
         st["server"] = {}
         return {"status": st}
 
-    def op_search(self, req, forms=None):
+    def op_search(self, req, notes=(), forms=None):
         t_all = time.perf_counter()
         query = C.nfc(str(req.get("query") or "")).strip()
         if not query:
@@ -932,7 +937,7 @@ class Server(object):
         if err:
             return err
         mask_scope = dataclasses.replace(scope, paths=list(forms or []) if scope.paths else [])
-        notes, timings = [], {"load_ms": 0}
+        notes, timings = list(notes), {"load_ms": 0}
         t0 = time.perf_counter()
         err = self.ensure_embedder() or self.ensure_matrix()
         if err:

@@ -190,8 +190,10 @@ def scope_today(raw, table, cache):
     """(the folders as logged, the scope row's Scope with `paths` as today's documents.path forms). The folders are
     resolved against today's roots (infolder.resolve over the files documents' paths in `table`), once per distinct
     list (`cache`). A scope row that is no object, or has no `paths`, has no folders. Raises Unresolved for a `paths`
-    that is no list of strings, a folder that is not absolute or doesn't normalise, or one resolve refuses: a search
-    is never replayed wider, nor with the folders as asked used as forms."""
+    that is no list of strings, a folder that is not absolute or doesn't normalise, one resolve refuses, or one whose
+    forms resolve says may be missing a root: a search is never replayed in more folders than it named, or knowingly
+    in fewer, nor with the folders as asked used as forms. In the row's other lists what is no string is dropped
+    (Scope.from_json, row=True)."""
     from hayfind import infolder
     scope = C.Scope.from_json(raw, row=True)
     paths = raw.get("paths") if isinstance(raw, dict) else None
@@ -209,8 +211,12 @@ def scope_today(raw, table, cache):
         else:
             try:
                 known = [p for p in table.doc_paths if p is not None]
-                forms = infolder.resolve(clean, known)
-                cache[key] = forms if forms else Unresolved(shown, "no form of it leads into an indexed root")
+                missing = []
+                forms = infolder.resolve(clean, known, notes=missing)
+                if missing:
+                    cache[key] = Unresolved(shown, "; ".join(missing))
+                else:
+                    cache[key] = forms if forms else Unresolved(shown, "no form of it leads into an indexed root")
             except infolder.Refused as e:
                 cache[key] = Unresolved(shown, str(e))
     got = cache[key]

@@ -21,6 +21,7 @@ import signal
 import sqlite3
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -31,7 +32,7 @@ from _harness import LIBEXEC, require_temp_home   # noqa: E402
 require_temp_home("test_s_search_in")
 
 from hayfind import common as C             # noqa: E402
-from hayfind import client, cmd_history, cmd_search, exact, server   # noqa: E402
+from hayfind import client, cmd_history, cmd_search, exact, infolder, server   # noqa: E402
 from hayfind import cli          # noqa: E402
 from hayfind import searchlog    # noqa: E402,F401
 from hayfind import guard        # noqa: E402
@@ -337,6 +338,42 @@ class TestServerChecksPaths(unittest.TestCase):
             for mode in ("exact", "full", "fast"):
                 r = self.srv._search({"v": 1, "op": "search", "query": "q", "mode": mode, "scope": bad})
                 self.assertEqual((r["ok"], r.get("error")), (False, "bad-request"), (bad, mode))
+
+
+LIST_DETAILS = {"sources": "scope.sources is a list of names", "ws": "scope.ws is a list of tags",
+                "tags": "scope.tags is a list of tags", "exclude_sessions": "scope.exclude_sessions is a list of sessions"}
+NO_LISTS = ("Home", "", 5, 0, 1.5, True, False, {}, {"a": 1}, [1], ["file", None], [["file"]])
+
+
+class TestServerChecksLists(unittest.TestCase):
+    """sources, ws (or tags) and exclude_sessions are lists of strings: never a string read letter by letter."""
+
+    def setUp(self):
+        self.srv = server.Server("bind", None, None, 600, 5, 0, 0)
+
+    def test_what_is_no_list_of_strings_is_refused(self):
+        for field, detail in LIST_DETAILS.items():
+            for bad in NO_LISTS:
+                for scope in ({field: bad}, json.dumps({field: bad})):
+                    err = self.srv._check_scope({"scope": scope})
+                    self.assertEqual(err, {"ok": False, "error": "bad-request", "detail": detail}, (field, bad))
+
+    def test_null_empty_and_missing_mean_none(self):
+        for field in LIST_DETAILS:
+            for scope in ({field: None}, {field: []}, {}):
+                self.assertIsNone(self.srv._check_scope({"scope": scope}), scope)
+                self.assertIsNone(self.srv._check_scope({"scope": json.dumps(scope)}), scope)
+
+    def test_a_ws_string_beside_the_same_tags_is_refused(self):
+        err = self.srv._check_scope({"scope": {"tags": ["garden"], "ws": "garden"}})
+        self.assertEqual(err and err["detail"], LIST_DETAILS["ws"])
+
+    def test_the_search_ops_answer_bad_request(self):
+        for field in ("sources", "ws", "exclude_sessions"):
+            for mode in ("exact", "full", "fast"):
+                r = self.srv._search({"v": 1, "op": "search", "query": "q", "mode": mode, "scope": {field: "abc"}})
+                self.assertEqual(r, {"ok": False, "error": "bad-request", "detail": LIST_DETAILS[field]},
+                                 (field, mode))
 
 
 class TestServerReadsTheIndexPaths(unittest.TestCase):
@@ -699,6 +736,71 @@ class InProcess(unittest.TestCase):
         resp = {"ok": False, "error": "refused", "detail": want}
         self.assertEqual(server._for_others("search", dict(resp)), resp)
 
+    def test_other_clients_are_answered_while_a_root_does_not_answer(self):
+        dead, real, release = self.base / "dead", guard._resolve, threading.Event()
+
+        def held(path, _seen=None, is_dir=False):
+            if str(path).startswith(str(dead)):
+                release.wait(30)                         # 30 s at most: a server that waits fails, never hangs
+            return real(path, _seen, is_dir)
+
+        def come_back():
+            release.set()
+            for t in threading.enumerate():
+                if t.name == "hayfind-disk":
+                    t.join(10)
+        self.addCleanup(infolder._REAL_ROOTS.clear)
+        self.addCleanup(getattr(infolder, "_WAITING", {}).clear)
+        self.addCleanup(come_back)
+        with mock.patch.object(C, "ROOT_PATHS", (self.one, dead)), mock.patch.object(guard, "_resolve", held), \
+                mock.patch.object(infolder, "DISK_WAIT_S", 0.5):
+            t0 = time.monotonic()
+            r = self.ask([str(dead / "x")])
+            self.assertEqual((r["ok"], r["error"]), (False, "refused"), r)
+            self.assertEqual(self.ids(self.ask([str(self.one / "Shared Notes")])), ["file:Shared Notes/a.md"])
+            self.assertEqual(len(self.ids(self.ask([]))), 2)
+            self.assertLess(time.monotonic() - t0, 15)
+
+    def test_a_root_never_read_that_does_not_answer_is_noted_in_the_answer_and_on_the_command_line(self):
+        dead, real, release = self.base / "LB", guard._resolve, threading.Event()
+        want = ("documents may be missing: a root of the profile didn't answer; if it links into a searched folder, "
+                "its documents are not in these results: %s" % dead)
+
+        def held(path, _seen=None, is_dir=False):
+            if str(path).startswith(str(dead)):
+                release.wait(30)
+            return real(path, _seen, is_dir)
+
+        def come_back():
+            release.set()
+            for t in threading.enumerate():
+                if t.name == "hayfind-disk":
+                    t.join(10)
+        for d in (infolder._REAL_ROOTS, infolder._LAST, infolder._WAITING):
+            d.clear()
+            self.addCleanup(d.clear)
+        self.addCleanup(come_back)
+
+        def request(op, **fields):
+            return self.srv.dispatch(json.loads(json.dumps(dict(fields, v=1, op=op))), self.OWNER)
+        folder = str(self.one / "Shared Notes")
+        with mock.patch.object(C, "ROOT_PATHS", (self.one, dead)), mock.patch.object(guard, "_resolve", held), \
+                mock.patch.object(infolder, "DISK_WAIT_S", 0.5):
+            for mode in ("exact", "fast", "full"):
+                r = self.ask([folder], mode)
+                self.assertEqual(self.ids(r), ["file:Shared Notes/a.md"], mode)
+                self.assertEqual(r["notes"].count(want), 1, mode)
+                row = self.srv.dispatch({"v": 1, "op": "history", "limit": 1}, self.OWNER)["searches"][0]
+                self.assertEqual((row["search_id"], row["notes"].count(want)), (r["search_id"], 1), mode)
+            self.assertNotIn(want, self.ask([])["notes"])
+            handlers, out = {}, io.StringIO()
+            a = cli.parser(handlers).parse_args(["search", "quokkaless", "--exact", "--no-log", "--in", folder])
+            with mock.patch.object(client, "request", request), contextlib.redirect_stdout(out), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                rc = handlers["search"](a)
+        self.assertEqual(rc, cmd_search.EXIT_NONE, out.getvalue())
+        self.assertIn("note: %s" % want, out.getvalue())
+
     def test_a_respelled_folder_finds_its_documents_in_every_mode(self):
         typed = str(self.one / "SHARED notes")
         for fold, want in ((True, ["file:Shared Notes/a.md"]), (False, [])):
@@ -859,6 +961,25 @@ class TestScopeFromJsonStrictness(unittest.TestCase):
         for text, paths in want.items():
             self.assertEqual(C.Scope.from_json(text, row=True).paths, paths, text)
         self.assertEqual(C.Scope.from_json([1], row=True).paths, [])
+
+    def test_a_request_whose_lists_are_no_lists_of_strings_raises(self):
+        for field in ("sources", "ws", "exclude_sessions"):
+            for bad in NO_LISTS:
+                for scope in ({field: bad}, json.dumps({field: bad})):
+                    with self.assertRaisesRegex(ValueError, "scope.%s is a list of " % field, msg=repr(scope)):
+                        C.Scope.from_json(scope)
+
+    def test_a_request_with_a_null_empty_or_missing_list_has_none(self):
+        for field in ("sources", "ws", "exclude_sessions"):
+            for scope in ({field: None}, {field: []}, {}):
+                self.assertEqual(C.Scope.from_json(scope), C.Scope(), scope)
+
+    def test_a_row_keeps_only_the_strings_of_its_lists(self):
+        for bad in NO_LISTS + (None, []):
+            kept = [v for v in bad if isinstance(v, str)] if isinstance(bad, list) else []
+            for field in ("sources", "ws", "exclude_sessions"):
+                got = getattr(C.Scope.from_json(json.dumps({field: bad}), row=True), field)
+                self.assertEqual(got, kept or getattr(C.Scope(), field), (field, bad))
 
 
 if __name__ == "__main__":
