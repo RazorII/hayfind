@@ -599,21 +599,14 @@ class Server(object):
         forms, err = self._resolve_folders(req, missing)
         if err:
             return err
-        resp = self._search_resolved(req, owner, forms)
-        if missing and resp.get("ok"):
-            resp["notes"] = list(resp.get("notes") or []) + missing
-        return resp
-
-    def _search_resolved(self, req, owner, forms):
-        """_search once the scope is checked and its folders are `forms`."""
         if req.get("mode") == "exact":
-            return self.op_search_exact(req, forms=forms)
+            return self.op_search_exact(req, notes=missing, forms=forms)
         unable = None
         query = C.nfc(str(req.get("query") or "")).strip()
         by_meaning = req.get("mode") in (None, "", "full", "fast") and bool(query)
         if by_meaning and exact_only_profile():           # exact is all this profile runs
             why = (getattr(M, "SELECTION", None) or {}).get("exact_why")
-            return self.op_search_exact(req, notes=[why] if why and owner else (), forms=forms)
+            return self.op_search_exact(req, notes=([why] if why and owner else []) + missing, forms=forms)
         if by_meaning:
             leaving = self.venv_handover()
             if leaving:
@@ -623,7 +616,7 @@ class Server(object):
             resp = {"ok": False, "error": "no-vectors", "detail": unable}
         else:
             try:
-                resp = self.op_search(req, forms=forms)
+                resp = self.op_search(req, notes=missing, forms=forms)
             except Exception as e:                                # noqa: BLE001
                 resp = self._internal("search", e)
         if resp.get("ok") or not req.get("fallback_exact") or resp.get("error") not in FALLBACK_ERRORS:
@@ -638,7 +631,7 @@ class Server(object):
         elif unable and owner:
             why = unable
         return self.op_search_exact(req, logged_mode=req.get("mode") or "full",
-                                    notes=["%s; answered in exact mode" % why], forms=forms)
+                                    notes=["%s; answered in exact mode" % why] + missing, forms=forms)
 
     def _resolve_folders(self, req, notes=None):
         """(forms, None) for the scope's folders as documents.path spells them (infolder.resolve, against the paths
@@ -927,7 +920,7 @@ class Server(object):
         st["server"] = {}
         return {"status": st}
 
-    def op_search(self, req, forms=None):
+    def op_search(self, req, notes=(), forms=None):
         t_all = time.perf_counter()
         query = C.nfc(str(req.get("query") or "")).strip()
         if not query:
@@ -944,7 +937,7 @@ class Server(object):
         if err:
             return err
         mask_scope = dataclasses.replace(scope, paths=list(forms or []) if scope.paths else [])
-        notes, timings = [], {"load_ms": 0}
+        notes, timings = list(notes), {"load_ms": 0}
         t0 = time.perf_counter()
         err = self.ensure_embedder() or self.ensure_matrix()
         if err:

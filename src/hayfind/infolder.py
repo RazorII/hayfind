@@ -338,6 +338,7 @@ def resolve(folders, known, root_list=None, notes=None):
     known = list(known)
     indexes = {}
     out = []
+    searched, unread = [], set()                     # for `notes`
     stops = G._walk_stops(G.HOME_DIR)
     for folder in folders:
         # 1. the text, against each root as named, then resolved: no disk call on the folder. A root's link may have
@@ -374,17 +375,15 @@ def resolve(folders, known, root_list=None, notes=None):
         again_where_kept_places(mine)
         if lost(mine):
             raise Refused(_UNREADABLE % folder)
-        if notes is not None:
-            for r in root_list:                       # each was asked just above: not kept means not read
-                if r not in _REAL_ROOTS and r not in _LAST and not any(G._under(r, w) for w in mine):
-                    if ROOT_NOTE % r not in notes:
-                        notes.append(ROOT_NOTE % r)
+        searched += mine
         forms = []
         for root in root_list:
-            first = root == first_root
+            first, target = root == first_root, real_root(root)     # read once, so the forms and the note agree
+            if root not in _REAL_ROOTS and root not in _LAST:
+                unread.add(root)
             rels = []
             for want in mine:
-                for base in (root, real_root(root)):   # a link root files its documents under its own name
+                for base in (root, target):   # a link root files its documents under its own name
                     if under(want, base):
                         below = _parts(want)[len(_parts(base)):]
                         if below and sure(fold_of(base)):
@@ -398,11 +397,13 @@ def resolve(folders, known, root_list=None, notes=None):
                             if rel not in rels:
                                 rels.append(rel)
                         break
-            if not rels and any(holds(b, w) for b in (root, real_root(root)) for w in mine):
+            if not rels and any(holds(b, w) for b in (root, target) for w in mine):
                 rels = [""]
             for rel in rels:
                 form = (rel or C.IN_FIRST_ROOT) if first else (root.rstrip("/") + "/" + rel if rel else root)
                 if form not in forms:
                     forms.append(form)
         out += [f for f in forms if f not in out]
+    if notes is not None:
+        notes += [ROOT_NOTE % r for r in root_list if r in unread and not any(G._under(r, w) for w in searched)]
     return out

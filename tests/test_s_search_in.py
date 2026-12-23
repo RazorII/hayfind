@@ -789,7 +789,9 @@ class InProcess(unittest.TestCase):
             for mode in ("exact", "fast", "full"):
                 r = self.ask([folder], mode)
                 self.assertEqual(self.ids(r), ["file:Shared Notes/a.md"], mode)
-                self.assertIn(want, r["notes"], mode)
+                self.assertEqual(r["notes"].count(want), 1, mode)
+                row = self.srv.dispatch({"v": 1, "op": "history", "limit": 1}, self.OWNER)["searches"][0]
+                self.assertEqual((row["search_id"], row["notes"].count(want)), (r["search_id"], 1), mode)
             self.assertNotIn(want, self.ask([])["notes"])
             handlers, out = {}, io.StringIO()
             a = cli.parser(handlers).parse_args(["search", "quokkaless", "--exact", "--no-log", "--in", folder])
