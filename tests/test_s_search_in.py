@@ -21,6 +21,7 @@ import signal
 import sqlite3
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -31,7 +32,7 @@ from _harness import LIBEXEC, require_temp_home   # noqa: E402
 require_temp_home("test_s_search_in")
 
 from hayfind import common as C             # noqa: E402
-from hayfind import client, cmd_history, cmd_search, exact, server   # noqa: E402
+from hayfind import client, cmd_history, cmd_search, exact, infolder, server   # noqa: E402
 from hayfind import cli          # noqa: E402
 from hayfind import searchlog    # noqa: E402,F401
 from hayfind import guard        # noqa: E402
@@ -698,6 +699,31 @@ class InProcess(unittest.TestCase):
         # the non-owner's answer is what _for_others leaves of it
         resp = {"ok": False, "error": "refused", "detail": want}
         self.assertEqual(server._for_others("search", dict(resp)), resp)
+
+    def test_other_clients_are_answered_while_a_root_does_not_answer(self):
+        dead, real, release = self.base / "dead", guard._resolve, threading.Event()
+
+        def held(path, _seen=None, is_dir=False):
+            if str(path).startswith(str(dead)):
+                release.wait(5)                          # 5 s at most: a server that waits fails, never hangs
+            return real(path, _seen, is_dir)
+
+        def come_back():
+            release.set()
+            for t in threading.enumerate():
+                if t.name == "hayfind-disk":
+                    t.join(10)
+        self.addCleanup(infolder._REAL_ROOTS.clear)
+        self.addCleanup(getattr(infolder, "_WAITING", {}).clear)
+        self.addCleanup(come_back)
+        with mock.patch.object(C, "ROOT_PATHS", (self.one, dead)), mock.patch.object(guard, "_resolve", held), \
+                mock.patch.object(infolder, "DISK_WAIT_S", 0.05, create=True):
+            t0 = time.monotonic()
+            r = self.ask([str(dead / "x")])
+            self.assertEqual((r["ok"], r["error"]), (False, "refused"), r)
+            self.assertEqual(self.ids(self.ask([str(self.one / "Shared Notes")])), ["file:Shared Notes/a.md"])
+            self.assertEqual(len(self.ids(self.ask([]))), 2)
+            self.assertLess(time.monotonic() - t0, 3)
 
     def test_a_respelled_folder_finds_its_documents_in_every_mode(self):
         typed = str(self.one / "SHARED notes")
