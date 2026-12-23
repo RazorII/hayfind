@@ -33,6 +33,10 @@ class ScanCtx:
     evicted_dirs: set = field(default_factory=set)   # dataless folders (and files whose stat said EDEADLK)
 
 
+# Scope's fields that are lists of strings, each with what a ValueError calls its entries
+_SCOPE_LISTS = (("sources", "names"), ("ws", "tags"), ("exclude_sessions", "sessions"), ("paths", "folders"))
+
+
 @dataclass
 class Scope:
     sources: list = field(default_factory=_all_sources)
@@ -51,26 +55,29 @@ class Scope:
     @classmethod
     def from_json(cls, s, row=False):
         """A request's scope is read strictly: null is no scope, anything else that is no object is a ValueError, as
-        is a `paths` that is not a list of strings. `row=True` reads a logged row as it finds it: what is no object
-        is a scope without folders, and only the string entries of `paths` are kept."""
+        is a `sources`, `ws`, `exclude_sessions` or `paths` that is neither null nor a list of strings. `row=True`
+        reads a logged row as it finds it: what is no object is an empty scope, a value that is no list is none, and
+        only the string entries of a list are kept."""
         d = json.loads(s) if isinstance(s, (str, bytes)) else s
-        paths = d.get("paths") if isinstance(d, dict) else None
         if row:
-            d = d if isinstance(d, dict) else {}          # a row holding null or a list is a scope without folders
-            paths = [p for p in paths if isinstance(p, str)] if isinstance(paths, list) else []
+            d = d if isinstance(d, dict) else {}          # a row holding null or a list is an empty scope
         else:
             if d is None:
                 d = {}
             if not isinstance(d, dict):
                 raise ValueError("scope is a JSON object")
-            if paths is None:
-                paths = []
-            elif not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
-                raise ValueError("scope.paths is a list of folders")
-        return cls(sources=list(d.get("sources") or _all_sources()), ws=list(d.get("ws") or []),
-                   since=d.get("since"), until=d.get("until"),
-                   exclude_sessions=list(d.get("exclude_sessions") or []),
-                   paths=list(paths))
+        lists = {}
+        for name, what in _SCOPE_LISTS:
+            v = d.get(name)
+            if row:
+                v = [x for x in v if isinstance(x, str)] if isinstance(v, list) else []
+            elif v is None:
+                v = []
+            elif not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+                raise ValueError("scope.%s is a list of %s" % (name, what))
+            lists[name] = list(v)
+        lists["sources"] = lists["sources"] or _all_sources()
+        return cls(since=d.get("since"), until=d.get("until"), **lists)
 
 
 @dataclass

@@ -97,6 +97,22 @@ class ReplayLine(RP.Base):
             self.assertIn("can't be resolved today: ", out, text)
             self.assertEqual([k for k in self.replays() if k[0] == sid], [], text)   # never replayed with no folders
 
+    def test_replay_reads_a_bad_list_in_a_row_as_none_keeping_its_strings(self):
+        def candidates(scope):
+            RP.wipe_home()
+            self.setUp()
+            sid = self.logged(json.dumps(scope))
+            self.lines()
+            got = {k[1]: v["n_cand"] for k, v in self.replays().items() if k[0] == sid}
+            self.assertTrue(got, scope)
+            return got
+        none = candidates({})
+        for field, text, some in (("sources", "file", "file"), ("ws", "Home", "Home"),
+                                  ("exclude_sessions", "c", RP.SA)):
+            for bad in (text, 5, True, {"a": 1}, [1]):
+                self.assertEqual(candidates({field: bad}), none, (field, bad))
+            self.assertEqual(candidates({field: [some, 3]}), candidates({field: [some]}), field)
+
     def test_replay_drops_a_logged_relative_folder(self):
         sid = self.logged(json.dumps({"sources": ["file"], "paths": ["Shared"]}))   # a pre-release build's row
         got, out = self.lines()
