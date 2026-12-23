@@ -138,7 +138,8 @@ SWITCH_TIMES = "_HAYFIND_SWITCH_S"
 READ_CHUNK = 65536                       # bytes the reader takes from its input at a time
 # The modules a search or a read imports on its way (the handover tests' import check finds them), imported before
 # serving: a process that answers then runs one version throughout, even while a new install replaces its files.
-PRELOAD = ("hayfind.client", "hayfind.cmd_search", "hayfind.registry", "hayfind.labels", "hayfind.searchlog")
+PRELOAD = ("hayfind.client", "hayfind.cmd_search", "hayfind.infolder", "hayfind.registry", "hayfind.labels",
+           "hayfind.searchlog")
 
 # JSON-RPC error codes
 PARSE_ERROR, INVALID_REQUEST, METHOD_NOT_FOUND, INVALID_PARAMS, INTERNAL_ERROR = -32700, -32600, -32601, -32602, -32603
