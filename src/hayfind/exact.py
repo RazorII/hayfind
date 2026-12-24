@@ -36,6 +36,28 @@ def exact_strings(q):
     return found if found else ([q.strip()] if q.strip() else [])
 
 
+# A number of at most four digits with its unit or word on it: 1080p, 128GB, 16GB-RAM, the 1990s, 24-hour, 9-year-old.
+# Glued on, only a unit counts ("5886e" and "4481cafe" are codes); after a hyphen, a word of three letters or more
+# that isn't all capitals ("1234-ABC" is a code).
+_UNIT = (r"[kmgt]i?b|[mg]bps|[mg]bit|gbe|[kmg]?hz|[km]?wh?|k?v|mah|px?|dpi|ppi|fps|[kcm]?m|k?g|mg|[mcd]l|min"
+         r"|kr|nok|usd|eur")
+_WORD = r"(?=[^\W\d_]*[^\W\d_A-Z])[^\W\d_]{3,}"
+_NUMBER_WORD = re.compile(r"\d{1,4}(?:(?i:%s)(?:-[^\W\d_]+)*|s|(?:-%s)+)\Z" % (_UNIT, _WORD))
+
+
+def has_exact_string(q):
+    """True when a question names something exact search looks up as it stands: a file name, a code, a number of six
+    digits or more, or a quote in the marks exact_strings() knows. Its search by meaning can then gain from being
+    fused with exact search. Without such a string exact search ranks by the question's ordinary words, and fusing
+    that in pushes right answers down (docs/benchmarks.md, Fused with exact search). A short number with its unit or
+    word on it ("1080p", "24-hour") counts as an ordinary word, unless it is quoted. Nothing calls this yet: no
+    search fuses."""
+    q = C.nfc(q or "")
+    if any(next(g for g in m.groups() if g).strip() for m in _QUOTED.finditer(q)):
+        return True
+    return any(not _NUMBER_WORD.match(s) for s in _router_strings(q))
+
+
 def _phrase(s):
     return '"%s"' % C.fts_text(C.nfc(s)).replace('"', " ")
 
