@@ -24,14 +24,16 @@
   ``hayfind setup`` gives the model venv (``setup.VENV_PYTHON_VERSION``), made with ``uv venv --managed-python``
   by a uv pinned to an exact version and filled with ``uv pip install`` under the constraints; the ``offline``
   job runs both suites under ``sandbox-exec`` with the network denied; ``ci-ok`` passes only when all three
-  passed; it runs on ``ubuntu-latest``, as it checks nothing out and only compares their results.
+  passed; it runs on ``ubuntu-latest``, as it checks nothing out and only compares their results. Each of the
+  three runs its suite in parts, side by side (``strategy.matrix.part``, K/N for ``run-tests.sh --part``): all N of
+  them, and one that fails stops no other.
 * **The store check.** A venv test skips when the store extension can't load, and the runner counts a skip as a
   pass, so the ``venv`` and ``offline`` jobs prove right after their install that the venv loads sqlite-vec into
   SQLite, and on the exact version, before any test runs; the step is the two lines pinned here and nothing else.
 * **The collector's programs come first, pinned.** Every job that runs a suite installs gitleaks (its release
   archive, checked against the SHA-256 the workflow pins, at the version tests/conftest.py expects) and poppler
-  (pdftotext, pdfinfo) before its tests, and puts them on the PATH; the test profile's overlay names none of the
-  three, so tests/conftest.py writes in the ones the job installed.
+  (pdftotext, pdfinfo) before its tests, both in Homebrew's own folder, where hayfind finds them on a bare PATH too;
+  the test profile's overlay names none of the three, so tests/conftest.py writes in the ones the job installed.
 * **Every test file is in a suite**, by its name or its ``SUITE`` line, so a CI job runs it.
 * **Exact versions.** ``scripts/test-constraints.txt`` pins every package the jobs install, exactly, and its pins
   for hayfind's own extras are ``pyproject.toml``'s.
@@ -284,8 +286,11 @@ CONFTEST = TESTS / "conftest.py"
 OVERLAY = TESTS / "fixtures" / "profile-test-overlay.json"
 # What the step that installs the collector's programs must do, in its script's own words.
 TOOL_STEP = ('gitleaks_${GITLEAKS_VERSION}_darwin_arm64.tar.gz', 'echo "$GITLEAKS_SHA256  $archive" | shasum -a 256 -c -',
-             '[ "$("$TOOLS/bin/gitleaks" version)" = "$GITLEAKS_VERSION" ]', "brew install poppler",
-             '>> "$GITHUB_PATH"')
+             "brew install poppler")
+# the test jobs put gitleaks where Homebrew does; install-smoke.yml's pinned job where only the PATH leads to it
+IN_HOMEBREW = ('install -m 0755 "$TOOLS/unpack/gitleaks" /opt/homebrew/bin/gitleaks\n',
+               '[ "$(/opt/homebrew/bin/gitleaks version)" = "$GITLEAKS_VERSION" ]')
+ON_THE_PATH = ('[ "$("$TOOLS/bin/gitleaks" version)" = "$GITLEAKS_VERSION" ]', '>> "$GITHUB_PATH"')
 
 
 # --------------------------------------------------------------------------- a reader for the YAML written here
@@ -763,10 +768,20 @@ class TestJobs(unittest.TestCase):
                 self.assertTrue(str(job.get("runs-on", "")).startswith("macos-"), job_id)
             self.assertTrue(str(job.get("timeout-minutes", "")).isdigit(), "%s has no timeout" % job_id)
 
+    def test_the_suite_jobs_run_every_part_and_none_stops_another(self):
+        for job in sorted(EXPECTED_JOBS - {"ci-ok"}):
+            st = self.jobs[job].get("strategy") or {}
+            self.assertEqual(sorted(st), ["fail-fast", "matrix"], job)
+            self.assertEqual(str(st["fail-fast"]).lower(), "false", job)
+            self.assertEqual(sorted(st["matrix"]), ["part"], job)
+            parts = [str(p) for p in st["matrix"]["part"]]
+            self.assertEqual(parts, ["%d/%d" % (k + 1, len(parts)) for k in range(len(parts))], job)
+            self.assertEqual(self.env_of(job).get("PART"), "${{ matrix.part }}", job)
+
     def test_the_stdlib_job_runs_the_stdlib_suite_on_the_system_python(self):
         run = self.run_lines("stdlib")
         self.assertIn("/usr/bin/python3 -m venv", run)
-        self.assertIn("bash scripts/run-tests.sh --suite stdlib", run)
+        self.assertIn('bash scripts/run-tests.sh --suite stdlib --part "$PART"', run)
         self.assertTrue(self.env_of("stdlib")["STDLIB_PYTHON"].endswith("/stdlib/bin/python"))
 
     def test_the_venv_job_runs_the_venv_suite_on_the_newest_python(self):
@@ -775,7 +790,7 @@ class TestJobs(unittest.TestCase):
         self.assertEqual(self.wf["env"].get("VENV_PYTHON_VERSION"), want, "the model venv's CPython, exactly")
         self.assertEqual(".".join(want.split(".")[:2]), newest_python())
         run = self.run_lines("venv")
-        self.assertIn("bash scripts/run-tests.sh --suite venv", run)
+        self.assertIn('bash scripts/run-tests.sh --suite venv --part "$PART"', run)
         self.assertIn("numpy sqlite-vec", run)
 
     def test_the_venv_jobs_make_their_venv_with_uv_on_its_own_cpython(self):
@@ -829,7 +844,7 @@ class TestJobs(unittest.TestCase):
 
     def test_the_offline_job_runs_both_suites_with_the_network_denied(self):
         run = self.run_lines("offline")
-        self.assertIn("bash scripts/run-tests.sh --suite all --offline", run)
+        self.assertIn('bash scripts/run-tests.sh --suite all --offline --part "$PART"', run)
         env = self.env_of("offline")
         self.assertTrue(env["STDLIB_PYTHON"].endswith("/stdlib/bin/python"))
         self.assertTrue(env["VENV_PYTHON"].endswith("/venv/bin/python"))
@@ -1049,7 +1064,7 @@ class TestInstallSmoke(unittest.TestCase):
         for k in ("GITLEAKS_VERSION", "GITLEAKS_SHA256"):
             self.assertEqual(env.get(k), tenv.get(k), k)
         runs = [str(s.get("run", "")) for s in self.steps("pinned")]
-        self.assertEqual(len([r for r in runs if all(part in r for part in TOOL_STEP)]), 1)
+        self.assertEqual(len([r for r in runs if all(part in r for part in TOOL_STEP + ON_THE_PATH)]), 1)
         want = {v for j in VENV_JOBS for v in uv_versions(self.tests_wf["jobs"][j]["steps"])}
         self.assertEqual(len(want), 1, "the test jobs agree on uv's version")
         self.assertEqual(set(uv_versions(self.steps("pinned"))), want)
@@ -1474,7 +1489,7 @@ class TestTools(unittest.TestCase):
             if not tests:
                 continue
             suite_jobs.append(job_id)
-            tools = [i for i, r in enumerate(runs) if all(part in r for part in TOOL_STEP)]
+            tools = [i for i, r in enumerate(runs) if all(part in r for part in TOOL_STEP + IN_HOMEBREW)]
             self.assertEqual(len(tools), 1, "%s installs gitleaks and poppler in one step" % job_id)
             self.assertLess(tools[0], min(tests), "%s installs them before its tests" % job_id)
         self.assertEqual(sorted(suite_jobs), ["offline", "stdlib", "venv"])
@@ -1505,6 +1520,9 @@ class TestRunner(unittest.TestCase):
         return subprocess.run(["/bin/bash", str(self.d / "scripts" / "run-tests.sh")] + list(args), env=e,
                               capture_output=True, text=True, timeout=60)
 
+    def files_run(self, *args):
+        return re.findall(r"^== (\S+)", self.run_it(*args).stdout, re.M)
+
     def test_a_named_file_outside_the_suite_is_a_usage_error(self):
         (self.d / "tests" / "test_v_two.py").write_text("", encoding="utf-8")
         r = self.run_it("--suite", "stdlib", "test_s_one", "test_v_two", STDLIB_PYTHON="/usr/bin/false")
@@ -1514,6 +1532,27 @@ class TestRunner(unittest.TestCase):
 
     def test_no_file_run_is_a_failure(self):
         r = self.run_it("--suite", "venv")
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("no test file ran", r.stderr)
+
+    def test_the_parts_are_the_whole_suite_each_file_once(self):
+        for n in range(2, 8):
+            (self.d / "tests" / ("test_%s_%d.py" % ("sv"[n % 2], n))).write_text("", encoding="utf-8")
+        for suite in ("stdlib", "venv", "all"):
+            whole = self.files_run("--suite", suite)
+            for n in (1, 2, 3):
+                with self.subTest(suite=suite, parts=n):
+                    got = [self.files_run("--suite", suite, "--part", "%d/%d" % (k, n)) for k in range(1, n + 1)]
+                    self.assertEqual(sorted(sum(got, [])), sorted(whole))
+                    self.assertLessEqual(max(map(len, got)) - min(map(len, got)), 1)
+        self.assertEqual(len(whole), 7)
+
+    def test_a_part_that_is_none_is_a_usage_error_and_an_empty_one_fails(self):
+        for bad in ("0/3", "4/3", "1/0", "1", "a/b", "1/3 ", "", "1/300"):
+            with self.subTest(part=bad):
+                r = self.run_it("--part", bad)
+                self.assertEqual((r.returncode, r.stdout), (2, ""), r.stderr)
+        r = self.run_it("--part", "2/2")
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("no test file ran", r.stderr)
 

@@ -602,7 +602,7 @@ class TestCurlPasswords(Staging, unittest.TestCase):
         items, pws = [], {}
         for i, form in enumerate(("-u '<user>:%s>'", '-u "<admin>":"%s>"', "-u '<user>':'%s>'", '-u "<api>:%s>"',
                                   "-u <user>:%s>")):
-            pws["a%d" % i] = "Q" + rnd(20)
+            pws["a%d" % i] = "Q" + rnd(20) + "7"             # a digit: gitleaks' own rule wants one
             items.append(("a%d" % i, "curl %s %s\n" % (URL, form % pws["a%d" % i])))
         out = X.scan_and_redact(items, self.staging)
         for key, text in items:
@@ -612,7 +612,7 @@ class TestCurlPasswords(Staging, unittest.TestCase):
 
     def test_a_backslash_right_after_the_password(self):
         """At the end of a line: gitleaks' own rule takes it on the second reading, ours on the first, once in all."""
-        pw = "Q" + rnd(20)
+        pw = "Q" + rnd(20) + "7"
         text = "curl %s -u admin:%s\\\n  -X POST\n" % (URL, pw)
         self.assert_redacted_once(X.scan_and_redact([("b", text)], self.staging)["b"], text, pw, (THEIRS, RULE))
         self.assert_nothing_staged()

@@ -52,7 +52,7 @@ These keep the repo publishable and everyone's files safe. CI enforces most of t
 
 ## Pull requests
 
-- CI runs the stdlib suite on `/usr/bin/python3`, the venv suite on the newest Python, and both with the network denied. `ci-ok` is the check that sums them up.
+- CI runs the stdlib suite on `/usr/bin/python3`, the venv suite on the newest Python, and both with the network denied, each in parts side by side (`scripts/run-tests.sh --part K/N`). `ci-ok` is the check that sums them up.
 - Say which tests you added, and which existing tests you changed and why.
 - Every pull request is reviewed by the maintainer before it merges.
 

@@ -5,7 +5,7 @@
 # it loads), so two files never share a process: this runs pytest once per file and sums up. tests/conftest.py
 # gives every process its own scratch home, the test profile and the network guard.
 #
-# usage: scripts/run-tests.sh [--suite stdlib|venv|all] [--offline] [FILE...] [-- PYTEST-ARGS...]
+# usage: scripts/run-tests.sh [--suite stdlib|venv|all] [--offline] [--part K/N] [FILE...] [-- PYTEST-ARGS...]
 #
 #   --suite stdlib  the test_s_* files and those that set SUITE = "stdlib": the standard library alone, on
 #                   $STDLIB_PYTHON (default python3), any Python from 3.9
@@ -14,6 +14,8 @@
 #   --suite all     both (the default)
 #   --offline       every file under sandbox-exec with the network denied: no IP traffic and no name lookups;
 #                   unix sockets stay allowed, since the search client and server talk over one
+#   --part K/N      only the K-th of N parts: every N-th file of the suite by name, from the K-th on. The N parts
+#                   together are the whole suite, each file in exactly one of them; CI runs them side by side
 #   FILE...         only these test files (paths or names, with or without .py); with --suite, each must be
 #                   in that suite
 #
@@ -24,14 +26,20 @@ set -euo pipefail
 
 suite=all
 offline=0
+part=1
+parts=1
 files=()
 extra=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --suite) suite="${2:?--suite needs stdlib, venv or all}"; shift 2 ;;
     --offline) offline=1; shift ;;
+    --part)
+      [[ "${2:-}" =~ ^([1-9][0-9]?)/([1-9][0-9]?)$ ]] && [ "${BASH_REMATCH[1]}" -le "${BASH_REMATCH[2]}" ] ||
+        { echo "run-tests.sh: --part K/N, with K from 1 to N" >&2; exit 2; }
+      part="${BASH_REMATCH[1]}"; parts="${BASH_REMATCH[2]}"; shift 2 ;;
     --) shift; extra=("$@"); break ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
     -*) echo "run-tests.sh: unknown option $1" >&2; exit 2 ;;
     *) files+=("$1"); shift ;;
   esac
@@ -83,6 +91,7 @@ if [ ${#files[@]} -gt 0 ] && [ "$suite" != all ]; then
 fi
 
 ok=0
+nth=0
 failed=()
 for p in "${picked[@]}"; do
   s="$(suite_of "$p")"
@@ -92,6 +101,8 @@ for p in "${picked[@]}"; do
     continue
   fi
   [ "$suite" = all ] || [ "$suite" = "$s" ] || continue
+  nth=$((nth + 1))
+  [ $(((nth - 1) % parts + 1)) -eq "$part" ] || continue
   if [ "$s" = stdlib ]; then py="$stdlib_py"; else py="$venv_py"; fi
   cmd=("$py" -B -m pytest -p no:cacheprovider -q -rs "$p")
   if [ ${#extra[@]} -gt 0 ]; then cmd+=("${extra[@]}"); fi
