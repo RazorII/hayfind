@@ -20,6 +20,7 @@ import json
 import os
 import random
 import secrets
+import shutil
 import sqlite3
 import string
 import unicodedata
@@ -424,11 +425,35 @@ class Damaged(NamesBase):
                 page = page.replace(b, b"\xff" * len(b))
             return page
         self.spoil("names_fts_data", change)
+        return self.can_go()
+
+    def can_go(self):
+        """Whether this Mac's SQLite can drop the word index as it is now, tried on a copy. An older one, such as macOS
+        15's, can't even open it; the list then stays empty, as in test_one_that_cant_be_made_anew_counts_as_empty."""
+        copy = str(self.w.state / "copy.db")
+        shutil.copyfile(str(self.w.state / "index.db"), copy)
+        db = sqlite3.connect(copy)
+        try:
+            db.execute("DROP TABLE names_fts")
+            return True
+        except sqlite3.DatabaseError as e:
+            self.assertIn("constructor failed", str(e))
+            return False
+        finally:
+            db.close()
+            os.unlink(copy)
+
+    def is_empty(self):
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM names"), [(0,)])
+        self.assertEqual((self.finds("garland"), self.finds(WORD)), ([], []), "a search ends without an error")
+        self.assertIn("names-unreadable", self.log_text())
 
     def test_a_run_makes_it_anew(self):
-        self.words()
+        can_go = self.words()
         self.assertEqual(self.finds("garland"), [], "a search ends without an error")
         self.run_()                                      # nothing on the disk has changed
+        if not can_go:
+            return self.is_empty()
         self.assertEqual((self.listed(), self.finds("garland")), (self.all, ["garland.jpg"]))
         self.assertIn("names-anew", self.log_text())
 
@@ -441,19 +466,23 @@ class Damaged(NamesBase):
         return "".join(p.read_text() for p in (self.w.state / "logs").glob("*") if p.is_file())
 
     def test_leaving_out_takes_the_documents_all_the_same(self):
-        self.words()
+        can_go = self.words()
         self.leave_out(yes("~/Docs"), no("~/Docs/Private"), no("~/Docs/%s.jpg" % WORD))
         self.assertEqual(self.files(), ["Docs/other.md", "Docs/plan.md"])
         self.assertEqual(self.finds(WORD), [])
         self.run_()
+        if not can_go:
+            return self.is_empty()
         self.assertEqual(self.listed(), self.all[:1])
         self.assertNotIn("index.db", [f for f, _w in self.holding(WORD)])
 
     def test_forgetting_works_all_the_same(self):
-        self.words()
+        can_go = self.words()
         self.forget("Docs/plan.md")
         self.assertEqual(self.files(), ["Docs/Private/secret.md", "Docs/other.md"])
         self.run_()
+        if not can_go:
+            return self.is_empty()
         self.assertEqual(self.listed(), self.all)
         self.w.stop_server()
         self.words()

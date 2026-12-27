@@ -522,7 +522,8 @@ class CountChecks(_Base):
         ghost = [x for x in text.splitlines() if x.startswith("  ghost")]
         self.assertEqual(len(ghost), 1, text)
         self.assertIn("off: searches leave it out; 1 entry stays in the index", ghost[0])
-        self.assertNotIn("still searchable", text)
+        for x in text.splitlines():                      # a purchase's reader is a plug-in, which may not be here
+            self.assertFalse("still searchable" in x and x.split()[0] in ("convo", "ghost"), x)
         db = C.open_index(readonly=True)
         try:
             self.assertEqual(S.off_apps(db), {"convo": 2, "ghost": 1})

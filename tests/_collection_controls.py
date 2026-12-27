@@ -229,6 +229,7 @@ class World(object):
     def env(self, **extra):
         env = {"HOME": str(self.home), "HAYFIND_HOME": str(self.state), "HAYFIND_PROFILE": str(self.profile_path),
                "HAYFIND_FAKE_MODELS": "1", "HAYFIND_DRY_MAIL": "1", "HAYFIND_NO_AUTODEPLOY": "1",
+               "HAYFIND_FAKE_MEMSIZE_GB": "16",         # never this Mac's own memory
                "HAYFIND_NO_LAUNCHD": "1", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8",
                "PYTHONDONTWRITEBYTECODE": "1"}
         env.update({k: v for k, v in extra.items() if v is not None})

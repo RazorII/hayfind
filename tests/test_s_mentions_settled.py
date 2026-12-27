@@ -191,7 +191,6 @@ class Settled(SettledBase):
         self.quiet()
 
 
-@unittest.skipUnless(OLD_WHEEL, "HAYFIND_TEST_OLD_WHEEL names no 0.1.6 wheel")
 class ThroughALink(SettledBase):
     """A folder of the profile that is a link, as a syncing app makes one in the home folder."""
 
@@ -247,6 +246,7 @@ print(json.dumps([out[0] != out[1], out[0] != out[2], [len(x) for x in out]]))
         self.assertEqual(said[:2], [True, True], said)
 
 
+@unittest.skipUnless(OLD_WHEEL, "HAYFIND_TEST_OLD_WHEEL names no 0.1.6 wheel")
 class FromTheEarlierVersion(SettledBase):
     """The same with 0.1.6 on the index between two runs, and on an index it made."""
 
