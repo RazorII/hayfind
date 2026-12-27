@@ -1073,7 +1073,7 @@ def log_event(kind, **fields):
 
 
 # Where sqlite's and FTS5's errors begin to repeat a value: a title or a whole chunk that isn't UTF-8, or the query.
-_VALUE_RE = re.compile(" with text |(?<=malformed MATCH expression: )| ?\\bnear \"|, got \"|(?<=no such column: )|"
+_VALUE_RE = re.compile(" with text |(?<=malformed MATCH expression: )| ?\\bnear [\"']|, got \"|(?<=no such column: )|"
                        "(?<=unrecognized token: )|(?<=unknown special query: )|(?<=bad JSON path: )")
 
 

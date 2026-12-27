@@ -75,7 +75,7 @@ class _Base(object):
             p.start()
             self.addCleanup(p.stop)
         K._Base.switch(self)
-        self.asked = []
+        self.asked, self.answered = [], None
 
     def index(self, *docs):
         """An index with these (doc_id, source, text) documents; every title is the first word's."""
@@ -94,7 +94,8 @@ class _Base(object):
 
     def request(self, op, **kw):
         self.asked.append(dict(kw, op=op))
-        return self.real(op, **kw)
+        self.answered = self.real(op, **kw)
+        return self.answered
 
     def check(self, answer=None, **kw):
         """search_check's answer, from the real server in this process, or from `answer`: a response, an error to
@@ -186,10 +187,14 @@ class AnswerChecks(_Base):
                            ("DatabaseError: malformed database schema (chunks)", DAMAGED),
                            ("DatabaseError: file is not a database", DAMAGED),
                            ("OperationalError: Could not decode to UTF-8 column 'title'", DAMAGED),
+                           ("DatabaseError: vtable constructor failed: fts", DAMAGED),
                            ("OperationalError: database or disk is full", FULL)):
             with self.subTest(said=said):
                 self.assertEqual(self.check(dict(INTERNAL, detail=said)), want)
                 self.assertEqual(self.check(dict(INTERNAL, detail=said), start=True), want)
+        # the same words with sqlite's general error have other causes too
+        self.assertEqual(self.check(dict(INTERNAL, detail="OperationalError: vtable constructor failed: fts")),
+                         ("warn", UNSURE + "".join(ERROR)))
 
     def test_no_index_state_or_error_puts_a_text_of_its_own_in_a_row(self):
         self.index(("file:a.md", "file", "The periwinkle grows."))
@@ -311,7 +316,7 @@ class IndexChecks(_Base):
 
     def test_a_destroyed_page_is_a_damaged_index(self):
         self.index(("file:a.md", "file", "The periwinkle grows."))
-        for name in ("documents", "chunks", "fts_idx", "fts_data"):
+        for name in ("documents", "chunks", "fts_idx", "fts_data", "fts_config"):
             with self.subTest(table=name):
                 db = sqlite3.connect(str(C.P.index_db))
                 db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
@@ -322,7 +327,7 @@ class IndexChecks(_Base):
                 with open(str(C.P.index_db), "r+b") as f:
                     f.seek((page - 1) * size)
                     f.write(b"\xff" * size)
-                self.assertEqual(self.check(), DAMAGED)
+                self.assertEqual(self.check(), DAMAGED, (sqlite3.sqlite_version, name, self.answered))
                 C.P.index_db.write_bytes(whole)
         self.assertEqual(self.check(), OK, "the index is whole again")
 

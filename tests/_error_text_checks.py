@@ -65,6 +65,9 @@ class ErrorTextChecks(object):
                          "OperationalError: Could not decode to UTF-8 column 'title'")
         self.assertEqual(C.error_text(sqlite3.OperationalError("malformed MATCH expression: [periwinkle]")),
                          "OperationalError: malformed MATCH expression: ")
+        # what an older sqlite (macOS 15's) says for a JSON path
+        self.assertEqual(C.error_text(sqlite3.OperationalError("JSON path error near 'periwinkle'")),
+                         "OperationalError: JSON path error")
 
     def test_any_other_error_is_whole(self):
         for e, want in ((OSError(28, "No space left on device"), "OSError: [Errno 28] No space left on device"),

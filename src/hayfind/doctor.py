@@ -1138,8 +1138,9 @@ def _search_once(C, start):
 
 
 def _cause(said):
-    """What sqlite's words for an error say of the index, "locked", "full" or "damaged", or None for any other."""
-    said = str(said)
+    """What sqlite's error, or a server's text for one ("DatabaseError: ..."), says of the index: "locked", "full" or
+    "damaged", or None for any other."""
+    said = "%s: %s" % (type(said).__name__, said) if isinstance(said, Exception) else str(said)
     for rx, state in ((_LOCKED_RE, "locked"), (_FULL_RE, "full"), (_DAMAGED_RE, "damaged")):
         if rx.search(said):
             return state
@@ -1149,7 +1150,9 @@ def _cause(said):
 _LOCKED_RE = re.compile("\\b(?:locked|busy|interrupted)\\b")
 _FULL_RE = re.compile("disk is full")
 _DAMAGED_RE = re.compile("disk image is malformed|malformed database schema|not a database|corrupt|"
-                         "Could not decode to UTF-8")
+                         "Could not decode to UTF-8|^DatabaseError: vtable constructor failed")
+# The last: the full-text table can't be opened. Python gives sqlite's own code for damage a plain DatabaseError; the
+# same words as an OperationalError can have another cause (a table that is gone).
 
 
 def _server_running(C):
