@@ -65,6 +65,7 @@ HAVE_GITLEAKS = os.path.isabs(REAL) and os.path.isfile(REAL) and os.access(REAL,
 ALNUM = string.ascii_letters.replace("l", "").replace("L", "") + string.digits
 HEX = "0123456789abcdef"
 RULE = "ls-curl-user"
+THEIRS = "curl-auth-user"                  # gitleaks' own
 URL = "https://api.example.com/v1/items"
 # The words curl-auth-user's allowlist takes for a placeholder password, the five shortest first: a password that
 # starts with any of them gets through it. "****" only quoted: unquoted, curl-auth-user's regex takes no * at all.
@@ -573,12 +574,12 @@ class TestCurlPasswords(Staging, unittest.TestCase):
 
     def test_the_forms_curl_auth_users_regex_never_takes(self):
         """A ${USER} user, a password with any character a shell word holds, six blanks after the flag, a quoted
-        user of two characters, CURL in capitals, a value a semicolon, backslash or quote follows, a -u more than five
+        user of two characters, CURL in capitals, a value a semicolon or quote follows, a -u more than five
         lines after its curl word, no user at all, a colon in the password, and a quoted value with text glued after
         it: each redacted by ls-curl-user alone, which gitleaks' defaults alone store as it is."""
         forms = ["curl %s -u ${USER}:%%s\n" % URL, "curl %s -u      admin:%%s\n" % URL, "curl %s -u 'ab:%%s'\n" % URL,
                  "CURL %s -u admin:%%s\n" % URL, "curl %s -u admin:%%s; echo done\n" % URL,
-                 "curl %s -u admin:%%s\\\n  -X POST\n" % URL, 'os.system("curl %s -u admin:%%s")\n' % URL,
+                 'os.system("curl %s -u admin:%%s")\n' % URL,
                  "curl %s \\\n" % URL + "  -d x \\\n" * 6 + "  -u admin:%s\n", "curl %s -u :%%s\n" % URL,
                  'curl %s -u "admin:%%s"x\n' % URL, "Run `curl %s -u admin:%%s` first.\n" % URL,
                  "Pass `-u admin:%s` to it.\n"]
@@ -605,8 +606,15 @@ class TestCurlPasswords(Staging, unittest.TestCase):
             items.append(("a%d" % i, "curl %s %s\n" % (URL, form % pws["a%d" % i])))
         out = X.scan_and_redact(items, self.staging)
         for key, text in items:
-            with self.subTest(item=key):
-                self.assert_redacted_once(out[key], text, pws[key])
+            with self.subTest(item=key):         # in quotes, gitleaks' own rule takes them on the second reading
+                self.assert_redacted_once(out[key], text, pws[key], (RULE,) if key == "a4" else (THEIRS, RULE))
+        self.assert_nothing_staged()
+
+    def test_a_backslash_right_after_the_password(self):
+        """At the end of a line: gitleaks' own rule takes it on the second reading, ours on the first, once in all."""
+        pw = "Q" + rnd(20)
+        text = "curl %s -u admin:%s\\\n  -X POST\n" % (URL, pw)
+        self.assert_redacted_once(X.scan_and_redact([("b", text)], self.staging)["b"], text, pw, (THEIRS, RULE))
         self.assert_nothing_staged()
 
     def test_a_multi_line_command(self):

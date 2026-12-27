@@ -75,6 +75,7 @@ from hayfind import client    # noqa: E402
 from hayfind import collect as L           # noqa: E402
 from hayfind import common as C            # noqa: E402
 from hayfind import exact      # noqa: E402
+from hayfind import file_links as FL       # noqa: E402
 from hayfind import models as M            # noqa: E402
 from hayfind import results as RS          # noqa: E402
 from hayfind import searchlog    # noqa: E402
@@ -455,7 +456,7 @@ class SearchChecks(_Base):
                 res = RS.result_for(db, {"rep": doc, "docs": [doc], "best_chunk": best, "score": 0.5}, 1)
                 fields = [f for f in res if f not in OLD_KEYS and f != "flags"]
                 self.assertEqual(list(res)[:len(OLD_KEYS) + 1], list(OLD_KEYS) + ["flags"], doc)
-                self.assertEqual(fields, list(S.result_fields()), doc)
+                self.assertEqual(fields, list(FL.FIELDS) + ["mentions"] + list(S.result_fields()), doc)
                 self.assertEqual(res["flags"], ["garbled_text", "underread"] if doc == NOTES_MD else [], doc)
                 src = res["source"]
                 field, obj = RS.source_object(db, doc, src, json.loads(
@@ -481,7 +482,7 @@ class SearchChecks(_Base):
 class ShowAndMarkChecks(_Base):
     def test_show_gives_the_row_tags_chunks_flags_and_source_object(self):
         d = self.ask({"v": 1, "op": "show", "doc_id": PLAN})["doc"]
-        self.assertEqual(list(d), list(server.SHOW_KEYS) + ["tags", "chunks", "flags"])
+        self.assertEqual(list(d), list(server.SHOW_KEYS) + ["tags", "chunks", "flags"] + list(FL.FIELDS) + ["mentions"])
         self.assertEqual((d["doc_id"], d["source"], d["path"], d["n_chunks"], d["extra"], d["tags"]),
                          (PLAN, "file", "garden/plan.md", 2, {"ext": "md"}, [["ws", "garden"]]))
         self.assertEqual([c["seq"] for c in d["chunks"]], [0, 1])

@@ -76,8 +76,9 @@ class TestSkippedInChildren(unittest.TestCase):
         files = [d for d in self.w.docs() if d.startswith("file:")]
         good = self.meta("last_collect_ok")
         self.assertTrue(good)
-        os.chmod(str(one), 0)                            # the first root denied: the whole files source
-        self.addCleanup(os.chmod, str(one), 0o700)
+        for root in (one, two):                          # every root denied: the whole files source
+            os.chmod(str(root), 0)
+            self.addCleanup(os.chmod, str(root), 0o700)
         transcript(projects, "-proj-b", second, "zebra quartz")
         rc, res, err = self.w.collect()
         self.assertEqual((rc, res["ok"], res.get("failed")), (6, False, "skipped"), err[-2000:])

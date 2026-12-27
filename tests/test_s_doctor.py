@@ -153,7 +153,7 @@ class TestDoctor(unittest.TestCase):
         rc, c, _ = self.w.doctor(HAYFIND_PROFILE=prof)
         self.assertEqual(rc, 3)
         self.assertEqual(c["state"]["level"], "fail")
-        self.assertIn("hayfind setup", c["state"]["hint"])
+        self.assertEqual(c["state"]["hint"], "run `hayfind setup --no-deploy`")          # there is a profile
 
     def test_time_machine_through_the_stand_in(self):
         prof = self.ready()

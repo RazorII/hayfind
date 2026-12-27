@@ -44,6 +44,22 @@ class TestWithThePackage(unittest.TestCase):
         self.assertEqual(Path(SC.gpu_dir(dict(os.environ), eff)) / "gpu.lock", C.GPU.lock)
         self.assertEqual(Path(SC.gpu_dir(dict(os.environ), eff)) / "yield.request", C.GPU.yield_req)
 
+    def test_a_space_remembers_when_it_was_first_whole(self):
+        tmp = Path(tempfile.mkdtemp(prefix="hf-cov-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, str(tmp), True)
+        p = tmp / "coverage.json"
+        for old, covered, missing, want in (
+                (None, 3, 6, {"completed": None}), (None, 9, 0, {"completed": "now"}), (None, 0, 0, {"completed": None}),
+                ({"completed": None}, 5, 4, {"completed": None}), ({"completed": None}, 9, 0, {"completed": "now"}),
+                ({"completed": "then"}, 9, 5, {"completed": "then"}),       # new text doesn't make it a first build
+                ({"covered": 9}, 9, 5, {}), ({"covered": 9}, 14, 0, {"completed": "now"}), ("odd", 1, 1, {"completed": None})):
+            if old is None:
+                if p.exists():
+                    p.unlink()
+            else:
+                p.write_text(json.dumps(old))
+            self.assertEqual(embed._completed(p, covered, missing, "now"), want, (old, covered, missing))
+
     def test_the_owner_reads_as_gpu_reads_it(self):
         g = str(C.GPU_DIR)
         os.makedirs(g, exist_ok=True)
@@ -82,7 +98,7 @@ class TestWithThePackage(unittest.TestCase):
     def test_the_job_row_lists_what_the_scheduler_adds(self):
         job = S.STAT_KEYS["job"]
         self.assertEqual(job[:len(OLD_JOB_KEYS)], OLD_JOB_KEYS)          # the old keys first, in their order
-        self.assertEqual(job[len(OLD_JOB_KEYS):], ("mode", "reason", "deferred_user"))
+        self.assertEqual(job[len(OLD_JOB_KEYS):], ("mode", "reason", "deferred_user", "stopped"))
         self.assertIs(C.STAT_KEYS, S.STAT_KEYS)
 
     def test_the_status_shows_the_mode_and_reason(self):

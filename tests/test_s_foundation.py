@@ -157,19 +157,22 @@ class TestCompile(unittest.TestCase):
 # ====================================================================== credential refusal
 
 FORBIDDEN_STORES = ["Library/Keychains", "app/Electron/Local Storage", ".ssh", ".claude/sessions",
-                    "Group/2BUA8C4S2C.com.1password", "browser/Cookies"]
+                    "Group/2BUA8C4S2C.com.1password", "browser/Cookies", "dots/aws", "work/app/.AWS"]
 FORBIDDEN_PROFILES = ["chrome/User Data"]
-FORBIDDEN_FILES = ["app/Electron/Cookies", ".claude/.credentials.json", "svc/session_token.json", "svc/Web Data"]
+FORBIDDEN_FILES = ["app/Electron/Cookies", ".claude/.credentials.json", "svc/session_token.json", "svc/Web Data",
+                   "svc/server.key", "svc/prod.env"]
 LINKS = {"notes/key-link.md": "../.ssh/id_ed25519",
          "notes/hist-link.md": "../chrome/User Data/Default/History",
          "notes/jar": "../browser/Cookies",
-         "notes/docs-link": "../books"}
+         "notes/docs-link": "../books",
+         ".aws": "dots/aws"}
 FINE = ["notes/plan.md", "books/Secrets of the Universe.pdf", "scripts/keychain-migrate.sh",
         "Downloads/Cookie Monster 6.pdf"]
 EXPECT_REFUSED = {"Library/Keychains", "app/Electron/Local Storage", "app/Electron/Cookies", "chrome/User Data",
                   ".ssh", ".claude/.credentials.json", ".claude/sessions", "Group/2BUA8C4S2C.com.1password",
                   "svc/session_token.json", "svc/Web Data", "browser/Cookies", "notes/jar", "notes/docs-link",
-                  "notes/key-link.md", "notes/out-link.md", "notes/hist-link.md"}
+                  "notes/key-link.md", "notes/out-link.md", "notes/hist-link.md", ".aws", "dots/aws",
+                  "work/app/.AWS", "svc/server.key", "svc/prod.env"}
 
 
 def credential_scenario(guard):
@@ -187,7 +190,8 @@ def credential_scenario(guard):
 
     for rel in ("Library/Keychains/login.keychain-db", "app/Electron/Local Storage/leveldb/000003.log",
                 ".ssh/id_ed25519", ".claude/sessions/x.key", "Group/2BUA8C4S2C.com.1password/data.db",
-                "browser/Cookies/data.sqlite", "chrome/User Data/Local State", "chrome/User Data/Default/History"):
+                "browser/Cookies/data.sqlite", "chrome/User Data/Local State", "chrome/User Data/Default/History",
+                "dots/aws/notes.txt", "work/app/.AWS/notes.txt"):
         mk(home, rel)
     for rel in FORBIDDEN_FILES + FINE:
         mk(home, rel)
@@ -242,12 +246,20 @@ def credential_scenario(guard):
         with mock.patch.object(builtins, "open", spy_open), mock.patch.object(os, "open", spy_os_open), \
                 mock.patch.object(os, "scandir", spy_scandir), mock.patch.object(os, "lstat", spy_lstat), \
                 mock.patch.object(os, "stat", spy_stat):
-            for root in (os.path.join(home, "Library/Keychains"), os.path.join(home, "chrome/User Data/Default")):
+            for root in (os.path.join(home, "Library/Keychains"), os.path.join(home, "chrome/User Data/Default"),
+                         "/.nofollow" + home):
                 try:
                     guard.check_root(root)
                     problems.append("check_root accepted %s" % root)
                 except guard.Refused:
                     pass
+            C.P.stores = Path("/.nofollow" + stores)     # a place the guard protects, in a spelling no rule can place
+            try:
+                guard.check_root(home)
+                problems.append("check_root accepted a root with the store copies under %s" % C.P.stores)
+            except guard.Refused:
+                pass
+            C.P.stores = Path(stores)
             guard.check_root(home)
             for p, st in guard.walk(home, ctx, hidden=True, on_refuse=lambda r, why: refused_seen.setdefault(r, why)):
                 rel = os.path.relpath(p, home)
@@ -257,6 +269,7 @@ def credential_scenario(guard):
                 except guard.Refused as e:
                     problems.append("walk yielded %s, which safe_open then refused (%s)" % (rel, e.reason))
             for p in files_abs + links_abs + [os.path.join(home, ".ssh/id_ed25519"),
+                                              os.path.join(home, "work/app/.AWS/notes.txt"),
                                               os.path.join(home, ".claude/sessions/x.key"),
                                               os.path.join(home, "Group/2BUA8C4S2C.com.1password/data.db"),
                                               os.path.join(home, "app/Electron/Local Storage/leveldb/000003.log"),
@@ -323,7 +336,8 @@ def guard_rules():
 class TestCredentialRefusal(unittest.TestCase):
     def test_deny_list_is_the_sweeps(self):
         for a in ("CREDENTIAL_PATHS", "CREDENTIAL_NAME_PARTS", "BROWSER_STORE_DIRS", "BROWSER_PROFILE_MARKERS",
-                  "CREDENTIAL_FILES", "CREDENTIAL_FILE_PARTS"):
+                  "CREDENTIAL_FILES", "CREDENTIAL_FILE_PARTS", "SECRET_NAMES", "SECRET_ENDINGS",
+                  "SECRET_FILES", "SECRET_FILE_ENDINGS"):
             self.assertTrue(getattr(G.S, a))
         self.assertIn(os.path.expanduser("~/.claude/sessions"), G.CRED_PATHS)
         self.assertIn(os.path.expanduser("~/Library/Keychains"), G.CRED_PATHS)
@@ -337,7 +351,8 @@ class TestCredentialRefusal(unittest.TestCase):
         for must in ("deny-list", "parent-manager", "parent-browser-store", "dir-manager", "dir-browser-store",
                      "file-exact", "file-parts", "profile-marker", "stores-owner", "root", "resolve", "open-deep",
                      "outside-roots", "symlink-root", "symlink-target", "walk-refuse", "walk-symlink-root",
-                     "walk-symlink-target", "walk-symlink-dir", "walk-profile"):
+                     "walk-symlink-target", "walk-symlink-dir", "walk-profile", "parent-secret", "dir-secret",
+                     "file-secret"):
             self.assertIn(must, rules)
         for rule in rules:
             with self.subTest(rule=rule):
@@ -1009,7 +1024,9 @@ class TestGrouping(unittest.TestCase):
             keys = set(C.result_for(db, g(n), 1))
             self.assertEqual(keys, {"rank", "doc_id", "source", "title", "date", "path", "locations", "snippet",
                                     "chunk_seq", "chunk_date", "score_vec", "score_rr", "state", "flags", "session",
-                                    "page", "note", "reminder"} | ({"row"} if _owner.HAVE else set()))
+                                    "page", "note", "reminder", "full_path", "where", "link", "folder_link",
+                                    "mentions"}
+                             | ({"row"} if _owner.HAVE else set()))
 
 # ====================================================================== the rest of common
 
@@ -1091,6 +1108,36 @@ class TestCommon(unittest.TestCase):
         self.assertIsNone(C.parse_deadline(None))
         self.assertTrue(C.deadline_passed(C.parse_ts("2000-01-01T00:00:00Z")))
         self.assertFalse(C.deadline_passed(None))
+        self.assertEqual((C.deadline_left(None), C.step_deadline(None)), (None, None))
+
+    def test_a_deadline_across_midnight_and_a_changed_clock(self):
+        """common.deadline_left: a step's minutes count on the monotonic clock, a person's HH:MM carries its date."""
+        import datetime as dt
+        wall, mono = [0.0], [5000.0]
+
+        class Wall(dt.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return dt.datetime.fromtimestamp(wall[0], tz)
+        at = lambda day, h, m: dt.datetime(2026, 12, day, h, m, tzinfo=C.ZONE).timestamp()     # noqa: E731
+        with mock.patch.object(C, "datetime", Wall), mock.patch.object(C.time, "time", lambda: wall[0]), \
+                mock.patch.object(C.time, "monotonic", lambda: mono[0]):
+            for start, later in (((22, 22, 50), (23, 0, 5)), ((22, 23, 59), (23, 0, 30)), ((22, 12, 0), (22, 11, 5))):
+                with self.subTest(start=start):
+                    wall[0], step = at(*start), C.step_deadline(20)
+                    self.assertEqual(C.deadline_left(step), 1200)
+                    wall[0] = at(*later)                                # the clock on the wall alone moves
+                    self.assertEqual((C.deadline_left(step), C.deadline_passed(step)), (1200, False))
+                    mono[0] += 1199
+                    self.assertFalse(C.deadline_passed(step))
+                    mono[0] += 1
+                    self.assertTrue(C.deadline_passed(step))
+            wall[0] = at(22, 22, 50)
+            person = C.parse_deadline("23:10")
+            self.assertEqual(C.deadline_left(person), 1200)
+            self.assertEqual(C.deadline_left(person.replace(tzinfo=None)), 1200)
+            wall[0] = at(23, 0, 5)                                      # passed, not 23 hours away
+            self.assertEqual((C.deadline_left(person), C.deadline_passed(person)), (-3300, True))
 
     def test_urls(self):
         cases = {

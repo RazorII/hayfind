@@ -48,6 +48,7 @@ from test_s_doctor import Doctor, tools    # noqa: E402
 from test_s_setup import World             # noqa: E402
 from hayfind import cli                    # noqa: E402
 from hayfind import common as C            # noqa: E402
+from hayfind import config                 # noqa: E402
 
 VERSION_LINE = re.compile(r'^__version__ = "(\d+\.\d+\.\d+)"$', re.M)
 # A stand-in for deploy.sh in the package's copy: it records that it ran, and whether it was asked to record the
@@ -195,7 +196,7 @@ class TestUnusableProfile(unittest.TestCase):
         self.w = Doctor(self)
         newer = os.path.join(self.w.root, "newer.json")
         with open(newer, "w") as f:
-            f.write('{"contract": "profile", "contract_version": 2, "tier": "small"}')
+            f.write('{"contract": "profile", "contract_version": %d, "tier": "small"}' % (config.NEWEST_VERSION + 1))
         not_json = os.path.join(self.w.root, "not-json.json")
         with open(not_json, "w") as f:
             f.write("{not json")

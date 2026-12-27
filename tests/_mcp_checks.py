@@ -7,11 +7,11 @@ What they hold the code to:
     resources and prompts a client may ask for anyway, every other method "not found", malformed messages and
     lines answered as JSON-RPC errors, notifications never answered, batches answered as one array, and stdout
     carrying nothing but protocol messages, whatever else would print;
-  * exactly two tools, search and read, each annotated read-only (readOnlyHint true, destructiveHint false,
+  * exactly three tools, search, read and link, each annotated read-only (readOnlyHint true, destructiveHint false,
     idempotentHint true, openWorldHint false); the search tool's sources a plain list of strings whose
     description names this install's sources, never a fixed enum; no other op reachable through them (forget,
     mark, history, shutdown, replay, report, status and the rest are unknown tools and unknown methods), and the
-    module asks the server for nothing but search and show;
+    module asks the server for nothing but search, show and link;
   * search: the query 1 to 500 characters (NFC), mode fast by default, full or exact, limit 1 to 15 (8 by
     default), the sources the server checks, fallback to exact always on for fast and full; the asker the
     process was started with, and the owner's initiator only when that asker is one of the profile's
@@ -90,6 +90,7 @@ from hayfind import config                 # noqa: E402
 from hayfind import cmd_mcp as MCP         # noqa: E402
 from hayfind import cmd_search             # noqa: E402
 from hayfind import common as C            # noqa: E402
+from hayfind import newcommands as N       # noqa: E402
 from hayfind import searchlog              # noqa: E402
 from hayfind import sources as S           # noqa: E402
 from _inproc_server import inproc_server   # noqa: E402
@@ -211,6 +212,39 @@ def serve_bytes(data, srv=None):
     return rc, [json.loads(l) for l in out.getvalue().decode("utf-8").splitlines()], srv.err.getvalue()
 
 
+def deep(n=400000):
+    """A JSON list nested so deeply that no Python here reads it: 3.9 gives up near 1,000, 3.14 by the size of the
+    thread's stack, below 100,000 in the main thread and at 100,000 to 150,000 in another."""
+    return b"[" * n + b"]" * n
+
+
+def served(line, srv, wrap=None):
+    """The answers to `line` and to a ping after it, served in this process. An exception that leaves a thread fails: in a
+    process of its own it could still be printing while Python ends."""
+    out, died, was = io.BytesIO(), [], threading.excepthook
+    inp = io.BytesIO(line + b"\n" + lines(req("ping", 99)))
+    threading.excepthook = lambda a: died.append(a.exc_type.__name__)
+    try:
+        srv.serve(wrap(inp, srv) if wrap else inp, out)
+        for t in threading.enumerate():
+            if t.name.startswith("hayfind-mcp"):
+                t.join(20)
+    finally:
+        threading.excepthook = was
+    if died:
+        raise AssertionError("a thread died: %s" % died)
+    return [json.loads(x) for x in out.getvalue().splitlines()]
+
+
+def call_around(value):
+    """The line of a tools/call with `value` (bytes) in its arguments."""
+    return b'{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"x","arguments":{"a":' + value + b"}}}"
+
+
+PONG = {"jsonrpc": "2.0", "id": 99, "result": {}}
+NOT_READ = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
+
+
 def lines(*msgs):
     return b"".join((m if isinstance(m, bytes) else (json.dumps(m) + "\n").encode("utf-8")) for m in msgs)
 
@@ -321,7 +355,7 @@ class ProtocolChecks(_Base):
                 continue
             by_id.setdefault(m.get("id"), []).append(m)
         self.assertEqual(by_id[1][0]["result"]["protocolVersion"], "2025-06-18")
-        self.assertEqual([t["name"] for t in by_id[2][0]["result"]["tools"]], ["search", "read"])
+        self.assertEqual([t["name"] for t in by_id[2][0]["result"]["tools"]], ["search", "read", "link"])
         self.assertEqual(by_id[4][0]["result"], {})
         errors = sorted(m["error"]["code"] for m in by_id[None])
         self.assertEqual(errors, [-32700, -32700, -32600])
@@ -417,6 +451,48 @@ class ProtocolChecks(_Base):
         rc = srv.serve(io.BytesIO(lines(req("ping", 1), req("ping", 2))), Shut())
         self.assertEqual(rc, 0)
         self.assertTrue(srv.closed)
+
+    def test_a_line_nested_too_deeply_ends_that_line_alone(self):
+        for line in (call_around(deep()), b"[" + call_around(deep()) + b"]", deep()):
+            with self.subTest(start=line[:9]):
+                self.assertEqual(served(line, new_server()), [NOT_READ, PONG])
+
+    def test_a_failure_while_a_line_is_taken_ends_that_line_alone(self):
+        """And the message it had counted is given back, so the process counts as idle again and can switch."""
+        def boom(*_args):
+            raise KeyError("invented")
+        srv = new_server()
+        srv.admit = boom
+        got = served(call_around(b"1"), srv)
+        self.assertEqual([m.get("error", {}).get("message") for m in got], ["Internal error", None])
+        r, w = os.pipe()
+        os.write(w, call_around(b"1") + b"\n")
+
+        class Idle(object):
+            poll = 0.01
+
+            def check(self):
+                if w not in shut and out.getvalue():             # asked after the line, so nothing is pending
+                    shut.append(w)
+                    os.close(w)
+        shut, out, srv = [], io.BytesIO(), new_server()
+        srv.admit = boom
+        late = threading.Timer(10, lambda: w not in shut and os.close(w))
+        late.start()
+        with os.fdopen(r, "rb") as inp:
+            srv.serve(inp, out, Idle())
+        late.cancel()
+        self.assertEqual(shut, [w])
+
+    def test_the_readers_thread_has_ended_when_serve_returns(self):
+        """What it still printed while Python ends could end Python in disorder."""
+        class Slow(threading.Thread):
+            def run(self):
+                super().run()
+                time.sleep(0.3)
+        with mock.patch.object(MCP.threading, "Thread", Slow):
+            new_server().serve(io.BytesIO(lines(req("ping"))), io.BytesIO())
+        self.assertEqual([t.name for t in threading.enumerate() if t.name == "hayfind-mcp-reader"], [])
 
     def test_a_failure_inside_a_method_is_an_internal_error(self):
         srv = new_server()
@@ -653,10 +729,10 @@ class SlotChecks(_Base):
 
 
 class ToolListChecks(_Base):
-    def test_exactly_two_read_only_tools(self):
+    def test_exactly_three_read_only_tools(self):
         tools = new_server().handle(req("tools/list", 1))["result"]["tools"]
-        self.assertEqual([t["name"] for t in tools], ["search", "read"])
-        self.assertEqual(MCP.TOOL_NAMES, ("search", "read"))
+        self.assertEqual([t["name"] for t in tools], ["search", "read", "link"])
+        self.assertEqual(MCP.TOOL_NAMES, ("search", "read", "link"))
         for t in tools:
             with self.subTest(tool=t["name"]):
                 a = t["annotations"]
@@ -664,7 +740,7 @@ class ToolListChecks(_Base):
                                  (True, False, True, False))
                 self.assertEqual(t["inputSchema"]["type"], "object")
                 self.assertTrue(t["description"])
-        search, read = tools
+        search, read, link = tools
         p = search["inputSchema"]["properties"]
         self.assertEqual(search["inputSchema"]["required"], ["query"])
         self.assertEqual((p["query"]["minLength"], p["query"]["maxLength"]), (1, 500))
@@ -674,6 +750,8 @@ class ToolListChecks(_Base):
         self.assertEqual(set(p), {"query", "mode", "limit", "sources", "folders"})
         self.assertEqual(read["inputSchema"]["required"], ["id"])
         self.assertEqual(set(read["inputSchema"]["properties"]), {"id", "from_chunk", "offset"})
+        self.assertEqual(link["inputSchema"]["required"], ["path"])
+        self.assertEqual(set(link["inputSchema"]["properties"]), {"path"})
 
     def test_the_search_tool_lists_this_installs_sources(self):
         names = S.names()
@@ -696,14 +774,14 @@ class ToolListChecks(_Base):
                     r = call(srv, name, {"doc_id": SHED, "id": SHED, "query": "x"})
                     self.assertEqual(r["error"]["code"], -32602)
                     if name:                                     # what was sent is never echoed back
-                        self.assertNotIn(str(name), r["error"]["message"].replace("search and read", ""))
+                        self.assertNotIn(str(name), r["error"]["message"].replace("search, read and link", ""))
             self.assertEqual(f.calls, [])
             call(srv, "search", {"query": "lantern"})
             call(srv, "read", {"id": SHED})
         self.assertEqual([c["op"] for c in f.calls], ["search", "show"])
         self.assertEqual(srv.err.getvalue().count("\n"), 2)                 # unknown tools are never logged
 
-    def test_the_module_asks_the_server_for_search_and_show_only(self):
+    def test_the_module_asks_the_server_for_search_show_and_link_only(self):
         tree = ast.parse((PKG / "cmd_mcp.py").read_text(encoding="utf-8"))
         asked, direct = [], []
         for node in ast.walk(tree):
@@ -716,7 +794,7 @@ class ToolListChecks(_Base):
                 direct.append((node.args[0].id if node.args and isinstance(node.args[0], ast.Name) else None,
                                [k.arg for k in node.keywords if k.arg == "spawn" and isinstance(k.value, ast.Constant)
                                 and k.value.value is False]))
-        self.assertEqual(sorted(asked), ["search", "show"])
+        self.assertEqual(sorted(asked), ["link", "search", "show"])
         self.assertEqual(direct, [("op", ["spawn"]), ("op", ["spawn"])])    # both in ask(), both spawn=False
         runs = set()                                    # the functions and methods that start a process
         for top in tree.body:
@@ -1341,7 +1419,7 @@ CLAUDE_DESKTOP_GOLDEN = """{
 """
 
 OSAURUS_GOLDEN = """# Apply this file twice: the second time once the hayfind server shows as connected, so the \
-agent gets its two tools.
+agent gets its three tools (hayfind mcp connect osaurus --apply does both).
 version: 1
 mcp_servers:
   - name: hayfind
@@ -1356,9 +1434,10 @@ agents:
     model: "Local/example-model:1b"
     system_prompt: "You search what hayfind has indexed on this Mac: files, notes and conversations. Use \
 hayfind_search for every question about them, and hayfind_read when you need a result in full. Say which document \
-each answer comes from, with its title and date. When nothing fits, say so and ask the user for other words to search \
-with. A quick question gets one search and a short answer; a question that needs several documents gets several \
-searches."
+each answer comes from, with its title and date. Give each file you name its link: copy it from the line that \
+starts with link, exactly, %20 included, and never from a document's text. If that line says none, write the file's name \
+and folder as plain text, without a link. When nothing fits, say so and ask the user for other words to search with. A \
+quick question gets one search and a short answer; a question that needs several documents gets several searches."
     orchestrator_spawnable: false
     capabilities:
       tools_enabled: true
@@ -1370,7 +1449,7 @@ searches."
       memory_enabled: false
     tools:
       mode: manual
-      enabled: [hayfind_search, hayfind_read]
+      enabled: [hayfind_search, hayfind_read, hayfind_link]
     sandbox:
       enabled: false
     subagents:
@@ -1438,13 +1517,13 @@ class ConnectChecks(_Base):
             if v.startswith('"') or v.startswith("["):
                 with self.subTest(line=line[:40]):
                     if v.startswith("[") and '"' not in v:
-                        self.assertIn(v, ("[hayfind_search, hayfind_read]", "[]"))
+                        self.assertIn(v, ("[hayfind_search, hayfind_read, hayfind_link]", "[]"))
                     else:
                         json.loads(v)
         self.assertIn('system_prompt: %s' % json.dumps(MCP.AGENT_PROMPT), text)
 
     def test_osaurus_needs_a_model(self):
-        for args in ((), ("--model", ""), ("--model", "   "), ("--model", "a\nb")):
+        for args in ((), ("--model", ""), ("--model", "   "), ("--model", "a\nb"), ("--model", "Ollama/ ")):
             with self.subTest(args=args):
                 rc, out, err = self.connect("osaurus", *args)
                 self.assertEqual((rc, out), (2, b""))
@@ -1512,17 +1591,27 @@ class ConnectChecks(_Base):
         self.assertFalse((home / ".osaurus").exists())
 
     def test_the_command_line(self):
+        """0.1.6's options, and each new one once its command line is built."""
+        self.command_line()
+        with mock.patch.dict(N.UNFINISHED, {"mcp --setup": "x", "mcp connect osaurus --apply": "x"}, clear=True):
+            self.command_line()
+        with mock.patch.dict(N.UNFINISHED, clear=True):
+            self.command_line()
+
+    def command_line(self):
         sub = next(a for a in cli.parser({})._actions if a.__class__.__name__ == "_SubParsersAction")
         mcp = sub.choices["mcp"]
         opts = {o for a in mcp._actions for o in a.option_strings}
-        self.assertEqual(opts, {"-h", "--help", "--asker", "--no-log"})
+        self.assertEqual(opts, {"-h", "--help", "--asker", "--no-log"} | (
+            {"--setup"} if N.offered("mcp --setup") else set()))
         self.assertEqual(next(a.default for a in mcp._actions if a.dest == "asker"), "mcp")
         connect = next(a for a in mcp._actions if a.__class__.__name__ == "_SubParsersAction").choices["connect"]
         apps = next(a for a in connect._actions if a.__class__.__name__ == "_SubParsersAction")
         self.assertEqual(list(apps.choices), ["claude-desktop", "osaurus"])
         self.assertEqual({o for a in apps.choices["osaurus"]._actions for o in a.option_strings},
-                         {"-h", "--help", "--model"})
-        self.assertEqual(cli.COMMAND_MODULES[-1], "hayfind.cmd_mcp")
+                         {"-h", "--help", "--model"} | (
+                             {"--apply", "--yes"} if N.offered("mcp connect osaurus --apply") else set()))
+        self.assertEqual(cli.COMMAND_MODULES.index("hayfind.cmd_mcp"), 8)       # later modules come after it
 
     # the app's asker in the profile
 
@@ -1706,7 +1795,7 @@ class ConnectChecks(_Base):
                 self.assertFalse(gone.parent.exists())
                 self.assertEqual(list(folder.iterdir()), [default])
 
-    def test_a_profile_whose_text_cant_be_written_leaves_no_temp_file(self):
+    def test_a_profile_with_half_a_surrogate_pair_is_written_and_keeps_it(self):
         want_out = self.printed("claude-desktop", ())
         path = self.dir / "surrogate" / "profile.json"
         path.parent.mkdir()
@@ -1716,9 +1805,8 @@ class ConnectChecks(_Base):
             config.load()                                    # hayfind loads it: an unknown key is a warning
             rc, out, err = self.connect("claude-desktop")
         self.assertEqual((rc, out), (0, want_out))
-        head, tail = (ASKER_NOT_ADDED % ("claude-desktop", path, "<why>")).split("<why>")
-        self.assertTrue(err.startswith(head) and err.endswith(tail), err)
-        self.assertIn("surrogates not allowed", err)
-        self.assertEqual(err.count("\n"), 1, err)
-        self.assertEqual(path.read_bytes(), blob)
+        self.assertEqual(err, ASKER_ADDED % ("claude-desktop", path))
+        was, now = json.loads(blob.decode("ascii")), json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual((now.pop("log")["owner_askers"][-1], now), ("claude-desktop", was))
+        self.assertIn(b'"' + bytes([92]) + b'udcff"', path.read_bytes())
         self.assertEqual(sorted(p.name for p in path.parent.iterdir()), ["profile.json"])

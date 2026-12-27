@@ -8,15 +8,16 @@ What they hold it to (the Claude plugin directory's rules, as the other RazorII 
     names a ${CLAUDE_*} variable;
   * plugin.json has every field the directory shows: the name and displayName `hayfind`, the package's version,
     a description, RazorII as author, the repository's URLs, MIT, keywords and the privacy policy on main;
-  * SKILL.md's frontmatter is exactly name and description (name `hayfind`, description at most 1024
-    characters over all its lines), both text, and grants no question tool, read so that no other key gets past in
-    any spelling: the file is read as written and split only at a newline; between an opening and a closing line
-    that are exactly `---`, every line is `name: …` or `description: …` at the line's start, an indented
-    continuation of one, or blank, and any other line is refused, since a YAML parser can read one as a key
+  * SKILL.md's frontmatter is name and description, and the two optional fields of the Agent Skills spec the skill
+    gives, license and compatibility, and nothing else (name `hayfind`, description at most 1024 characters over all
+    its lines, license MIT, compatibility 1 to 500 characters), all text, and grants no question tool, read so that
+    no other key gets past in any spelling: the file is read as written and split only at a newline; between an
+    opening and a closing line that are exactly `---`, every line is one of those keys at the line's start, an
+    indented continuation of one, or blank, and any other line is refused, since a YAML parser can read one as a key
     (`"allowed-tools": Bash` is the key allowed-tools), as is a line holding `---` or another line break and a key
-    given twice; a name or description is text on its key's line (plain, quoted, or a `|` or `>` block), never a
-    flow collection, an anchor, alias or tag, a null, bool, number or date, an unclosed quote, or plain text a
-    YAML parser stops at or can't read (a `: `, a ` #`, a leading `-`);
+    given twice; each value is text on its key's line (plain, quoted, or a `|` or `>` block), never a flow
+    collection, an anchor, alias or tag, a null, bool, number or date, an unclosed quote, or plain text a YAML
+    parser stops at or can't read (a `: `, a ` #`, a leading `-`);
   * the README has at least 40 words outside code blocks, a `## Examples` list of at least three prompts, an
     `## Install` section with the in-chat form first, and names the hayfind the plugin needs ("hayfind X.Y.Z or
     newer"), this package's version;
@@ -25,9 +26,10 @@ What they hold it to (the Claude plugin directory's rules, as the other RazorII 
     are read from SKILL.md, and every one it names is a decision: it runs on its own (RUNS_ALONE, each with why it
     changes neither the index nor the setup) or stays on ask (STAYS_ON_ASK), so a command the skill starts naming
     fails until someone decides, and stays on ask meanwhile; no file in the folder gives a blanket rule
-    (`Bash(hayfind:*)`, a `*` before the subcommand, a bare Bash) or a rule for a command that stays on ask; and the
-    skill writes every hayfind command in one of those two forms, first in its part of the line (no variable or
-    wrapper before it, which the rules may not match past);
+    (`Bash(hayfind:*)`, a `*` before the subcommand, a bare Bash) or a rule for a command that stays on ask, but the
+    one the README warns against in fixed words (WARNED_AGAINST); and the skill writes every hayfind command in one
+    of those two forms, first in its part of the line (no variable or wrapper before it, which the rules may not
+    match past);
   * the plugin installs nothing: no text file in the folder holds an install or download command, a
     release-download URL or a SHA-256 (the Claude plugin directory refuses a plugin folder that shows a
     download-and-run command), so the skill points to the README's Install section instead, and it names the
@@ -69,7 +71,9 @@ ALLOWED_SUFFIXES = {".md", ".json", ".png", ".txt"}
 IMAGE_SUFFIXES = {".png"}
 MAX_TEXT_BYTES = 256 * 1024
 MAX_FILES = 512
-FRONTMATTER_KEYS = {"name", "description"}
+# The keys SKILL.md may give: the Agent Skills spec's two required ones, and the two optional ones the skill gives,
+# which Claude Code takes and doesn't act on. allowed-tools stays out: Claude Code would act on it.
+FRONTMATTER_KEYS = {"name", "description", "license", "compatibility"}
 PACKAGE_MANAGER_FILES = {
     ".npmrc", ".yarnrc", ".yarnrc.yml", ".pnpmfile.cjs", "package.json", "package-lock.json", "yarn.lock",
     "pnpm-lock.yaml", "bun.lockb", "bun.lock", "uv.toml", "uv.lock", "pyproject.toml", "setup.py", "setup.cfg",
@@ -81,9 +85,9 @@ QUESTION_TOOLS = ("AskUserQuestion",)
 MANIFEST_FIELDS = ("name", "displayName", "version", "description", "author", "homepage", "repository",
                    "documentationUrl", "license", "keywords", "privacyPolicyUrl")
 COMMAND = re.compile(r"^\s*(?:~/\.local/bin/)?hayfind ([a-z][a-z-]*)(.*)$")
-# The install the repository's README gives (test_release.py holds it to install_problems; the plugin installs
-# nothing): the release's wheel, the tag's version (group 1) and the file's (group 2), which must be the same. The
-# tag's source archive is refused: uv would build it on the Mac, with a build backend downloaded for it, where the
+# The second way the repository's README gives to install hayfind, beside its lines that take it from PyPI by name
+# (test_release.py holds the README to install_problems; the plugin installs nothing): the release's wheel, the tag's
+# version (group 1) and the file's (group 2), which must be the same. The tag's source archive is refused: uv would build it on the Mac, with a build backend downloaded for it, where the
 # wheel is the file the release was tested with.
 WHEEL = re.compile(r"https://github\.com/RazorII/hayfind/releases/download/v([0-9][^/\s]*)/hayfind-([^/\s]*)"
                    r"-py3-none-any\.whl")
@@ -100,10 +104,13 @@ INSTALL_COMMANDS = re.compile(
     r"npx|brew\s+install|git\s+clone|certutil|Invoke-WebRequest|iwr)(?![A-Za-z0-9_-])", re.I)
 RELEASE_DOWNLOAD = re.compile(r"releases/download/")
 SHA256 = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{64}(?![0-9A-Fa-f])")
-# Every host installing and setting up hayfind reaches (the README's "What the plugin runs and connects to"): the
-# wheel from github.com, which sends it from release-assets.githubusercontent.com; uv's Python from
-# releases.astral.sh, else GitHub; setup --venv's packages from pypi.org and files.pythonhosted.org; the models
-# from huggingface.co and hf.co; gitleaks from Homebrew's hosts.
+# Where hayfind's own file comes from: PyPI, which sends it from its file host, or, for whoever installs the GitHub
+# release's file, GitHub and its file host. README.md, PRIVACY.md and the plugin's README name these four.
+PYPI_HOSTS = ("pypi.org", "files.pythonhosted.org")
+RELEASE_HOSTS = ("github.com", "release-assets.githubusercontent.com")
+# Every host installing and setting up hayfind reaches (the README's "What the plugin runs and connects to"):
+# hayfind itself from the four above; uv's Python from releases.astral.sh, else GitHub; setup --venv's packages from
+# PyPI's two; the models from huggingface.co and hf.co; gitleaks from Homebrew's hosts.
 INSTALL_HOSTS = ("github.com", "pypi.org", "files.pythonhosted.org", "releases.astral.sh",
                  "release-assets.githubusercontent.com", "huggingface.co", "hf.co", "formulae.brew.sh", "ghcr.io",
                  "pkg-containers.githubusercontent.com")
@@ -133,8 +140,12 @@ APPROVED_PERMISSIONS = (
     "```\n"
     "\n"
     "Every other hayfind command stays on ask, so in Claude Code's default permission mode Claude asks you before it "
-    "changes the index or sets anything up.\n")
-APPROVED_SHA256 = "7ee0b2e07539daff5535f21610ecd37c7fe98732c13f8b62f693c957c9815778"
+    "changes the index or sets anything up. Leave it that way for `hayfind config`: a rule such as "
+    "`Bash(hayfind config:*)` would also allow `hayfind config apply` and `hayfind config undo`, which change your "
+    "settings.\n")
+APPROVED_SHA256 = "ddf20edf5a7485a1a0311c307b41508aaa3a3cce2eb82726223d2751d7289f77"
+# The one rule the README names to warn against it, in these words and only there: rules_given() passes over it.
+WARNED_AGAINST = "a rule such as `Bash(hayfind config:*)` would also allow `hayfind config apply`"
 # The two ways the skill writes the command. Claude Code matches a Bash rule against the command's text as written
 # (no path resolution), so a rule names the command in each form.
 FORMS = ("hayfind", "~/.local/bin/hayfind")
@@ -153,6 +164,8 @@ RUNS_ALONE = {
 STAYS_ON_ASK = {
     "report": "named for what the marks feed, never run; it can send mail and write a PDF",
     "profile": "named for how tier 3's reranker is switched off, never run; it writes the profile",
+    "config": "the skill runs it to show settings, but a rule for it would also allow its apply and undo",
+    "exclude": "named as the example of a change the user makes; with --apply it writes the profile",
 }
 RULE = re.compile(r"Bash\(([^()\n]*)\)")
 BARE_BASH = re.compile(r"[\"'`]Bash[\"'`]")
@@ -234,8 +247,8 @@ KEY_LINE = re.compile(r"([A-Za-z0-9_-]+):(?: (.*))?\Z")
 BLANK_LINE = re.compile(r" *\Z")
 # YAML indents with spaces only: a tab before a line's first other character makes it no continuation.
 TAB_INDENT = re.compile(r" *\t")
-FRONTMATTER_LINE = ("frontmatter line %d isn't name: or description: at the line's start, an indented continuation "
-                    "of one, or blank: %r")
+FRONTMATTER_LINE = ("frontmatter line %d isn't a key (name:, description:, license:, compatibility:) at the line's "
+                    "start, an indented continuation of one, or blank: %r")
 FRONTMATTER_SPLIT = ("frontmatter line %d holds --- or a line break other than a newline, where a reader may end the "
                      "block or the line: %r")
 FRONTMATTER_VALUE = "frontmatter %s on line %d isn't text on its key's line (plain, quoted, or a | or > block): %r"
@@ -299,11 +312,11 @@ def frontmatter_read(lines):
     has no tab before its first other character), or blank (spaces only). Any other line is a problem: a quoted
     key, a space or a tab before the colon, a flow mapping, a sequence, a comment, a line indented with a tab or
     blank but for one, an indented line with no entry above it, a line that only looks like a `---`. So is a line
-    holding `---` or a line break other than a newline (OTHER_LINE_BREAKS), a key given twice, and a name or
-    description that isn't text on its key's line (_is_text). A key's value is its whole entry, the continuation
+    holding `---` or a line break other than a newline (OTHER_LINE_BREAKS), a key given twice, and a value of
+    one of FRONTMATTER_KEYS that isn't text on its key's line (_is_text). A key's value is its whole entry, the continuation
     lines stripped and joined by a space (a block header's own line left out), so a length is measured on all of
     it. These checks read no YAML, so a line they can't place is refused, not passed
-    over. Keys other than name and description are left to skill_problems, which refuses each by name."""
+    over. Keys other than FRONTMATTER_KEYS are left to skill_problems, which refuses each by name."""
     problems, entries, current, above = [], [], None, False
     for n, line in enumerate(lines, start=2):              # the file's line 1 is the opening `---`
         if BLANK_LINE.match(line):
@@ -359,6 +372,11 @@ def skill_problems(skill):
     desc = fm.get("description", "").strip().strip('"')
     if len(desc) > 1024:
         problems.append("the description is %d characters, at most 1024" % len(desc))
+    if "license" in fm and fm["license"].strip().strip('"') != "MIT":
+        problems.append("the license is %r; the repository's is MIT" % fm["license"])
+    compat = fm.get("compatibility", "").strip().strip('"')
+    if "compatibility" in fm and not 1 <= len(compat) <= 500:
+        problems.append("the compatibility is %d characters, 1 to 500" % len(compat))
     return problems
 
 
@@ -433,9 +451,14 @@ def narrow_rules(cmds):
     return ["Bash(%s %s:*)" % (form, c) for form in FORMS for c in cmds]
 
 
+def rules_given(text):
+    """The Bash rules the text gives, without the one it warns against."""
+    return RULE.findall(text.replace(WARNED_AGAINST, "", 1))
+
+
 def allow_problems(text, cmds, name):
     """The text gives the rule for each command in both forms."""
-    given = set(RULE.findall(text))
+    given = set(rules_given(text))
     return ["%s doesn't allow `%s`, which the skill runs" % (name, r) for r in narrow_rules(cmds)
             if r[len("Bash("):-1] not in given]
 
@@ -457,6 +480,8 @@ def rule_problems(plugin, cmds):
             continue
         rel = p.relative_to(plugin).as_posix()
         text = p.read_text(encoding="utf-8", errors="replace")
+        if rel == "README.md":
+            text = text.replace(WARNED_AGAINST, "", 1)
         if BARE_BASH.search(text):
             problems.append("%s: a bare Bash rule lets Claude run any command without asking" % rel)
         bodies = RULE.findall(text)
@@ -508,12 +533,28 @@ def wheel_url(version):
     return "https://github.com/RazorII/hayfind/releases/download/v%s/hayfind-%s-py3-none-any.whl" % (version, version)
 
 
+# README.md's lines that take hayfind from PyPI, each let through as this whole line and in no other form: Install's,
+# Upgrade's two, and the one of "Going back to 0.1.6", which names another release on purpose.
+BY_NAME = "uv tool install --python 3.14 hayfind"
+MOVE_TO_PYPI = "uv tool install --force --python 3.14 hayfind"
+UPGRADE = "uv tool upgrade hayfind"
+GOING_BACK = "uv tool install --force --python 3.14 hayfind==0.1.6"
+
+
+def uv_lines(version):
+    """Every `uv tool` line README.md gives, the release's file named in full, and there is no other in any
+    document."""
+    return (BY_NAME, "uv tool install --python 3.14 " + wheel_url(version), MOVE_TO_PYPI, UPGRADE, GOING_BACK,
+            "uv tool update-shell", "uv tool uninstall hayfind")
+
+
 def install_problems(text, version, name):
-    """The document (the repository's README; the plugin folder installs nothing) pins hayfind's install to this
-    release's wheel: at least one pin, every pin this version with
-    the tag and the file naming the same one, every `uv tool install` it gives to run on Python 3.14 and from the
-    wheel, and no other way in: not the tag's source archive, not the latest release (it moves), and no git+
-    install (it needs git, which a Mac without the developer tools lacks)."""
+    """The document (the repository's README; the plugin folder installs nothing) installs hayfind from PyPI by name,
+    in the three lines that may, or from this release's wheel: at least one address of the wheel (release.sh wants
+    it), every one this version with the tag and the file naming the same one, every other `uv tool install` it
+    gives to run on Python 3.14 and from the wheel, with nothing more on the line, and no other way in: not the
+    tag's source archive, not the latest release (it moves), and no git+ install (it needs git, which a Mac without
+    the developer tools lacks)."""
     problems = []
     pins = WHEEL.findall(text)
     if not pins:
@@ -529,13 +570,33 @@ def install_problems(text, version, name):
         problems.append("%s installs the latest release, not this one" % name)
     if "git+" in text:
         problems.append("%s has a git+ install" % name)
-    for line in fenced_lines(text):
-        if line.strip().startswith("uv tool install"):
+    for line in (ln.strip() for ln in fenced_lines(text)):
+        if line.startswith("uv tool install") and line not in (BY_NAME, MOVE_TO_PYPI, GOING_BACK):
             if "--python 3.14" not in line:
-                problems.append("%s: an install without --python 3.14: %s" % (name, line.strip()))
+                problems.append("%s: an install without --python 3.14: %s" % (name, line))
             if not WHEEL.search(line):
-                problems.append("%s: an install that isn't the release's wheel: %s" % (name, line.strip()))
+                problems.append("%s: an install that isn't the release's wheel: %s" % (name, line))
+            elif WHEEL.sub("WHEEL", line) != "uv tool install --python 3.14 WHEEL":
+                problems.append("%s: an install with more than the README's line: %s" % (name, line))
     return problems
+
+
+def uv_tool_problems(text, version, name):
+    """Every `uv tool` line the document gives is one of README.md's (uv_lines), whole, in a code block, in a span or
+    in plain words; the name of a command alone (`uv tool install`) passes."""
+    lines = uv_lines(version)
+    named = {" ".join(x.split()[:3]) for x in lines}
+    given = [b for b in code_bits(text) if re.search(r"\buv\s+tool\s", b)]
+    prose = re.sub(r"`[^`\n]+`", " ", re.sub(r"^```[^\n]*\n.*?^```", " ", text, flags=re.S | re.M))
+    given += re.findall(r"\buv\s+tool\s+[a-z-]+\s+(?:-|https?:|git\+|\S*hayfind).*", prose)
+    given = [re.sub(r"\s+#.*$", "", b).strip() for b in given]
+    return ["%s gives a uv line the README doesn't: %s" % (name, b) for b in given if b not in lines and b not in named]
+
+
+def hosts_between(text, start, end):
+    """The hosts the text names in code between the words `start` and the next `end`; None where it hasn't both."""
+    m = re.search(re.escape(start) + r"(.*?)" + re.escape(end), text, flags=re.S)
+    return set(re.findall(r"`([a-z0-9.-]+\.[a-z]+)`", m.group(1))) if m else None
 
 
 def skill_version_problems(skill, version):
@@ -684,7 +745,11 @@ class PluginChecks(object):
 
     def test_the_skill_frontmatter(self):
         self.assertEqual(skill_problems(SKILL), [])
-        self.assertEqual(frontmatter(SKILL.read_text(encoding="utf-8"))["name"].strip(), "hayfind")
+        fm = frontmatter(SKILL.read_text(encoding="utf-8"))
+        self.assertEqual(fm["name"].strip(), "hayfind")
+        self.assertEqual(fm["license"], "MIT")
+        self.assertIn("Apple silicon", fm["compatibility"])
+        self.assertNotIn("allowed-tools", fm)
 
     def test_the_readme(self):
         cmds = runs_alone(SKILL.read_text(encoding="utf-8"))
@@ -701,7 +766,7 @@ class PluginChecks(object):
         self.assertTrue({"doctor", "search", "show", "mark", "history"} <= set(cmds), cmds)
         self.assertEqual(rule_problems(PLUGIN, cmds), [])
         self.assertEqual(allow_problems(readme, cmds, "README"), [])
-        self.assertEqual(sorted(set(RULE.findall(readme))), sorted(r[len("Bash("):-1] for r in narrow_rules(cmds)))
+        self.assertEqual(sorted(set(rules_given(readme))), sorted(r[len("Bash("):-1] for r in narrow_rules(cmds)))
         self.assertIn("Every other hayfind command stays on ask, so in Claude Code's default permission mode", readme)
         self.assertEqual(form_problems(skill, "SKILL.md"), [])
 
@@ -762,7 +827,7 @@ class PluginChecks(object):
     def test_the_readme_holds_the_approved_permission_paragraph_byte_for_byte(self):
         self.assertEqual(hashlib.sha256(APPROVED_PERMISSIONS.encode("utf-8")).hexdigest(), APPROVED_SHA256)
         self.assertEqual(approved_problems(README.read_text(encoding="utf-8"), "README"), [])
-        self.assertEqual(sorted(set(RULE.findall(APPROVED_PERMISSIONS))),               # the rules it gives are the
+        self.assertEqual(sorted(set(rules_given(APPROVED_PERMISSIONS))),                # the rules it gives are the
                          sorted(r[len("Bash("):-1] for r in narrow_rules(sorted(RUNS_ALONE))))  # narrow ones
 
     def test_the_skill_asks_as_the_owner_by_a_fixed_word(self):
@@ -816,7 +881,17 @@ class PluginChecks(object):
         p = self.plant()
         skill = p / "SKILL.md"
         cases = [("---\nname: x\ndescription: y\nlicense: MIT\nhooks: []\n---\n",
-                  ["frontmatter key 'hooks' isn't allowed", "frontmatter key 'license' isn't allowed"]),
+                  ["frontmatter key 'hooks' isn't allowed"]),
+                 ('---\nname: x\ndescription: y\nlicense: MIT\ncompatibility: "Needs a Mac."\n---\n', []),
+                 ("---\nname: x\ndescription: y\nlicense: Apache-2.0\n---\n",
+                  ["the license is 'Apache-2.0'; the repository's is MIT"]),
+                 ("---\nname: x\ndescription: y\ncompatibility: " + "z" * 501 + "\n---\n",
+                  ["the compatibility is 501 characters, 1 to 500"]),
+                 ("---\nname: x\ndescription: y\ncompatibility: " + "z" * 500 + "\n---\n", []),
+                 ("---\nname: x\ndescription: y\ncompatibility:\n---\n", ["the compatibility is 0 characters, 1 to 500"]),
+                 ("---\nname: x\ndescription: y\ncompatibility: [macOS]\n---\n",
+                  [FRONTMATTER_VALUE % ("compatibility", 4, "[macOS]")]),
+                 ("---\nname: x\ndescription: y\nmetadata:\n  a: b\n---\n", ["frontmatter key 'metadata' isn't allowed"]),
                  ("no frontmatter\n", ["SKILL.md has no frontmatter block"]),
                  ("---\nname: x\n---\n", ["frontmatter has no description"]),
                  ("---\nname: x\ndescription: y\n---\nBody.\n", []),
@@ -986,6 +1061,11 @@ class PluginChecks(object):
             readme.write_text(good + "`Bash(%s)`\n" % body, encoding="utf-8")
             self.assertEqual(rule_problems(p, cmds), ["README.md: `Bash(%s)` isn't a rule for one command the skill "
                                                       "runs (`Bash(hayfind <command>:*)`)" % body], body)
+        # the warned-against rule passes in its own words, once and in the README alone
+        warned, against = "README.md: `Bash(hayfind config:*)` allows `hayfind config`, which stays on ask", WARNED_AGAINST
+        for tail, found in ((against, []), (against + " " + against, [warned]), ("`Bash(hayfind config:*)`", [warned])):
+            readme.write_text(good + tail + "\n", encoding="utf-8")
+            self.assertEqual(rule_problems(p, cmds), found, tail)
         readme.write_text(good + '```json\n{"permissions": {"allow": ["Bash"]}}\n```\n', encoding="utf-8")
         self.assertEqual(rule_problems(p, cmds), ["README.md: a bare Bash rule lets Claude run any command without "
                                                   "asking"])
@@ -1128,7 +1208,7 @@ class PluginChecks(object):
         for changed in (text[:five] + "F" + text[five + 1:],                          # one byte: f to F
                         text[:rule] + ";" + text[rule + 1:],                          # one byte in a rule
                         text[:at] + text[at:].replace("\n\n```json", "\n```json", 1),  # one byte gone
-                        text.replace("sets anything up.\n", "sets anything up. \n", 1),  # one byte more
+                        text.replace("change your settings.\n", "change your settings. \n", 1),  # one byte more
                         text.replace(APPROVED_PERMISSIONS, "")):
             self.assertEqual(approved_problems(changed, "README"), [once % 0])
         self.assertEqual(approved_problems(text + "\n" + APPROVED_PERMISSIONS, "README"), [once % 2])

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import threading
 import time
@@ -28,6 +29,7 @@ from hayfind import cli                    # noqa: E402
 from hayfind import client                 # noqa: E402
 from hayfind import cmd_mcp                # noqa: E402
 from hayfind import cmd_search             # noqa: E402
+from hayfind import config                 # noqa: E402
 from hayfind import embed                  # noqa: E402
 
 NEXT_STEP = ("Run `hayfind embed run --full` with the Mac on power, or, once `hayfind setup --load all` has loaded "
@@ -168,18 +170,23 @@ def run_search(args, answer):
     return rc, err.getvalue(), req.call_args
 
 
+def scheduled(**schedule):
+    """The profile in force with that schedule object."""
+    data = {"contract": "profile", "contract_version": 1, "schedule": schedule}
+    return mock.patch.object(C, "PROFILE", config.loads(json.dumps(data).encode()))
+
+
 class TestTheNoVectorsRefusal(unittest.TestCase):
 
     def test_before_the_first_embed_it_names_the_next_step(self):
         answer = {"ok": False, "error": "no-vectors", "detail": "no vectors for m-key yet"}
         for mode in ([], ["--fast"]):
-            with mock.patch.dict(C.SETTINGS, {"schedule.policy": "idle"}):
+            with scheduled(policy="idle"):
                 rc, err, call = run_search(["search", "which", "churn"] + mode, answer)
             self.assertEqual(rc, cli.EXIT_SERVER)
             self.assertEqual(err, "hayfind: no-vectors: no vectors for m-key yet. %s\n" % NEXT_STEP)
             self.assertNotIn("fallback_exact", call.kwargs)
-        with mock.patch.dict(C.SETTINGS):
-            C.SETTINGS.pop("schedule.policy", None)
+        with scheduled():
             self.assertEqual(run_search(["search", "churn"], answer)[1],
                              "hayfind: no-vectors: no vectors for m-key yet. %s\n" % NEXT_STEP, "idle is the default")
 
@@ -187,11 +194,17 @@ class TestTheNoVectorsRefusal(unittest.TestCase):
         """schedule.policy light never does a first build and off runs nothing (scheduler.py), so the index job
         is named only under idle."""
         answer = {"ok": False, "error": "no-vectors", "detail": "no vectors for m-key yet"}
-        for policy in ("light", "off", "an-unknown-one"):
-            with mock.patch.dict(C.SETTINGS, {"schedule.policy": policy}):
+        for policy in ({"policy": "light"}, {"policy": "off"}, {"big": "never", "new": "now"}):
+            with scheduled(**policy):
                 rc, err, _ = run_search(["search", "which", "churn"], answer)
             self.assertEqual(rc, cli.EXIT_SERVER)
             self.assertEqual(err, "hayfind: no-vectors: no vectors for m-key yet. %s\n" % BY_HAND, policy)
+
+    def test_at_night_it_names_the_hours(self):
+        with scheduled(big="night", new="now", night="23:00-07:00"):
+            _, err, _ = run_search(["search", "churn"], {"ok": False, "error": "no-vectors",
+                                                         "detail": "no vectors for m-key yet"})
+        self.assertIn("embeds on its own at night, 23:00 to 07:00, on power. Meanwhile", err)
 
     def test_the_other_no_vectors_answers_keep_their_words(self):
         for detail in (None, "no venv at /x/bin/python: `hayfind setup --venv` makes it", "no index yet: run collect",

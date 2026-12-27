@@ -15,6 +15,7 @@ asks once more when it leaves; on the system Python (3.9).
 - A server the client started on /usr/bin/python3 before there was a venv leaves on a search by meaning once one
   exists (`restarting`); a server job launchd runs on /usr/bin/python3 can't move itself, so it answers no-vectors
   naming `hayfind setup --load server`; with no venv the answer names `hayfind setup --venv`.
+- A request nested too deeply to be read is a bad-request, as any line that is no JSON.
 
 Servers are spawned on this interpreter with fake models in this file's temp state home; every profile here is a
 copy of the one the runner gives, so the tier is the same. stdlib only; runs on /usr/bin/python3 3.9 and the venv
@@ -30,6 +31,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -271,6 +273,23 @@ class TestTheServerLeaves(unittest.TestCase):
         self.assertIsNone(p.poll(), "still up")
         self.assertEqual(raw(sock, {"v": 1, "op": "shutdown"}), {"ok": True, "bye": True})
         self.assertEqual(p.wait(15), 0)
+
+
+class TestALineNobodyCanRead(unittest.TestCase):
+    def test_nested_too_deeply_is_a_bad_request(self):
+        """Through Server.handle in this process, over a socket pair."""
+        deep = b'{"v": 1, "op": "ping", "x": ' + b"[" * 100000 + b"]" * 100000 + b"}\n"
+        for line in (deep, b"{not json\n"):
+            with self.subTest(start=line[:9]):
+                a, b = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+                self.addCleanup(a.close)
+                self.addCleanup(b.close)
+                t = threading.Thread(target=a.sendall, args=(line,), daemon=True)
+                t.start()
+                server.Server("bind", None, None, 600, 5, 0, 0).handle(b)
+                t.join(10)
+                a.settimeout(10)
+                self.assertEqual(json.loads(a.makefile().readline()), {"ok": False, "error": "bad-request"})
 
 
 class TestTheClientAsksAgain(unittest.TestCase):

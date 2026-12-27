@@ -17,6 +17,8 @@ import re
 import sys
 
 from hayfind import common as C
+from hayfind import file_links, found_names, mentions
+from hayfind import statefolder as SF
 from hayfind.cli import EXIT_OK, EXIT_NONE, EXIT_USAGE, EXIT_NO_INDEX, EXIT_SERVER, EXIT_REFUSED, die
 from hayfind.cli import json_text, term_text
 
@@ -172,13 +174,23 @@ FIRST_EMBED_NEXT = ("Run `hayfind embed run --full` with the Mac on power%s. Mea
                     "words, at once)")
 FIRST_EMBED_JOB = (", or, once `hayfind setup --load all` has loaded the jobs, leave it to the index job, which "
                    "embeds on its own while the Mac is idle and on power")
+FIRST_EMBED_NIGHT = (", or, once `hayfind setup --load all` has loaded the jobs, leave it to the index job, which "
+                     "embeds on its own at night, %s to %s, on power")
+
+
+def builds_itself(idle, night):
+    """`idle` or `night` (which takes the night hours), by when the index job does its big jobs; "" when they are off
+    or set to never, for then it never does a first build (scheduler.py)."""
+    from hayfind import config
+    big = config.schedule_in_force(C.PROFILE)[0]
+    if big != "night":
+        return idle if big == "idle" else ""
+    return night % tuple(C.PROFILE.get("schedule.night").split("-", 1))
 
 
 def first_embed_next():
-    """The next step a search refused no-vectors before the first embed names. The index job is named only under
-    schedule.policy "idle", the default: a light tick never does a first build, and "off" (or a policy the
-    scheduler doesn't know) defers every tick but a manual one, which runs light (scheduler.py)."""
-    return FIRST_EMBED_NEXT % (FIRST_EMBED_JOB if C.SETTINGS.get("schedule.policy", "idle") == "idle" else "")
+    """The next step a search refused no-vectors before the first embed names, the index job where it does that."""
+    return FIRST_EMBED_NEXT % builds_itself(FIRST_EMBED_JOB, FIRST_EMBED_NIGHT)
 
 
 def gpu_busy_why(o):
@@ -258,7 +270,7 @@ def cmd_search(a):
         if not resp.get("ok"):
             return _search_failed(resp, a)
     for folder in scope.paths:                           # accepted (its documents stay searchable), said
-        if not os.path.exists(folder):                   # a file: --in on a file searches that one document
+        if _gone(folder):                                # a file: --in on a file searches that one document
             print("note: --in %s: no such folder now; searching what the index holds under it" % term_text(folder),
                   file=sys.stderr)
     resp["query"] = query
@@ -266,7 +278,16 @@ def cmd_search(a):
         resp.setdefault("notes", []).append(unlogged)
     out = client.format_results(resp, a.json)
     print(json_text(out) if a.json else term_text(out))
-    return EXIT_OK if resp.get("results") else EXIT_NONE
+    return EXIT_OK if resp.get("results") or found_names.checked(resp) else EXIT_NONE
+
+
+def _gone(folder):
+    """True when nothing is at `folder`; False too when a drive doesn't say in time."""
+    from hayfind import infolder
+    try:
+        return not infolder.in_time(folder, lambda: os.path.exists(folder))
+    except C.NoAnswer:
+        return False
 
 
 def _search_failed(resp, a):
@@ -303,8 +324,7 @@ def _search_ref(ref):
 def cmd_mark(a):
     asker = asker_now(a.asker)
     if not C.HOME.is_dir():
-        return die(EXIT_NO_INDEX, "%s doesn't exist: `hayfind setup` creates it, with its Time Machine exclusion"
-                   % C.HOME)
+        return die(EXIT_NO_INDEX, SF.missing_text(C.HOME))
     from hayfind import client
     try:
         resp = client.request("mark", search_id=_search_ref(a.ref), outcome=a.outcome, docs=list(a.items or []),
@@ -346,26 +366,32 @@ def cmd_show(a):
         return EXIT_OK
 
     def say(line):
-        print(term_text(line))
+        """One line: a line break in a title, a name or a value can't start another that looks like hayfind's own."""
+        print(term_text(" ".join(line.splitlines())))
 
     say("%s · %s · %s%s" % (d["source"], d["date"] or "-", d["title"],
                             "   (%s)" % d["state"] if d["state"] != "live" else ""))
     say("id: %s" % d["doc_id"])
     if d["path"]:
-        say("path: %s" % d["path"])
+        say("path: %s" % file_links.plain("%s" % d["path"]))
+    for line in file_links.lines(d, pass_on=False):
+        say(line)
     for k, v in (d["extra"] if isinstance(d["extra"], dict) else {}).items():
         if v not in (None, ""):
             say("%s: %s" % (k, v))
     ws = [v for kind, v in d.get("tags") or [] if kind == "ws"]
     if ws:
         say("folder tags: %s" % "; ".join(ws))
+    for line in mentions.lines(d, pass_on=False):
+        say(line)
     if d.get("flags"):
         say("flags: %s" % ", ".join(d["flags"]))
     say("chunks: %d" % d["n_chunks"])
     for c in d.get("chunks") or []:
         s, dt_, text, n = c.get("seq"), c.get("date"), c.get("text"), c.get("redactions")
-        say("\n--- chunk %d%s%s ---" % (s, " · %s" % dt_ if dt_ else "", " · %d redacted" % n if n else ""))
-        say(text)
+        print()
+        say("--- chunk %d%s%s ---" % (s, " · %s" % dt_ if dt_ else "", " · %d redacted" % n if n else ""))
+        print(term_text(text))
     if a.chunk is not None and not d.get("chunks"):
         return die(EXIT_NONE, "%s has no chunk %d" % (term_text(d["doc_id"]), a.chunk))
     return EXIT_OK

@@ -54,6 +54,18 @@ class TestLabels(unittest.TestCase):
                          "/tmp/hf-home/Library/LaunchAgents/org.example.freshness.plist")
         self.assertTrue(L.plist_path("index").endswith("/Library/LaunchAgents/io.github.razorii.hayfind.index.plist"))
 
+    def test_one_shot_jobs_have_a_label_and_are_no_kind(self):
+        # A job that runs once is named and removed like the others, and nothing that expects the three meets it.
+        self.assertEqual(L.ONE_SHOT, ("count",))
+        self.assertEqual(L.label("count", "org.example"), "org.example.count")
+        self.assertEqual(L.plist_path("count", "org.example", "/tmp/hf-home"),
+                         "/tmp/hf-home/Library/LaunchAgents/org.example.count.plist")
+        self.assertEqual(L.one_shot_labels("org.example"), ("org.example.count",))
+        self.assertEqual(set(L.KINDS) & set(L.ONE_SHOT), set())
+        self.assertNotIn(L.label("count"), L.all_labels())
+        with self.assertRaises(ValueError):
+            L.one_shot_labels("")
+
     def test_every_label_carries_the_prefix(self):
         # labels.py holds no other label: every one it can make is <prefix>.<kind>.
         for lab in L.all_labels():

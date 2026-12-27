@@ -83,7 +83,7 @@ class World(object):
                  HAYFIND_PROJECTS=str(self.projects), HAYFIND_GPU_DIR=str(self.gpu),
                  HAYFIND_FAKE_MODELS="1", HAYFIND_FAKE_BATTERY="0", HAYFIND_NO_AUTODEPLOY="1",
                  HAYFIND_NO_LAUNCHD="1", HAYFIND_DRY_MAIL="1", PYTHONDONTWRITEBYTECODE="1",
-                 HAYFIND_FAKE_MEMSIZE_GB="16")                      # never this Mac's own memory
+                 HAYFIND_FAKE_MEMSIZE_GB="64")                      # not this Mac's own; every tier's model runs
         e.update({k: str(v) for k, v in extra.items()})
         return e
 

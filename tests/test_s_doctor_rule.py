@@ -140,12 +140,12 @@ class TestRootsLeftOut(unittest.TestCase):
     def setUp(self):
         self.w = World(self)
 
-    def assert_agrees(self, prof, subject):
-        """Collect's root-missing alert, the one the rule names: exit 0 (the run goes on), the alert's subject."""
+    def assert_agrees(self, prof, subject, kind="root-missing"):
+        """Collect's alert, the one the rule names: exit 0 (the run goes on), the alert's kind and subject."""
         rc, res = self.w.collect(prof)
         self.assertEqual((rc, res["ok"], res["access.file"]), (0, True, "ok"), res)
         alerts = self.w.alerts()
-        self.assertEqual([(a[0], a[1].split(": ", 1)[-1]) for a in alerts], [("root-missing", subject)], alerts)
+        self.assertEqual([(a[0], a[1].split(": ", 1)[-1]) for a in alerts], [(kind, subject)], alerts)
 
     def test_a_later_root_that_isnt_there(self):
         here, gone = self.w.folder("root-here"), self.w.path("root-gone")
@@ -156,7 +156,7 @@ class TestRootsLeftOut(unittest.TestCase):
         self.assertEqual(row["message"], "root 2 of 2 (.../root-gone) isn't there" + LEFT_OUT % ("it", "its"))
         self.assertNotIn(gone, json.dumps(out))                 # its last path part only, never the path
         self.assertNotIn(ROOT_TEXT, row["message"])
-        self.assert_agrees(prof, "collect couldn't reach 1 of its roots")
+        self.assert_agrees(prof, "collect couldn't reach 1 of its folders")
 
     def test_the_first_root_isnt_there_and_a_later_one_is(self):
         gone, here = self.w.path("root-first-gone"), self.w.folder("root-later-here")
@@ -166,7 +166,7 @@ class TestRootsLeftOut(unittest.TestCase):
         self.assertEqual((rc, row["level"]), (0, "warn"), row)
         self.assertTrue(row["message"].startswith("root 1 of 2 (.../root-first-gone) isn't there, so collect"), row)
         self.assertNotIn(gone, json.dumps(out))
-        self.assert_agrees(prof, "collect couldn't reach 1 of its roots")
+        self.assert_agrees(prof, "collect couldn't reach 1 of its folders")
 
     def test_two_of_three_named_each(self):
         here = self.w.folder("root-a-here")
@@ -178,7 +178,7 @@ class TestRootsLeftOut(unittest.TestCase):
         self.assertEqual(row["message"], "root 2 of 3 (.../root-b-gone) isn't there; root 3 of 3 (.../root-c-gone) "
                          "isn't there" + LEFT_OUT % ("them", "their"))
         self.assertEqual(len([r for r in out["checks"] if r["id"] == "reader.file"]), 1)
-        self.assert_agrees(prof, "collect couldn't reach 2 of its roots")
+        self.assert_agrees(prof, "collect couldn't reach 2 of its folders")
 
     def test_a_root_listed_twice_is_named_by_its_first_entry(self):
         here, gone = self.w.folder("root-here"), self.w.path("root-gone")
@@ -188,7 +188,7 @@ class TestRootsLeftOut(unittest.TestCase):
         self.assertEqual((rc, row["level"], row["hint"]), (0, "warn", MISSING_FIX), row)
         self.assertEqual(row["message"], "root 2 of 3 (.../root-gone) isn't there" + LEFT_OUT % ("it", "its"))
         self.assertNotIn(gone, json.dumps(out))
-        self.assert_agrees(prof, "collect couldn't reach 1 of its roots")
+        self.assert_agrees(prof, "collect couldn't reach 1 of its folders")
 
     def test_a_root_spelled_two_ways_is_named_by_its_own_entry(self):
         here, gone = self.w.folder("root-here"), self.w.path("root-deep-gone")
@@ -198,7 +198,7 @@ class TestRootsLeftOut(unittest.TestCase):
         self.assertEqual((rc, row["level"], row["hint"]), (0, "warn", MISSING_FIX), row)
         self.assertEqual(row["message"], "root 3 of 3 (.../root-deep-gone) isn't there" + LEFT_OUT % ("it", "its"))
         self.assertNotIn(gone, json.dumps(out))
-        self.assert_agrees(prof, "collect couldn't reach 1 of its roots")
+        self.assert_agrees(prof, "collect couldn't reach 1 of its folders")
 
     def test_a_later_root_that_cant_be_listed(self):
         if os.geteuid() == 0:
@@ -210,7 +210,7 @@ class TestRootsLeftOut(unittest.TestCase):
         self.assertEqual((rc, row["level"], row["hint"]), (0, "warn", DENIED_FIX), row)
         self.assertEqual(row["message"], "root 2 of 2 (.../root-shut) can't be listed" + LEFT_OUT % ("it", "its"))
         self.assertNotIn(shut, json.dumps(out))
-        self.assert_agrees(prof, "collect couldn't reach 1 of its roots")
+        self.assert_agrees(prof, "collect can't read 1 of its folders", "folder-denied")
 
     def test_one_missing_and_one_unlisted_give_both_fixes(self):
         if os.geteuid() == 0:

@@ -675,7 +675,11 @@ class MigrateChecks(object):
             self.assertEqual(rc, 0, err)
             self.assertIn("nothing to do", out)
             self.assertEqual(backups(home), names)
-            self.assertEqual(dump(index), after)
+            now = dump(index)                                    # the writer added the later tables, empty (EXTRA)
+            for k in [k for k in now if k.startswith("names_fts_")]:     # SQLite's own, of the word index `names_fts`
+                del now[k]
+            self.assertEqual({k: now.pop(k)[0] for k in set(now) - set(after)}, {k: 0 for k in schema.EXTRA})
+            self.assertEqual(now, after)
 
     def test_migrate_command_refusals(self):
         with state_home() as home:

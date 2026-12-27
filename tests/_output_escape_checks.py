@@ -508,10 +508,9 @@ class DerivedLineChecks(object):
         self.assertTrue(err.startswith("derived: /tmp/invented/st" + esc(0x202E) + "ate]0;window title"), err)
 
     def test_a_bad_deadline_is_escaped(self):
-        rc, out, err = run_main(D.main, ["apply", "--deadline", BAD_DEADLINE])
+        rc, out, err = run_main(D.main, ["apply", "--minutes", BAD_DEADLINE])     # argparse's own message
         self.assertEqual(rc, 2)
         escaped(self, err, (0x202E,))
-        self.assertTrue(err.startswith("derived: "), err)
 
     def test_status_json_writes_del_and_c1_as_escapes_and_keeps_every_character(self):
         st = {"kinds": {"pdf": {"current": {"tool": "conv" + MIXED, "tool_version": "1.0", "key": "0123456789ab"},

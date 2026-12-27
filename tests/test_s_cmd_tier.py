@@ -77,7 +77,7 @@ class World(object):
             e.pop(k, None)
         e.update(HOME=str(self.home), HAYFIND_HOME=str(self.state), HAYFIND_FAKE_MODELS="1",
                  HAYFIND_NO_AUTODEPLOY="1", HAYFIND_NO_LAUNCHD="1", PYTHONDONTWRITEBYTECODE="1",
-                 HAYFIND_FAKE_MEMSIZE_GB="16")                      # never this Mac's own memory
+                 HAYFIND_FAKE_MEMSIZE_GB="64")                      # not this Mac's own; every tier's model runs
         if profile is not None:
             e["HAYFIND_PROFILE"] = str(profile)
         e.update({k: str(v) for k, v in extra.items()})

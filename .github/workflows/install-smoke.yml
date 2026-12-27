@@ -1,11 +1,11 @@
 name: install-smoke
 
 # Installs a published release on GitHub's macOS runners the way the README tells a stranger to, and proves it
-# runs: `uv tool install` of the release's wheel, uv's PATH step (`uv tool update-shell`), `hayfind --version`
-# from a new login shell, then, in a temp home whose profile puts it on the exact tier (no model, no venv,
-# nothing downloaded), `hayfind setup --root`, `hayfind doctor --json` with no check failing, a collect of one
-# invented note (every document goes through gitleaks first) and an exact search that finds it. Nothing of this
-# checkout is installed or run: no job checks it out.
+# runs: `uv tool install` of the release's wheel or, in one job, of hayfind from PyPI, uv's PATH step (`uv tool
+# update-shell`), `hayfind --version` from a new login shell, then, in a temp home whose profile puts it on the exact
+# tier (no model, no venv, nothing downloaded), `hayfind setup --root`, `hayfind doctor --json` with no check failing,
+# a collect of one invented note (every document goes through gitleaks first) and an exact search that finds it.
+# Nothing of this checkout is installed or run: no job checks it out.
 #
 # pinned    gitleaks 8.30.1 from its release archive, checked against the SHA-256 test.yml pins, as the test
 #           jobs take it, and the uv they use
@@ -13,6 +13,9 @@ name: install-smoke
 #           so a new gitleaks that reports what hayfind can't read fails here, after a release, rather than on a
 #           user's Mac. It runs no test suite, so test.yml's rule that a suite job takes the pinned gitleaks
 #           doesn't apply to it.
+# pypi      the README's own lines: `brew install uv gitleaks poppler`, then `uv tool install --python 3.14 hayfind`,
+#           which gets PyPI's newest version. So it is for the newest release only, once pypi-publish.yml has put it
+#           there: before that, and for an older tag, the check of the version fails.
 #
 # Started by hand only, after a release: `gh workflow run install-smoke.yml -f tag=vX.Y.Z`. The token is
 # read-only and no stored secret is read. The tag reaches the shell only through env:, and nothing runs before
@@ -167,6 +170,91 @@ jobs:
       - name: Install the release's wheel
         run: |
           uv tool install --python 3.14 "https://github.com/RazorII/hayfind/releases/download/$TAG/hayfind-${TAG#v}-py3-none-any.whl"
+      - name: The PATH step, then the version from a new login shell
+        run: |
+          bin="$(uv tool dir --bin)"
+          uv="$(command -v uv)"
+          # A new Terminal window: zsh as a login shell, launchd's PATH, nothing of this job's environment.
+          fresh() { env -i HOME="$HOME" USER="$USER" LOGNAME="$USER" SHELL=/bin/zsh TERM=dumb PATH=/usr/bin:/bin:/usr/sbin:/sbin /bin/zsh -lic "$1" </dev/null; }
+          if fresh 'command -v hayfind' >/dev/null 2>&1; then echo "a new login shell finds hayfind before the PATH step"; fi
+          # The README's PATH step as such a window runs it: uv writes the line for the shell SHELL names, and
+          # writes nothing while the tool folder is on the PATH it runs with, so it gets the window's PATH.
+          env -i HOME="$HOME" USER="$USER" SHELL=/bin/zsh PATH=/usr/bin:/bin:/usr/sbin:/sbin UV_TOOL_BIN_DIR="$bin" "$uv" tool update-shell
+          out="$(fresh 'hayfind --version')" || true
+          printf '%s\n' "$out"
+          [ "$(printf '%s\n' "$out" | tail -n 1)" = "hayfind ${TAG#v}" ] || { echo "a new login shell doesn't run hayfind ${TAG#v}" >&2; exit 1; }
+          echo "$bin" >> "$GITHUB_PATH"
+      - name: Set up, check, collect and search in a temp home on the exact tier
+        env:
+          SMOKE: ${{ runner.temp }}/smoke
+        run: |
+          gitleaks="$(command -v gitleaks)"
+          echo "gitleaks $("$gitleaks" version) at $gitleaks"
+          mkdir -p "$SMOKE/home/.config/hayfind" "$SMOKE/notes"
+          chmod 700 "$SMOKE/home" "$SMOKE/home/.config" "$SMOKE/home/.config/hayfind"
+          # setup has no tier option: a profile that is there is kept, so this one puts setup on the exact tier
+          echo '{"contract": "profile", "contract_version": 1, "tier": "exact"}' > "$SMOKE/home/.config/hayfind/profile.json"
+          note="$SMOKE/notes/smoke-note.md"
+          printf '# Smoke note\n\nThe quillmarsh kettle sits on the third shelf of the pantry.\n' > "$note"
+          export HOME="$SMOKE/home" HAYFIND_NO_LAUNCHD=1
+          hayfind setup --root "$SMOKE/notes"
+          rc=0
+          hayfind doctor --json > "$SMOKE/doctor.json" || rc=$?
+          [ "$rc" = 0 ] || cat "$SMOKE/doctor.json"
+          /usr/bin/python3 - "$SMOKE/doctor.json" "$gitleaks" "$rc" <<'PY'
+          import json, sys
+          d = json.load(open(sys.argv[1], encoding="utf-8"))
+          rows = d.get("checks") or []
+          for r in rows:
+              if r.get("level") != "ok":
+                  print("%s %s: %s" % (r.get("level"), r.get("id"), (str(r.get("message")).splitlines() or [""])[0]))
+          failing = [str(r.get("id")) for r in rows if r.get("level") == "fail"]
+          if sys.argv[3] != "0" or d.get("ok") is not True or failing:
+              sys.exit("doctor exited %s, ok %r, failing: %s" % (sys.argv[3], d.get("ok"), ", ".join(failing) or "none"))
+          tool = [r for r in rows if r.get("id") == "tool.gitleaks"]
+          if [(r.get("level"), r.get("message")) for r in tool] != [("ok", sys.argv[2])]:
+              sys.exit("doctor's gitleaks isn't %s: %r" % (sys.argv[2], tool))
+          print("doctor: %d checks, none failing; gitleaks %s" % (len(rows), sys.argv[2]))
+          PY
+          hayfind collect --json
+          rc=0
+          hayfind search --exact --json quillmarsh > "$SMOKE/search.json" || rc=$?
+          [ "$rc" = 0 ] || cat "$SMOKE/search.json"
+          hayfind server stop || true
+          /usr/bin/python3 - "$SMOKE/search.json" "$SMOKE/notes" "$note" "$rc" <<'PY'
+          import json, os, sys
+          d = json.load(open(sys.argv[1], encoding="utf-8"))
+          # a file's path is kept relative to its root
+          found = [os.path.realpath(os.path.join(sys.argv[2], r["path"])) for r in d.get("results") or [] if r.get("path")]
+          if sys.argv[4] != "0" or d.get("mode_used") != "exact" or os.path.realpath(sys.argv[3]) not in found:
+              sys.exit("the exact search exited %s in mode %r and found %r" % (sys.argv[4], d.get("mode_used"), found))
+          print("the exact search found the note")
+          PY
+
+  pypi:
+    name: pypi (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: The tag
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "the tag input isn't a release tag (vX.Y.Z)" >&2; exit 1; }
+      - name: uv and the programs the collector runs, the README's first line
+        run: |
+          brew install uv gitleaks poppler
+          v="$(gitleaks version)"
+          echo "gitleaks $v from Homebrew"
+          pdftotext -v 2>&1 | head -n 1
+          [ "$v" = "$GITLEAKS_VERSION" ] || echo "::notice::Homebrew's gitleaks is $v, not the $GITLEAKS_VERSION the tests pin: this run is its check"
+      - name: Install hayfind from PyPI, the README's second line
+        run: |
+          uv tool install --python 3.14 hayfind
       - name: The PATH step, then the version from a new login shell
         run: |
           bin="$(uv tool dir --bin)"

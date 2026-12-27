@@ -13,10 +13,13 @@
   not as a pre-release, and checks it again; a rerun takes the release as it finds it. These are run here, in a
   scratch repository with stand-ins for the remote, GitHub's command line, pytest, the real-model gate and the
   Belebele benchmark: nothing here reaches the network, a real remote or a real model.
-* **The documents a stranger reads** are there (README, PRIVACY, SECURITY, CONTRIBUTING, SUPPORT, CLAUDE.md, LICENSE,
-  the benchmark page and the other-apps page) and say what they must: how to install (this release's wheel with uv,
-  the PATH step, then setup; never a checkout), the Full Disk Access choice, that nothing leaves the Mac, where to
-  report a vulnerability. Under HAYFIND_RELEASE_STRICT=1 (release.sh sets it) a left-over TBD, TODO or [pending]
+* **The documents a stranger reads** are there (README, PRIVACY, SECURITY, CONTRIBUTING, SUPPORT, AGENTS.md,
+  CLAUDE.md, LICENSE, the benchmark page and the other-apps page) and say what they must: how to install and upgrade
+  (from PyPI by name with uv, or this release's wheel, the PATH step, then setup; never a checkout), the same uv
+  lines and the same hosts wherever a document names one, the Full Disk Access choice, that nothing
+  leaves the Mac, where to report a vulnerability, the README's one row of badges under its title, the MCP one
+  leading to the section that introduces `hayfind mcp`, and CLAUDE.md only the import of AGENTS.md, which every
+  coding agent reads. Under HAYFIND_RELEASE_STRICT=1 (release.sh sets it) a left-over TBD, TODO or [pending]
   marker or a review mark in them fails, and so does the other-apps page's "Tested on" line while it still holds a
   placeholder for a version, a build or a date (X.Y.Z, build N, macOS X.Y, YYYY-MM-DD); without it each is a skip.
 
@@ -25,6 +28,7 @@ Runs in the venv suite only: a release is made with the full development environ
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -46,7 +50,7 @@ SCRIPT = ROOT / "scripts" / "release.sh"
 STRICT = os.environ.get("HAYFIND_RELEASE_STRICT") == "1"
 PUBLISHER = "RazorII"
 NOREPLY = "1577315+RazorII@users.noreply.github.com"
-DOCS = ("README.md", "PRIVACY.md", "SECURITY.md", "CONTRIBUTING.md", "SUPPORT.md", "CLAUDE.md", "LICENSE",
+DOCS = ("README.md", "PRIVACY.md", "SECURITY.md", "CONTRIBUTING.md", "SUPPORT.md", "AGENTS.md", "CLAUDE.md", "LICENSE",
         "THIRD-PARTY.md", "docs/benchmarks.md", "docs/other-apps.md")
 # A marker that says a document isn't finished: a word, the benchmark page's placeholder for a measured value, or a
 # review mark ("[to confirm in the acceptance run]", "[needs your OK]"), which is never part of an approved text.
@@ -722,6 +726,19 @@ class TestTheVersion(unittest.TestCase):
         self.assertEqual(json.loads(pj.read_text(encoding="utf-8")).get("version"), version)
 
 
+class TestTheCommands(unittest.TestCase):
+    def test_no_command_is_left_unfinished(self):
+        spec = importlib.util.spec_from_file_location("_newcommands", ROOT / "src" / "hayfind" / "newcommands.py")
+        mod = importlib.util.module_from_spec(spec)      # it imports nothing of the package
+        spec.loader.exec_module(mod)
+        left = sorted(mod.UNFINISHED)
+        if left:
+            what = "newcommands.UNFINISHED still lists %s" % ", ".join(left)
+            if STRICT:
+                self.fail(what)
+            self.skipTest("%s (a release fails on it)" % what)
+
+
 class TestTheDocuments(unittest.TestCase):
     def read(self, name):
         p = ROOT / name
@@ -742,8 +759,11 @@ class TestTheDocuments(unittest.TestCase):
                     self.skipTest("%s still says %s (a release fails on it)" % (name, marker))
 
     def test_the_other_apps_page_names_what_it_was_tested_on(self):
-        stamp = [ln for ln in self.read(OTHER_APPS).split("\n") if ln.startswith("Tested on ")]
+        # the one paragraph that says when each app was tested, whichever way it begins
+        stamp = [ln for ln in self.read(OTHER_APPS).split("\n") if re.search(r"\b[Tt]ested on (?:\d{4}-\d\d|YYYY)", ln)]
         self.assertEqual(len(stamp), 1, "%s has no single 'Tested on' line" % OTHER_APPS)
+        for app in ("hayfind", "Claude Desktop", "Osaurus", "Ollama"):
+            self.assertRegex(stamp[0], r"\b%s (?:\d|X)" % app, "the 'Tested on' line doesn't give %s's version" % app)
         left = [what for pattern, what in STAMP_PLACEHOLDERS if pattern.search(stamp[0])]
         if left:
             if STRICT:
@@ -762,6 +782,12 @@ class TestTheDocuments(unittest.TestCase):
         done = "Tested on hayfind 1.2.3, An App 4.5.6 and its phone app's build 78, on macOS 26.1, on 2026-01-02."
         self.assertEqual([w for p, w in STAMP_PLACEHOLDERS if p.search(done)], [])
 
+    def test_claude_md_only_imports_agents_md(self):
+        # Claude Code reads CLAUDE.md, and AGENTS.md beside it only through this import; other coding agents read
+        # AGENTS.md
+        self.assertEqual(self.read("CLAUDE.md"), "@AGENTS.md\n")
+        self.assertTrue(self.read("AGENTS.md").startswith("# AGENTS.md\n"))
+
     def test_the_licence_is_mit_by_the_publisher(self):
         text = self.read("LICENSE")
         self.assertIn("MIT License", text)
@@ -773,25 +799,116 @@ class TestTheDocuments(unittest.TestCase):
         for needed in ("hayfind setup", "Full Disk Access", "/bin/bash", "tier", "nothing leaves"):
             self.assertIn(needed.lower(), text.lower())
 
-    def test_the_readme_installs_this_releases_wheel_then_puts_it_on_the_path(self):
-        import _plugin_checks as P       # the README's install rule, kept with the plugin's checks
+    def test_the_readme_shows_one_row_of_badges_under_its_title(self):
+        import _doc_links_checks as D       # GitHub's anchors, as the link checks slug them
         text = self.read("README.md")
-        version = VERSION_LINE.findall(self.read("src/hayfind/__init__.py"))[0]
+        lines = text.split("\n")
+        self.assertTrue(lines[0].startswith("# "), "the README opens with its title")
+        row = lines[1]
+        self.assertEqual(re.findall(r"!\[([^\]]+)\]\(", row),
+                         ["release", "license", "test", "platform", "Agent Skills", "MCP"])
+        self.assertEqual(lines[2], "", "the badges are one row")
+        self.assertIn("[![test](%s/actions/workflows/test.yml/badge.svg)](%s/actions/workflows/test.yml)"
+                      % (REPO_URL, REPO_URL), row)
+        self.assertTrue((ROOT / ".github" / "workflows" / "test.yml").is_file())
+        # the MCP badge leads to the section that introduces `hayfind mcp`
+        anchors = re.findall(r"\]\(#([^)\s]+)\)", row)
+        self.assertEqual(len(anchors), 1)
+        sections = {D.slug(m.group(1)): m.group(2) for m in
+                    re.finditer(r"^## ([^\n]+)\n(.*?)(?=^## |\Z)", text, flags=re.S | re.M)}
+        self.assertIn(anchors[0], sections)
+        self.assertIn("`hayfind mcp` is the MCP server", sections[anchors[0]])
+
+    def version(self):
+        return VERSION_LINE.findall(self.read("src/hayfind/__init__.py"))[0]
+
+    def test_the_readme_installs_from_pypi_or_this_releases_wheel_then_puts_it_on_the_path(self):
+        import _plugin_checks as P       # the README's install rule, kept with the plugin's checks
+        text, version = self.read("README.md"), self.version()
         self.assertEqual(P.install_problems(text, version, "README.md"), [])
-        lines = P.fenced_lines(text)
-        self.assertIn("uv tool install --python 3.14 " + P.wheel_url(version), lines)
-        self.assertIn("uv tool update-shell", lines)                       # the PATH step
-        for needed in ("~/.local/bin", "PATH", "new Terminal window", "uv tool uninstall hayfind"):
+        lines = [re.sub(r"\s+#.*$", "", ln) for ln in P.fenced_lines(text)]
+        for line in P.uv_lines(version):              # Install's two ways, the PATH step, Upgrade's, the uninstall
+            self.assertEqual(lines.count(line), 1, line)
+        blocks = re.findall(r"^```\n(.*?)^```", text, flags=re.S | re.M)
+        self.assertIn("brew install uv gitleaks poppler\n%s\nuv tool update-shell\n~/.local/bin/hayfind setup\n"
+                      % P.BY_NAME, blocks)
+        for line in (P.MOVE_TO_PYPI, P.UPGRADE):      # setup --load all copies the code to where the jobs run it
+            self.assertIn("%s\nhayfind setup --load all\nhayfind doctor\n" % line, blocks)
+        for needed in ("~/.local/bin", "PATH", "new Terminal window"):
             self.assertIn(needed, text)
         for line in text.splitlines():                                    # the checkout route is CONTRIBUTING's
             self.assertNotIn("git clone", line)
             self.assertNotIn("src/hayfind/libexec/hayfind", line)
-        # what the README would fail on: the archive, another version, no --python 3.14
+
+    def test_the_readme_installs_in_no_other_way(self):
+        import _plugin_checks as P
+        text, version = self.read("README.md"), self.version()
         wheel = P.wheel_url(version)
-        for bad in (text.replace(wheel, "https://github.com/RazorII/hayfind/archive/refs/tags/v%s.tar.gz" % version),
-                    text.replace(wheel, P.wheel_url("9.9.9")),
-                    text.replace("--python 3.14 " + wheel, wheel)):
-            self.assertNotEqual(P.install_problems(bad, version, "README.md"), [])
+        bad = [(wheel, "https://github.com/RazorII/hayfind/archive/refs/tags/v%s.tar.gz" % version),
+               (wheel, "https://github.com/RazorII/hayfind/releases/latest/download/hayfind-%s-py3-none-any.whl" % version),
+               (wheel, P.wheel_url("9.9.9")), ("--python 3.14 " + wheel, wheel), (wheel, wheel + " --index https://x.test"),
+               (P.GOING_BACK, P.GOING_BACK.replace("0.1.6", "0.1.5"))]
+        for line in (P.BY_NAME, P.MOVE_TO_PYPI):
+            line += "\n"
+            bad += [(line, line.replace("hayfind\n", new + "\n")) for new in
+                    ("hayfind==0.1.5", "hayfind==" + version, "hayfind-mcp", "hayfind[store]", "hayfind@latest",
+                     "git+https://github.com/RazorII/hayfind")]
+            bad += [(line, line.replace(" --python 3.14", "")), (line, line.replace("3.14", "3.13")),
+                    (line, line.replace("install ", "install --index https://x.test ")),
+                    (line, line.replace("\n", " --index-url https://x.test\n"))]
+        for old, new in bad:
+            with self.subTest(new=new):
+                self.assertIn(old, text)
+                self.assertNotEqual(P.install_problems(text.replace(old, new), version, "README.md"), [])
+        # the lines by name alone aren't enough: release.sh wants the release's file named too
+        self.assertEqual(P.install_problems(text.replace(wheel, ""), version, "README.md")[0],
+                         "README.md has no pinned install")
+
+    def test_every_uv_tool_line_in_a_document_is_one_of_the_readmes(self):
+        import _plugin_checks as P
+        version = self.version()
+        found = sorted(p for p in list(ROOT.glob("*.md")) + list((ROOT / "docs").rglob("*.md"))
+                       + list((ROOT / "claude-plugin").rglob("*.md")) + list((ROOT / ".github").rglob("*.md"))
+                       + list((ROOT / ".github" / "ISSUE_TEMPLATE").glob("*.yml")))
+        for name in ("README.md", "PRIVACY.md", "SUPPORT.md", "docs/benchmarks.md", "claude-plugin/README.md",
+                     "claude-plugin/skills/hayfind/SKILL.md", ".github/ISSUE_TEMPLATE/1-bug.yml"):
+            self.assertIn(ROOT / name, found)
+        for p in found:
+            name = p.relative_to(ROOT).as_posix()
+            self.assertEqual(P.uv_tool_problems(p.read_text(encoding="utf-8"), version, name), [])
+        for form in ("Run `%s`.\n", "```\n%s\n```\n", "```sh\n%s   # again\n```\n", "Type %s\n", "    %s\n"):
+            for good in P.uv_lines(version):
+                self.assertEqual(P.uv_tool_problems(form % good, version, "a page"), [], form % good)
+            for bad in ("uv tool install hayfind", "uv tool upgrade hayfind==0.1.6", "uv tool upgrade --all hayfind",
+                        "uv tool install --python 3.14 hayfind-mcp", "uv tool install --force hayfind",
+                        "uv tool install --python 3.14 --index https://x.test hayfind",
+                        "uv tool install --python 3.14 " + P.wheel_url("9.9.9")):
+                with self.subTest(form % bad):
+                    self.assertEqual(P.uv_tool_problems(form % bad, version, "a page"),
+                                     ["a page gives a uv line the README doesn't: " + bad])
+        for words in ("Run `uv tool install`, as the README says.", "uv tool install, as the README says"):
+            self.assertEqual(P.uv_tool_problems(words, version, "a page"), [])
+
+    def test_the_documents_name_the_same_hosts_for_hayfinds_own_file(self):
+        import _plugin_checks as P
+        both = set(P.PYPI_HOSTS + P.RELEASE_HOSTS)
+        says = {"README.md": ("Only installing, upgrading and setting up download anything: ", ", and a Python 3.14 from"),
+                "PRIVACY.md": ("- **Installing and upgrading** (`uv tool install`, `uv tool upgrade`): ",
+                               " When your Mac has no Python 3.14"),
+                "claude-plugin/README.md": ("- Installing hayfind, as its README says: ",
+                                            " When the Mac has no Python 3.14")}
+        for name, (start, end) in says.items():
+            text = self.read(name)
+            self.assertEqual(P.hosts_between(text, start, end), both, name)
+            self.assertNotEqual(P.hosts_between(text.replace(P.PYPI_HOSTS[1], "files.x.test"), start, end), both, name)
+        readme = self.read("README.md")
+        self.assertEqual(P.hosts_between(readme, "uv gets hayfind from PyPI: ", " The same wheel is attached to the GitHub"),
+                         set(P.PYPI_HOSTS))
+        self.assertTrue(P.wheel_url(self.version()).startswith("https://%s/" % P.RELEASE_HOSTS[0]))
+        # SECURITY says where the file is, and SUPPORT leaves how to upgrade to the README
+        self.assertIn("Each release is on PyPI and attaches the same wheel, `hayfind-X.Y.Z-py3-none-any.whl`, to the "
+                      "GitHub release, whose page lists its SHA-256.", self.read("SECURITY.md"))
+        self.assertIn("as the README's [Upgrade](README.md#upgrade) says", self.read("SUPPORT.md"))
 
     def test_the_readme_gives_the_search_servers_idle_time_as_the_code_has_it(self):
         common = self.read("src/hayfind/common.py")
@@ -1202,6 +1319,18 @@ class TestThePins(Checks):
         for what, said, pins in cases:
             with self.subTest(what):
                 self.refused_with(said, **pins)
+
+    def test_the_lines_that_install_by_name_need_the_releases_wheel_beside_them(self):
+        by_name = README_TEXT.replace("Install:\n", "Install:\n\n    uv tool install --python 3.14 hayfind\n"
+                                      "    uv tool install --force --python 3.14 hayfind\n    uv tool upgrade hayfind\n")
+        r = Repo()
+        self.addCleanup(r.close)
+        r.write_pins("1.2.3", readme=by_name)
+        r.commit("installs from PyPI, or the release's file")
+        res = r.release()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.refused_with("README.md carries no install pinned to v1.2.3",
+                          readme=by_name.replace("    uv tool install --python 3.14 {wheel}\n", ""))
 
     def test_either_form_pins_the_release(self):
         r = Repo()

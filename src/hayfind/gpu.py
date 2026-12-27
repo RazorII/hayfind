@@ -57,8 +57,9 @@ def _gpu_dir():
     d = C.GPU_DIR
     if not d.is_dir():
         if not d.parent.is_dir():
-            raise FileNotFoundError("the GPU lock folder %s can't be made: %s doesn't exist; `hayfind setup` makes "
-                                    "the folder the profile's gpu.lock_dir names (unset: the state folder's run/)"
+            raise FileNotFoundError("the GPU lock folder %s can't be made: %s doesn't exist; "
+                                    "`hayfind setup --no-deploy` makes the folder the profile's gpu.lock_dir names "
+                                    "(unset: the state folder's run/)"
                                     % (d, d.parent))
         h = C.HOME.parts
         if d.parts[:len(h)] == h and ".." in d.parts[len(h):]:
@@ -190,8 +191,8 @@ class GpuLock:
         return self.fd is not None
 
     def acquire(self, wait_s, ask_yield=False, deadline=None, on_wait=None):
-        """Take the lock. wait_s: seconds to keep trying (0 = one try, None = no limit); a deadline (aware
-        datetime, in the index's zone if naive) also ends the wait. ask_yield (the server only): while a yielding role
+        """Take the lock. wait_s: seconds to keep trying (0 = one try, None = no limit); a deadline
+        (common.deadline_left) also ends the wait. ask_yield (the server only): while a yielding role
         holds the lock, write yield.request for it, once per holder. on_wait (embed run): called as
         on_wait(holder, waited_s) while this waits, holder being owner()'s record (None when no live label names
         one): once when the wait starts, at once when another labelled holder takes over, and every WAIT_SAY_S

@@ -22,7 +22,7 @@ from _derived_checks import C, D, PDF_TEXT, pdf_producer, files_reader, world, w
 
 def first_root():
     """The files reader's first root, as the temp tree set it."""
-    return Path(files_reader._root())
+    return Path(str(C.FIRST_ROOT))
 
 
 TWO_TEXT = "Bicycle chain care: degrease, rinse, dry, then one drop of oil on every roller."

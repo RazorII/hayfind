@@ -539,7 +539,7 @@ class TestSharerCleaning(unittest.TestCase):
                  "unknown key notify.<key> (ignored; keys nest: write notify.<key> as an object)"),
                 ("unknown key notify.smtp.porst (ignored)", "unknown key notify.smtp.<key> (ignored)"),
                 ("unknown key readers.%s (ignored)" % READER, "unknown key readers.plugin-1 (ignored)"),
-                ("unknown key pages.fetch_state (ignored)", "unknown key pages.fetch_state (ignored)"),
+                ("unknown key pages.fetch_state (ignored)", "unknown key pages.<key> (ignored)"),
                 ("hayfind: the profile can't be used: bad_value: sources.%s must be bool, not str" % WORD2,
                  "hayfind: the profile can't be used: bad_value: sources.<key> must be bool, not str"),
                 ("hayfind: the profile can't be used: bad_value: %s/p.json gives the key notify.%s twice in one "

@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -237,6 +238,19 @@ class TestWithoutACommitBeside(Base):
         self.assertEqual(out["file"]["index_gen"], out["final"])
         out = self.w.child("gc", bump=False)
         self.assertEqual(out["file"]["index_gen"], out["final"])
+
+    def test_the_file_says_what_was_counted_and_how_many_documents_wait(self):
+        db = sqlite3.connect(str(self.w.state / "index.db"))
+        self.addCleanup(db.close)
+        self.assertEqual(self.w.child("run", bump=False)["code"], 0)
+        last = db.execute("SELECT MAX(chunk_id) FROM chunks").fetchone()[0]
+        with db:
+            db.execute("UPDATE chunks SET text_hash='late-' || chunk_id WHERE chunk_id > ?", (last - 3,))
+        waits = db.execute("SELECT COUNT(DISTINCT doc_id) FROM chunks WHERE chunk_id > ?", (last - 3,)).fetchone()[0]
+        out = self.w.child("gc", bump=False)
+        self.assertGreater(waits, 1)
+        self.assertEqual((out["file"]["missing_docs"], out["file"]["last_chunk"]), (waits, last), out)
+        self.assertEqual(self.w.child("run", bump=False)["file"]["missing_docs"], 0)
 
     def test_write_coverage_without_gen_reads_it_at_write_time(self):
         self.assertEqual(self.w.child("run", bump=False)["code"], 0)

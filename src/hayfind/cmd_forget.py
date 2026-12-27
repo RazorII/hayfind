@@ -18,6 +18,7 @@ stdlib only; runs on /usr/bin/python3 3.9.
 from __future__ import annotations
 
 import json
+import sys
 
 from hayfind import common as C
 from hayfind.cli import EXIT_OK, EXIT_NONE, EXIT_NO_INDEX, EXIT_SERVER, EXIT_REFUSED, EXIT_USAGE, die, json_text
@@ -32,6 +33,8 @@ def cmd_forget(a):
         resp = client.request("forget", doc_id=a.doc)
     except client.ServerError as e:
         return die(EXIT_SERVER, str(e))
+    for text in resp.get("said") or ():                  # of a folder's move that this has ended (moving.py)
+        print(term_text(text), file=sys.stderr)
     if not resp.get("ok"):
         why = resp.get("error") or "the server refused"
         code = {"forbidden": EXIT_REFUSED, "busy": EXIT_REFUSED, "bad-request": EXIT_USAGE}.get(why, EXIT_SERVER)

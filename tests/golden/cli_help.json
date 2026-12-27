@@ -27,7 +27,15 @@
   "setup",
   "doctor",
   "history",
-  "mcp"
+  "mcp",
+  "config",
+  "locations",
+  "exclude",
+  "apps",
+  "schedule",
+  "pause",
+  "run",
+  "whats-new"
  ],
  "structure": {
   "": {
@@ -62,7 +70,7 @@
      "required": null,
      "action": "_SubParsersAction",
      "type": null,
-     "detail": "851a7de6c1a7"
+     "detail": "c9dce2aa8074"
     }
    ],
    "exclusive": [],
@@ -957,7 +965,7 @@
      "required": null,
      "action": "_SubParsersAction",
      "type": null,
-     "detail": "e8ca52daa02a"
+     "detail": "d56da625f857"
     }
    ],
    "exclusive": [],
@@ -1046,7 +1054,7 @@
      "required": false,
      "action": "_AppendAction",
      "type": null,
-     "detail": "ec8b78e86206"
+     "detail": "271c11da582d"
     },
     {
      "opts": [
@@ -1102,6 +1110,17 @@
      "action": "_StoreTrueAction",
      "type": null,
      "detail": "548d381e1f8f"
+    },
+    {
+     "opts": [
+      "--yes"
+     ],
+     "dest": "yes",
+     "nargs": "0",
+     "required": false,
+     "action": "_StoreTrueAction",
+     "type": null,
+     "detail": "c2eaf3a050e4"
     }
    ],
    "exclusive": [
@@ -1111,7 +1130,7 @@
      "optional"
     ]
    ],
-   "parser": "d0a08666677f"
+   "parser": "9b371e99be02"
   },
   "doctor": {
    "actions": [
@@ -1230,6 +1249,17 @@
      "detail": "5048a423d398"
     },
     {
+     "opts": [
+      "--setup"
+     ],
+     "dest": "setup_tools",
+     "nargs": "0",
+     "required": false,
+     "action": "_StoreTrueAction",
+     "type": null,
+     "detail": "47c6d27481a1"
+    },
+    {
      "opts": [],
      "dest": "mcp_cmd",
      "nargs": "'A...'",
@@ -1240,12 +1270,285 @@
     }
    ],
    "exclusive": [],
-   "parser": "634a7edb07ff"
+   "parser": "5d40446ed9a9"
+  },
+  "config": {
+   "actions": [
+    {
+     "opts": [
+      "-h",
+      "--help"
+     ],
+     "dest": "help",
+     "nargs": "0",
+     "required": false,
+     "action": "_HelpAction",
+     "type": null,
+     "detail": "55b6beedab3f"
+    },
+    {
+     "opts": [
+      "--advanced"
+     ],
+     "dest": "advanced",
+     "nargs": "0",
+     "required": false,
+     "action": "_StoreTrueAction",
+     "type": null,
+     "detail": "851a8f17cbb5"
+    },
+    {
+     "opts": [
+      "--json"
+     ],
+     "dest": "json",
+     "nargs": "0",
+     "required": false,
+     "action": "_StoreTrueAction",
+     "type": null,
+     "detail": "2a81e242e333"
+    },
+    {
+     "opts": [],
+     "dest": "config_cmd",
+     "nargs": "'A...'",
+     "required": null,
+     "action": "_SubParsersAction",
+     "type": null,
+     "detail": "eef8dbaefca0"
+    }
+   ],
+   "exclusive": [],
+   "parser": "f99e65448cd4"
+  },
+  "locations": {
+   "actions": [
+    {
+     "opts": [
+      "-h",
+      "--help"
+     ],
+     "dest": "help",
+     "nargs": "0",
+     "required": false,
+     "action": "_HelpAction",
+     "type": null,
+     "detail": "55b6beedab3f"
+    },
+    {
+     "opts": [],
+     "dest": "locations_cmd",
+     "nargs": "'A...'",
+     "required": null,
+     "action": "_SubParsersAction",
+     "type": null,
+     "detail": "85e0f4e35a9f"
+    }
+   ],
+   "exclusive": [],
+   "parser": "62cec24df889"
+  },
+  "exclude": {
+   "actions": [
+    {
+     "opts": [
+      "-h",
+      "--help"
+     ],
+     "dest": "help",
+     "nargs": "0",
+     "required": false,
+     "action": "_HelpAction",
+     "type": null,
+     "detail": "55b6beedab3f"
+    },
+    {
+     "opts": [],
+     "dest": "path",
+     "nargs": "'?'",
+     "required": null,
+     "action": "_StoreAction",
+     "type": "word",
+     "detail": "89c5a384f198"
+    },
+    {
+     "opts": [
+      "--name"
+     ],
+     "dest": "name",
+     "nargs": "None",
+     "required": false,
+     "action": "_StoreAction",
+     "type": "word",
+     "detail": "773f457ff36d"
+    },
+    {
+     "opts": [
+      "--plan"
+     ],
+     "dest": "plan",
+     "nargs": "0",
+     "required": false,
+     "action": "_StoreTrueAction",
+     "type": null,
+     "detail": "e4487af189e9"
+    },
+    {
+     "opts": [
+      "--apply"
+     ],
+     "dest": "apply",
+     "nargs": "0",
+     "required": false,
+     "action": "_StoreTrueAction",
+     "type": null,
+     "detail": "d56f0c9b1fac"
+    }
+   ],
+   "exclusive": [
+    [
+     "path",
+     "name",
+     "required"
+    ],
+    [
+     "plan",
+     "apply",
+     "optional"
+    ]
+   ],
+   "parser": "97da974558c7"
+  },
+  "apps": {
+   "actions": [
+    {
+     "opts": [
+      "-h",
+      "--help"
+     ],
+     "dest": "help",
+     "nargs": "0",
+     "required": false,
+     "action": "_HelpAction",
+     "type": null,
+     "detail": "55b6beedab3f"
+    },
+    {
+     "opts": [],
+     "dest": "apps_cmd",
+     "nargs": "'A...'",
+     "required": null,
+     "action": "_SubParsersAction",
+     "type": null,
+     "detail": "8a8aa2b58a1b"
+    }
+   ],
+   "exclusive": [],
+   "parser": "2cafdc420d96"
+  },
+  "schedule": {
+   "actions": [
+    {
+     "opts": [
+      "-h",
+      "--help"
+     ],
+     "dest": "help",
+     "nargs": "0",
+     "required": false,
+     "action": "_HelpAction",
+     "type": null,
+     "detail": "55b6beedab3f"
+    },
+    {
+     "opts": [],
+     "dest": "schedule_cmd",
+     "nargs": "'A...'",
+     "required": null,
+     "action": "_SubParsersAction",
+     "type": null,
+     "detail": "4dab13f4415f"
+    }
+   ],
+   "exclusive": [],
+   "parser": "6694c65a35c8"
+  },
+  "pause": {
+   "actions": [
+    {
+     "opts": [
+      "-h",
+      "--help"
+     ],
+     "dest": "help",
+     "nargs": "0",
+     "required": false,
+     "action": "_HelpAction",
+     "type": null,
+     "detail": "55b6beedab3f"
+    },
+    {
+     "opts": [],
+     "dest": "until",
+     "nargs": "'?'",
+     "required": null,
+     "action": "_StoreAction",
+     "type": "pause_for",
+     "detail": "74bbd5fb513c"
+    }
+   ],
+   "exclusive": [],
+   "parser": "9cfcaad1186f"
+  },
+  "run": {
+   "actions": [
+    {
+     "opts": [
+      "-h",
+      "--help"
+     ],
+     "dest": "help",
+     "nargs": "0",
+     "required": false,
+     "action": "_HelpAction",
+     "type": null,
+     "detail": "55b6beedab3f"
+    },
+    {
+     "opts": [],
+     "dest": "run_cmd",
+     "nargs": "'A...'",
+     "required": null,
+     "action": "_SubParsersAction",
+     "type": null,
+     "detail": "8e105882218a"
+    }
+   ],
+   "exclusive": [],
+   "parser": "c5e9501225f7"
+  },
+  "whats-new": {
+   "actions": [
+    {
+     "opts": [
+      "-h",
+      "--help"
+     ],
+     "dest": "help",
+     "nargs": "0",
+     "required": false,
+     "action": "_HelpAction",
+     "type": null,
+     "detail": "55b6beedab3f"
+    }
+   ],
+   "exclusive": [],
+   "parser": "b308e4933b6a"
   }
  },
  "help": {
   "3.9": {
-   "": "964bbe110e21",
+   "": "6d43ee7aa01e",
    "search": "8ee5050d3977",
    "mark": "2060456ab4f8",
    "show": "933fa1413a06",
@@ -1266,15 +1569,23 @@
    "jobmeta": "d07f937016da",
    "migrate": "50b6ba845a55",
    "profile": "69610e16552c",
-   "models": "683cc816f9d4",
+   "models": "8cf382a9fbe6",
    "forget": "68c45d13dc66",
-   "setup": "3a5fcdaba285",
+   "setup": "dce4faba98ee",
    "doctor": "b1ebb7beab65",
    "history": "f3a337741cae",
-   "mcp": "d7cc66d45385"
+   "mcp": "1fbc87ca84e4",
+   "config": "adf22b7615ca",
+   "locations": "16adbc68b013",
+   "exclude": "c9e151ca8d52",
+   "apps": "18338a9c4529",
+   "schedule": "fccf7580c6c3",
+   "pause": "2ee28cfe267e",
+   "run": "6c7d6617cba9",
+   "whats-new": "a8a0322bd084"
   },
   "3.14": {
-   "": "f810f01bc3eb",
+   "": "0a09fc40f4b8",
    "search": "1fe380561ff8",
    "mark": "1cff3c544522",
    "show": "6a53929dfe47",
@@ -1295,12 +1606,20 @@
    "jobmeta": "ee3bda805b3b",
    "migrate": "4a1d60176e2d",
    "profile": "4ab6bd1f8bc9",
-   "models": "9781f75358d8",
+   "models": "6f555f5433a3",
    "forget": "c90564534efd",
-   "setup": "320ffd664cfa",
+   "setup": "1c109e8a6972",
    "doctor": "b6a2ddbf7acf",
    "history": "820c903d64f3",
-   "mcp": "26c7aae5d557"
+   "mcp": "7f711d12b096",
+   "config": "f1350302f654",
+   "locations": "776b60cc12f4",
+   "exclude": "ae15789e9326",
+   "apps": "00f0fc9fc8f4",
+   "schedule": "71953bdc675f",
+   "pause": "cd86dc9ff319",
+   "run": "1cb226a0fbe8",
+   "whats-new": "678137104076"
   }
  }
 }

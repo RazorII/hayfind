@@ -855,13 +855,10 @@ class SchedulerChecks(object):
         self.assertEqual((res["state"], res["main_model"]), ("heavy", "main"))
         self.assertIn("tiers.select failed (ValueError)", res["detail"])
 
-    def test_the_rederive_deadline_stays_on_the_day(self):
-        self.assertEqual(SC._until("10:00", 20), "10:20")
-        self.assertEqual(SC._until("23:50", 20), "23:59")
-        self.assertEqual(SC._until("23:59", 20), "23:59")
-        res = self.tick(self.fakes(HAYFIND_FAKE_NOW="12:45"))
-        self.assertEqual((res["rederive_until"], res["rederive_limit"]),
-                         ("13:05", SC.REDERIVE["limit"]))
+    def test_the_rederive_gets_minutes_and_no_time_of_day(self):
+        for now in ("12:45", "22:50", "23:59", "00:05"):
+            res = self.tick(self.fakes(HAYFIND_FAKE_NOW=now))
+            self.assertEqual((res["rederive_minutes"], res["rederive_limit"]), (20, SC.REDERIVE["limit"]))
 
     def test_importing_it_loads_only_the_profile_module(self):
         code = ("import json, sys\nsys.path.insert(0, sys.argv[1])\nbefore = set(sys.modules)\n"

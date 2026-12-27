@@ -663,6 +663,9 @@ class TestRows(SharerCase):
                 ("%s: DENYLIST_EXTRA['CREDENTIAL_PATHS'] entry 'krindle' must start with / or ~/ (a relative path "
                  "names no place)" % p, "<path>: DENYLIST_EXTRA['CREDENTIAL_PATHS'] entry '<value>' must start with / "
                                         "or ~/ (a relative path names no place)"),
+                ("%s: DENYLIST_EXTRA['CREDENTIAL_PATHS'] entry '/.vol/1/2/krindle' begins with a prefix of macOS's own: "
+                 "write the place's usual path" % p, "<path>: DENYLIST_EXTRA['CREDENTIAL_PATHS'] entry '<value>' begins "
+                                                     "with a prefix of macOS's own: write the place's usual path"),
                 ("%s: DENYLIST_EXTRA must be a dict" % p, "<path>: DENYLIST_EXTRA must be a dict"),
                 ("the %s way" % FOLDER, "<text>")):
             self.row("deny_lists", head + raw, head + want)
@@ -687,9 +690,9 @@ class TestRows(SharerCase):
                 ("not probed: the deny-lists can't be put together, so collect reads nothing (see deny_lists) (needs "
                  "no permission)", "not probed: the deny-lists can't be put together, so collect reads nothing (see "
                                    "deny_lists) (needs no permission)"),
-                ("no folder the profile lists under roots is there, so every collect fails until it is fixed (needs no "
-                 "permission)", "no folder the profile lists under roots is there, so every collect fails until it is "
-                                "fixed (needs no permission)"),
+                ("none of your folders is there, so every collect fails until it is fixed "
+                 "(needs no permission)", "none of your folders is there, so every collect "
+                                          "fails until it is fixed (needs no permission)"),
                 ("%s is gone, so every collect fails until it is fixed (needs no permission)" % FOLDER,
                  "<text> (needs no permission)")):
             self.row("reader." + READER, raw, want)

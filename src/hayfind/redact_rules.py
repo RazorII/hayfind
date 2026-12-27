@@ -19,7 +19,9 @@ characters where they allow any: it allows a placeholder whole (admin:x, admin:c
 $USER:$PASS, <user>:<password>) and reports a token of 20 characters or more in the user part whatever
 the password. gitleaks still runs curl-auth-user, and an ls-curl-user finding inside one of its
 findings is dropped (redact._drop_twins): what curl-auth-user catches is redacted and counted as it
-was, and ls-curl-user marks and counts only what curl-auth-user lets through. ls-url-userinfo reports
+was, and ls-curl-user marks and counts only what curl-auth-user lets through. That holds within one
+reading of a text: where each rule finds the password on another reading, both are named, and it's
+redacted once. ls-url-userinfo reports
 the password in any URL's user:password@ part, which none of gitleaks' rules reads but
 sidekiq-sensitive-url, for one host, and redact.redact_url takes out of a link but never out of chunk
 text. Its allowlist takes a placeholder password whole (password, your_password, changeme, x,

@@ -26,8 +26,9 @@
   --version                      prints `hayfind X.Y.Z` on one line and exits 0, before anything is deployed or
                                  run, and also when the profile can't be used
 
-With a profile it can't use (one written for a newer hayfind, say), only --version and doctor run (doctor reports
-the profile as a failed check); every other command, --help too, stops with the reason (exit 1).
+With a profile it can't use (one written for a newer hayfind, say), only --version, doctor, `config undo` and
+`config history` run (doctor reports the profile as a failed check); every other command, --help too, stops with the
+reason (exit 1).
 
 Exit codes: 0 results / done · 1 no results · 2 usage · 3 index missing · 4 server failed · 5 refused.
 
@@ -66,6 +67,8 @@ COMMAND_MODULES = (
     "hayfind.cmd_setup",
     "hayfind.cmd_history",
     "hayfind.cmd_mcp",
+    "hayfind.cmd_config",
+    "hayfind.cmd_daily",
 )
 
 
@@ -185,44 +188,13 @@ def maybe_autodeploy(cmd):
                 return                                   # the deployed copy
         except OSError:
             pass
-        import re
         import time
-        from hayfind import __version__
-
-        def order(v):
-            """A sort key in PEP 440's order for the forms above, or None for anything else."""
-            m = re.match(r"(\d+(?:\.\d+)*)(?:(a|b|rc)(\d+))?(?:\.post(\d+))?(?:\.dev(\d+))?\Z", v)
-            if m is None:
-                return None
-            release = [int(x) for x in m.group(1).split(".")]
-            while len(release) > 1 and release[-1] == 0:
-                release.pop()                            # 1.0 is 1.0.0
-            if m.group(2):
-                pre = (("a", "b", "rc").index(m.group(2)), int(m.group(3)))
-            elif m.group(5) is not None and m.group(4) is None:
-                pre = (-1, 0)                            # 1.0.dev1 comes before 1.0a1
-            else:
-                pre = (3, 0)                             # a release comes after its pre-releases
-            post = -1 if m.group(4) is None else int(m.group(4))
-            dev = float("inf") if m.group(5) is None else int(m.group(5))
-            return (tuple(release), pre, post, dev)
-
-        mine = order(__version__)
+        from hayfind import __version__, whats_new
+        mine = whats_new.order(__version__)
         if mine is None:
             return                                       # this version can't be ordered against another
-        try:
-            with open(str(C.P.code / "hayfind" / "__init__.py"), encoding="utf-8") as f:
-                lines = f.read(1 << 16).splitlines()
-        except (OSError, ValueError):                    # no deployed copy (below), or one that can't be read
-            lines = []
-        deployed = None
-        for ln in lines:
-            key, eq, value = ln.strip().partition("=")
-            if eq and key.strip() == "__version__":
-                s = value.split("#", 1)[0].strip()
-                if len(s) > 1 and s[0] == s[-1] and s[0] in "\"'":
-                    deployed = order(s[1:-1])
-                break
+        there = whats_new.version_in(str(C.P.code))      # None: no deployed copy (below), or one that can't be read
+        deployed = whats_new.order(there) if there else None
         if deployed is not None and deployed >= mine:
             return                                       # this version or a newer one is deployed
     if not C.P.code.exists():
@@ -268,7 +240,11 @@ def exec_venv(name, args):
 
 def passthrough(modname, rest):
     mod = importlib.import_module(modname)
-    rc = mod.main(list(rest))
+    try:
+        rc = mod.main(list(rest))
+    except Exception as e:                                # noqa: BLE001
+        C.print_error(e)                                  # the job logs it: without a value that sqlite repeats
+        return 1
     return rc if isinstance(rc, int) else EXIT_OK
 
 # ------------------------------------------------------------------ argument parsing
@@ -324,7 +300,14 @@ def main(argv=None):
         if argv[:1] == ["doctor"]:                       # doctor reports the profile as a failed check
             from hayfind import doctor
             return doctor.main(argv[1:])
+        if argv[:1] == ["config"] and argv[1:2] in (["undo"], ["history"]):
+            from hayfind import newcommands              # they show and put back a profile that can be used, so
+            a = newcommands.every_parser("config").parse_args(argv)      # neither they nor this import common
+            return newcommands.run(a)
         raise PROFILE_ERROR
+    if argv and argv[0] not in ("setup", "doctor", "mcp"):   # setup does it itself, doctor writes nothing, and an app
+        from hayfind import whats_new                    # that starts mcp waits for it
+        whats_new.note()                                 # before a deploy takes out the copy that says what was here
     # Pass-through commands keep their own flags (argparse would eat -h and friends).
     if argv and argv[0] in ("collect", "pages", "report"):
         maybe_autodeploy(argv[0])
@@ -339,6 +322,10 @@ def main(argv=None):
         if not rest or rest[0] != "run":
             rest = ["run"] + rest
         return exec_venv("replay", rest)
+    from hayfind import newcommands
+    rc = newcommands.answer(argv)                        # a command that isn't built yet: said before anything runs
+    if rc is not None:
+        return rc
     handlers = {}
     a = parser(handlers).parse_args(argv)
     if not a.cmd:
@@ -346,7 +333,30 @@ def main(argv=None):
         return EXIT_USAGE
     maybe_autodeploy(a.cmd)
     fn = handlers[a.cmd]
-    return fn(a)
+    rc = fn(a)
+    if a.cmd in ("status", "search") and not getattr(a, "json", False) and not _front_end(a):
+        whats_new_line()
+    return rc
+
+
+def _front_end(a):
+    """Does the call say that a front end or Claude asks, not a person?"""
+    return bool(getattr(a, "asker", None) or os.environ.get("HAYFIND_ASKER") or
+                getattr(a, "initiator", None) == "claude")
+
+
+def whats_new_line():
+    """After an upgrade, one line on stderr under what `status` or a search printed, until somebody has seen what's new.
+    Only for a person: with stdout and stderr both a terminal."""
+    try:
+        if sys.stdout.isatty() and sys.stderr.isatty():
+            from hayfind import whats_new
+            text = whats_new.line()
+            if text:
+                sys.stdout.flush()
+                sys.stderr.write("\n%s\n" % text)
+    except (AttributeError, OSError, ValueError, KeyboardInterrupt):    # the command has done its work already
+        pass
 
 
 if __name__ == "__main__":

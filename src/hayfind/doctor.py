@@ -7,12 +7,14 @@
     --share runs the same checks and prints them cleaned for a public issue (Sharer, below), then a summary of
     the alerts the event logs hold (alert_summary) and, when there are any, the names it kept as they are (a
     plug-in named like one of doctor's own words); with --json, {"ok", "version", "share", "checks", "alerts",
-    "kept_names", "left_out_lines"}. The exit codes stay the same. Its checks run with stdout and stderr on a
-    drain (_Drain): nothing a plug-in, a program it starts or Python about one writes while they import, parse
-    and probe the plug-ins is shown, only how many lines were left out (a line after doctor's verdict when there
-    were any, and left_out_lines); the report is printed from doctor's own cleaned values (share_report), and
-    stdout and stderr stay closed off to the end of the process. A check that stops on an error (a plug-in's
-    SystemExit) keeps the rows before it and adds a failing `doctor` row, so the exit is 3
+    "kept_names", "left_out_lines"}. With a profile that has `locations`, `hayfind config`'s page follows the
+    alerts ("page" in the JSON) with its folders and patterns numbered, not named (share_page). The exit codes
+    stay the same. Its checks run with stdout and stderr on a drain (_Drain): nothing a plug-in, a program it
+    starts or Python about one writes while they import, parse and probe the plug-ins is shown, only how many lines
+    were left out (a line after doctor's verdict when there were any, and left_out_lines); the report is printed
+    from doctor's own cleaned values (share_report), and stdout and stderr stay closed off to the end of the
+    process. A check that stops on an error (a plug-in's SystemExit) keeps the rows before it and adds a failing
+    `doctor` row, so the exit is 3
 
 It writes nothing and opens no network connection: the event lines a reader's probe would log are kept in
 memory, and the index is read without writing its files (read_index, which names one race it leaves). Each
@@ -78,9 +80,14 @@ check is one line: its level (ok, info, warn or fail), an id, what it found and,
                   source than this process, the row adds it: denied there, or missing where collect's rule counts the
                   source as required, warns with the fix for that, and a source denied only here is ok when the job's
                   collect read it.
-                  While deny_lists fails, no reader is probed: each one switched on warns "not probed"
+                  While deny_lists fails, no reader is probed: each one switched on warns "not probed". So does each of
+                  hayfind's own while the drive of one of the profile's folders doesn't answer, since each one's probe
+                  would wait for it
+  folders         a folder the profile lists that hayfind never reads, can't judge or leaves out to no effect, those
+                  left out that aren't there any more, and each one whose drive doesn't answer: warn (check_folders)
   index_read      info, only when the index has rows in its write-ahead log (index.db-wal) that doctor can't
                   read without writing the index's files: the zone and reader checks may miss the newest rows
+  job.count       only when the one-shot job that counts files is still there an hour after it was started
   job.<kind>      the three launchd jobs: plist installed, its interpreter, script and logs as they must be,
                   HAYFIND_HOME, HAYFIND_PROFILE, HF_HOME and HF_HUB_CACHE as setup would write them now, loaded.
                   The server job fails when its interpreter or its program (hayfind-run) doesn't exist (launchd
@@ -91,6 +98,14 @@ check is one line: its level (ok, info, warn or fail), an id, what it found and,
                   through), or lists though setup's last --load recorded it as failed, warns; the server job listed
                   while a direct server of this state folder holds run/server.lock fails (launchd's server leaves
                   at once, so every search through it fails)
+  search          one exact search, sent to the running search server as a person's is but unlogged, for a word doctor
+                  takes from a document every search may show (search_check). ok when that document comes back; fail
+                  when it doesn't though the index still finds it, when the index is damaged and when the disk is
+                  full; warn when the index holds nothing a search may show, and when the server runs but gives no
+                  usable answer, with the reason. The row never says which word or which document. Doctor starts no
+                  server: when none is running, an info row says that the search wasn't checked, unless the job.server
+                  row says already why none runs. No row when doctor finds no word it can ask for, when the index is
+                  locked or its newest rows can't be read, and when the profile can't be read
   launchd_proof   how to prove the /bin/bash Full Disk Access grant from launchd (never from a terminal)
   telemetry       onnxruntime's telemetry folder in ~/Library/Application Support: ok when there is none; info when
                   another app made it (hayfind's venv holds no onnxruntime, or nothing in the folder is newer than
@@ -107,9 +122,12 @@ import argparse
 import ast
 import builtins
 import collections
+import contextlib
+import dataclasses
 import datetime as dt
 import fcntl
 import hashlib
+import io
 import json
 import os
 import platform
@@ -118,12 +136,14 @@ import re
 import sqlite3
 import sys
 import threading
+import time
 import unicodedata
 from pathlib import Path
 
 from hayfind import config
 from hayfind import labels
 from hayfind import setup as S
+from hayfind import statefolder as SF
 
 EXIT_OK, EXIT_USAGE, EXIT_BLOCKED = 0, 2, 3
 LEVELS = ("ok", "info", "warn", "fail")
@@ -184,15 +204,15 @@ def check_python(rep):
 def check_state(rep, state, env):
     """The state folder: there, in no synced or protected folder and no home folder, short enough socket paths,
     excluded from Time Machine."""
-    bad = S.state_place_problem(state, env)
+    bad, setup = S.state_place_problem(state, env), SF.setup_command(env)
     if bad and bad[0] == "state_synced":
         rep.add("fail", "state_synced", bad[1],
-                "move it outside every synced folder and point HAYFIND_HOME at it, then run `hayfind setup`")
+                "move it outside every synced folder and point HAYFIND_HOME at it, then run `%s`" % setup)
     else:
         rep.add("ok", "state_synced", "the state folder is in no synced folder")
     if bad and bad[0] == "state_place":
         rep.add("fail", "state_place", bad[1],
-                "give it a folder of its own, such as ~/.hayfind, point HAYFIND_HOME at it, then run `hayfind setup`")
+                "give it a folder of its own, such as ~/.hayfind, point HAYFIND_HOME at it, then run `%s`" % setup)
     elif not bad:
         rep.add("ok", "state_place", "the state folder is in no protected folder and holds no home folder")
     n = max(len(os.fsencode(p)) for p in S.socket_paths(state))
@@ -202,7 +222,7 @@ def check_state(rep, state, env):
     else:
         rep.add("ok", "socket_path", "the socket paths are %d bytes at most (limit %d)" % (n, S.SOCKET_MAX))
     if not os.path.isdir(state):
-        rep.add("fail", "state", "the state folder %s doesn't exist" % state, "run `hayfind setup`")
+        rep.add("fail", "state", "the state folder %s doesn't exist" % state, "run `%s`" % setup)
         return False
     rep.add("ok", "state", "state folder %s" % state)
     try:
@@ -215,7 +235,7 @@ def check_state(rep, state, env):
         rep.add("ok", "time_machine", "the state folder is excluded from Time Machine")
     else:
         rep.add("warn", "time_machine", "the state folder isn't excluded from Time Machine, and it holds the "
-                "text of what it indexes", "run `hayfind setup` (it adds the exclusion)")
+                "text of what it indexes", "run `%s` (it adds the exclusion)" % setup)
     return True
 
 
@@ -341,6 +361,120 @@ def check_profile(rep, prof):
     rep.add("ok", "profile", "profile %s" % src)
     for w in prof.warnings:
         rep.add("warn", "profile", w)
+    if prof.given("locations") is not None:
+        for key in ("roots", "exclude.paths"):
+            if prof.given(key):
+                rep.add("warn", "profile", OLD_KEY % key)
+
+
+# An old key of the profile's beside `locations`.
+OLD_KEY = ("`%s` is still in your profile beside `locations`. It can only leave things out now. To index a folder, use "
+           "`hayfind locations add`")
+# What the rules say of a folder the profile asks for (locations.Rules.problems), and what to do; each names the folder.
+# Sharer.row cleans them by FOLDER_FORMS.
+FOLDER_TEXTS = {
+    "denied": ("hayfind never reads {PATH}, and no setting changes that.", "take it out of your folders"),
+    "own_folder": ("hayfind never reads {PATH}, and no setting changes that.", "take it out of your folders"),
+    "file_row": ("{PATH} is a file, and hayfind indexes folders. To index this file, add the folder it's in: "
+                 "{FOLDER}. A single file can only be left out.", None),
+    "marker": ("There's a file named {NAME} in {FOLDER}, so {PATH} stays left out.",
+               "remove that file to have the folder read"),
+    # Every file no other row covers might lie in the folder that can't be looked at, so none of them is judged.
+    "cant_tell": ("hayfind can't look at {PATH} now: {REASON}. Until it can, files that no other of your folders "
+                  "covers are neither read nor removed", None),
+}
+# A left-out place written through one the guard never looks in: a link there can't be followed to what it leads to.
+LEAVES_NOTHING_OUT = ("{PATH} leaves nothing out: hayfind never looks in there. Name the folder itself.", None)
+# A folder of the list whose drive doesn't answer: its row says profile_store.NO_ANSWER, and both kinds of row have the
+# step. Sharer.row cleans the first by FOLDER_FORMS, the second is in READER_HEADS.
+SILENT_STEP = "run `hayfind doctor` again when the drive answers, or after you've ejected it"
+NOT_PROBED_SILENT = "not probed: the drive of one of your folders isn't answering"
+
+
+def _named_for_nothing(p, G):
+    """True when the left-out place of the Problem `p` is one the guard doesn't look in, so that what a link there
+    leads to isn't left out. Not a credential store itself, or a file or folder whose name alone is never read
+    (.aws, safe.kdbx), which stays out whether it's named or not, nor an
+    older profile's entry in one of macOS's own spellings, which leaves its place out while that is there."""
+    from hayfind import denylist
+    path = p.row.path
+    return (p.rule == "denied" and not p.row.index and denylist.system_prefix(path) is None
+            and not G._secret_name(os.path.basename(path), False)
+            and G.folded(path) not in {G.folded(c) for c in G.CRED_PATHS})
+
+
+class _FolderList(str):
+    """A row's message that names several folders in one line, words(folders, how each is written), and the folders one
+    by one, so that --share cleans each by itself (Sharer.row)."""
+    def __new__(cls, words, folders):
+        from hayfind import overview
+        self = str.__new__(cls, words(folders, overview.shown))
+        self.words, self.folders = words, tuple(folders)
+        return self
+
+
+def check_folders(rep, C):
+    """A row for each folder the profile asks for that the rules don't read or can't judge, for each it leaves out to
+    no effect, and one for those left out that aren't there any more (a renamed one is indexed again); none when all
+    is well. A folder that is missing, or that macOS denies, is the files reader's row
+    (check_readers). Every folder is asked about first, with a limit (profile_store.Looks): one whose drive doesn't
+    answer has a row that says so, and the others are judged without it. Returns whether there is one."""
+    from hayfind import overview, profile_store
+    silent = []
+    try:
+        s = C.rules(disk=False).s
+        silent = [p for p, there in profile_store.Looks().folders(s).items() if there is None]
+        rules = overview.without(s, silent) if silent else C.rules()
+        problems = rules.problems()
+    except Exception as e:                              # noqa: BLE001 (the other checks still run)
+        rep.add("warn", "folders", "the profile's folders couldn't be checked: %s" % type(e).__name__)
+        return bool(silent)
+    for path in silent:
+        rep.add("warn", "folders", profile_store.NO_ANSWER % path, SILENT_STEP)
+    for p in problems:
+        if _named_for_nothing(p, rules.G):
+            text, fix = LEAVES_NOTHING_OUT
+        elif p.rule not in FOLDER_TEXTS or (rules.old if p.rule == "cant_tell" else not p.row.index):
+            continue
+        else:
+            text, fix = FOLDER_TEXTS[p.rule]
+        for k, v in (("NAME", C.SETTINGS.get("exclude.marker_file")), ("REASON", p.reason), ("FOLDER", p.folder),
+                     ("PATH", p.row.path)):
+            text = text.replace("{%s}" % k, str(v))
+        rep.add("warn", "folders", text, fix)
+    if not rules.old:
+        gone = overview.left_out_gone(rules)
+        if gone:
+            rep.add("warn", "folders", _FolderList(overview.gone_words, gone))
+    return bool(silent)
+
+
+def _not_looked_words(paths, name):
+    """The row about left-out folders whose links no run could follow yet."""
+    return ("left out, but no index run could look there yet: %s. It may be a link to another folder, so until a run has "
+            "looked, hayfind finds no files by name, shows none that a document mentions, and gives an app no link to a "
+            "file it asks for" % ", ".join(name(p) for p in paths))
+
+
+NOT_LOOKED_STEP = ("if it's on a drive, connect that, and if macOS doesn't let hayfind look there, allow it; then run "
+                   "`hayfind collect`")
+
+
+def check_looked(rep, C, index_db):
+    """A row for the left-out folders that the last run of the index job couldn't look at, or that are newer than it:
+    while there is one, no file is named beside the results (locations.Rules, NOT_LOOKED). Returns whether the index
+    read may have missed rows, and then says nothing."""
+    from hayfind import file_links, locations
+    try:
+        leads, lag = _with_index(index_db, lambda db: file_links.leads(db) if db is not None else None)
+        s = C.rules(disk=False).s
+    except Exception:                                   # noqa: BLE001 (the index's and the folders' own checks say so)
+        return False
+    out = s.exclude if s.rows is None else [r.path for r in s.rows if r.index is False]
+    new = locations.unlooked(out, leads) if leads is not None and not lag else ()
+    if new:
+        rep.add("warn", "folders", _FolderList(_not_looked_words, new), NOT_LOOKED_STEP)
+    return lag
 
 
 def check_reranker(rep, prof):
@@ -391,10 +525,10 @@ def check_gpu_lock(rep, C, env):
         where, fix = "HAYFIND_GPU_DIR, a test hook", "make it, or unset HAYFIND_GPU_DIR"
     elif C.SETTINGS.get("gpu.lock_dir"):
         where = "the profile's gpu.lock_dir"
-        fix = ("run `hayfind setup`, which makes it (0700, with its parents) and checks it, or name a folder of your "
-               "own in gpu.lock_dir")
+        fix = ("run `%s`, which makes it (0700, with its parents) and checks it, or name a folder of your own in "
+               "gpu.lock_dir" % SF.setup_command(env))
     else:
-        where, fix = "the state folder's run/, as gpu.lock_dir is unset", "run `hayfind setup`"
+        where, fix = "the state folder's run/, as gpu.lock_dir is unset", "run `%s`" % SF.setup_command(env)
     why, stops, own_fix = gpu_lock_problem(folder)
     fix = own_fix or fix
     if why is None:
@@ -419,55 +553,7 @@ def _offset(zone_name, when=None):
     return (when or dt.datetime.now(dt.timezone.utc)).astimezone(z).utcoffset()
 
 
-WAL_HEADER = 32               # bytes: a -wal no longer than its header holds no row
-
-
-class _Unopened(object):
-    """An index doctor can't open, handed to the checks in its place: every query raises, as an unreadable
-    index's would, so collect's rule says "unknown" for it only where the rule reads the index."""
-
-    def execute(self, *args):
-        raise sqlite3.OperationalError("the index can't be opened")
-
-    def close(self):
-        pass
-
-
-def read_index(path):
-    """(a connection that reads the index at `path`, whether rows still in its write-ahead log may be missing from
-    what it reads), or (None, False) when there is no index. It writes none of the index's files and takes no lock
-    the index job waits on. Rows a writer has committed but not yet checkpointed are in the -wal, and a reader sees
-    them through the -shm the writer keeps: so when the -wal and the -shm are both there it opens the index
-    read-only with the -shm read-only too (mode=ro&readonly_shm=1), which reads them as any reader does, holding a
-    reader's shared lock for its query alone (a writer goes on writing; a checkpoint at that instant waits that
-    query out) and writing nothing. Any other way would write: a plain or mode=ro open writes the -shm (and makes
-    one that is missing), and readonly_shm without a -wal makes one. Otherwise it opens the index immutable, which
-    reads the main file alone: that is the whole index when no -wal holds a row, and with a -wal that holds rows but
-    no -shm beside it (a writer stopped and its -shm lost), or one the read-only open couldn't read, the second
-    answer is True. An index that can't be opened at all is _Unopened. One window is left: should a writer's last
-    close take the -wal and the -shm away between the check and the open, the venv's SQLite (not Apple's) makes an
-    empty -wal as its open fails, which every reader and writer takes for no log."""
-    if not os.path.isfile(path):
-        return None, False
-    uri = Path(os.path.abspath(path)).as_uri()
-    try:
-        wal = os.stat(path + "-wal").st_size
-    except OSError:
-        wal = None
-    if wal is not None and os.path.exists(path + "-shm"):
-        db = None
-        try:
-            db = sqlite3.connect(uri + "?mode=ro&readonly_shm=1", uri=True, timeout=2)
-            db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchall()
-            return db, False
-        except sqlite3.Error:
-            if db is not None:
-                db.close()
-    try:
-        db = sqlite3.connect(uri + "?immutable=1", uri=True)
-    except sqlite3.Error:                               # e.g. a mode-000 index raises here
-        return _Unopened(), False
-    return db, bool(wal and wal > WAL_HEADER)
+read_index, _Unopened = SF.read_index, SF.Unopened           # reads the index without writing any of its files
 
 
 def _with_index(index_db, fn):
@@ -593,6 +679,9 @@ FDA_FIX = "grant /bin/bash Full Disk Access, then prove it from launchd (launchd
 ROOT_FIXES = {"missing": "make the folder (or mount its volume), or take it out of roots",
               "denied": "let this account list it (Full Disk Access for /bin/bash, or the folder's permissions), "
                         "or take it out of roots"}
+# The same beside `locations`.
+FOLDER_FIXES = {k: v.replace("take it out of roots", "take it out of your folders (`hayfind locations remove`)")
+                for k, v in ROOT_FIXES.items()}
 # The contract's answers to a probe (ReaderSpec.probe, docs/contracts.md): the only ones doctor takes from the index
 # job's runs row.
 JOB_ANSWERS = ("ok", "evicted", "denied", "missing")
@@ -669,32 +758,37 @@ def _profile_roots(C):
     """The profile's roots, one per entry and in its order (the first as the files reader reads it, its environment
     override included), each normalised as that reader normalises the folders it walks (readers/files.py _roots:
     absolute, normpath, NFC) but none dropped, so a root it left out is named by its entry's place in `roots`: the
-    first entry that is that folder, out of every entry, a duplicate or another spelling counted."""
+    first entry that is that folder, out of every entry, a duplicate or another spelling counted. Beside `locations`
+    the indexed rows."""
+    if C.has_rows():
+        return [r.path for r in C.rules(disk=False).s.rows if r.index]
     return [os.path.normpath(os.path.abspath(C.nfc(r)))
             for r in [str(C.FIRST_ROOT)] + [str(p) for p in C.ROOT_PATHS[1:]]]
 
 
-def _left_out(events, places, n):
+def _left_out(events, places, n, rows=False):
     """(what the files probe left out, the fix, how many roots) for its warning: each root it logged as unreachable,
     named by its place in the profile's roots (`places`: _profile_roots) and its last path part, never the path,
     since the reader rows name no path (docs/contracts.md 4.2), as collect's alerts name none; `n` (its
-    roots_unreachable) when it logged none."""
+    roots_unreachable) when it logged none. `rows`: the profile keeps its folders in `locations`."""
+    # "folder N of M" and "the other folders" (check_readers)
+    known, word = (FOLDER_FIXES, "folder") if rows else (ROOT_FIXES, "root")
     left = [(str(e.get("root") or ""), e.get("status")) for e in events if e.get("kind") == "root-unreachable"]
     if not left:
-        return ("%d of the folders the profile lists under roots %s missing or can't be listed"
-                % (n, "is" if n == 1 else "are"), ROOT_FIXES["missing"], n)
+        return ("%d of the folders the profile lists%s %s missing or can't be listed"
+                % (n, "" if rows else " under roots", "is" if n == 1 else "are"), known["missing"], n)
     parts, fixes = [], []
     for root, status in left:
         name = os.path.basename(root.rstrip("/")) or root
-        where = ("root %d of %d" % (places.index(root) + 1, len(places))) if root in places else "a root"
-        parts.append("%s (.../%s) %s" % (where, name, "can't be listed" if status == "denied" else "isn't there"))
-        fix = ROOT_FIXES["denied" if status == "denied" else "missing"]
+        where = ("%s %d of %d" % (word, places.index(root) + 1, len(places))) if root in places else "a " + word
+        parts.append("%s (.../%s) %s" % (where, name, "isn't there" if status == "missing" else "can't be listed"))
+        fix = known["missing" if status == "missing" else "denied"]
         if fix not in fixes:
             fixes.append(fix)
     return "; ".join(parts), "; ".join(fixes), len(left)
 
 
-def check_readers(rep, C, probe=True, index_db=None):
+def check_readers(rep, C, probe=True, index_db=None, silent=False):
     """Each installed reader: its probe (a real read, from here, its event lines kept: _Kept) and the permission it
     needs, judged by collect's own rule (collect._alert_reason, over read_index's connection to `index_db`, opened
     once every probe has run and closed at once; None: no index), so a reader warns whenever a collect would alert
@@ -705,6 +799,8 @@ def check_readers(rep, C, probe=True, index_db=None):
     so and is judged by it too (_job_row), since a terminal can read a place the job can't, and the other way round.
     probe=False (the deny-lists can't be put together, so collect reads nothing): no probe runs, and each reader
     switched on warns that it wasn't probed, so no row reads as healthy while every collect refuses to start.
+    `silent` (check_folders): the drive of one of the profile's folders doesn't answer, so none of hayfind's own
+    readers is probed, since each asks the disk about every folder first; a plug-in's is.
     Returns whether the index read may have missed rows."""
     try:
         from hayfind import sources
@@ -720,9 +816,10 @@ def check_readers(rep, C, probe=True, index_db=None):
         except Exception:                               # noqa: BLE001
             switch = {}
     probed = {}                                         # name -> (its answer, its stats, its kept event lines)
+    waits = {n for n in reg.names() if silent and str(reg.origin(n)).startswith("builtin:")}
     for name in reg.names():
         spec = reg.get(name)
-        if switch.get(name) == "off" or not probe or spec.probe is None:
+        if switch.get(name) == "off" or not probe or name in waits or spec.probe is None:
             continue
         stats = collections.Counter()
         with _Kept(C) as kept:
@@ -759,9 +856,14 @@ def check_readers(rep, C, probe=True, index_db=None):
         if spec.probe is None:
             rep.add("info", "reader." + name, "no probe (%s)" % need)
             continue
+        if name in waits:
+            rep.add("warn", "reader." + name, "%s (%s)" % (NOT_PROBED_SILENT, need), SILENT_STEP)
+            continue
         got, stats, events = probed[name]
         reason = why.get(name)
-        if got == "denied" and "full_disk_access" in perms:
+        if name == "file" and got == "denied" and L._all_refused(stats):
+            row = "warn", L.ALL_REFUSED, None
+        elif got == "denied" and "full_disk_access" in perms:
             row = "warn", "denied from this process", FDA_FIX
         elif got == "missing" and reason == "denied":   # a raw-mode copy that isn't there: the permission alert
             row = ("warn", "the copy the index job makes of it with /bin/cp isn't there (HAYFIND_APPLE_RAW=1): %s, so "
@@ -772,11 +874,13 @@ def check_readers(rep, C, probe=True, index_db=None):
             what, fix = L.MISSING_REQUIRED[reason]
             row = "warn", "%s, so every collect fails until it is fixed" % what, fix
         elif reason == "roots":
-            what, fix, n = _left_out(events, _profile_roots(C), stats["roots_unreachable"])
+            rows = C.has_rows()
+            what, fix, n = _left_out(events, _profile_roots(C), stats["roots_unreachable"], rows)
             row = ("warn", "%s, so collect leaves %s out, keeping %s documents, and alerts (at most once a day) until "
-                   "it is fixed; it reads the other roots%s" % (what, "it" if n == 1 else "them",
-                                                                "its" if n == 1 else "their",
-                                                                "" if got == "ok" else ", which answer %s" % got), fix)
+                   "it is fixed; it reads the other %s%s" % (what, "it" if n == 1 else "them",
+                                                             "its" if n == 1 else "their",
+                                                             "folders" if rows else "roots",
+                                                             "" if got == "ok" else ", which answer %s" % got), fix)
         elif got == "ok":
             row = "ok", "ok from this process", None
         else:
@@ -799,13 +903,15 @@ def check_jobs(rep, state, env, prefix):
     words), or lists one whose last --load setup recorded as failed (setup.load_record), or doesn't list one; fail
     when launchd lists the server job (in whatever state, named when it isn't a steady one) while a direct server
     of this state folder holds run/server.lock (setup.direct_server), since every search through launchd then
-    fails. Each with the line to run."""
+    fails. Each with the line to run. Returns whether the server job's row says why no server may be running: it isn't
+    installed, can't be read or can't start, isn't loaded, or launchd's servers don't stay (listed in a state that
+    isn't steady, or each one leaving at once)."""
     try:
         launchctl = S.resolve_tool("launchctl", env)
     except S.SetupError as e:
         launchctl = None
         rep.add("warn", "jobs", "launchd not asked: %s" % e)
-    failed_loads = S.load_record(state)
+    failed_loads, down = S.load_record(state), False
     logs = os.path.realpath(config.log_dir(env))
     documents = os.path.realpath(os.path.join(S.home_dir(env), "Documents"))
     for kind in labels.KINDS:
@@ -814,12 +920,14 @@ def check_jobs(rep, state, env, prefix):
         cid = "job." + kind
         if not os.path.isfile(path):
             rep.add("info", cid, "%s isn't installed" % label, "`hayfind setup --load all` installs and loads the jobs")
+            down = down or kind == "server"
             continue
         try:
             with open(path, "rb") as f:
                 d = plistlib.load(f)
         except Exception as e:                          # noqa: BLE001
             rep.add("fail", cid, "%s can't be read: %s" % (path, type(e).__name__), "run `hayfind setup --load all`")
+            down = down or kind == "server"
             continue
         bad = []
         args = d.get("ProgramArguments") or []
@@ -848,6 +956,7 @@ def check_jobs(rep, state, env, prefix):
                                                                 or not os.path.isfile(str(args[1])))
             rep.add("fail" if broken else "warn", cid, "%s: %s" % (label, "; ".join(bad)),
                     "run `hayfind setup --load %s`" % ("server" if kind == "server" else "all"))
+            down = down or cannot_start
             continue
         if launchctl is None:
             rep.add("ok", cid, "%s installed" % label)
@@ -857,6 +966,7 @@ def check_jobs(rep, state, env, prefix):
         failed = " ".join(failed_loads[label].split()) if failed_loads.get(label) else None
         direct = S.direct_server(state) if kind == "server" and listed else None
         as_listed = "%s%s" % (st, " (pid %d)" % pid if pid else "")
+        down = down or kind == "server" and bool(direct or not listed or not S._steady(st))
         if direct:
             rep.add("fail", cid, "%s, but a direct server (pid %d) a search started while it wasn't loaded holds "
                     "run/server.lock: every server launchd starts finds the lock held and leaves at once (already "
@@ -882,6 +992,23 @@ def check_jobs(rep, state, env, prefix):
         else:
             rep.add("warn", cid, "%s is installed but not loaded%s" % (
                 label, " (setup's last --load: %s)" % failed if failed else ""), "run `hayfind setup --load all`")
+    check_one_shot(rep, launchctl, env, prefix)
+    return down
+
+
+def check_one_shot(rep, launchctl, env, prefix):
+    """A job that runs once and takes itself away (labels.ONE_SHOT) is named only when it's still there an hour after it
+    was started, or when nothing says it was."""
+    from hayfind import estimate
+    for kind in labels.ONE_SHOT:
+        label = labels.label(kind, prefix)
+        at = estimate.started_at(env)
+        if not (os.path.lexists(os.path.join(S.agents_dir(env), label + ".plist"))
+                or at is not None and launchctl is not None and S.job_listing(launchctl, label)[0]):
+            continue                                     # one never started isn't asked about
+        if at is None or abs(time.time() - at) > estimate.APP_EVERY_S:
+            rep.add("warn", "job." + kind, "%s is still there. It counts the files in your folders once and should be "
+                    "gone by now" % label, "run `hayfind setup --unload`, then `hayfind setup --load all`")
 
 
 def server_cannot_start(d):
@@ -921,6 +1048,287 @@ def server_interpreter_problems(d, state, env):
             out.append("it runs on %s though a venv exists and the profile runs a model, so searches by meaning "
                        "answer no-vectors" % S.SYSTEM_PYTHON)
     return out
+
+
+SEARCH_FOUND = "a search for a word from your own index found it"
+SEARCH_MISSED = ("the search server answers, but a word that is in the index wasn't found. "
+                 "Run `hayfind setup --load server`")
+SEARCH_EMPTY = "nothing is indexed yet, so there is nothing to search for"
+SEARCH_IDLE = ("not checked: whether a search finds something. No search server is running now; run a search, then "
+               "`hayfind doctor` again")
+SEARCH_DAMAGED = "the index is damaged, so searches can fail"
+SEARCH_FULL = "the disk is full, so searches fail. Free some space, then run `hayfind doctor` again"
+SEARCH_UNSURE = "the search server is running, but doctor couldn't check a search: %s. %s"
+# What _search_state gives, each with its row's level and text.
+SEARCH_SAYS = {"found": ("ok", SEARCH_FOUND), "missed": ("fail", SEARCH_MISSED), "empty": ("warn", SEARCH_EMPTY),
+               "idle": ("info", SEARCH_IDLE), "damaged": ("fail", SEARCH_DAMAGED), "full": ("fail", SEARCH_FULL)}
+# And why a server gave no usable answer, each with its step. An error it names is one of the contract's codes; any
+# other text of its answer goes nowhere, since it may hold the word.
+_AGAIN = "Run `hayfind doctor` again"
+_AGAIN_THEN_LOAD = _AGAIN + "; if it says the same, run `hayfind setup --load server`"
+SEARCH_WHY = {"silent": ("it didn't answer", "Run `hayfind setup --load server`"),
+              "version": ("it's from another version of hayfind", "Run `hayfind deploy`"),
+              "unreadable": ("doctor can't read its answer", _AGAIN_THEN_LOAD),
+              "error": ("it answered with an error", _AGAIN_THEN_LOAD),
+              "in_use": ("the index is locked", _AGAIN),
+              "unopened": ("doctor can't read the index", _AGAIN)}
+SEARCH_CODES = ("busy", "restarting", "refused", "no-vectors", "lock-mismatch", "sanity")
+SEARCH_WHY.update((c, ("it answered `%s`" % c, _AGAIN_THEN_LOAD)) for c in SEARCH_CODES)
+SEARCH_TEXTS = frozenset([said for _, said in SEARCH_SAYS.values()] + [SEARCH_UNSURE % w for w in SEARCH_WHY.values()])
+# States that may pass by themselves: doctor looks a second time before it says one.
+_PASSING = frozenset(("damaged", "full", "error", "in_use", "unopened", "locked", "busy", "restarting"))
+SEARCH_PAUSE_S = 1                      # seconds before that second look
+SEARCH_WAIT_S = 20                      # seconds for the server's answer: one busy with a long search is no fault
+SEARCH_K = 50                           # the documents asked for: the most the server gives
+SEARCH_DOCS, SEARCH_LOOKUPS = 40, 12    # the documents doctor reads for a word, and the words it tries in the index
+_MARK_RE = re.compile("\\[redacted[^\\]\\n]*\\]", re.I)      # what the secret scan put in place of a secret
+_NOT_SEARCHED = frozenset(("and", "or", "not", "near", "redacted"))
+_Pick = collections.namedtuple("_Pick", "word doc_id chunk_id docs hits")
+
+
+def search_check(C, start=False):
+    """Whether a search finds what is in the index: (level, message), or None when doctor can't tell. Prints nothing,
+    and no answer holds the word, the document or an error's own text.
+
+    Takes a word from a document every search may show and asks the server for it with client.request, as the command
+    line does: exact mode (no model, no GPU lock) and log False (no row in the search log).
+      ok     the document, or a copy of it with the same text, came back.
+      fail   a miss: the index, read again after it, still finds the word there, and a second word (the same one when
+             there is no other) was missed as well, since a run may be taking documents out meanwhile. Or the index is
+             damaged (sqlite says so to doctor or to the server, or the full-text table lacks the text), or the disk
+             is full: said only when a second look a second later finds the same.
+      warn   the index holds nothing a search may show; or the server runs but gave no usable answer, with a reason
+             from SEARCH_WHY.
+      info   no server is running (SEARCH_IDLE): nothing was asked, and this says nothing about health.
+      None   the index is locked or its newest rows are out of doctor's reach, the profile can't be read, or there is
+             no word to ask for: only emoji, numbers, single letters or what the secret scan wrote in the first
+             SEARCH_DOCS documents.
+
+    start: False asks only a server that is running, so doctor starts none; it's looked for again right before each
+    request, since a connection makes launchd start its server. True asks as a person's search does, which starts one
+    when there is none: for setup, which has just installed it. Then no answer says that a server is or isn't running:
+    in place of that warn row it is ("unanswered", the reason alone), and the caller has its own sentence; never
+    info."""
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):  # the client's "searching...", and a reader's own words
+            state = _search_state(C, start)
+    except (Exception, SystemExit):                     # noqa: BLE001 (its text may hold the word: it goes nowhere)
+        return None
+    if state in SEARCH_WHY:
+        return ("unanswered", SEARCH_WHY[state][0]) if start else ("warn", SEARCH_UNSURE % SEARCH_WHY[state])
+    return SEARCH_SAYS.get(state)
+
+
+def _search_state(C, start):
+    """A key of SEARCH_SAYS or SEARCH_WHY, or anything else when doctor can't tell."""
+    if not start and not _server_running(C):
+        return "idle"
+    state = _search_once(C, start)
+    if state in _PASSING:
+        time.sleep(SEARCH_PAUSE_S)
+        state = _search_once(C, start)
+    return state
+
+
+def _search_once(C, start):
+    try:
+        return _search_answer(C, start)
+    except sqlite3.Error as e:                          # doctor's own look at the index
+        return _cause(e) or "unopened"
+
+
+def _cause(said):
+    """What sqlite's words for an error say of the index, "locked", "full" or "damaged", or None for any other."""
+    said = str(said)
+    for rx, state in ((_LOCKED_RE, "locked"), (_FULL_RE, "full"), (_DAMAGED_RE, "damaged")):
+        if rx.search(said):
+            return state
+    return None
+
+
+_LOCKED_RE = re.compile("\\b(?:locked|busy|interrupted)\\b")
+_FULL_RE = re.compile("disk is full")
+_DAMAGED_RE = re.compile("disk image is malformed|malformed database schema|not a database|corrupt|"
+                         "Could not decode to UTF-8")
+
+
+def _server_running(C):
+    """Whether the server a search would reach is running now. Asked of launchd, or of the direct server's record,
+    never by connecting: launchd starts its server on a connection."""
+    from hayfind import client
+    if client.use_launchd():
+        info = client.agent_info()
+        return bool(info and info["pid"])
+    return S.direct_server(str(C.HOME)) is not None
+
+
+def _search_answer(C, start):
+    path = str(C.P.index_db)
+    if not os.path.isfile(path):
+        return "empty"
+    (picks, shown), lag = _with_index(path, _search_words)
+    if not shown:
+        return None if lag else "empty"
+    if not picks:
+        return None
+    for i in range(2):
+        pick = picks[i % len(picks)]
+        state = _ask_server(C, pick, start)
+        if state != "missed":
+            return state
+        still, behind = _with_index(path, lambda db: _still_there(db, pick))
+        if behind or not still:                         # just taken out, or doctor reads an older index
+            return None
+    return "missed" if pick.hits else "damaged"         # no hits: doctor doesn't find it in the full-text table either
+
+
+def _ask_server(C, pick, start):
+    """"found" when the server's answer holds one of the pick's documents, "missed" when it doesn't, else the state
+    that kept it from answering."""
+    from hayfind import client
+    if not start and not _server_running(C):            # it left since doctor looked: a connection would start one
+        return "idle"
+    try:
+        resp = client.request("search", timeout_s=SEARCH_WAIT_S, spawn=start, query=pick.word, mode="exact",
+                              scope=dataclasses.asdict(C.Scope()), k=SEARCH_K, asker="doctor", initiator="unknown",
+                              session_id=None, log=False)
+    except client.ProtocolError:
+        return "version"
+    except client.AnswerError:
+        return "unreadable"
+    except (client.ServerError, OSError):
+        return "silent"
+    if not isinstance(resp, dict):
+        return "unreadable"
+    if resp.get("ok") is not True:
+        code = resp.get("error")
+        if code == "internal":
+            state = _cause(resp.get("detail"))
+            return "in_use" if state == "locked" else state or "error"
+        return code if isinstance(code, str) and code in SEARCH_CODES else "error"
+    got = resp.get("results")
+    if not isinstance(got, list):
+        return "unreadable"
+    return "found" if any(isinstance(r, dict) and isinstance(r.get("doc_id"), str) and r["doc_id"] in pick.docs
+                          for r in got) else "missed"
+
+
+def _search_words(db):
+    """([_Pick], whether the index holds a document a search may show): at most two words, each with the documents
+    the search's own code finds for it in the index, the rarest first. When the full-text table lacks the text of every
+    word tried, or can't be searched, the first of them with no hits, so that a search is still asked and fails."""
+    from hayfind import sources
+    where, args = sources.visible_sql(sources.off_sources())
+    docs = db.execute("SELECT d.doc_id FROM documents d WHERE EXISTS (SELECT 1 FROM chunks c WHERE c.doc_id = "
+                      "d.doc_id)%s ORDER BY d.rowid LIMIT ?" % "".join(" AND " + w for w in where),
+                      list(args) + [SEARCH_DOCS]).fetchall()
+    found, lost, tried, seen = [], [], 0, set()
+    for word, doc_id, chunk_id in _words_of(db, [r[0] for r in docs]):
+        if word.casefold() in seen:
+            continue
+        seen.add(word.casefold())
+        if tried == SEARCH_LOOKUPS or len(found) > 1 and found[1].hits <= SEARCH_K // 5:
+            break
+        tried += 1
+        held, hits = _holders(db, word, doc_id)
+        if held:
+            found.append(_Pick(word, doc_id, chunk_id, held, hits))
+            found.sort(key=lambda p: p.hits)
+        elif hits is None or _no_text_row(db, chunk_id):
+            lost.append(_Pick(word, doc_id, chunk_id, frozenset([doc_id]), 0))
+    return found[:2] or (lost[:2] if len(lost) == tried else []), bool(docs)
+
+
+def _words_of(db, doc_ids):
+    """(word, doc_id, chunk_id) from the documents' first chunks: a word of each in turn, the longest first, then the
+    next of each. A word is a run of letters with the combining marks on them (_letter_runs), as Hindi, Khmer, Burmese
+    and Tibetan are written: no digit (a number may be read as an id), no single letter, nothing the secret scan wrote.
+    Thai has no spaces, so of a long run the first eight letters; any other script's run stays whole."""
+    from hayfind import common as C
+    each = []
+    for doc_id in doc_ids:
+        row = db.execute("SELECT chunk_id, text FROM chunks WHERE doc_id=? ORDER BY seq LIMIT 1", (doc_id,)).fetchone()
+        text = _MARK_RE.sub(" ", _nfc(row[1] or "")) if row else ""
+        words = {r[:8] for r in C.THAI.findall(text)} | set(_letter_runs(C.THAI.sub(" ", text)))
+        each.append([(w, doc_id, row[0]) for w in sorted(words, key=lambda w: (-min(len(w), 12), w))
+                     if len(w) <= 64 and sum(map(str.isalpha, w)) > 1 and w.isprintable()
+                     and not any(ch.isdigit() for ch in w)
+                     and w.casefold() not in _NOT_SEARCHED])
+    for i in range(max(map(len, each), default=0)):
+        for words in each:
+            if i < len(words):
+                yield words[i]
+
+
+def _letter_runs(text):
+    """The words of `text`: letters and digits, and the combining marks after them, which are part of the word though
+    the index takes most of them for a gap, in the text and in the query alike. A longer run than 64 characters (Khmer
+    and Burmese write a sentence without a space) is cut after the last such mark within them, where the index has a
+    gap too."""
+    out, run = [], []
+    for ch in text + " ":
+        if ch.isalnum() or run and unicodedata.category(ch).startswith("M"):
+            run.append(ch)
+        elif run:
+            at = len(run)
+            if at > 64:
+                at = next((i for i in range(64, 0, -1) if not run[i - 1].isalnum()
+                           and not 0x300 <= ord(run[i - 1]) < 0x370), at)      # those the index drops: no gap
+            out.append("".join(run[:at]))
+            run = []
+    return out
+
+
+def _holders(db, word, doc_id):
+    """(the documents of the hit that holds `doc_id`, since copies fold into one; how many hits there are), as the
+    search's own code finds them in the index; (None, 0) when it isn't among them, (None, None) when the full-text table
+    can't be searched."""
+    from hayfind import common as C
+    from hayfind import exact
+    try:
+        groups, _, _ = exact.exact_groups(db, word, C.Scope(), n=SEARCH_K)
+    except sqlite3.Error as e:
+        _broken(e)
+        return None, None
+    for g in groups:
+        if doc_id in g["docs"]:
+            return frozenset(g["docs"]), len(groups)
+    return None, 0
+
+
+def _no_text_row(db, chunk_id):
+    """Whether the full-text table lacks the chunk's row, or can't be read at all: a run writes both at once."""
+    try:
+        return db.execute("SELECT 1 FROM fts WHERE rowid = ?", (chunk_id,)).fetchone() is None
+    except sqlite3.Error as e:
+        return _broken(e)
+
+
+def _broken(e):
+    """True for an error of the index itself. One of the moment (a lock) is raised again: doctor can't tell then."""
+    if _cause(e) == "locked":
+        raise e
+    return True
+
+
+def _still_there(db, pick):
+    """Whether a search may still show the pick's document and its text still holds the word, and the full-text table
+    still lacks a word that had no hits."""
+    from hayfind import sources
+    where, args = sources.visible_sql(sources.off_sources())
+    row = db.execute("SELECT c.text FROM chunks c JOIN documents d ON d.doc_id = c.doc_id WHERE c.chunk_id=? AND "
+                     "c.doc_id=?%s" % "".join(" AND " + w for w in where),
+                     [pick.chunk_id, pick.doc_id] + list(args)).fetchone()
+    return (row is not None and pick.word in _nfc(row[0] or "")
+            and (bool(pick.hits) or _holders(db, pick.word, pick.doc_id)[0] is None))
+
+
+def check_search(rep, C, down=False):
+    """The search row, when there is something to say (search_check). down: the server job's row says already why no
+    server may be running (check_jobs), so the row that only says that none is stays out."""
+    got = search_check(C)
+    if got is not None and not (down and got[1] == SEARCH_IDLE):
+        rep.add(got[0], "search", got[1])
 
 
 def _listeners(d):
@@ -1020,6 +1428,7 @@ def checks(env=None, rep=None):
         rep.add("fail", "profile", str(e.code))
         return rep
     check_profile(rep, C.PROFILE)
+    silent = check_folders(rep, C)
     check_reranker(rep, C.PROFILE)
     check_gpu_lock(rep, C, env)
     check_tools(rep, C)
@@ -1027,15 +1436,18 @@ def checks(env=None, rep=None):
     lag = False
     if exists:
         lag = check_zone(rep, C.PROFILE, str(C.P.index_db))
+        lag = check_looked(rep, C, str(C.P.index_db)) or lag
         check_log(rep, str(C.P.log_db))
     lists_ok = check_deny_lists(rep, C)
-    lag = check_readers(rep, C, probe=lists_ok, index_db=str(C.P.index_db) if exists else None) or lag
+    lag = check_readers(rep, C, probe=lists_ok, index_db=str(C.P.index_db) if exists else None, silent=silent) or lag
     if lag:
         rep.add("info", "index_read", "the index has rows in its write-ahead log (index.db-wal) that doctor can't "
                 "read without writing the index's files (its -shm is missing or can't be read), so the zone and "
                 "reader checks may miss the newest rows", "the next collect reads them all; run doctor again after it")
     prefix = C.SETTINGS.get("launchd.label_prefix")
-    check_jobs(rep, state, env, prefix)
+    down = check_jobs(rep, state, env, prefix)
+    if exists:
+        check_search(rep, C, down)
     rep.add("info", "launchd_proof", S.fda_text(state, labels.label("index", prefix)))
     check_telemetry(rep, env, state)
     return rep
@@ -1090,7 +1502,7 @@ BUILTIN_PERMISSIONS = ("full_disk_access",)     # the permissions the package's 
 # The names in hayfind's own state folder (common.P's, setup's, gpu.py's, a deploy's): a kept path's rest is made of
 # them, so a plug-in named like one keeps its name (Sharer.own_words).
 STATE_WORDS = ("run", "manual-run", "server.sock", "server-direct.sock", "server.lock", "job.lock", "collect.lock",
-               "gpu.lock", "gpu.owner.json", "yield.request", "code", "hayfind", "libexec", "hayfind-run", "venv",
+               "gpu.lock", "gpu.owner.json", "yield.request", "code", "hayfind", "libexec", "hayfind-run", "venv", "venv-before",
                "bin", "lib", "python", "site-packages", "onnxruntime", "pyvenv.cfg", "launchd", "logs", "alerts.json",
                "alerts.jsonl", "alerts-dry.jsonl", "events", "jsonl", "index.db", "log.db", "derived.db", "vec",
                "pages", "snap", "manifest.jsonl", "staging", "stores", "reports", "state", "plugins", "DEPLOYED.json",
@@ -1102,7 +1514,7 @@ WHOLE_NAMES = frozenset(STATE_WORDS + tuple(name for name, _, _, _ in TOOLS))
 CHECK_WORDS = ("platform", "python3", "state", "state_synced", "state_place", "socket_path", "time_machine", "profile",
                "gpu_lock", "zone", "log_initiator", "deny_lists", "reader", "readers", "index_read", "jobs", "job",
                "launchd_proof", "telemetry", "tool", "version", "doctor", "alerts", "Contents", "Developer", "usr",
-               "helper_python")
+               "helper_python", "search")
 # Besides doctor's own words (Sharer.own_words) and numbers, the words a part of a path may be made of in a place whose
 # names are hayfind's own (HOME_TREES, the state folder) and still be kept: file name extensions, and the names of
 # uv's, the Hugging Face cache's and the Apple readers' folders (Sharer._kept).
@@ -1120,16 +1532,16 @@ VALUE_ROWS = ("profile", "deny_lists")
 OWN_URLS = (re.compile(re.escape(GITLEAKS_RELEASE.split("%")[0]) + "[0-9]+(?:\\.[0-9]+)*"),
             re.compile(re.escape("https://docs.astral.sh/uv/")))
 # The subjects hayfind's own alerts have after their prefix (collect's, derived's, report's, freshness_check.sh's,
-# run_job.sh's, job_steps.sh's): with an empty notify.subject_prefix only these are kept, since a subject sent under
-# an earlier prefix can't be told apart from the rest of it.
+# run_job.sh's, job_steps.sh's, whats_new's): with an empty notify.subject_prefix only these are kept, since a subject
+# sent under an earlier prefix can't be told apart from the rest of it.
 HAYFIND_SUBJECTS = tuple(re.compile(p) for p in (
     r"collect held [0-9]+ deletes \([^)]*\)", r"collect can't list [0-9]+ folder\(s\)",
-    r"collect couldn't (?:read|find) [^\[\](){}<>]+", r"collect couldn't reach [0-9]+ of its roots",
+    r"collect couldn't (?:read|find) [^\[\](){}<>]+", r"collect couldn't reach [0-9]+ of its (?:folders|roots)",
     r"collect refused [0-9]+ reader\(s\)", r"[\w-]+ text from [^\[\](){}<>]+ is worse; not re-derived",
     r"which setup found your answers best \([0-9]+ searches\)", r"model weights missing", r"state folder gone",
     r"index agent not loaded", r"no index", r"index job never succeeded", r"index job stale",
     r"freshness agent not loaded", r"server agent not loaded", r"deploy\.sh is stuck in iCloud", r"deploy failed",
-    r"index job failed"))
+    r"index job failed", r"updated to [0-9][0-9a-z.]*"))
 # While a text is cleaned, a path the known pass found is chr(0) N chr(1) and a cleaned one chr(2) N chr(3); no
 # message holds either.
 _FOUND = (chr(0), chr(1))
@@ -1247,10 +1659,22 @@ _SAME_OFFSET_RE = re.compile(r"(UTC[+-][0-9]{2}:[0-9]{2}) \(\1 now\)")
 _SOURCE_SUBJECTS = (re.compile(r"\A(collect couldn't (?:read|find) )(.+)\Z"),
                     re.compile(r"\A(collect held [0-9]+ deletes \()([^)]*)(\))\Z"))
 MAX_EXTEND = 8                          # how many words after a space a path in free text may go on for
+# hayfind's own commands in a text of doctor's, whole: a name of the owner's that is a word of one (a pattern named
+# setup) leaves it as it is, so the step still runs. A command that holds any other word is cleaned as the rest is.
+_COMMAND_WORDS = ("setup", "--load", "--unload", "--venv", "--models", "all", "server", "stop", "doctor", "--share",
+                  "--json", "config", "check", "undo", "locations", "add", "remove", "migrate", "collect", "--all",
+                  "--allow-deletes", "deploy", "models", "profile", "set-tier", "set-reranker", "on", "off", "report",
+                  "status", "--version", "run", "now", "pause", "schedule", "set", "embed", "--full", "mcp", "connect",
+                  "search", "exclude", "apps", "gc")
+_COMMAND_RE = re.compile("`hayfind(?: (?:%s))+`" % "|".join(map(re.escape, _COMMAND_WORDS)))
+# The settings of the conversation reader, the one built-in reader that has any; it checks them itself, so
+# config.SCHEMA has none of them.
+READER_KEYS = tuple("readers.convo." + k for k in ("projects", "owner_label", "fetch_tools", "skip_projects"))
 # The profile rows' key names, as config's and common's messages put them: an unknown key (and how to nest it), a
 # key given twice, a bad value's key, a reader's setting; each part of one is cleaned (Sharer._key).
 _UNKNOWN_KEY_RE = re.compile("\\Aunknown key (.+?) \\(ignored(?:; keys nest: write (.+) as an object)?\\)\\Z", re.S)
-_KEY_RES = (re.compile("(gives the key )(.+?)( twice in one object)"),
+_LIST_AT_RE = re.compile("\\[[0-9]{1,3}\\]\\Z")
+_KEY_RES = (re.compile("(gives the key )(.+)( twice in one object)", re.S),
             re.compile("(\\bbad_value: )([^\\s/]+)( )"),
             re.compile("(can't be used: )(readers\\.[^\\s/]+)( must be )"))
 # The keys result_from_extra lists outside extra_keys (registry.validate): a key may hold "; ", so the list runs to the
@@ -1272,12 +1696,13 @@ DENY_HEAD = "the deny-lists can't be put together, so collect refuses to start: 
 READER_HEADS = ("off in the profile", "no probe", "denied from this process", "nothing there to read",
                 "ok from this process", "switched on in the profile, but no installed reader serves it",
                 "not probed: the deny-lists can't be put together, so collect reads nothing (see deny_lists)",
-                "ok", "evicted", "denied", "missing")
-_ROOT_LEFT_OUT = "(?:root [0-9]+ of [0-9]+|a root) \\(\\.\\.\\./[^/\\n]*\\) (?:isn't there|can't be listed)"
-_ROOTS_HEAD_RE = re.compile("\\A(?:[0-9]+ of the folders the profile lists under roots (?:is|are) missing or can't "
-                            "be listed|" + _ROOT_LEFT_OUT + "(?:; " + _ROOT_LEFT_OUT + ")*), so collect leaves "
+                NOT_PROBED_SILENT, "ok", "evicted", "denied", "missing")
+_ROOT_LEFT_OUT = ("(?:(?:root|folder) [0-9]+ of [0-9]+|a (?:root|folder)) \\(\\.\\.\\./[^/\\n]*\\) "
+                  "(?:isn't there|can't be listed)")
+_ROOTS_HEAD_RE = re.compile("\\A(?:[0-9]+ of the folders the profile lists(?: under roots)? (?:is|are) missing or "
+                            "can't be listed|" + _ROOT_LEFT_OUT + "(?:; " + _ROOT_LEFT_OUT + ")*), so collect leaves "
                             "(?:it|them) out, keeping (?:its|their) documents, and alerts \\(at most once a day\\) "
-                            "until it is fixed; it reads the other roots(?:, which answer "
+                            "until it is fixed; it reads the other (?:roots|folders)(?:, which answer "
                             "(?:evicted|denied|missing))?\\Z")
 # What check_readers adds to a reader row when the index job's last collect got another answer (JOB_GOT), as the
 # last words before the permissions the row ends with.
@@ -1289,6 +1714,35 @@ def _forms(*forms):
 
 
 # The registry's errors by code (registry.RegistryError's messages).
+FOLDER_FORMS = _forms(
+    ("\\A(.*) can't be looked at now, because a drive isn't answering\\. It stays as it is\\.\\Z", ("folder",)),
+    ("\\Ahayfind never reads (.*), and no setting changes that\\.\\Z", ("folder",)),
+    ("\\A(.*) is a file, and hayfind indexes folders\\. To index this file, add the folder it's in: (.*)\\. A single "
+     "file can only be left out\\.\\Z", ("folder", "folder")),
+    ("\\AThere's a file named (.*) in (/.*), so (/.*) stays left out\\.\\Z", ("text", "folder", "folder")),
+    ("\\Ahayfind can't look at (.*) now: (.*)\\. Until it can, files that no other of your folders covers are neither "
+     "read nor removed\\Z", ("folder", "said")),
+    ("\\A(.*) leaves nothing out: hayfind never looks in there\\. Name the folder itself\\.\\Z", ("folder",)),
+    ("\\Aleft out, but not there any more: (.*)\\. If you renamed (?:it|one), leave out the new name\\Z", ("folder",)),
+    ("\\Athe profile's folders couldn't be checked: (\\w+)\\Z", ("type",)))
+_WILD_RE = re.compile("[*?\\[\\]]+")            # what parts a pattern
+# What a profile's row says of the folder keys (locations._TEXTS), each with the owner's words it repeats, whatever they
+# hold: a row's path as written, which may be no path at all, a key hayfind doesn't know, a pattern.
+LOCATION_FORMS = tuple((re.compile(rx, re.S), said) for rx, said in (
+    ("the row for .* in `locations` needs a path", "the row for <path> in `locations` needs a path"),
+    ("`locations` has .*, and it begins with .*, a prefix",
+     "`locations` has <path>, and it begins with <path>, a prefix"),
+    ("the entry for .* in `locations` has a setting hayfind doesn't know, `.*`; it can have",
+     "the entry for <path> in `locations` has a setting hayfind doesn't know, `<key>`; it can have"),
+    ("`index` of the row for .* in `locations` must be", "`index` of the row for <path> in `locations` must be"),
+    ("`skip` of the row for .* in `locations` must be", "`skip` of the row for <path> in `locations` must be"),
+    ("`skip` of the row for .* in `locations` has .*\\. The range .* in it runs backwards",
+     "`skip` of the row for <path> in `locations` has <value>. The range <value> in it runs backwards"),
+    ("`exclude\\.patterns` has .*\\. The range .* in it runs backwards",
+     "`exclude.patterns` has <value>. The range <value> in it runs backwards"),
+    ("`skip` of the row for .* in `locations` has .*\\. It takes names only",
+     "`skip` of the row for <path> in `locations` has <value>. It takes names only"),
+    ("`exclude\\.patterns` has .*\\. It takes names only", "`exclude.patterns` has <value>. It takes names only")))
 REFUSAL_FORMS = {
     "import_failed": _forms(
         ("\\A(.+?) failed to (?:import|load): ([A-Za-z_][\\w.]*: .*)\\Z", ("what", "error")),
@@ -1315,8 +1769,8 @@ DENY_FORMS = _forms(
     ("\\A(.+?): DENYLIST_EXTRA may add only to [A-Z_, ]+, not (" + _REPR + ")\\Z", ("path", "deny_value")),
     ("\\A(.+?): DENYLIST_EXTRA\\[(" + _REPR + ")\\] must be a list of non-empty strings\\Z", ("path", "deny_value")),
     ("\\A(.+?): DENYLIST_EXTRA\\[(" + _REPR + ")\\] entry (" + _REPR + ") (?:must start with / or ~/ \\(a relative "
-     "path names no place\\)|is matched against one name, so it can't hold a /)\\Z", ("path", "deny_value",
-                                                                                       "deny_value")))
+     "path names no place\\)|begins with a prefix of macOS's own: write the place's usual path|is matched against one "
+     "name, so it can't hold a /)\\Z", ("path", "deny_value", "deny_value")))
 # A plug-in notify backend's result after "not sent: " (notify.alert's own forms; anything else is the backend's).
 RESULT_FORMS = _forms(
     ("\\Athe (.+?) backend answered (.*)\\Z", ("backend", "text")),
@@ -1417,6 +1871,13 @@ def _strings(v):
     return []
 
 
+def _object_keys(v):
+    """Every key of every object `v` holds, nested."""
+    if isinstance(v, dict):
+        return [k for k in v if isinstance(k, str)] + [k for x in v.values() for k in _object_keys(x)]
+    return [k for x in v for k in _object_keys(x)] if isinstance(v, (list, tuple)) else []
+
+
 class Sharer(object):
     """doctor's rows cleaned for pasting into a public issue (--share): what the guide's cleaning section had the
     owner replace by hand, replaced here.
@@ -1457,11 +1918,17 @@ class Sharer(object):
       names (the profile's, the index's, the system's) is its UTC offset now, or <zone>; mail addresses, and the
       smtp backend's server, user and Keychain service, are <address>, <host> and <service>. The profile's own
       notify.subject_prefix, and a plug-in backend's, is <prefix> in an alert subject. In a profile row, a part of a
-      key name that is neither the schema's nor doctor's own words is <key> (_keys); in a reader row, a permission
-      a plug-in names, not a built-in one, is permission-1, permission-2 (_needs). A name of the owner's (a
-      plug-in's, an owner name, a subject prefix, an smtp setting) that is one of doctor's own words (own_words: its
+      key name that isn't a key hayfind knows is <key>, a number or a word of doctor's own too (_keys); in a reader
+      row, a permission a plug-in names, not a built-in one, is permission-1, permission-2 (_needs). A name of the
+      owner's (a plug-in's, an owner name, a subject prefix, an smtp setting) that is one of doctor's own words (own_words: its
       row ids, the words of the places it keeps, hayfind's state names) names nothing of the owner's, so it stays as
       it is, and `kept` lists it.
+    - The folder keys (`locations`, id_roots, exclude: _folder_keys): each path in them is one doctor knows, in any
+      letter case, and a pattern or a name, and each part of one between its wildcards, is <value>. What a profile
+      row says of a folder list hayfind can't use is cleaned by its form (LOCATION_FORMS).
+    - A drive that doesn't answer: every look at the disk has a limit (profile_store.Looks). A folder of the profile's
+      on one is known by its text and by where the last index run found that it leads, in any letter case. Where only
+      the disk could say how far a path goes on, the whole text is <text> (_unsettled).
     A name of the owner's is replaced wherever no letter or digit goes on before or after it (_words), so beside a
     `_`, a `-` or a `.` too. Each row keeps its level and its id (only the <name> of reader.<name> is cleaned); its
     texts are cleaned. With a profile common can't use (C None), its JSON is read by itself for the same names
@@ -1471,6 +1938,9 @@ class Sharer(object):
     def __init__(self, env=None, C=None, ids=()):
         self.env = os.environ if env is None else env
         self.C = C
+        from hayfind import profile_store
+        self.looks = profile_store.Looks()              # every look at a path of the owner's, each with a limit
+        self._unsettled = False                         # the disk didn't say how far a path in this text goes on
         self._own_text = True                           # text() is cleaning doctor's own words (its `own`)
         self.uid = os.getuid()
         self.kept = []                                 # plug-in and owner names left as they are (own_words)
@@ -1503,6 +1973,9 @@ class Sharer(object):
         self.bare_subjects = False                      # the profile's notify.subject_prefix is empty
         self.plugin_files = []                         # every entry of the plug-in folders: paths doctor knows
         self.modules = []                              # the registry's names of the plug-in modules (_plugin_files)
+        self.folder_paths = set()                      # the folder keys' paths, found in any letter case
+        self.folder_names = set()                      # their patterns and names, in `exact`, found likewise
+        self.led = []                                  # where silent folders lead (_led)
         self.raw_paths = []                            # paths of a profile common can't use, read by itself (_raw)
         self.blind = False                              # common can't use the profile, and it can't be read either
         self._heads = None                              # the reader rows' own texts (_reader_heads)
@@ -1577,6 +2050,7 @@ class Sharer(object):
             else:
                 self._gather_raw(raw)
             return
+        self._folder_keys(C.PROFILE.given)
         self._plugin_folders(C.SETTINGS.get("plugin_paths") or ())
         try:
             from hayfind import sources
@@ -1715,9 +2189,9 @@ class Sharer(object):
 
     def _gather_raw(self, raw):
         """What a profile common can't use still says, read from its JSON: the plug-in and reader names its sources,
-        readers and notify.backend give, its plug-in folders' files, its roots, tools and lock folder, the owner and
-        label names, the subject prefix, the smtp settings and the zone; so the rows before it and the alert summary
-        are cleaned as with a usable one."""
+        readers and notify.backend give, its plug-in folders' files, its roots, tools and lock folder, its folder
+        keys (_folder_keys), the owner and label names, the subject prefix, the smtp settings and the zone; so the
+        rows before it and the alert summary are cleaned as with a usable one."""
         dig = self._dig
         paths = dig(raw, "plugin_paths")
         paths = [p for p in paths if isinstance(p, str)] if isinstance(paths, list) else []
@@ -1730,6 +2204,7 @@ class Sharer(object):
             v = dig(raw, key)
             if isinstance(v, str):
                 self.raw_paths.append(v)
+        self._folder_keys(lambda key: dig(raw, key))
         for key in ("sources", "readers"):
             v = dig(raw, key)
             for n in sorted(k for k in v if isinstance(k, str)) if isinstance(v, dict) else ():
@@ -1755,6 +2230,37 @@ class Sharer(object):
         if isinstance(zone, str) and zone:
             off = _offset(zone)
             self.zones[zone] = SHARE_ZONE if off is None else "UTC" + _fmt(off)
+
+    def _folder_keys(self, get):
+        """The folders, patterns and names the profile's folder keys hold: every string and every key at any depth,
+        whatever type the value has (a list or an object where a path belongs), so nothing in them goes unread. One
+        that starts with / or ~ is a path; any other is <value> wherever it appears, and so is each part of a pattern
+        between its wildcards. Both are found in any letter case. hayfind's own words stay (*.log). An older profile
+        has no such list: its roots are gathered with the rest, and its report stays as it was."""
+        from hayfind import locations, order
+        for v in _strings([get("order.first")]):         # in a profile of any age; a word that is none is <value>
+            if v.startswith(("/", "~")):
+                self.raw_paths.append(_nfc(v))
+                self.folder_paths.add(_nfc(v))
+            elif v not in order.WORDS and _has_letter(v) and not self._is_own(v):
+                self.exact.setdefault(_nfc(v), SHARE_VALUE)
+        if get("locations") is None and get("contract_version") in (None, 1):
+            return
+        values = [get(key) for key in ("locations", "id_roots", "exclude.patterns", "exclude.paths",
+                                       "exclude.dir_names", "exclude.marker_file")]
+        usual = set(locations.DEFAULT_FOLDER_NAMES) | set(locations.ROW_KEYS)
+        for v in _strings(values) + _object_keys(values):
+            v = _nfc(v)
+            if v.startswith(("/", "~")):
+                self.raw_paths.append(v)
+                self.folder_paths.add(v)
+                continue
+            for part in [v] + _WILD_RE.split(v):
+                part = part.strip()
+                if _has_letter(part) and (len(part) > 2 or not part.isascii()) and not self._is_own(part) \
+                        and part not in usual:
+                    self.exact.setdefault(part, SHARE_VALUE)
+                    self.folder_names.add(part)
 
     def _smtp(self, smtp):
         """The smtp backend's settings, each <host>, <address> or <service> wherever it appears."""
@@ -1798,18 +2304,42 @@ class Sharer(object):
                     extra.append(str(getattr(C, attr)))
             for ns in (getattr(C, "P", None), getattr(C, "GPU", None)):     # hayfind's own files, each found whole
                 extra += [str(v) for v in (vars(ns).values() if ns is not None else ()) if isinstance(v, (str, Path))]
-        extra += self.plugin_files + self.raw_paths
+        extra += self.plugin_files + self.raw_paths + self._silent()
         jobs = self._job_paths()
         extra += jobs
         literal = {p for p in jobs if p.startswith("~/")}          # a ~ launchd never expanded, printed as it is
         for p in extra:
             if isinstance(p, str) and p:
                 p = config.expand(p, self.env) if p.startswith("~") else p
-                out += [p, os.path.realpath(p)]
+                out += [p, self._real(p)]
+        out += self._led()
         out = {self._norm(p) for p in out if isinstance(p, str) and p.startswith("/") and p != "/"}
         for p in list(out):
             out.update(self._ancestors(p))
         return sorted(out | literal, key=lambda p: (-len(p), p))
+
+    def _silent(self):
+        """The folders the profile lists, leaves out or names documents by whose drive doesn't answer."""
+        try:
+            return [p for p, there in self.looks.folders(self.C.rules(disk=False).s).items() if there is None]
+        except Exception:                               # noqa: BLE001 (no profile, or one the rules can't use)
+            return []
+
+    def _real(self, p):
+        """Where the path `p` leads, or `p` when its drive doesn't answer."""
+        return self.looks.ask(p, lambda: os.path.realpath(p), p)
+
+    def _led(self):
+        """Where the last index run found that the profile's silent folders lead."""
+        if not self.looks.silent or self.C is None:
+            return []
+        from hayfind import file_links
+        try:
+            led = _with_index(str(self.C.P.index_db), lambda db: file_links.leads(db) if db is not None else {})[0]
+        except Exception:                               # noqa: BLE001 (the index's own checks say so)
+            return []
+        self.led = [to for p, to in led.items() if to and self.looks.far(p)]
+        return self.led
 
     def _job_paths(self):
         """Every path the three jobs' plists hold, as check_jobs reads them (the strings that start with / or ~/:
@@ -1847,7 +2377,15 @@ class Sharer(object):
         paths = self._known_paths()
         if not paths:
             return None
-        return re.compile("(?<![\\w.~/-])(?:%s)(?=/|[^\\w.-]|\\.(?:\\s|$)|$)" % "|".join(re.escape(p) for p in paths))
+        named = set()                                   # the folder keys' paths, and how else a check may write one
+        for p in self.folder_paths.union(self.led, (p for p in paths if self.looks.far(p))):
+            p = config.expand(p, self.env)
+            for v in {self._norm(v) for v in (p, self._real(p)) if v.startswith("/") and p.startswith("/")}:
+                named.update([v, DATA_VOLUME + v] + ["~" + v[len(h):] for h in self.homes if v.startswith(h + "/")])
+        named.discard("/")
+        return re.compile("(?<![\\w.~/-])(?:%s)(?=/|[^\\w.-]|\\.(?:\\s|$)|$)" % "|".join(
+            ("(?i:%s)" if p in named else "%s") % re.escape(p)
+            for p in sorted(named.union(paths), key=lambda p: (-len(p), p))))
 
     def _names_re(self):
         if self._names is None:
@@ -1948,7 +2486,8 @@ class Sharer(object):
         for v in sorted(self.exact, key=len, reverse=True):
             if self.own(v):
                 continue
-            s = re.sub("(?<![^\\W_])%s(?![^\\W_])" % re.escape(v), self.exact[v].replace("\\", "\\\\"), s)
+            s = re.sub("(?<![^\\W_])%s(?![^\\W_])" % re.escape(v), self.exact[v].replace("\\", "\\\\"), s,
+                       flags=re.I if v in self.folder_names else 0)
         for m in sorted(set(self.modules), key=len, reverse=True):    # a plug-in module as the registry names it,
             s = s.replace(m, SHARE_PATH)                               # its file's stem spaces and all
         s = _PLUGIN_MODULE_WORD_RE.sub(SHARE_PATH, s)
@@ -1966,18 +2505,19 @@ class Sharer(object):
         and the owner's names (names()). own: the text is doctor's (a row, a fix, a subject), whose paths are ones
         doctor knows and whose words after a folder it names are its own; own=False (a built-in backend's result,
         written by the OS or a server): a double quote, a < or > or a ` doesn't end a path, and a path that isn't a
-        file there on disk takes the words after it up to the end of their sentence (_gone_tail)."""
+        file there on disk takes the words after it up to the end of their sentence (_gone_tail). <text> when a drive
+        that doesn't answer leaves it open where a path in it ends."""
         if not isinstance(s, str) or not s:
             return s
-        saved, self._own_text = self._own_text, own
+        saved = self._own_text, self._unsettled
+        self._own_text, self._unsettled = own, False
         try:
-            return self._text(_nfc(s))
+            out = self._text(_nfc(s))
+            return SHARE_TEXT if self._unsettled else out
         finally:
-            self._own_text = saved
+            self._own_text, self._unsettled = saved
 
     def _text(self, s):
-        s = _LEFT_OUT_RE.sub("(.../%s)" % SHARE_FOLDER, s)
-        s = _LEFT_OUT_ANY_RE.sub("(.../%s)" % SHARE_FOLDER, s)
         found, held = [], []
 
         def find(m):
@@ -1991,12 +2531,17 @@ class Sharer(object):
         def real(t):
             return _FOUND_RE.sub(lambda m: found[int(m.group(1))], t)
 
+        if self._own_text:
+            s = _COMMAND_RE.sub(lambda m: hold(m.group(0)), s)
+        s = _LEFT_OUT_RE.sub("(.../%s)" % SHARE_FOLDER, s)
+        s = _LEFT_OUT_ANY_RE.sub("(.../%s)" % SHARE_FOLDER, s)
         s = self._os_errors(s, hold)
         s = _HOST_KEY_RE.sub(lambda m: hold(m.group(1) + (m.group(2) or "") + SHARE_HOST + (m.group(2) or "")), s)
         s = self._urls(s, hold)
         if self._known is not None:
             s = self._known.sub(find, s)
-        s = _QUOTED_RE.sub(lambda m: m.group(1) + hold(self.path(real(m.group(2)))) + m.group(1), s)
+        s = _QUOTED_RE.sub(lambda m: m.group(1) + hold(self.path(self._ends(m.group(2), real(m.group(2)))))
+                           + m.group(1), s)
         out, pos = [], 0
         token_re = _TOKEN_RE if self._own_text else _ANY_TOKEN_RE
         while True:
@@ -2013,7 +2558,7 @@ class Sharer(object):
                 if not tail and not self._there(p + "'"):              # it goes on with it, or it is there
                     break
                 p, end = p + "'" + tail, end + 1 + len(tail)
-            core = _trim(p)
+            core = self._ends(m.group(0), _trim(p))
             out.append(hold(self.path(core)) + p[len(core):])
             pos = end
         s = _HOST_PATH_RE.sub(lambda m: self._url(m.group(0), hold), "".join(out))
@@ -2085,9 +2630,28 @@ class Sharer(object):
 
     def _there(self, p):
         """Whether the path `p` (~ and ~/ this account's) is there on disk, by lstat; never for a relative path or
-        another account's ~name/."""
+        another account's ~name/. None when its drive doesn't answer, and then the text it is in is left out
+        (text())."""
         q = self._abs(p)
-        return q.startswith("/") and os.path.lexists(q)
+        if not q.startswith("/"):
+            return False
+        # The folder it's in is what may not answer, so that no other name in there is waited for.
+        got = None if self.looks.far(q) else self.looks.ask(os.path.dirname(q), lambda: os.path.lexists(q))
+        self._unsettled = self._unsettled or got is None
+        return got
+
+    def _is_folder(self, p):
+        q = self._abs(p)
+        got = self.looks.ask(q, lambda: os.path.isdir(q))
+        self._unsettled = self._unsettled or got is None
+        return got
+
+    def _ends(self, token, p):
+        """`p`, a path in free text whose text the known pass left as `token`. On a drive that doesn't answer nobody can
+        say that it ends there, unless doctor knows it whole."""
+        if self.looks.silent and not _FOUND_RE.fullmatch(_trim(token)):
+            self._there(p)
+        return p
 
     def _whole(self, p):
         """Whether the path `p` ends where a name doctor uses whole ends: a home folder, one of HOME_PLACES or
@@ -2124,7 +2688,7 @@ class Sharer(object):
             return best
         core = _trim(taken)
         if not self._own_text:                          # nothing after it is doctor's: only a file there ends it
-            if self._there(core) and not os.path.isdir(self._abs(core)):
+            if self._there(core) and not self._is_folder(core):
                 return best
         elif self._there(core) or (not self.path(core).endswith(SHARE_PATH)
                                    and (self._own_only(words[best]) or self._whole(core))):
@@ -2156,10 +2720,17 @@ class Sharer(object):
             msg = self._reader_text(self._needs(msg))
         elif cid == "readers":
             msg = self._readers_text(msg)
+        elif cid == "folders":
+            if isinstance(msg, _FolderList):
+                msg = msg.words(msg.folders, self._folder)
+            else:
+                msg = self._by_form(msg, FOLDER_FORMS)
+        elif cid == "search":                           # doctor's fixed texts, none of which holds a word of the index
+            msg = msg if msg in SEARCH_TEXTS else SHARE_TEXT
         elif cid == "deny_lists" and isinstance(msg, str) and msg.startswith(DENY_HEAD):
             msg = DENY_HEAD + self._deny_text(msg[len(DENY_HEAD):])
         else:
-            msg = self.text(self._keys(msg) if cid == "profile" else msg)
+            msg = self.text(self._keys(self._folder_text(msg)) if cid == "profile" else msg)
         out = {"level": r["level"], "id": cid, "message": msg}
         if cid in VALUE_ROWS:
             out["message"] = self._values(out["message"])
@@ -2212,6 +2783,15 @@ class Sharer(object):
     def _path_part(self, p):
         """A text known to be one path, whole: path(), or <path> when it isn't absolute."""
         return self.path(p) if p.startswith(("/", "~")) else SHARE_PATH
+
+    def _folder(self, p):
+        """A folder of the person's folder list, whole: <path> outside the home folder, a place of the system's or a
+        package manager's too, where path() would keep its names; in it ~/<path>, but for the home folder itself and
+        the places every Mac has (HOME_TREES, HOME_PLACES)."""
+        out = self._path_part(p)
+        if out == "~" or out.startswith("~/") and out[2:] in HOME_TREES + HOME_PLACES:
+            return out
+        return "~/" + SHARE_PATH if out.startswith("~") else SHARE_PATH
 
     def _origin(self, o):
         """Where a reader or a backend came from, as the registry names it: plugin:<its file> with the file cleaned,
@@ -2329,8 +2909,9 @@ class Sharer(object):
     def _rebuild(self, m, kinds):
         """The text `m` matched, each of its groups cleaned by the kind named for it (the rest is doctor's, or the
         registry's or notify's, own words)."""
-        how = {"keep": lambda v: v, "path": self._path_part, "origin": self._origin, "name": self._repr_name,
-               "names": self._names_list, "module": self._module, "what": self._what, "error": self._error,
+        how = {"keep": lambda v: v, "path": self._path_part, "folder": self._folder,
+               "origin": self._origin, "name": self._repr_name, "names": self._names_list, "module": self._module,
+               "what": self._what, "error": self._error,
                "said": self._said, "type": self._type_name, "problems": self._problems, "backend": self._backend,
                "deny_value": self._deny_value, "text": lambda v: SHARE_TEXT, "refusal": self._refusal}
         s, out, pos = m.string, [], 0
@@ -2378,6 +2959,7 @@ class Sharer(object):
             heads = set(READER_HEADS)
             try:
                 from hayfind import collect as L
+                heads.add(L.ALL_REFUSED)
                 heads.update("%s, so every collect fails until it is fixed" % what
                              for what, _ in L.MISSING_REQUIRED.values())
                 heads.add("the copy the index job makes of it with /bin/cp isn't there (HAYFIND_APPLE_RAW=1): %s, so "
@@ -2466,6 +3048,13 @@ class Sharer(object):
             return s
         return s[:i + 7] + ", ".join(self.permission(n) for n in s[i + 7:-1].split(", ")) + ")"
 
+    @staticmethod
+    def _folder_text(s):
+        """A profile row's message with what the folder keys' errors put in it cleaned (LOCATION_FORMS)."""
+        for rx, said in LOCATION_FORMS if isinstance(s, str) else ():
+            s = rx.sub(lambda m: said, s)
+        return s
+
     def _keys(self, s):
         """A profile row's message with the key names config and common put in it cleaned (_key): an unknown key's
         (and the nested form it gives), a key given twice, a bad value's key (one the schema has a place for), a
@@ -2474,8 +3063,10 @@ class Sharer(object):
             return s
         m = _UNKNOWN_KEY_RE.match(s)
         if m:
-            return "unknown key %s (ignored%s)" % (self._key(m.group(1)), "" if m.group(2) is None else
-                                                   "; keys nest: write %s as an object" % self._key(m.group(2)))
+            key, nest = self._key(m.group(1)), ""
+            if m.group(2) is not None:                  # the key's own name again: its last parts
+                nest = "; keys nest: write %s as an object" % ".".join(key.split(".")[-1 - m.group(2).count("."):])
+            return "unknown key %s (ignored%s)" % (key, nest)
         for rx in _KEY_RES:
             s = rx.sub(lambda m: m.group(1) + (self._key(m.group(2)) if rx is not _KEY_RES[1]
                                                or config.schema_entry(m.group(2))[0] is not None
@@ -2483,20 +3074,30 @@ class Sharer(object):
         return s
 
     def _key(self, k):
-        """A profile key cleaned part by part (its parts split at a .): the owner's names replaced (names()), and a
-        part that is neither made of the schema's words nor of doctor's own words and numbers <key>; but a built-in
-        reader's own settings (readers.<built-in>.*) stay."""
-        parts = k.split(".")
+        """A profile key cleaned part by part (its parts split at a .): a part stays only where hayfind knows a key of
+        that name (config.SCHEMA, READER_KEYS, a folder row's keys), whatever it looks like elsewhere, so a key the
+        owner made up is <key> though it is a number or a word of doctor's own. Where any name may stand
+        (sources.<name>, tools.<name>), hayfind's own stay and a plug-in's is its number."""
+        from hayfind import locations
+        known = [p.split(".") for p in tuple(config.SCHEMA) + READER_KEYS]
+        known += [["locations", key] for key in locations.ROW_KEYS]
         out = []
-        for i, part in enumerate(parts):
-            part = self.names(part)
-            words = _tokens([part])
-            if (i >= 2 and parts[0] in ("readers", "sources") and parts[1] in self.builtin) or (
-                    words and all(t.isdigit() or t in self.schema_words or t in self.tree_words for t in words)):
+        for i, part in enumerate(k.split(".")):
+            name = _LIST_AT_RE.sub("", part)            # locations[0].path: an object in a list
+            here = [p for p in known if len(p) > i and p[i] == name]
+            if here:
                 out.append(part)
             else:
-                out.append(SHARE_KEY)
+                here = [p for p in known if len(p) > i and p[i] == "<name>"]
+                out.append(self._key_name(here[0][0], part) if here else SHARE_KEY)
+            known = here
         return ".".join(out)
+
+    def _key_name(self, parent, name):
+        """The name in a key like sources.<name>."""
+        own = {"tools": [n for n, _, _, _ in TOOLS], "notify": NOTIFY_BUILTINS, "sources": self.builtin,
+               "readers": self.builtin}.get(parent, ())
+        return name if name in own else self.plugins.get(name, SHARE_KEY)
 
     def _values(self, s):
         """A quoted value in a cleaned row that repeats the owner's settings (VALUE_ROWS): <value>, unless it holds
@@ -2835,6 +3436,17 @@ def _plain(v):
     return SHARE_TEXT
 
 
+def share_page():
+    """`hayfind config`'s page without a name of the owner's (overview.share), as lines: each folder is `folder 1`,
+    each pattern `pattern 1`. None for a profile without `locations`, or when it can't be made: it never costs the
+    report."""
+    try:
+        from hayfind import common as C, overview
+        return overview.lines(overview.share(overview.gather())) if C.PROFILE.get("locations") is not None else None
+    except (Exception, SystemExit):                     # noqa: BLE001  (a plug-in that exits, or raises)
+        return None
+
+
 def _stopped_on(e):
     """The name of what stopped the checks: Python's or its standard library's (SystemExit, KeyError), else <text>."""
     t = type(e).__name__
@@ -2843,12 +3455,12 @@ def _stopped_on(e):
 
 def share_report(env=None, version=None):
     """(the --share value, whether the profile's subject prefix is empty, the exit code): the checks and the alert
-    summary, cleaned (shared), as {"ok", "version", "share", "checks", "alerts", "kept_names"}, rebuilt of Python's
-    own types (_plain), so what --share prints is made of doctor's values, never of text a check printed or an object
-    a plug-in made. A check that stops on an error (a plug-in's SystemExit, say) keeps the rows before it and adds
-    one that fails, naming only the error's type when Python or its standard library defines it; a report that can't
-    be cleaned (a bug of doctor's) is only a row that says so. Run it inside a _Drain: it runs every plug-in doctor
-    touches."""
+    summary, cleaned (shared), as {"ok", "version", "share", "checks", "alerts", "kept_names"}, with the settings
+    page as "page" when the profile has `locations` (share_page), rebuilt of Python's own types (_plain), so what
+    --share prints is made of doctor's values, never of text a check printed or an object a plug-in made. A check
+    that stops on an error (a plug-in's SystemExit, say) keeps the rows before it and adds one that fails,
+    naming only the error's type when Python or its standard library defines it; a report that can't be cleaned (a
+    bug of doctor's) is only a row that says so. Run it inside a _Drain: it runs every plug-in doctor touches."""
     rep = Report()
     try:
         checks(env, rep)
@@ -2862,18 +3474,25 @@ def share_report(env=None, version=None):
                  "hint": SHARE_STOPPED_FIX}]
         alerts, kept, bare = {"subjects": [], "logs": 0, "unreadable": 0, "left_out": 0}, [], False
     blocked = rep.blocked() or any(r["level"] == "fail" for r in rows)
-    return ({"ok": not blocked, "version": version, "share": True, "checks": rows, "alerts": alerts,
-             "kept_names": kept}, bare, EXIT_BLOCKED if blocked else EXIT_OK)
+    value = {"ok": not blocked, "version": version, "share": True, "checks": rows, "alerts": alerts,
+             "kept_names": kept}
+    page = _plain(share_page())
+    if page:
+        value["page"] = page
+    return value, bare, EXIT_BLOCKED if blocked else EXIT_OK
 
 
 def render_share(value, bare, left_out):
     """--share as text: the cleaned rows and doctor's verdict, the lines left out (SHARE_LEFT_OUT, when there were
-    any), the alert summary, and the names kept as they are (the last line, when there are any)."""
+    any), the alert summary, the settings page (share_page, when there is one), and the names kept as they are (the
+    last line, when there are any)."""
     clean = Report()
     clean.rows = value["checks"]
     kept = render_kept(value["kept_names"])
     return (render(clean) + ("\n" + SHARE_LEFT_OUT % left_out if left_out else "") + "\n"
-            + render_alerts(value["alerts"], bare) + ("\n" + kept if kept else ""))
+            + render_alerts(value["alerts"], bare)
+            + ("\n\n" + "\n".join(value["page"]) + "\n" * bool(kept) if value.get("page") else "")
+            + ("\n" + kept if kept else ""))
 
 
 def run_share(a, env=None, version=None, seal=True):

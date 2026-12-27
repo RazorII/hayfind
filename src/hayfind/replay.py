@@ -626,7 +626,11 @@ def main(argv=None):
         print("replay: %s" % e, file=sys.stderr)
         return 2
     t0 = time.time()
-    rc = run(since=a.since, deadline=dl, all_=a.all, wait_gpu=a.wait_gpu, limit=a.limit)
+    try:
+        rc = run(since=a.since, deadline=dl, all_=a.all, wait_gpu=a.wait_gpu, limit=a.limit)
+    except Exception as e:                                # noqa: BLE001
+        C.print_error(e)                                  # without a chunk that sqlite repeats
+        rc = 1
     C.log_event("replay", exit=rc, seconds=round(time.time() - t0, 1))
     return rc
 

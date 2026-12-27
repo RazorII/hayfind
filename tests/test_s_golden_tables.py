@@ -61,9 +61,14 @@ def plain(v):
 
 # The keys the idle-aware scheduler added to the job's runs row after the golden was made: the tick's mode, why,
 # and the heavy steps the user's return ended. They follow the golden's own keys, which keep their order.
-SCHEDULER_JOB_KEYS = ("mode", "reason", "deferred_user")
-# The collect counters added since: what a reader yielded that the owner forgot, and the roots it couldn't reach.
-COLLECT_KEYS_ADDED = ("forgotten_skipped", "roots_unreachable")
+SCHEDULER_JOB_KEYS = ("mode", "reason", "deferred_user", "stopped")
+# The collect counters added since: what a reader yielded that the owner forgot, the roots it couldn't reach,
+# with those macOS denies and those hayfind never reads, the files the disk doesn't say it of, the documents that
+# are left out now and wait to be removed, what the removal step did, and what the list of
+# names gained, lost and couldn't store.
+COLLECT_KEYS_ADDED = ("forgotten_skipped", "roots_unreachable", "roots_denied", "roots_refused", "cant_tell",
+                      "docs_kept_left_out", "docs_removed", "pages_removed", "docs_refused", "chats_kept_left_out",
+                      "clean_up_due", "names_added", "names_removed", "names_withheld")
 TAILS = {"job": SCHEDULER_JOB_KEYS, "collect": COLLECT_KEYS_ADDED}
 
 

@@ -4,8 +4,8 @@ system Python (3.9).
     scripts/run-tests.sh test_s_missing_state_wording
 
 Only `hayfind setup` makes the state folder (0700, excluded from Time Machine before anything lands in it). Without it:
-  - `hayfind-run server serve` logs "<state folder> doesn't exist: `hayfind setup` creates it, with its Time Machine
-    exclusion" and exits 3, making nothing;
+  - `hayfind-run server serve` logs "<state folder> doesn't exist: `hayfind setup --no-deploy` creates it, with its Time
+    Machine exclusion" and exits 3, making nothing; without a profile it says that hayfind isn't set up yet;
   - embed.open_vec(create=True), what a first embed calls before its first commit, raises FileNotFoundError with that
     same text, making nothing.
 
@@ -26,7 +26,8 @@ from _harness import LIBEXEC, SRC, require_temp_home   # noqa: E402
 
 require_temp_home("test_s_missing_state_wording")
 
-SENTENCE = "%s doesn't exist: `hayfind setup` creates it, with its Time Machine exclusion"
+SENTENCE = "%s doesn't exist: `hayfind setup --no-deploy` creates it, with its Time Machine exclusion"
+NOT_SET_UP = "hayfind isn't set up yet: run `hayfind setup` in Terminal"
 EXIT_NO_HOME = 3
 
 OPEN_VEC = r'''
@@ -48,10 +49,17 @@ class TestMissingStateWording(unittest.TestCase):
         self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="hf-msw-", dir="/tmp"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.home = os.path.join(self.tmp, "a", "state")          # a missing folder above it too
+        self.profile = os.path.join(self.tmp, "profile.json")
+        self.write_profile()
+
+    def write_profile(self):
+        with open(self.profile, "w", encoding="utf-8") as f:
+            json.dump({"contract": "profile", "contract_version": 1}, f)
+        return self.profile
 
     def env(self):
         e = dict(os.environ)
-        e.update({"HAYFIND_HOME": self.home, "HAYFIND_NO_LAUNCHD": "1", "HAYFIND_FAKE_MODELS": "1",
+        e.update({"HAYFIND_HOME": self.home, "HAYFIND_PROFILE": self.profile, "HAYFIND_NO_LAUNCHD": "1", "HAYFIND_FAKE_MODELS": "1",
                   "PYTHONDONTWRITEBYTECODE": "1"})
         return e
 
@@ -69,6 +77,24 @@ class TestMissingStateWording(unittest.TestCase):
         self.assertEqual(len(lines), 1, r.stderr)
         self.assertTrue(lines[0].endswith(" " + SENTENCE % self.home), lines[0])
         self.assertFalse(os.path.lexists(sock))
+        self.assert_nothing_made()
+
+    def test_without_a_profile_hayfind_isnt_set_up_yet(self):
+        os.unlink(self.profile)
+        e = dict(self.env(), HOME=self.tmp)
+        del e["HAYFIND_PROFILE"]
+        r = subprocess.run([sys.executable, "-I", "-B", str(LIBEXEC / "hayfind-run"), "server", "serve", "--bind",
+                            os.path.join(self.tmp, "s.sock")], env=e, capture_output=True, text=True, timeout=120,
+                           stdin=subprocess.DEVNULL, cwd=self.tmp)
+        self.assertEqual(r.returncode, EXIT_NO_HOME, r.stdout + r.stderr)
+        self.assertTrue(r.stderr.strip().endswith(NOT_SET_UP), r.stderr)
+        for there, want in ((False, NOT_SET_UP), (True, SENTENCE % self.home)):      # deploy.sh has its own copy
+            if there:
+                os.makedirs(os.path.join(self.tmp, ".config", "hayfind"))
+                os.rename(self.write_profile(), os.path.join(self.tmp, ".config", "hayfind", "profile.json"))
+            r = subprocess.run(["/bin/bash", str(LIBEXEC / "deploy.sh")], env=e, capture_output=True, text=True,
+                               timeout=120, stdin=subprocess.DEVNULL, cwd=self.tmp)
+            self.assertEqual((r.returncode, r.stderr.strip()), (1, "deploy: " + want))
         self.assert_nothing_made()
 
     def test_a_first_embed_refuses_in_the_one_wording(self):

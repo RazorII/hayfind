@@ -4,27 +4,35 @@ launchd starts the job every TICK_S seconds (StartInterval 900). A LaunchAgent h
 job gates itself: before any step, libexec/job_steps.sh asks decide() what this Mac can take now, from what
 Apple's own tools say, and runs only that:
 
-  defer   nothing runs: schedule.policy "off", on battery (unless schedule.light_on_battery), quiet hours, a
-          thermal state above schedule.thermal_max, or memory pressure above schedule.pressure_max
+  defer   nothing runs: a pause, the schedule is off, on battery (unless schedule.light_on_battery), Low Power
+          Mode, quiet hours, a thermal state above schedule.thermal_max, or memory pressure above schedule.pressure_max
   yield   a search holds or is waiting for the GPU: the steps that don't use it run, the GPU steps wait (75)
-  light   collect and the main space's incremental embedding for up to LIGHT["embed_minutes"] minutes, at
-          background priority. Never a first build (main_model's space neither recorded nor complete yet) and
+  light   collect and, when schedule.new allows it now, the main space's incremental embedding for up to
+          LIGHT["embed_minutes"] minutes, at background priority (when it doesn't: collect alone, gpu=0). Never a first build (main_model's space neither recorded nor complete yet) and
           never a new space: `embed run --model main` builds the space searches use only.
   heavy   the same at normal priority with `embed run --model main` for up to HEAVY["embed_minutes"] minutes (the
           first build, a backlog), then `--model next` in the time left when a new space is being built beside
           main (next_model), the re-derive queue, then the challenger and replay; only when on power (unless
-          schedule.heavy_needs_ac is false), idle for schedule.idle_min_s, thermal nominal, memory pressure
+          schedule.heavy_needs_ac is false), when schedule.big says so (idle for schedule.idle_min_s, or inside the
+          night hours, whatever the user does), or for a build the person asked for (run/build-now), thermal nominal, memory pressure
           normal, and free memory above the measured indexing peak (tiers.index_peak_gib) of every model a heavy
           tick loads (main, the new space, the challenger) plus
           HEAVY_MARGIN_GIB. A peak nobody measured keeps the tick light, and says so. On tier 0 (exact search, no
           embedder) no model loads: the floor is the margin, and no GPU step runs on any tick.
 
-The order, first match wins: the policy ("off", or a name this module doesn't know: defer); battery (defer, 76,
-unless light_on_battery); quiet hours, heat above schedule.thermal_max, memory pressure above
-schedule.pressure_max (defer); a search (yield, 75); policy "light" (light); then heavy if every heavy condition
-holds, else light naming the first that doesn't. thermal_max and pressure_max only decide whether the job runs at
-all; heavy work always needs nominal and normal. A manual run (run/manual-run) overrides the policy, the battery
-and quiet hours (it runs light), but not heat or memory pressure: then it runs light without the GPU (gpu=0,
+Two settings say when (config.schedule_in_force): schedule.big for the big jobs (idle, night, never), schedule.new
+for new text (now, idle, night), and `off` for both. schedule.night is one pair of hours for both, in the profile's
+zone; night_window gives it a date, so a run that slept past its end or whose clock was changed ends all the same.
+What a step is given is always minutes, never a time of day.
+
+The order, first match wins: a pause (defer; nothing beats it); `hayfind run now` (heat and memory pressure still
+defer; power, Low Power Mode, quiet hours and the schedule have no say); the schedule ("off", or a policy this
+module doesn't know: defer); battery (defer, 76, unless light_on_battery); Low Power Mode, quiet hours, heat above
+schedule.thermal_max, memory pressure above schedule.pressure_max (defer); a search (yield, 75); then heavy if
+schedule.big allows it now and every heavy condition holds, or for a build the person asked for; else light naming the
+first that doesn't. thermal_max and pressure_max only decide whether the job runs at
+all; heavy work always needs nominal and normal. A manual run (run/manual-run) overrides the schedule, the battery,
+Low Power Mode and quiet hours (it runs light), but not heat or memory pressure: then it runs light without the GPU (gpu=0,
 reason manual_thermal or manual_pressure), so collect still runs and no model loads. A reading that failed never
 defers on its own; it only keeps a tick from going heavy (and a failed power reading counts as on power, as the
 engine always took it).
@@ -36,10 +44,13 @@ and no next. A first build is a main space neither recorded (main_from "record")
 the main model's with covered > 0 and missing 0). select runs without the rows' locks here (stdlib, no models
 import), so a row a later core changes under the same key and dtype is not seen as a next.
 
-A heavy run stops when the user comes back: watch() asks the running GPU step to yield through the GPU lock's
-yield.request (the step commits, unloads and exits 75 within one batch), and the job records 77, user returned,
-and starts no more heavy work; the next tick decides again. Between heavy steps the job asks decide() again with
-during_heavy, which answers 77 once there was input within idle_min_s.
+A step that runs is looked at every WATCH_POLL_S seconds (watch, stop_cause), on fresh readings and the profile as it
+is by then: once the user is back (work that waits for an idle Mac only), its night hours are over, or a pause, power,
+heat, memory pressure, Low Power Mode, quiet hours or a changed schedule say so, it is asked to yield through the GPU
+lock's yield.request (it commits, unloads and exits 75 within one batch); one that doesn't hold the lock gets a TERM.
+The job records 77 (user returned), 76 (battery) or 78 (anything else) and starts no more heavy work; the next tick
+decides again. Between heavy steps the job asks decide() again with during_heavy, which answers 77 once there was input
+within idle_min_s.
 
 Exit codes (4.4): 0 done or stopped on time, 75 yielded to a search, 76 on battery, 77 user returned, 5 GPU busy
 (only from a step that waits for the GPU); all but 0 mean "deferred", never "failed". `decide` exits with its
@@ -53,6 +64,7 @@ What the tools say, and how it is read (each probe is a method of Probes, so a t
             10 or 110 and up critical), and fair when "Performance Warning Level" is above 0 or a CPU_Speed_Limit
             or CPU_Scheduler_Limit is under 100; with no level recorded and no limit, nominal; anything
             else unknown
+  low power /usr/bin/pmset -g: `powermode 1`, or `lowpowermode 1` on older Macs
   pressure  /usr/sbin/sysctl -n kern.memorystatus_vm_pressure_level: 1 normal, 2 warn, 4 critical
   free      /usr/sbin/sysctl -n kern.memorystatus_level (percent available) times hw.memsize, in GiB
   search    the GPU lock's owner file names the role "server" with a live pid while the lock is held, or a live
@@ -67,14 +79,16 @@ the profile's zone: they are the owner's hours.
 
 Fakes, with HAYFIND_FAKE_MODELS=1 only: HAYFIND_FAKE_IDLE (seconds), HAYFIND_FAKE_BATTERY ("1" on battery, "0"),
 HAYFIND_FAKE_THERMAL (a state or "unknown"), HAYFIND_FAKE_PRESSURE (a level or "unknown"), HAYFIND_FAKE_FREE_GIB,
-HAYFIND_FAKE_PEAK_GIB (every embedder's peak; "none" for unknown), HAYFIND_FAKE_SEARCH ("1" or "0") and
-HAYFIND_FAKE_NOW (HH:MM). Each may instead name a file that holds the value (an absolute path), so a test can
+HAYFIND_FAKE_PEAK_GIB (every embedder's peak; "none" for unknown), HAYFIND_FAKE_SEARCH ("1" or "0"),
+HAYFIND_FAKE_LOW_POWER ("1" or "0") and HAYFIND_FAKE_NOW (HH:MM). Each may instead name a file that holds the value (an absolute path), so a test can
 change it under a running job. A probe with no fake runs its tool only as a stand-in (_HAYFIND_IOREG,
 _HAYFIND_PMSET, _HAYFIND_SYSCTL; /usr/bin/false when unnamed, not absolute or the real tool), so a test never
 reads this Mac's own state.
 
     scheduler.py decide [--manual] [--during-heavy] [--json]   the tick's decision, one name=value per line
-    scheduler.py watch --pid PID --mark FILE [--poll S]         ends a heavy step when the user comes back
+                    [--run-now PID]                            (PID: the `hayfind run now` that asked for the run)
+    scheduler.py watch --pid PID --mark FILE [--poll S]         ends a step when the schedule no longer allows it
+                    [--kind heavy|light] [--run-now PID] [--manual] [--term] [--text first|new]
 
 stdlib only; runs on /usr/bin/python3 3.9 (the job's protected side) and on the venv. Importing it does no I/O.
 """
@@ -84,16 +98,18 @@ import argparse
 import errno
 import fcntl
 import json
+import math
 import os
 import re
 import shutil
 import signal
 import sqlite3
+import stat
 import subprocess
 import sys
 import time
 import urllib.parse
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from hayfind import config
 
@@ -104,12 +120,14 @@ TICK_S = 900                     # launchd's StartInterval for the job's agent
 AGENT_KEYS = {"StartInterval": TICK_S, "RunAtLoad": False}
 AGENT_ABSENT_KEYS = ("StartCalendarInterval", "KeepAlive", "ProcessType", "Nice", "LowPriorityIO")
 DAILY_AFTER = "03:00"            # the daily steps run on the first heavy tick after this, in the index's zone
+NIGHT_MIN = 30                   # `schedule set` takes no shorter night: a big job needs a while to get anywhere
 LIGHT = {"embed_minutes": 10, "wait_gpu": 2}         # embed's --max-minutes and --wait-gpu (minutes)
 HEAVY = {"embed_minutes": 60, "wait_gpu": 20}
-REDERIVE = {"minutes": 20, "limit": 500}            # a heavy tick's re-derive apply: its deadline and --limit
+REDERIVE = {"minutes": 20, "limit": 500}            # a heavy tick's re-derive apply: its --minutes and --limit
 HEAVY_MARGIN_GIB = 4.0           # free memory a heavy tick needs above the embedders' measured indexing peak
 RETURN_S = 30                    # during a heavy step: the user is back once idle drops below this (or idle_min_s)
 WATCH_POLL_S = 10.0
+LEAVE_LOOKS = 6                  # looks a step that gave the lock back has to end by itself before it gets a TERM
 SEARCH_FRESH_S = 120             # a live server's yield.request this recent: a search is waiting for the GPU
 TOOL_TIMEOUT_S = 10
 
@@ -117,6 +135,7 @@ STATES = ("defer", "yield", "light", "heavy")
 POLICIES = ("idle", "light", "off")
 EXIT_OK, EXIT_USAGE, EXIT_GPU_BUSY = 0, 2, 5
 EXIT_YIELDED, EXIT_ON_BATTERY, EXIT_USER_RETURNED = 75, 76, 77
+PAUSE, BUILD_NOW, WAITING = "pause", "build-now", "waiting.json"      # in run/: pause_until, build_now, note_waiting
 DEFERRED = (EXIT_GPU_BUSY, EXIT_YIELDED, EXIT_ON_BATTERY, EXIT_USER_RETURNED)
 UNKNOWN = "unknown"
 THERMAL = config.THERMAL         # nominal, fair, serious, critical
@@ -126,11 +145,14 @@ FALSE = "/usr/bin/false"
 TOOLS = {"ioreg": "/usr/sbin/ioreg", "pmset": "/usr/bin/pmset", "sysctl": "/usr/sbin/sysctl"}
 STAND_INS = {"ioreg": "_HAYFIND_IOREG", "pmset": "_HAYFIND_PMSET", "sysctl": "_HAYFIND_SYSCTL"}
 FAKES = ("HAYFIND_FAKE_IDLE", "HAYFIND_FAKE_BATTERY", "HAYFIND_FAKE_THERMAL", "HAYFIND_FAKE_PRESSURE",
-         "HAYFIND_FAKE_FREE_GIB", "HAYFIND_FAKE_PEAK_GIB", "HAYFIND_FAKE_SEARCH", "HAYFIND_FAKE_NOW")
+         "HAYFIND_FAKE_FREE_GIB", "HAYFIND_FAKE_PEAK_GIB", "HAYFIND_FAKE_SEARCH", "HAYFIND_FAKE_NOW",
+         "HAYFIND_FAKE_LOW_POWER")
 # The lines `decide` prints, in this order; job_steps.sh reads them by name.
 SHELL_KEYS = ("state", "code", "reason", "zone", "today", "now_hm", "now_m", "stamp", "started", "embed_minutes",
-              "wait_gpu", "daily_after_m", "detail", "main_model", "first_build", "gpu", "rederive_until",
-              "rederive_limit", "next_model")
+              "wait_gpu", "daily_after_m", "detail", "main_model", "first_build", "gpu", "rederive_minutes",
+              "rederive_limit", "next_model", "embed_main", "only_off", "main_text")
+PAUSE_MAX_S = 365 * 86400        # `hayfind pause` takes a year at most
+JSON_MAX = 1 << 20                # characters of a small JSON file; a longer one isn't ours
 NO_MODEL = "none"                # main_model on tier 0 (exact search only, nothing to embed); next_model with none
 _KEY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
 _LOCK8 = re.compile(r"[0-9a-f]{8}\Z")
@@ -154,6 +176,13 @@ def parse_battery(text):
     if not text or not text.strip():
         return None
     return "Battery Power" in text.split("\n", 1)[0]
+
+
+def parse_low_power(text):
+    """True while Low Power Mode is on, from `pmset -g`'s settings in use: `powermode 1` (0 is automatic, 2 high
+    power), on older Macs `lowpowermode 1`; either of them counts. None when neither line is there."""
+    said = re.findall(r"^\s*(?:powermode|lowpowermode)\s+(\d+)", text or "", re.M)
+    return "1" in said if said else None
 
 
 def _thermal_level(n):
@@ -223,12 +252,43 @@ def in_quiet_hours(spec, hhmm):
         return False
     return a <= now < b if a < b else (now >= a or now < b)
 
+
+def night_window(spec, now):
+    """(start, end) of the night hours `now` lies in, else of the next ones; both and `now` are datetimes in the
+    same zone. Compared as instants, so the night the clocks change is as long as it really is: an end that comes
+    twice is the first of the two."""
+    a, b = (_minutes(x) for x in spec.split("-", 1))
+    for d in range(-1, 4):
+        day = (now + timedelta(days=d)).date()
+        start, end = (datetime(at.year, at.month, at.day, m // 60, m % 60, tzinfo=now.tzinfo)
+                      for at, m in ((day, a), (day + timedelta(days=b <= a), b)))
+        if start.timestamp() < end.timestamp() and now.timestamp() < end.timestamp():
+            return start, end
+    raise ValueError("no night hours in %r" % (spec,))
+
+
+def night_left(spec, now):
+    """Whole minutes until the night hours end; 0 outside them, and in their last minute."""
+    start, end = night_window(spec, now)
+    return int((end.timestamp() - now.timestamp()) // 60) if start.timestamp() <= now.timestamp() else 0
+
+
+def _in_hours(spec, m):
+    a, b = (_minutes(x) for x in spec.split("-", 1))
+    return a != b and (a <= m < b if a < b else (m >= a or m < b))
+
+
+def quiet_covers(quiet, night):
+    """True when the quiet hours leave nothing of the night hours."""
+    return bool(quiet) and all(_in_hours(quiet, m) for m in range(24 * 60) if _in_hours(night, m))
+
 # ------------------------------------------------------------------ the decision
 
 
-def schedule_settings(eff):
+def schedule_settings(eff, prof=None):
     """The profile's schedule block from config.effective(), each value in the shape the schema gives it (a value
-    of another shape falls back to its default)."""
+    of another shape falls back to its default). With the profile itself also what counts of its old and new keys
+    (config.schedule_in_force): big, new and why, and the night hours."""
     d = config.defaults()["schedule"]
     s = {k: eff.get("schedule." + k, v) for k, v in d.items()}
     for k, v in d.items():
@@ -247,19 +307,37 @@ def schedule_settings(eff):
             ok = isinstance(x, str)
         if not ok:
             s[k] = v
+    if prof is not None:
+        s["big"], s["new"], s["why"] = config.schedule_in_force(prof)
+        s["night"] = prof.get("schedule.night")
     return s
+
+
+def when(sched):
+    """(big, new) of schedule_settings: its big and new, else what schedule.policy alone means."""
+    if "big" in sched:
+        return sched["big"], sched["new"]
+    p = sched["policy"]
+    return {"idle": ("idle", "now"), "light": ("never", "now"), "off": ("off", "off")}.get(p, (UNKNOWN, UNKNOWN))
 
 
 def _above(state, limit, order):
     return state in order and limit in order and order.index(state) > order.index(limit)
 
 
-def _why_not_heavy(sched, snap, during_heavy):
-    """(reason, code during a heavy run) of the first heavy condition that doesn't hold, else None."""
-    if snap.get("on_battery") is True and sched["heavy_needs_ac"]:
-        return "battery", EXIT_ON_BATTERY
+def _why_not_heavy(sched, snap, during_heavy, now=False):
+    """(reason, code during a heavy run) of the first heavy condition that doesn't hold, else None. `now`: the
+    person asked for the work (run/build-now, `run now`), so schedule.big has no say; power is up to the caller."""
+    big = when(sched)[0]
+    if not now:
+        if big == "never":
+            return "policy_light", EXIT_OK
+        if snap.get("on_battery") is True and sched["heavy_needs_ac"]:
+            return "battery", EXIT_ON_BATTERY
+        if big == "night" and not snap.get("night_left"):
+            return "night_hours", EXIT_OK
     need = sched["idle_min_s"]
-    if need > 0:
+    if big == "idle" and need > 0 and not now:
         idle = snap.get("idle_s")
         if idle is None:
             return "idle_unknown", EXIT_OK
@@ -282,30 +360,70 @@ def _why_not_heavy(sched, snap, during_heavy):
     return None
 
 
-def decide(sched, snap, manual=False, during_heavy=False):
-    """{state, code, reason, gpu} for one tick (the order in the module doc). `snap` holds the readings:
-    on_battery (True, False or None), idle_s, thermal, pressure, free_gib and floor_gib (None when unknown), search
-    (bool) and local_hm (HH:MM in the profile's zone, for quiet hours). during_heavy: a heavy run asks whether it
-    may go on; what keeps it from heavy work is then its stop code (77 user returned, 76 battery). gpu: whether
-    the tick's GPU steps may run (False when deferred, yielding, or a manual run held back by heat or pressure)."""
-    def out(state, reason, code=EXIT_OK, gpu=None):
-        return {"state": state, "code": code, "reason": reason,
-                "gpu": state in ("light", "heavy") if gpu is None else gpu}
+def new_text_now(sched, snap):
+    """True when schedule.new lets the main space take new text on this tick, and schedule.big too while that space
+    has never been whole: finishing it is a big job, which the light steps mustn't do by day in small pieces. (A
+    profile that still has 0.1.6's key alone keeps what 0.1.6 did.)"""
+    big, new = when(sched)
+    if snap.get("building") and sched.get("why") == "new" and (
+            big == "never" or big == "night" and not snap.get("night_left")):
+        return False
+    if new == "idle":
+        idle = snap.get("idle_s")
+        return sched["idle_min_s"] <= 0 or idle is not None and idle >= sched["idle_min_s"]
+    if new == "night":
+        return bool(snap.get("night_left"))
+    return True
 
-    policy = sched["policy"]
-    blocked = None
-    if policy not in POLICIES:
+
+def _blocked(sched, snap):
+    """(reason, code) of the first thing that keeps a tick from doing anything, but for a pause and the schedule's
+    own `off`, else None."""
+    if snap.get("on_battery") is True and not sched["light_on_battery"]:
+        return "battery", EXIT_ON_BATTERY
+    if snap.get("low_power") is True:
+        return "low_power", EXIT_OK
+    if in_quiet_hours(sched["quiet_hours"], snap.get("local_hm")):
+        return "quiet_hours", EXIT_OK
+    if _above(snap.get("thermal"), sched["thermal_max"], THERMAL):
+        return "thermal", EXIT_OK
+    if _above(snap.get("pressure"), sched["pressure_max"], PRESSURE):
+        return "pressure", EXIT_OK
+    return None
+
+
+def decide(sched, snap, manual=False, during_heavy=False, run_now=False):
+    """{state, code, reason, gpu, embed_main, only_off} for one tick (the order in the module doc). `snap` holds the
+    readings: on_battery and low_power (True, False or None), idle_s, thermal, pressure, free_gib and floor_gib (None
+    when unknown), search (bool), local_hm (HH:MM in the profile's zone, for quiet hours), night_left (minutes, 0
+    outside the night hours), paused, build_now and building (bools). during_heavy: a heavy run asks whether it may go
+    on; what keeps it from heavy work is then its stop code (77 user returned, 76 battery). run_now: the person typed
+    `hayfind run now`. gpu: whether the tick's GPU steps may run (False when deferred, yielding, a manual run held back
+    by heat or pressure, or a light tick at a time that isn't one for new text). embed_main: whether the main space
+    takes text on this tick. only_off: the tick waits for nothing but the schedule being off."""
+    big, _new = when(sched)
+
+    def out(state, reason, code=EXIT_OK, gpu=None, main=None, only_off=False):
+        main = new_text_now(sched, snap) if main is None else main
+        gpu = (state == "heavy" or state == "light" and main) if gpu is None else gpu
+        return {"state": state, "code": code, "reason": reason, "gpu": gpu, "embed_main": bool(main and gpu),
+                "only_off": only_off}
+
+    if snap.get("paused"):
+        return out("defer", "paused", gpu=False)
+    if run_now:
+        for key, limit, order in (("thermal", sched["thermal_max"], THERMAL),
+                                  ("pressure", sched["pressure_max"], PRESSURE)):
+            if _above(snap.get(key), limit, order):
+                return out("defer", key, gpu=False)
+        why = _why_not_heavy(sched, snap, during_heavy, now=True)
+        return out("light", why[0], main=True) if why else out("heavy", "run_now", main=True)
+    blocked = _blocked(sched, snap)
+    if big == UNKNOWN:
         blocked = ("unknown_policy", EXIT_OK)
-    elif policy == "off":
+    elif big == "off":
+        only_off = blocked is None
         blocked = ("policy_off", EXIT_OK)
-    elif snap.get("on_battery") is True and not sched["light_on_battery"]:
-        blocked = ("battery", EXIT_ON_BATTERY)
-    elif in_quiet_hours(sched["quiet_hours"], snap.get("local_hm")):
-        blocked = ("quiet_hours", EXIT_OK)
-    elif _above(snap.get("thermal"), sched["thermal_max"], THERMAL):
-        blocked = ("thermal", EXIT_OK)
-    elif _above(snap.get("pressure"), sched["pressure_max"], PRESSURE):
-        blocked = ("pressure", EXIT_OK)
     if blocked:
         if manual and not during_heavy:
             if _above(snap.get("thermal"), sched["thermal_max"], THERMAL):
@@ -313,15 +431,62 @@ def decide(sched, snap, manual=False, during_heavy=False):
             if _above(snap.get("pressure"), sched["pressure_max"], PRESSURE):
                 return out("light", "manual_pressure", gpu=False)
             return out("light", "manual")
-        return out("defer", blocked[0], blocked[1])
+        return out("defer", blocked[0], blocked[1], gpu=False, only_off=big == "off" and only_off)
     if snap.get("search"):
-        return out("yield", "search", EXIT_YIELDED)
-    if policy == "light":
-        return out("light", "policy_light")
+        return out("yield", "search", EXIT_YIELDED, gpu=False)
     why = _why_not_heavy(sched, snap, during_heavy)
+    if why is None:
+        return out("heavy", big, main=True if snap.get("building") else None)
+    if snap.get("build_now") and snap.get("on_battery") is not True:
+        held = _why_not_heavy(sched, snap, during_heavy, now=True)
+        if held is None:
+            return out("heavy", "build_now", main=True)
+        why = held
+    return out("light", why[0], why[1] if during_heavy else EXIT_OK)
+
+
+def stop_cause(sched, snap, kind, run_now=False, manual=False, text=None):
+    """Why a step that runs now has to end, else None: what watch() asks at every look. `kind` is the tick's, heavy or
+    light; `text`, for the step that embeds the main space: "first" while that space has never been whole (a big job),
+    else "new" (new text, which keeps to schedule.new on a heavy tick too). A big job keeps to the heat and the memory
+    pressure it needed to start, whatever thermal_max and pressure_max allow. Free memory isn't asked: the step's own
+    model is in it, and the memory pressure says when it's too much."""
+    held_to = sched if kind == "light" else dict(sched, thermal_max="nominal", pressure_max="normal")
+    if snap.get("paused"):
+        return "paused"
+    if run_now or manual:
+        if not snap.get("asker", True):
+            return "stopped"
+        why = _blocked(dict(held_to, light_on_battery=True, quiet_hours=None), dict(snap, low_power=None))
+        return why[0] if why else None
+    big, new = when(sched)
+    if big in ("off", UNKNOWN):
+        return "policy_off"
+    why = _blocked(held_to, snap)
     if why:
-        return out("light", why[0], why[1] if during_heavy else EXIT_OK)
-    return out("heavy", "idle")
+        return why[0]
+    if kind == "light":
+        if new == "idle" and _back(sched, snap):
+            return "user_returned"
+        return None if new_text_now(sched, dict(snap, idle_s=float("inf"), building=text == "first")) else "night_over"
+    if snap.get("on_battery") is True and sched["heavy_needs_ac"]:
+        return "battery"
+    if snap.get("build_now") and snap.get("on_battery") is not True:
+        return None
+    if big == "never":
+        return "policy_light"
+    if big == "night":
+        if text == "new" and new == "idle" and _back(sched, snap):
+            return "user_returned"
+        return None if snap.get("night_left") else "night_over"
+    if _back(sched, snap):
+        return "user_returned"
+    return "night_over" if text == "new" and new == "night" and not snap.get("night_left") else None
+
+
+def _back(sched, snap):
+    """True once there was input within RETURN_S, or within idle_min_s if that is less."""
+    return snap.get("idle_s") is not None and snap["idle_s"] < min(RETURN_S, sched["idle_min_s"])
 
 
 def describe(snap):
@@ -332,6 +497,7 @@ def describe(snap):
     power = {True: "battery", False: "AC", None: "power unknown"}.get(snap.get("on_battery"), "power unknown")
     parts = ["idle %s s" % ("?" if idle is None else int(idle)), power, "thermal %s" % snap.get("thermal"),
              "pressure %s" % snap.get("pressure"),
+             "Low Power Mode %s" % {True: "on", False: "off"}.get(snap.get("low_power"), "unknown"),
              "free %s GiB, heavy needs %s (%s)" % (gib(snap.get("free_gib")), gib(snap.get("floor_gib")),
                                                    snap.get("floor_note") or "-"),
              "search %s" % ("yes" if snap.get("search") else "no")]
@@ -507,6 +673,12 @@ class Probes(object):
             return f == "1"
         return parse_battery(self._text("pmset", "-g", "batt"))
 
+    def low_power(self):
+        f = self._fake("HAYFIND_FAKE_LOW_POWER")
+        if f is not None:
+            return f == "1"
+        return parse_low_power(self._text("pmset", "-g"))
+
     def thermal(self):
         f = self._fake("HAYFIND_FAKE_THERMAL")
         if f is not None:
@@ -567,10 +739,11 @@ def gpu_dir(env, eff):
 
 
 def _read_json(path):
+    """What a small JSON file says; None when it can't be read or is something else (a pipe would hang the job)."""
     try:
-        with open(path, encoding="utf-8") as f:
-            return json.load(f)
-    except (OSError, ValueError):
+        with open(path, encoding="utf-8", opener=lambda p, how: os.open(p, how | os.O_NONBLOCK)) as f:
+            return json.loads(f.read(JSON_MAX)) if stat.S_ISREG(os.fstat(f.fileno()).st_mode) else None
+    except (OSError, ValueError, RecursionError):
         return None
 
 
@@ -688,6 +861,204 @@ def clock(zone, fake_hm=None):
     return {"zone": zone, "today": now.strftime("%Y-%m-%d"), "now_hm": hm, "now_m": _minutes(hm),
             "stamp": now.strftime("%Y%m%d-%H%M%S"), "started": now.isoformat(timespec="seconds")}
 
+
+def local_now(eff, probes, zone=None):
+    """Now, in the zone of the owner's hours: the profile's, else `zone`. Under fake models with the fake HH:MM."""
+    from zoneinfo import ZoneInfo
+    z = eff.get("timezone")
+    now = datetime.now(ZoneInfo(z if _zone_ok(z) else zone or "UTC"))
+    m = _minutes(probes.now_hm())
+    return now if m is None else now.replace(hour=m // 60, minute=m % 60, second=0, microsecond=0, fold=0)
+
+# ------------------------------------------------------------------ what the person asked for, in run/
+
+
+def _run_file(eff, name):
+    return os.path.join(eff["state_home"], "run", name)
+
+
+def _keep(eff, name, obj):
+    """Writes one of them. run/ is made, 0700, in a state folder that has none yet (no job ran)."""
+    try:
+        os.mkdir(os.path.join(eff["state_home"], "run"), 0o700)
+    except FileExistsError:
+        pass
+    _write_json(_run_file(eff, name), obj)
+
+
+def _unlink(path):
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+def pause_until(eff, now=None):
+    """When the pause ends (seconds since 1970), None without one. run/pause holds when it was set, its end and its
+    length. A clock set back since then would stretch it, so it then lasts its own length from now on. A file that
+    can't be read counts for a day after it was written: the person wanted quiet."""
+    path, now = _run_file(eff, PAUSE), time.time() if now is None else now
+    p = _read_json(path)
+    try:
+        at, until, length = (float(p[k]) for k in ("at", "until", "length"))
+        until = min(until, at + min(length, PAUSE_MAX_S))
+        if math.isnan(length) or not math.isfinite(until + at):
+            raise ValueError(until)
+    except (TypeError, KeyError, ValueError, OverflowError, AttributeError):
+        try:
+            until = os.lstat(path).st_mtime + 86400
+        except OSError:
+            return None
+        return until if now < until <= now + 86400 else None
+    if now < at - 60:
+        until = now + min(length, PAUSE_MAX_S)
+        try:
+            _keep(eff, PAUSE, {"at": now, "until": until, "length": length, "since": p.get("since", at)})
+        except OSError:
+            pass
+    return until if now < until else None
+
+
+def pause(eff, until, now=None):
+    """Pauses hayfind until `until` (seconds since 1970); None ends a pause, and leaves when it began and ended: a job
+    that did nothing meanwhile isn't dead (when.paused_lately). Its length is 0, so no change of the clock brings it
+    back."""
+    now, path = time.time() if now is None else now, _run_file(eff, PAUSE)
+    if until is None:
+        if pause_until(eff, now) is None:
+            return
+        try:
+            p = _read_json(path)
+            at = min(now, float(p.get("since", p["at"])))
+        except (TypeError, KeyError, ValueError, OverflowError, AttributeError):
+            at = now
+        at = at if math.isfinite(at) else now
+        try:
+            _keep(eff, PAUSE, {"at": at, "until": now, "length": 0})
+        except OSError:
+            _unlink(path)
+    else:
+        # One that's made longer, or set again within an hour, goes on from when the first began (paused_lately).
+        p, since = _read_json(path), now
+        try:
+            if pause_until(eff, now) is not None or -60 < now - float(p["until"]) < 3600:
+                since = min(now, float(p.get("since", p["at"])))
+        except (TypeError, KeyError, ValueError, OverflowError, AttributeError):
+            pass
+        _keep(eff, PAUSE, {"at": now, "until": until, "length": until - now, "since": since})
+
+
+def build_now(eff):
+    """True while the person wants the first index (or a new model's) built whatever schedule.big says."""
+    return os.path.exists(_run_file(eff, BUILD_NOW))
+
+
+def start_build(eff):
+    """`Build it now`: run/build-now, which stays through restarts until the build is done or stop_build()."""
+    _keep(eff, BUILD_NOW, {"at": time.time()})
+
+
+def stop_build(eff):
+    _unlink(_run_file(eff, BUILD_NOW))
+
+
+def _coverage(vec_dir, key):
+    """The newest coverage.json of a space of `key`, or None."""
+    found = []
+    try:
+        names = os.listdir(vec_dir)
+    except OSError:
+        names = []
+    for name in names:
+        if name.startswith(key + "-") and _LOCK8.match(name[len(key) + 1:]):
+            path = os.path.join(vec_dir, name, "coverage.json")
+            c = _read_json(path)
+            if isinstance(c, dict):
+                try:
+                    found.append((os.path.getmtime(path), c))
+                except OSError:
+                    pass
+    return max(found, key=lambda x: x[0])[1] if found else None
+
+
+def _since(eff, cov):
+    """What the index gained after an embed last counted it (`cov`): (chunks now, new chunks, documents they're in);
+    None when it hasn't moved on, or can't be read. New chunks and documents are None for a coverage of 0.1.6."""
+    try:
+        db = sqlite3.connect("file:%s?mode=ro" % urllib.parse.quote(os.path.join(eff["state_home"], "index.db")),
+                             uri=True, timeout=5)
+        try:
+            row = db.execute("SELECT value FROM meta WHERE key='index_gen'").fetchone()
+            if row is None or str(row[0]) == str(cov.get("index_gen")):
+                return None
+            last = cov.get("last_chunk") if cov else 0
+            new = (None, None) if not isinstance(last, int) else db.execute(
+                "SELECT COUNT(*), COUNT(DISTINCT doc_id) FROM chunks WHERE chunk_id > ?", (last,)).fetchone()
+            return (int(db.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]),) + tuple(new)
+        finally:
+            db.close()
+    except sqlite3.Error:
+        return None
+
+
+def waiting(eff, plan):
+    """What waits to be embedded: {what, covered, missing, docs, building, unread}. what is "first" (the main space
+    has never been whole: `completed` in its coverage), "next" (a new model's space), "new" (new text) or None;
+    covered and missing count chunks, docs the documents the missing ones are in (None when that isn't known);
+    building is True for "first" alone. unread: there is no index yet."""
+    none = {"what": None, "covered": 0, "missing": 0, "docs": 0, "building": False, "unread": False}
+    if plan["exact_only"]:
+        return none
+    vec = os.path.join(eff["state_home"], "vec")
+    key = plan["main_model"] if plan["source"] == "tiers" else _key(eff.get("models.embedder"))
+    cov = _coverage(vec, key) or {}
+    n, missing = (cov.get(k) if isinstance(cov.get(k), int) else 0 for k in ("covered", "missing"))
+    docs = cov.get("missing_docs") if cov else 0
+    since = _since(eff, cov)
+    if since is not None:
+        chunks, new, new_docs = since
+        missing = min(chunks, max(missing, chunks - n) if new is None else missing + new)
+        docs = None if docs is None or new_docs is None else docs + new_docs
+    none["unread"] = bool(plan["first_build"] and since is None and not cov)
+    # A space 0.1.6 wrote doesn't say whether it was ever whole: with fewer chunks in it than missing, it wasn't.
+    building = plan["first_build"] or (not cov["completed"] if "completed" in cov else n < missing)
+    if building and missing:
+        return dict(none, what="first", covered=n, missing=missing, docs=docs, building=True)
+    if plan["next_model"] != NO_MODEL:
+        c = _coverage(vec, plan["next_model"]) or {}
+        return dict(none, what="next", covered=c.get("covered") or 0, missing=c.get("missing") or missing + n,
+                    docs=docs)
+    return dict(none, what="new", covered=n, missing=missing, docs=docs) if missing else none
+
+
+def big_waits(w):
+    """True while a build is wanted: the first index, a new model's, or a first index nobody has read a file for."""
+    return w["what"] in ("first", "next") or w["unread"]
+
+
+def note_waiting(eff, sched, res):
+    """Keeps run/waiting.json: since when what waits hasn't moved on under the schedule there is now. It starts again
+    when something was embedded, during a pause and with another schedule, so nobody hears of a wait they chose. The
+    freshness check reads it (when.missed). It also ends a build-now that has nothing left to build."""
+    w = res["waiting"]
+    if not big_waits(w) and (res["plan"]["source"] == "tiers" or res["plan"]["exact_only"]):   # else: not known
+        stop_build(eff)
+    path, big_new = _run_file(eff, WAITING), list(when(sched))
+    old = _read_json(path)
+    if w["what"] is None or "off" in big_new:
+        return _unlink(path)
+    new = {"what": w["what"], "covered": w["covered"], "schedule": big_new + [sched.get("night")],
+           "floor": res["readings"]["floor_gib"], "since": time.time(), "told": False}
+    if isinstance(old, dict) and all(isinstance(old.get(k), (int, float)) for k in ("covered", "since")) and \
+            not res["readings"]["paused"] and w["covered"] <= old["covered"] and old["since"] <= new["since"] and \
+            all(old.get(k) == new[k] for k in ("what", "schedule")):
+        new.update({k: old.get(k) for k in ("since", "told")})      # covered: the lowest, so later text counts again
+    if new != old:
+        try:
+            _keep(eff, WAITING, new)
+        except OSError:
+            pass
+
 # ------------------------------------------------------------------ one tick
 
 
@@ -710,36 +1081,43 @@ def floor_gib(keys, peak, exact_only=False):
     return p + HEAVY_MARGIN_GIB, "%s %.1f + %.0f" % (k, p, HEAVY_MARGIN_GIB)
 
 
-def _until(hhmm, minutes):
-    """HH:MM `minutes` after hhmm, kept to the same day (23:59 at the latest)."""
-    m = _minutes(hhmm)
-    m = min((0 if m is None else m) + int(minutes), 23 * 60 + 59)
-    return "%02d:%02d" % divmod(m, 60)
+def quick_look(eff, probes, sched, now, asker=None):
+    """The readings that can change under a running step (stop_cause): everything but the memory and the models."""
+    return {"on_battery": probes.on_battery(), "idle_s": probes.idle_s(), "thermal": probes.thermal(),
+            "pressure": probes.pressure(), "low_power": probes.low_power(), "local_hm": now.strftime("%H:%M"),
+            "night_left": night_left(sched.get("night") or "01:00-06:00", now),
+            "paused": pause_until(eff) is not None, "build_now": build_now(eff),
+            "asker": asker is None or _pid_alive(asker)}
 
 
-def tick(eff, probes, env, manual=False, during_heavy=False, prof=None):
+def tick(eff, probes, env, manual=False, during_heavy=False, prof=None, run_now=False):
     """Everything `decide` prints: the decision, the clock in the index's zone, the budgets, what the GPU steps
     work on and a log line. `prof` is the loaded profile tiers.select reads (loaded here when not given)."""
-    sched = schedule_settings(eff)
     zone, _src = job_zone(eff["state_home"], eff, probes.notes)
     fake_hm = probes.now_hm()
     clk = clock(zone, fake_hm)
-    local_zone = eff.get("timezone") if _zone_ok(eff.get("timezone")) else zone
-    local_hm = fake_hm or clock(local_zone)["now_hm"]
     vec_dir = os.path.join(eff["state_home"], "vec")
     if prof is None:
         try:
             prof = config.load(env=env)
         except config.ProfileError:
             prof = None
+    sched = schedule_settings(eff, prof)
     sel = probes.selection(prof, vec_dir) if prof is not None else None
     plan = models_plan(eff, sel, vec_dir)
     floor, note = floor_gib(plan["heavy_keys"], probes.peak_gib, plan["exact_only"])
-    snap = {"on_battery": probes.on_battery(), "idle_s": probes.idle_s(), "thermal": probes.thermal(),
-            "pressure": probes.pressure(), "free_gib": probes.free_gib(), "floor_gib": floor, "floor_note": note,
-            "search": probes.search(gpu_dir(env, eff)), "local_hm": local_hm}
-    d = decide(sched, snap, manual=manual, during_heavy=during_heavy)
-    budget = HEAVY if d["state"] == "heavy" else LIGHT
+    wait = waiting(eff, plan)
+    now = local_now(eff, probes, zone)
+    snap = quick_look(eff, probes, sched, now)
+    snap.update({"free_gib": probes.free_gib(), "floor_gib": floor, "floor_note": note,
+                 "search": probes.search(gpu_dir(env, eff)), "building": wait["building"]})
+    if not big_waits(wait):
+        snap["build_now"] = False                # nothing left to build: the schedule alone decides
+    d = decide(sched, snap, manual=manual, during_heavy=during_heavy, run_now=run_now)
+    budget = dict(HEAVY if d["state"] == "heavy" else LIGHT, rederive_minutes=REDERIVE["minutes"])
+    new_at_night = when(sched)[1] == "night" and d["gpu"] and d["embed_main"] and not (run_now or big_waits(wait))
+    if d["reason"] == "night" or new_at_night:
+        budget = {k: min(v, snap["night_left"]) for k, v in budget.items()}
     detail = describe(snap)
     if plan["exact_only"]:
         detail += ", exact search only"
@@ -753,11 +1131,13 @@ def tick(eff, probes, env, manual=False, during_heavy=False, prof=None):
     out = dict(d)
     out.update(clk)
     out.update({"embed_minutes": budget["embed_minutes"], "wait_gpu": budget["wait_gpu"],
-                "daily_after_m": _minutes(DAILY_AFTER), "detail": detail, "readings": snap, "schedule": sched,
+                "daily_after_m": _minutes(DAILY_AFTER), "waiting": wait, "detail": detail, "readings": snap, "schedule": sched,
                 "main_model": plan["main_model"], "next_model": plan["next_model"],
                 "first_build": int(plan["first_build"]), "gpu": int(d["gpu"]),
-                "rederive_until": _until(local_hm, REDERIVE["minutes"]), "rederive_limit": REDERIVE["limit"],
-                "plan": plan})
+                "embed_main": int(d["embed_main"]), "only_off": int(d["only_off"]), "local_now": now.isoformat(),
+                "rederive_minutes": budget["rederive_minutes"], "rederive_limit": REDERIVE["limit"],
+                "plan": plan,
+                "main_text": "first" if wait["building"] else "new"})
     return out
 
 
@@ -768,31 +1148,55 @@ def shell_lines(res):
 # ------------------------------------------------------------------ watching a heavy step
 
 
+def _user_back(probes, idle_min_s):
+    """watch()'s question when the user's return is all that ends a step."""
+    def ask():
+        idle = probes.idle_s()
+        return ("user_returned" if idle is not None and idle < min(RETURN_S, idle_min_s) else None), idle
+    return ask
+
+
+def _term(pid):
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        pass
+
+
 def watch(pid, mark, probes, gdir, idle_min_s, poll_s=WATCH_POLL_S, sleep=time.sleep, alive=_pid_alive,
-          now=time.time):
-    """While process `pid` (a heavy GPU step, the GPU lock's holder once it has the lock) runs: once the user is
-    back (idle under RETURN_S, or under idle_min_s if that is smaller), write `mark` and ask the step to yield
-    through yield.request, again whenever it took the lock after the last ask (a request older than its start is
-    spent). Removes its own request at the end. Returns True when the user came back.
+          now=time.time, ask=None, term=False, end=_term):
+    """While process `pid` runs (a GPU step, the GPU lock's holder once it has the lock): `ask()` gives (why it has to
+    end or None, the idle time) at every look; without it that is the user's return (idle under RETURN_S, or under
+    idle_min_s if that is smaller). The first reason goes into `mark`, and the step is asked to yield through
+    yield.request, again whenever it took the lock after the last ask (a request older than its start is spent). A step
+    that doesn't hold the lock can't hear that: with `term` (it never takes the lock), or for any reason but the user's
+    return, it gets a TERM instead, which ends one still waiting for the GPU before a model loads. One that yielded has
+    LEAVE_LOOKS looks to write its records and go. Removes its own request at the end. Returns True when the step had to end.
 
     The job ends the watcher with a TERM as soon as the step exits, and `main`'s handler raises SystemExit, so
     SIGTERM is held back (_hold_term) everywhere but the sleep between looks: one that arrives while the request is
     written or taken back is delivered once that is done, and still ends the watcher."""
-    if idle_min_s <= 0:
-        return False
-    threshold = min(RETURN_S, idle_min_s)
+    if ask is None:
+        if idle_min_s <= 0:
+            return False
+        ask = _user_back(probes, idle_min_s)
     req = os.path.join(gdir, "yield.request")
     asked_at = None
-    back = False
+    why, ended, alone = None, False, 0
     mask = _hold_term()
     try:
         while alive(pid):
-            idle = probes.idle_s()
-            if idle is not None and idle < threshold:
-                if not back:
-                    back = True
-                    _write_json(mark, {"pid": pid, "idle_s": idle, "at": now()})
+            said, idle = ask()
+            if said:
+                if why is None:
+                    why = said
+                    _write_json(mark, {"pid": pid, "idle_s": idle, "at": now(), "reason": why})
                 o = gpu_owner(gdir)
+                if (not o or o.get("pid") != pid) and (term or why != "user_returned") and not ended:
+                    alone += 1
+                    if asked_at is None or alone > LEAVE_LOOKS:
+                        ended = True
+                        end(pid)
                 if o and o.get("pid") == pid:
                     try:
                         started = float(o.get("started_epoch") or 0)
@@ -818,7 +1222,7 @@ def watch(pid, mark, probes, gdir, idle_min_s, poll_s=WATCH_POLL_S, sleep=time.s
                     pass
         finally:
             _let_term(mask)                      # a TERM held meanwhile ends the watcher now, its request gone
-    return back
+    return why is not None
 
 
 def _hold_term():
@@ -838,6 +1242,79 @@ def _let_term(mask):
 # ------------------------------------------------------------------ the command line
 
 
+def _still(eff, prof, probes, env, kind, asker, manual=False, text=None):
+    """watch()'s question for a step of the job: stop_cause on fresh readings, the time included, so it holds after
+    the Mac slept and after its clock was changed. The profile is read again when its file changed: `off` or other
+    hours count at once. One that can't be read by then changes nothing."""
+    held = {"eff": eff, "sched": schedule_settings(eff, prof), "stamp": None}
+
+    def stamp():
+        try:
+            s = os.stat(prof.source or config.place(env=env)[0])
+            return s.st_mtime_ns, s.st_ino, s.st_size
+        except OSError:
+            return None
+
+    held["stamp"] = stamp()
+
+    def ask():
+        at = stamp()
+        if at != held["stamp"]:
+            try:
+                p = config.load(env=env)
+                e = config.effective(p, env=env)
+                held.update(stamp=at, eff=e, sched=schedule_settings(e, p))
+            except config.ProfileError:
+                pass
+        e, sched = held["eff"], held["sched"]
+        snap = quick_look(e, probes, sched, local_now(e, probes), asker)
+        return stop_cause(sched, snap, kind, asker is not None, manual, text), snap["idle_s"]
+    return ask
+
+
+def job_loaded(eff):
+    """Whether this account's index job is in launchd; None where that can't be asked: another state folder."""
+    try:
+        from hayfind import client, labels
+        if not client.is_real_home():
+            return None
+        return client.agent_info(labels.label("index", eff["launchd.label_prefix"])) is not None
+    except Exception:                            # noqa: BLE001 - no launchd here, a bad prefix: nothing to say
+        return None
+
+
+def start_run(eff):
+    """Starts a run of the index job: the job itself when launchd has it (it holds the permission to read protected
+    folders), else its script. One that is running already is left alone."""
+    if job_loaded(eff):
+        from hayfind import client, labels
+        client.launchctl("kickstart", "gui/%d/%s" % (os.getuid(), labels.label("index", eff["launchd.label_prefix"])))
+        return
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "libexec", "run_job.sh")
+    subprocess.Popen(["/bin/bash", script], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def cmd_schedule(a):
+    from hayfind import when as W
+    return W.schedule(a)
+
+
+def cmd_schedule_set(a):
+    from hayfind import when as W
+    return W.schedule_set(a)
+
+
+def cmd_pause(a):
+    from hayfind import when as W
+    return W.pause(a)
+
+
+def cmd_run_now(a):
+    from hayfind import when as W
+    return W.run_now(a)
+
+
 def _on_term(_signum, _frame):
     raise SystemExit(EXIT_OK)
 
@@ -849,10 +1326,16 @@ def main(argv=None, env=None):
     d = sub.add_parser("decide", help="the tick's decision, one name=value per line")
     d.add_argument("--manual", action="store_true", help="a manual run: never defer")
     d.add_argument("--during-heavy", action="store_true", help="a heavy run asks whether it may go on")
+    d.add_argument("--run-now", type=int, metavar="PID", help="`hayfind run now`, process PID, asked for this run")
     d.add_argument("--json", action="store_true", help="everything, readings included, as JSON")
-    w = sub.add_parser("watch", help="end a heavy step when the user comes back")
+    w = sub.add_parser("watch", help="end a step when the schedule no longer allows it")
+    w.add_argument("--kind", choices=("heavy", "light"), default="heavy", help="the tick's state")
+    w.add_argument("--run-now", type=int, metavar="PID", help="as for decide; the step ends with that process")
+    w.add_argument("--manual", action="store_true", help="a manual run: only a pause, heat and memory pressure end it")
+    w.add_argument("--text", choices=("first", "new"), help="the step embeds the main space's text: decide's main_text")
+    w.add_argument("--term", action="store_true", help="the step never takes the GPU lock: end it with a TERM")
     w.add_argument("--pid", type=int, required=True)
-    w.add_argument("--mark", required=True, help="written once the user is back")
+    w.add_argument("--mark", required=True, help="written with the reason once the step has to end")
     w.add_argument("--poll", type=float, default=WATCH_POLL_S)
     try:
         a = ap.parse_args(argv)
@@ -874,17 +1357,22 @@ def main(argv=None, env=None):
         sys.stderr.write("scheduler: %s\n" % e)
         return EXIT_USAGE
     if a.cmd == "decide":
-        res = tick(eff, probes, env, manual=a.manual, during_heavy=a.during_heavy, prof=prof)
+        res = tick(eff, probes, env, manual=a.manual, during_heavy=a.during_heavy, prof=prof,
+                   run_now=a.run_now is not None)
+        if a.run_now is not None and not _pid_alive(a.run_now):
+            res.update(state="defer", reason="stopped", code=EXIT_OK, gpu=0, embed_main=0)
+        elif not a.during_heavy and not a.json:              # the job's own question; --json only looks
+            note_waiting(eff, res["schedule"], res)
         sys.stdout.write(json.dumps(res, indent=1, sort_keys=True) + "\n" if a.json else shell_lines(res))
         return res["code"]
     if a.pid <= 1 or a.poll <= 0:
         sys.stderr.write("scheduler: watch needs a process id and a positive poll\n")
         return EXIT_USAGE
     signal.signal(signal.SIGTERM, _on_term)
-    sched = schedule_settings(eff)
-    back = watch(a.pid, os.path.abspath(a.mark), probes, gdir, sched["idle_min_s"], poll_s=a.poll)
-    if back:
-        sys.stderr.write("scheduler: the user came back while process %d ran heavy work: asked it to yield\n" % a.pid)
+    ask = _still(eff, prof, probes, env, a.kind, a.run_now, a.manual, a.text)
+    if watch(a.pid, os.path.abspath(a.mark), probes, gdir, 0, poll_s=a.poll, ask=ask, term=a.term):
+        sys.stderr.write("scheduler: process %d had to end (%s): asked it to\n"
+                         % (a.pid, (_read_json(a.mark) or {}).get("reason")))
     return EXIT_OK
 
 

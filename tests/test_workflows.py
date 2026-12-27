@@ -14,8 +14,10 @@
   or is one of the lines listed here with the reason it is right; a ``&&`` line is its script's last.
 * **A read-only token.** Every workflow's token is ``contents: read`` and no job asks for more, but the jobs
   ``WIDER_TOKENS`` lists, each reviewed and held to exactly what it lists: ``pypi-publish.yml``'s ``publish`` adds
-  ``id-token: write``, the OIDC token PyPI's trusted publishing takes in place of a stored secret. No workflow runs
-  on ``pull_request_target``, reads a stored secret, or keeps the checkout's credentials.
+  ``id-token: write``, the OIDC token PyPI's trusted publishing takes in place of a stored secret, and
+  ``provenance.yml``'s ``attest`` adds exactly what an attestation needs (``id-token: write`` and
+  ``attestations: write``). No workflow runs on ``pull_request_target``, reads a stored secret, or keeps the
+  checkout's credentials.
 * **macOS, both ends of the Python range.** Every test job runs on a macOS runner. The ``stdlib`` job runs the
   standard-library suite on ``/usr/bin/python3``, the interpreter the collector runs on; the ``venv`` job runs
   the venv suite on the newest Python ``pyproject.toml`` lists, as uv's own CPython build at the exact version
@@ -35,11 +37,12 @@
   for hayfind's own extras are ``pyproject.toml``'s.
 * ``.gitattributes`` turns line-ending conversion off for every file, so a checkout is byte for byte the repo.
 * **The install smoke test** (``install-smoke.yml``) runs only by hand, for a release tag that reaches the shell
-  only through ``env:`` and is checked against ``vX.Y.Z`` before anything else runs. Its two jobs, each on
-  ``macos-15`` and ``macos-latest`` with a timeout, check nothing out: they install the release's wheel from its
-  GitHub release with ``uv tool install``, take uv's PATH step (``uv tool update-shell``) as a new Terminal
+  only through ``env:`` and is checked against ``vX.Y.Z`` before anything else runs. Its three jobs, each on
+  ``macos-15`` and ``macos-latest`` with a timeout, check nothing out: two install the release's wheel from its
+  GitHub release with ``uv tool install``, ``pypi`` installs hayfind by name from PyPI with README.md's own lines, uv
+  from Homebrew included, then all take uv's PATH step (``uv tool update-shell``) as a new Terminal
   window would, check ``hayfind --version`` from a new login shell, then set up a temp home on the exact tier,
-  run ``doctor``, collect one invented note and find it with an exact search, the same steps in both. ``pinned``
+  run ``doctor``, collect one invented note and find it with an exact search, the same steps in all three. ``pinned``
   takes gitleaks as the test jobs do (the same version and SHA-256) and their uv; ``homebrew`` takes
   ``brew install gitleaks poppler`` with Homebrew's formulae brought up to date, unpinned on purpose, and runs no
   test suite. The tag step, the version check and the two Python checks of doctor's and the search's output are
@@ -55,6 +58,15 @@
   file alone for the version, with that SHA-256 and not yanked, and that PyPI's copy is byte for byte the
   release's. Its scripts are pinned here by their exact text, and the tests run their checks (never the
   workflow's text) in a temp folder to show each one fails what it should.
+* **Build provenance** (``provenance.yml``) runs when a release is published, or by hand for a release tag, in two
+  jobs, each with a timeout. ``rebuild``, on ``macos-15`` with a read-only token, checks the tag against ``vX.Y.Z``
+  first (the tag reaches the shell only through ``env:``), checks out the tag, rebuilds the wheel there with
+  ``uv build --wheel`` on uv's CPython at setup's exact version and with test.yml's uv, the build backend pinned
+  exactly in ``pyproject.toml``, fetches the release's wheel from its download URL, prints the Python and zlib it ran
+  on, and hands the wheel's name and SHA-256 on only when the two wheels have the same SHA-256. ``attest``, on
+  ``ubuntu-24.04``, runs the attest action alone, on that name and SHA-256. The tag check, the build line, the
+  download, the print and the comparison are pinned here by their exact text, and the tests run the tag check, the
+  download (with a stand-in for curl) and the comparison in a temp folder to show each one fails what it should.
 * **The runner's exits.** ``scripts/run-tests.sh`` refuses (exit 2) a file named outside ``--suite``, before it
   runs anything, and exits 1 when no file ran at all.
 
@@ -65,6 +77,7 @@ from it. Standard library only: this file runs in both suites' interpreters.
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 import re
 import shlex
@@ -90,13 +103,17 @@ TAG_COMMENT = re.compile(r"^\s+#\s*(?P<tag>v\d+(?:\.\d+){0,2})\s*$")
 EXPECTED_JOBS = {"stdlib", "venv", "offline", "ci-ok"}
 VENV_JOBS = ("venv", "offline")
 SMOKE = WORKFLOWS / "install-smoke.yml"
-SMOKE_JOBS = {"pinned", "homebrew"}
+SMOKE_JOBS = {"pinned", "homebrew", "pypi"}
+PYPI_JOB = "pypi"          # the one that installs from PyPI, with the README's own lines and Homebrew's uv
 SMOKE_RUNNERS = ["macos-15", "macos-latest"]
 PUBLISH = WORKFLOWS / "pypi-publish.yml"
+PROVENANCE = WORKFLOWS / "provenance.yml"
 # The jobs whose token may do more than read the repository, each with exactly what its token may do, reviewed:
 # pypi-publish.yml's upload needs GitHub's OIDC token (id-token: write), which PyPI's trusted publishing takes in
-# place of a stored secret.
-WIDER_TOKENS = {("pypi-publish.yml", "publish"): {"contents": "read", "id-token": "write"}}
+# place of a stored secret; provenance.yml's attest job needs what signing and storing an attestation takes.
+ATTEST_PERMISSIONS = {"contents": "read", "id-token": "write", "attestations": "write"}
+WIDER_TOKENS = {("pypi-publish.yml", "publish"): {"contents": "read", "id-token": "write"},
+                ("provenance.yml", "attest"): ATTEST_PERMISSIONS}
 
 # install-smoke.yml's checks, by their exact text: a job's must equal these, and the tests run these, never the
 # workflow's own text. The tag step's whole script:
@@ -202,6 +219,35 @@ curl -fsSL --retry 3 -o "$RUNNER_TEMP/pypi/$wheel" "$url"
 echo "PyPI's copy: $(sha256sum "$RUNNER_TEMP/pypi/$wheel" | cut -d ' ' -f 1)"
 cmp "dist/$wheel" "$RUNNER_TEMP/pypi/$wheel" || { echo "PyPI's $wheel isn't byte for byte the release's" >&2; exit 1; }
 ''')
+# provenance.yml's checks, by their exact text, which the tests run (never the workflow's): the tag step's whole
+# script; the rebuild's line, at the checked-out tag; the step that downloads the release's wheel, the whole script,
+# so nothing puts the rebuilt wheel in its place; and the step that compares the rebuilt wheel with the
+# release's, the whole script, which hands the wheel's name and SHA-256 on to the attest job only when they match;
+# and the step before it, which prints the Python the rebuild ran on and the zlib its zipfile compressed with.
+PROVENANCE_TAG = (r'''[[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || '''
+                  r'''{ echo "the release's tag isn't vX.Y.Z" >&2; exit 1; }''')
+AT_THE_TAG = ('[ "$(git rev-parse HEAD)" = "$(git rev-parse "$TAG^{commit}")" ] || '
+              '{ echo "the checkout isn\'t the release\'s tag" >&2; exit 1; }')
+REBUILD = ('env -u SOURCE_DATE_EPOCH uv build --wheel --managed-python --python "$BUILD_PYTHON_VERSION" '
+           '--out-dir "$REBUILT"')
+FETCH_WHEEL = '''wheel="hayfind-${TAG#v}-py3-none-any.whl"
+mkdir -p "$RELEASE"
+curl -fsSL --retry 3 -o "$RELEASE/$wheel" "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$wheel"
+'''
+SAME_WHEEL = '''wheel="hayfind-${TAG#v}-py3-none-any.whl"
+[ "$(ls "$REBUILT")" = "$wheel" ] || { echo "the rebuild didn't make $wheel alone" >&2; exit 1; }
+rebuilt="$(shasum -a 256 "$REBUILT/$wheel" | cut -d ' ' -f 1)"
+release="$(shasum -a 256 "$RELEASE/$wheel" | cut -d ' ' -f 1)"
+echo "rebuilt at $TAG: $rebuilt"
+echo "the release's: $release"
+[ "$rebuilt" = "$release" ] || { echo "the wheel rebuilt at $TAG isn't the release's wheel" >&2; exit 1; }
+[[ "$rebuilt" =~ ^[0-9a-f]{64}$ ]] || { echo "no SHA-256 to attest" >&2; exit 1; }
+echo "wheel=$wheel" >> "$GITHUB_OUTPUT"
+echo "digest=sha256:$rebuilt" >> "$GITHUB_OUTPUT"
+'''
+BUILT_ON = ('py="$(uv python find --managed-python "$BUILD_PYTHON_VERSION")"',
+            '"$py" -I -c \'import platform, zlib; print("Python", platform.python_version(), "zlib", '
+            'zlib.ZLIB_RUNTIME_VERSION)\'')
 # test.yml's store check, the whole step: the store extension loaded into SQLite, then the exact version.
 STORE_CHECK = (
     '"$VENV_PYTHON" -I -c \'import sys, sqlite3, numpy, sqlite_vec; c = sqlite3.connect(":memory:"); '
@@ -549,8 +595,9 @@ def run_bash(script, cwd, **env):
 
 # --------------------------------------------------------------------------- the tests
 class TestPins(unittest.TestCase):
-    def test_the_workflows_are_the_tests_the_install_smoke_test_and_the_pypi_upload(self):
-        self.assertEqual({p.name for p in FILES}, {"test.yml", "install-smoke.yml", "pypi-publish.yml"})
+    def test_the_workflows_are_the_tests_the_install_smoke_test_the_pypi_upload_and_build_provenance(self):
+        self.assertEqual({p.name for p in FILES},
+                         {"test.yml", "install-smoke.yml", "pypi-publish.yml", "provenance.yml"})
 
     def test_every_action_is_pinned_to_a_commit_with_its_tag_in_a_comment(self):
         lines = uses_lines()
@@ -823,7 +870,7 @@ class TestInstallSmoke(unittest.TestCase):
         return self.jobs[job].get("steps") or []
 
     def after_tools(self, job):
-        """The job's steps from the install on: the part both jobs share."""
+        """The job's steps from the install on; all jobs share those after it."""
         steps_ = self.steps(job)
         at = [i for i, s in enumerate(steps_) if "uv tool install" in str(s.get("run", ""))]
         self.assertEqual(len(at), 1, job)
@@ -885,7 +932,7 @@ class TestInstallSmoke(unittest.TestCase):
 
     def test_it_checks_nothing_out_and_sets_uv_up_as_the_test_jobs_do(self):
         refs = [ref for _name, _n, ref, _rest in uses_lines([SMOKE])]
-        self.assertEqual(len(refs), len(SMOKE_JOBS))
+        self.assertEqual(len(refs), len(SMOKE_JOBS) - 1)
         self.assertEqual([r for r in refs if not r.startswith("astral-sh/setup-uv@")], [],
                          "no checkout and no other action: nothing of the repo runs")
         test_refs = {ref for _name, _n, ref, _rest in uses_lines([WORKFLOWS / "test.yml"])
@@ -893,7 +940,7 @@ class TestInstallSmoke(unittest.TestCase):
         self.assertEqual(set(refs), test_refs)
         for job_id, job in self.jobs.items():
             uv = [s for s in job.get("steps") or [] if uses_of(s, "astral-sh/setup-uv")]
-            self.assertEqual([(s.get("with") or {}).get("enable-cache") for s in uv], ["false"],
+            self.assertEqual([(s.get("with") or {}).get("enable-cache") for s in uv], ["false"] * (job_id != PYPI_JOB),
                              "%s: uv starts with no cache, as a stranger's does" % job_id)
             self.assertNotIn("scripts/", "\n".join(str(x.get("run", "")) for x in job.get("steps") or []), job_id)
 
@@ -911,6 +958,17 @@ class TestInstallSmoke(unittest.TestCase):
                      'echo "$bin" >> "$GITHUB_PATH"'):
             self.assertIn(part, run)
         self.assertLess(run.index("tool update-shell"), run.index("fresh 'hayfind --version'"))
+
+    def test_the_pypi_job_installs_with_the_readmes_own_lines(self):
+        import _plugin_checks as P          # README.md's uv lines
+        readme = P.fenced_lines((ROOT / "README.md").read_text(encoding="utf-8"))
+        tools, install = self.steps(PYPI_JOB)[1], self.after_tools(PYPI_JOB)[0]
+        self.assertEqual(install["run"].strip(), P.BY_NAME)
+        first = str(tools["run"]).splitlines()[0]
+        at = readme.index(first)
+        self.assertEqual((first, readme[at + 1]), ("brew install uv gitleaks poppler", P.BY_NAME))
+        self.assertEqual(self.after_tools(PYPI_JOB)[1:], self.after_tools("pinned")[1:])
+        self.assertEqual(len(self.steps(PYPI_JOB)), 5, "the tag, the tools, the install, the PATH step and the smoke")
 
     def test_the_smoke_sets_up_the_exact_tier_then_checks_collects_and_searches(self):
         run = self.after_tools("pinned")[2]["run"]
@@ -997,17 +1055,18 @@ class TestInstallSmoke(unittest.TestCase):
         self.assertEqual(set(uv_versions(self.steps("pinned"))), want)
         self.assertEqual((self.jobs["pinned"].get("env") or {}).get("HOMEBREW_NO_AUTO_UPDATE"), "1")
 
-    def test_the_homebrew_job_takes_homebrews_current_tools_and_runs_no_suite(self):
-        runs = [str(s.get("run", "")) for s in self.steps("homebrew")]
-        self.assertEqual(len([r for r in runs if "brew install gitleaks poppler" in r.splitlines()]), 1)
-        for r in runs:
-            for word in ("run-tests.sh", "pytest", "shasum", "GITLEAKS_SHA256", "releases/download/v$GITLEAKS"):
-                self.assertNotIn(word, r)
-        # Homebrew brings its formulae up to date before it installs: the gitleaks a stranger gets today.
-        for where in (self.wf.get("env") or {}, self.jobs["homebrew"].get("env") or {}):
-            self.assertNotIn("HOMEBREW_NO_AUTO_UPDATE", where)
-        for s in self.steps("homebrew"):
-            self.assertNotIn("HOMEBREW_NO_AUTO_UPDATE", s.get("env") or {})
+    def test_the_homebrew_and_pypi_jobs_take_homebrews_current_tools_and_run_no_suite(self):
+        for job, line in (("homebrew", "brew install gitleaks poppler"), (PYPI_JOB, "brew install uv gitleaks poppler")):
+            runs = [str(s.get("run", "")) for s in self.steps(job)]
+            self.assertEqual(len([r for r in runs if line in r.splitlines()]), 1, job)
+            for r in runs:
+                for word in ("run-tests.sh", "pytest", "shasum", "GITLEAKS_SHA256", "releases/download/v$GITLEAKS"):
+                    self.assertNotIn(word, r)
+            # Homebrew brings its formulae up to date before it installs: the gitleaks a stranger gets today.
+            for where in (self.wf.get("env") or {}, self.jobs[job].get("env") or {}):
+                self.assertNotIn("HOMEBREW_NO_AUTO_UPDATE", where)
+            for s in self.steps(job):
+                self.assertNotIn("HOMEBREW_NO_AUTO_UPDATE", s.get("env") or {})
 
 
 class TestPyPIPublish(unittest.TestCase):
@@ -1196,6 +1255,183 @@ class TestPyPIPublish(unittest.TestCase):
                     if data is not None:
                         (pypi / name).write_bytes(data)
                     self.assertEqual(run_bash(cmp[0], d, wheel=name, RUNNER_TEMP=d).returncode, rc)
+
+
+class TestProvenance(unittest.TestCase):
+    """provenance.yml: a published release's wheel rebuilt at its tag on a Mac and compared with the release's, then
+    attested on its SHA-256 by a job that runs nothing else."""
+
+    STEPS = ["The tag", "actions/checkout", "astral-sh/setup-uv", "Rebuild the wheel at the tag", "The release's wheel",
+             "The Python and zlib the rebuild ran on", "The rebuilt wheel is the release's"]
+
+    TAG_ENV = "${{ github.event.release.tag_name || inputs.tag }}"
+
+    def setUp(self):
+        self.text = PROVENANCE.read_text(encoding="utf-8")
+        self.wf = workflow(PROVENANCE)
+        self.jobs = self.wf["jobs"]
+
+    def steps(self):
+        return self.jobs["rebuild"].get("steps") or []
+
+    def step(self, name):
+        found = [s for s in self.steps() if s.get("name") == name]
+        self.assertEqual(len(found), 1, name)
+        return found[0]
+
+    def test_a_published_release_starts_it_or_a_person_with_a_releases_tag(self):
+        self.assertIn(PROVENANCE, FILES)             # TestPins and TestSafety read every file in FILES
+        self.assertEqual(set(self.wf["on"]), {"release", "workflow_dispatch"})
+        self.assertEqual(self.wf["on"]["release"], {"types": ["published"]})
+        dispatch = self.wf["on"]["workflow_dispatch"]
+        self.assertEqual((set(dispatch), set(dispatch["inputs"])), ({"inputs"}, {"tag"}))
+        tag = dispatch["inputs"]["tag"]
+        self.assertEqual((tag.get("required"), tag.get("type")), ("true", "string"))
+        self.assertNotIn("default", tag, "a run by hand names its release")
+        self.assertEqual(set(self.jobs), {"rebuild", "attest"})
+        for job_id, job in self.jobs.items():
+            t = str(job.get("timeout-minutes", ""))
+            self.assertTrue(t.isdigit() and 0 < int(t) <= 60, "%s needs a timeout of an hour or less" % job_id)
+
+    def test_the_rebuild_runs_on_a_mac_with_a_read_only_token(self):
+        # The release's wheel is built on a Mac, where Python links Apple's zlib, and the bytes zlib compresses a
+        # wheel to can differ between its versions, so the rebuild takes a Mac too.
+        job = self.jobs["rebuild"]
+        self.assertEqual(job.get("runs-on"), "macos-15")
+        self.assertEqual(job.get("permissions"), {"contents": "read"})
+        self.assertEqual(job.get("outputs"), {"wheel": "${{ steps.same.outputs.wheel }}",
+                                              "digest": "${{ steps.same.outputs.digest }}"})
+        self.assertEqual([s.get("name") or str(s.get("uses")).split("@")[0] for s in self.steps()], self.STEPS)
+        self.assertEqual(self.step("The rebuilt wheel is the release's").get("id"), "same")
+        self.assertEqual([s.get("id") for s in self.steps() if "id" in s], ["same"])
+
+    def test_the_attest_job_runs_the_attest_action_alone_on_the_rebuilt_wheels_digest(self):
+        job = self.jobs["attest"]
+        self.assertEqual(job.get("needs"), "rebuild")
+        self.assertEqual(job.get("runs-on"), "ubuntu-24.04")
+        self.assertEqual(job.get("permissions"), ATTEST_PERMISSIONS)
+        self.assertNotIn("env", job)
+        steps_ = job.get("steps") or []
+        self.assertEqual(len(steps_), 1, "the attest action and nothing else: no checkout, no script")
+        self.assertTrue(uses_of(steps_[0], "actions/attest-build-provenance"))
+        self.assertEqual(steps_[0].get("with"), {"subject-name": "${{ needs.rebuild.outputs.wheel }}",
+                                                 "subject-digest": "${{ needs.rebuild.outputs.digest }}"})
+        self.assertEqual([s for s in steps(self.wf) if uses_of(s, "actions/attest-build-provenance")], steps_)
+
+    def test_the_tag_reaches_the_shell_only_through_env_after_its_pattern(self):
+        code = [ln.strip() for ln in self.text.splitlines() if not ln.lstrip().startswith("#")]
+        self.assertEqual([ln for ln in code if "github.event" in ln or "inputs." in ln],
+                         ["TAG: " + self.TAG_ENV])
+        self.assertEqual(self.jobs["rebuild"].get("env"), {"TAG": self.TAG_ENV})
+        first = self.steps()[0]
+        self.assertNotIn("uses", first, "nothing runs before the tag is checked")
+        self.assertEqual(str(first.get("run", "")).strip(), PROVENANCE_TAG, "the tag is checked first, and only that")
+        # the one expression that reads TAG is the checkout's ref; no script holds an expression at all
+        self.assertEqual([ln for ln in code if "env.TAG" in ln], ["ref: refs/tags/${{ env.TAG }}"])
+        for s in self.steps():
+            self.assertNotIn("${{", str(s.get("run", "")))
+        for s in self.steps():
+            self.assertNotIn("TAG", s.get("env") or {}, "TAG comes from the job's env only")
+        with tempfile.TemporaryDirectory(prefix="hf-wf-") as d:
+            for tag, rc in (("v0.1.6", 0), ("v12.3.45", 0), ("v0.1", 1), ("0.1.6", 1), ("V0.1.6", 1),
+                            ("v0.1.6-rc1", 1), ("v0.1.6;id", 1), ("v0.1.6 ", 1), ("v0.1.6\nv0.2.0", 1), ("main", 1),
+                            ("refs/tags/v0.1.6", 1), ("$(id)", 1), ("", 1)):
+                with self.subTest(tag=tag):
+                    r = run_bash(PROVENANCE_TAG, d, TAG=tag)
+                    self.assertEqual(r.returncode, rc, r.stderr)
+
+    def test_it_rebuilds_the_wheel_at_the_tag_as_the_release_is_built(self):
+        step = self.step("Rebuild the wheel at the tag")
+        self.assertEqual(str(step["run"]).strip().splitlines(), [AT_THE_TAG, REBUILD])
+        self.assertEqual(step.get("env"), {"REBUILT": "${{ runner.temp }}/rebuilt"})
+        # on uv's CPython at the version setup gives the model venv, with the uv the test jobs use, and with every
+        # package of the build backend pinned exactly, so the rebuild takes the backend the release's build took
+        self.assertEqual(self.wf["env"].get("BUILD_PYTHON_VERSION"), setup_python_version())
+        tests_wf = workflow(WORKFLOWS / "test.yml")
+        want = {v for j in VENV_JOBS for v in uv_versions(tests_wf["jobs"][j]["steps"])}
+        self.assertEqual(set(uv_versions(self.steps())), want)
+        pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+        m = re.search(r"^\[build-system\]\n(?:#[^\n]*\n)*requires = \[\n(.*?)^\]", pyproject, re.S | re.M)
+        self.assertIsNotNone(m, "pyproject.toml's [build-system] requires")
+        pins, loose = pinned_requirements("\n".join(re.findall(r'"([^"]+)"', m.group(1))))
+        self.assertEqual(loose, [])
+        self.assertIn("hatchling", pins)
+        self.assertIn('build-backend = "hatchling.build"', pyproject)
+
+    def test_it_takes_the_releases_wheel_from_its_download_url(self):
+        step = self.step("The release's wheel")
+        # the whole script: a line more could put the rebuilt wheel in the release's place, compared with itself
+        self.assertEqual(str(step["run"]), FETCH_WHEEL)
+        self.assertEqual(step.get("env"), {"RELEASE": "${{ runner.temp }}/release"})
+        self.assertEqual(sorted(step), ["env", "name", "run"])
+        name = "hayfind-1.2.3-py3-none-any.whl"
+        with tempfile.TemporaryDirectory(prefix="hf-wf-") as d:
+            curl = Path(d, "curl")                     # writes its last argument, the URL, to the file after -o
+            env = {"PATH": d + ":/usr/bin:/bin", "TAG": "v1.2.3", "RELEASE": str(Path(d, "release")),
+                   "GITHUB_REPOSITORY": "example/hayfind"}
+            curl.write_text('#!/bin/bash\n[ "$4" = -o ] && printf %s "$6" > "$5"\n', encoding="utf-8")
+            curl.chmod(0o755)
+            r = run_bash(FETCH_WHEEL, d, **env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual({p.name: p.read_text(encoding="utf-8") for p in Path(d, "release").iterdir()},
+                             {name: "https://github.com/example/hayfind/releases/download/v1.2.3/" + name})
+            curl.write_text("#!/bin/bash\nexit 22\n", encoding="utf-8")        # curl -f's exit for a 404
+            self.assertEqual(run_bash(FETCH_WHEEL, d, **env).returncode, 22)
+
+    def test_it_prints_the_python_and_zlib_it_rebuilt_on_before_it_compares(self):
+        step = self.step("The Python and zlib the rebuild ran on")
+        self.assertEqual(str(step["run"]).strip().splitlines(), list(BUILT_ON))
+        self.assertNotIn("env", step)
+        words = shlex.split(BUILT_ON[1])
+        self.assertEqual(words[:3], ["$py", "-I", "-c"])
+        self.assertIn("zlib.ZLIB_RUNTIME_VERSION", words[3])
+        ast.parse(words[3])
+
+    def test_the_rebuilt_wheel_must_be_the_releases_byte_for_byte(self):
+        step = self.step("The rebuilt wheel is the release's")
+        self.assertEqual(str(step["run"]), SAME_WHEEL)
+        self.assertEqual(step.get("env"), {"REBUILT": "${{ runner.temp }}/rebuilt",
+                                           "RELEASE": "${{ runner.temp }}/release"})
+        name = "hayfind-1.2.3-py3-none-any.whl"
+        with tempfile.TemporaryDirectory(prefix="hf-wf-") as d:
+            rebuilt, release, out = Path(d, "rebuilt"), Path(d, "release"), Path(d, "output")
+            rebuilt.mkdir()
+            release.mkdir()
+            env = {"TAG": "v1.2.3", "REBUILT": str(rebuilt), "RELEASE": str(release), "GITHUB_OUTPUT": str(out)}
+            (rebuilt / name).write_bytes(b"the wheel")
+            (rebuilt / ".gitignore").write_text("*\n", encoding="utf-8")       # what uv build leaves beside it
+            (release / name).write_bytes(b"the wheel")
+            r = run_bash(SAME_WHEEL, d, **env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(out.read_text(encoding="utf-8"),
+                             "wheel=%s\ndigest=sha256:%s\n" % (name, hashlib.sha256(b"the wheel").hexdigest()))
+            # a wheel that differs, or anything more than the wheel, fails, and nothing goes on to the attest job
+            out.write_text("", encoding="utf-8")
+            (release / name).write_bytes(b"the wheel, another build")
+            r = run_bash(SAME_WHEEL, d, **env)
+            self.assertEqual((r.returncode, r.stderr.strip(), out.read_text(encoding="utf-8")),
+                             (1, "the wheel rebuilt at v1.2.3 isn't the release's wheel", ""))
+            (release / name).write_bytes(b"the wheel")
+            (rebuilt / "hayfind-1.2.3.tar.gz").write_bytes(b"more")
+            r = run_bash(SAME_WHEEL, d, **env)
+            self.assertEqual((r.returncode, r.stderr.strip(), out.read_text(encoding="utf-8")),
+                             (1, "the rebuild didn't make %s alone" % name, ""))
+            (rebuilt / "hayfind-1.2.3.tar.gz").unlink()
+            (release / name).unlink()                                         # no release wheel: shasum fails
+            self.assertNotEqual(run_bash(SAME_WHEEL, d, **env).returncode, 0)
+            (release / name).write_bytes(b"the wheel")
+            self.assertNotEqual(run_bash(SAME_WHEEL, d, **dict(env, TAG="v1.2.4")).returncode, 0)
+            self.assertEqual(out.read_text(encoding="utf-8"), "")
+
+    def test_the_checkout_takes_the_tag_and_keeps_no_credentials(self):
+        # refs/tags/ in full: a run by hand starts on a branch, and a branch named like the tag isn't the tag
+        checkout = [s for s in self.steps() if uses_of(s, "actions/checkout")]
+        self.assertEqual([s.get("with") for s in checkout],
+                         [{"ref": "refs/tags/${{ env.TAG }}", "persist-credentials": "false"}])
+
+    def test_the_readme_says_how_to_check_a_wheel(self):
+        self.assertIn("`gh attestation verify <wheel> --repo RazorII/hayfind`",
+                      (ROOT / "README.md").read_text(encoding="utf-8"))
 
 
 class TestSuitesAndPins(unittest.TestCase):

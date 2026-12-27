@@ -105,6 +105,8 @@ class Layout(object):
         shutil.rmtree(str(self.w.pkg))
         shutil.copytree(str(PKG), str(self.w.pkg), ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".DS_Store"))
         self.ls = self.w.ls
+        prof = self.w.home / ".config" / "hayfind" / "profile.json"      # DOCS are notes, which are off until asked for
+        prof.write_text(json.dumps(dict(json.loads(prof.read_text()), sources={"apple_notes": True})))
         self.sock = str(self.w.root / "s.sock")
         self.env = self.w.env(PYTHONDONTWRITEBYTECODE="1", HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1",
                               TOKENIZERS_PARALLELISM="false")

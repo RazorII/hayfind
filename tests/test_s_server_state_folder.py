@@ -43,6 +43,7 @@ require_temp_home("test_s_server_state_folder")
 os.makedirs(os.environ["HAYFIND_HOME"], mode=0o700, exist_ok=True)
 
 from hayfind import common as C            # noqa: E402
+from hayfind import removal                # noqa: E402
 from hayfind import server                 # noqa: E402
 from hayfind import statefolder as SF      # noqa: E402
 
@@ -85,12 +86,12 @@ class TestServerStateFolder(unittest.TestCase):
         for path in (C.P.collect_lock, C.P.run / "pages.lock"):
             with self.subTest(lock=path.name):
                 with self.assertRaises(SF.Missing) as cm:
-                    server._try_lock(path)
+                    removal.try_lock(path)
                 self.assertEqual(str(cm.exception), SF.missing_text(C.HOME))
                 self.assertGone()
 
     def test_a_forget_whose_state_folder_goes_makes_nothing(self):
-        real = server._try_lock
+        real = removal.try_lock
         for doc_id, nth in ((SHED, 1), (PAGE, 1), (PAGE, 2)):
             with self.subTest(doc=doc_id, at_lock=nth):
                 if os.path.lexists(str(C.HOME)):                # each subtest from a fresh state folder and index
@@ -111,7 +112,7 @@ class TestServerStateFolder(unittest.TestCase):
                         shutil.rmtree(str(C.HOME))
                     return real(path)
 
-                with mock.patch.object(server, "_try_lock", stand_in):
+                with mock.patch.object(removal, "try_lock", stand_in):
                     resp = json.loads(json.dumps(srv.dispatch({"v": 1, "op": "forget", "doc_id": doc_id}, OWNER)))
                 self.assertEqual(len(calls), nth, calls)
                 self.assertEqual((resp.get("ok"), resp.get("error")), (False, "internal"), resp)
@@ -121,28 +122,28 @@ class TestServerStateFolder(unittest.TestCase):
     def test_with_the_state_folder_run_is_made_0700_and_closed_when_left_open(self):
         old = os.umask(0o022)
         try:
-            fd = server._try_lock(C.P.collect_lock)
+            fd = removal.try_lock(C.P.collect_lock)
         finally:
             os.umask(old)
         self.assertIsNotNone(fd)
-        server._release(fd)
+        removal.release(fd)
         self.assertEqual(mode(C.P.run), 0o700)
         os.chmod(str(C.P.run), 0o755)
-        fd = server._try_lock(C.P.run / "pages.lock")
+        fd = removal.try_lock(C.P.run / "pages.lock")
         self.assertIsNotNone(fd)
-        server._release(fd)
+        removal.release(fd)
         self.assertEqual(mode(C.P.run), 0o700)
         self.assertEqual(mode(C.HOME), 0o700)
 
     def test_a_lock_another_holder_has_is_none(self):
-        fd = server._try_lock(C.P.collect_lock)
+        fd = removal.try_lock(C.P.collect_lock)
         try:
-            self.assertIsNone(server._try_lock(C.P.collect_lock))
+            self.assertIsNone(removal.try_lock(C.P.collect_lock))
         finally:
-            server._release(fd)
-        again = server._try_lock(C.P.collect_lock)
+            removal.release(fd)
+        again = removal.try_lock(C.P.collect_lock)
         self.assertIsNotNone(again)
-        server._release(again)
+        removal.release(again)
         with open(str(C.P.collect_lock), "rb") as f:            # released: anyone may take it now
             fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             fcntl.flock(f.fileno(), fcntl.LOCK_UN)

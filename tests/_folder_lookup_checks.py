@@ -503,5 +503,5 @@ class ExclusionKindChecks(object):
                 entry = os.path.join(other, "Secrets-" + target.split("/")[0])
                 os.symlink(os.path.join(root, target), entry)
                 with mock.patch.dict(C.SETTINGS, {"exclude.paths": [entry], "exclude.marker_file": None}):
-                    paths, keys, marker = G.exclusions()
-                self.assertEqual((paths, keys), ((entry,), frozenset()))   # kept as written, never resolved
+                    pl = C.rules().place(entry)
+                self.assertEqual((pl.stored, pl.key), (entry, None))       # kept as written, never resolved

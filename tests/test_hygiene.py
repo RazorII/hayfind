@@ -81,10 +81,11 @@ LOG_RESULT_KEYS = {"results", "vec_top", "shown", "hits"}
 PROCESS_IMPORTS = {"subprocess", "pty", "multiprocessing", "_multiprocessing", "_posixsubprocess", "webbrowser",
                    "concurrent.futures.process", "asyncio.subprocess"}
 PROCESS_OS = re.compile(r"^(system|popen|exec\w*|spawn\w*|posix_spawn\w*|fork\w*)$")
-# The modules that start processes today. The aim is one; the list only ever shrinks.
+# The modules that start processes today. The aim is one; the list only ever shrinks. (cmd_mcp_setup came with 0.1.7:
+# each call of the setup server runs in a child, which is what keeps a call away from the server's own state.)
 PROCESS_MODULES = {
-    "hayfind.cli", "hayfind.client", "hayfind.cmd_admin", "hayfind.common", "hayfind.derived", "hayfind.fetch",
-    "hayfind.notify", "hayfind.redact", "hayfind.scheduler", "hayfind.server", "hayfind.setup", "hayfind.tiers",
+    "hayfind.cli", "hayfind.client", "hayfind.cmd_admin", "hayfind.cmd_mcp_setup", "hayfind.common", "hayfind.derived",
+    "hayfind.fetch", "hayfind.notify", "hayfind.redact", "hayfind.scheduler", "hayfind.server", "hayfind.setup", "hayfind.tiers",
     "hayfind.readers.apple", "hayfind.readers.files",
 }
 MODEL_LIBS = ("torch", "transformers", "sentence_transformers", "huggingface_hub", "peft", "einops", "mlx")

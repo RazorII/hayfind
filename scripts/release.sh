@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Publish a hayfind release: tag HEAD, push the tag, and publish an immutable GitHub release whose one asset is
-# the wheel users install (`uv tool install` from the release's download URL), then prove it.
+# the wheel users install, then prove it. pypi-publish.yml, which the published release starts, puts that file on PyPI,
+# where the README's `uv tool install` and `uv tool upgrade` get it by name; the release's download URL is its second way.
 #
 # usage: scripts/release.sh X.Y.Z --wheel FILE --notes-file FILE
 #   --wheel FILE       hayfind-X.Y.Z-py3-none-any.whl, built from HEAD (and scanned) before this runs
@@ -26,8 +27,8 @@
 #      reads the version from there), claude-plugin/.claude-plugin/plugin.json, and every hayfind install URL in
 #      README.md, claude-plugin/README.md and claude-plugin/skills/hayfind/SKILL.md, each either the release's
 #      wheel (.../releases/download/vX.Y.Z/hayfind-X.Y.Z-py3-none-any.whl) or the tag's archive
-#      (.../archive/refs/tags/vX.Y.Z.tar.gz); README.md carries at least one, and the skill says "hayfind X.Y.Z or
-#      newer". The wheel is named hayfind-X.Y.Z-py3-none-any.whl and holds only hayfind/ and
+#      (.../archive/refs/tags/vX.Y.Z.tar.gz); README.md carries at least one (its lines that install hayfind by name
+#      hold no URL: tests/test_release.py checks them), and the skill says "hayfind X.Y.Z or newer". The wheel is named hayfind-X.Y.Z-py3-none-any.whl and holds only hayfind/ and
 #      hayfind-X.Y.Z.dist-info/; every file under hayfind/ is HEAD's file under src/hayfind/, byte for byte and
 #      executable bit for bit, none missing and none extra; and its dist-info is what the build backend
 #      (hatchling) writes from HEAD's pyproject.toml at X.Y.Z: METADATA's name, version, Requires-Python,

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -74,6 +75,7 @@ case "$1 ${2:-}" in
     if [ -n "${_STUB_HOLD:-}" ]; then
       exec /usr/bin/python3 -I -B "$_STUB_HOLD" "$HAYFIND_GPU_DIR" "$HAYFIND_HOME/held" 0 embed
     fi
+    case " $* " in *" --model main "*) if [ -n "${_STUB_MAIN_S:-}" ]; then /bin/sleep "$_STUB_MAIN_S"; fi ;; esac
     if [ -n "${_STUB_IDLE_AFTER:-}" ]; then /bin/sleep 1; printf 0 > "$_STUB_IDLE_AFTER"; fi
     exit "${STUB_EMBED_RC:-0}" ;;
   *hayfind-run" replay") exit "${STUB_REPLAY_RC:-0}" ;;
@@ -101,6 +103,20 @@ def select(profile, vec_dir=None, embedders=None, rerankers=None):
     return d
 def index_peak_gib(key):
     return (_sel().get("peaks") or {}).get(key)
+'''
+
+# hayfind.removal as the job calls it: `vectors-due` exits as told, `may-copy` answers a line for each store.
+STUB_REMOVAL = r'''
+import os, sys
+if __name__ == "__main__":
+    a = sys.argv[1:]
+    with open(os.path.join(os.environ["HAYFIND_HOME"], "removal-calls.txt"), "a") as f:
+        f.write(" ".join(a) + "\n")
+    if a[0] == "may-copy":
+        left_out = os.environ.get("STUB_LEFT_OUT", "nothing")
+        print("\n".join("no" if left_out in p else "yes" for p in a[1:]))
+        sys.exit(int(os.environ.get("STUB_MAY_COPY_RC", "0")))
+    sys.exit(int(os.environ.get("STUB_%s_RC" % a[0].upper().replace("-", "_"), "0" if a[0] == "tidy" else "1")))
 '''
 
 STUB_DERIVED = r'''
@@ -146,6 +162,7 @@ class Deploy(object):
         (self.libexec / "hayfind").write_text(STUB_CLI)
         (self.pkg / "tiers.py").write_text(STUB_TIERS)
         (self.pkg / "derived.py").write_text(STUB_DERIVED)
+        (self.pkg / "removal.py").write_text(STUB_REMOVAL)
         write_exec(self.state / "venv" / "bin" / "python", STUB_VENV)
         self.idle = self.root / "idle"
         self.idle.write_text("3600")
@@ -173,6 +190,10 @@ class Deploy(object):
 
     def derived_calls(self):
         p = self.state / "derived-calls.txt"
+        return p.read_text().splitlines() if p.exists() else []
+
+    def removal_calls(self):
+        p = self.state / "removal-calls.txt"
         return p.read_text().splitlines() if p.exists() else []
 
     def index(self, zone):
@@ -232,7 +253,7 @@ class Deploy(object):
         return self.taskpolicy_calls.read_text().split() if self.taskpolicy_calls.exists() else []
 
     def reset(self, keep_meta=False):
-        for n in ("calls.jsonl", "venv-calls.txt", "runs.jsonl", "derived-calls.txt") + (
+        for n in ("calls.jsonl", "venv-calls.txt", "runs.jsonl", "derived-calls.txt", "removal-calls.txt") + (
                 () if keep_meta else ("jobmeta.json",)):
             p = self.state / n
             if p.exists():
@@ -244,7 +265,7 @@ class Deploy(object):
         shutil.rmtree(str(self.root), ignore_errors=True)
 
 
-HEAVY_CLI = (["gc"], ["report", "--min-found", "50", "--mail-once"], ["models", "challenger-ready"])
+HEAVY_CLI = (["report", "--min-found", "50", "--mail-once"], ["models", "challenger-ready"])
 
 
 class Base(unittest.TestCase):
@@ -282,7 +303,7 @@ class TestTheTable(Base):
         self.assertTrue(any(l.endswith(HEAVY_EMBED) for l in v), v)
         self.assertTrue(any(l.endswith("hayfind-run replay run") for l in v), v)
         calls = self.d.calls()
-        for c in HEAVY_CLI + (["collect", "--incremental"], ["collect", "--source", "page"]):
+        for c in HEAVY_CLI + (["collect", "--incremental"], ["collect", "--source", "page"], ["gc"]):
             self.assertIn(c, calls)
         self.assertIn("daily_day", self.d.jobmeta())
         self.assertEqual(self.d.priority()[:2], ["-B", "-p"])          # normal priority for heavy work
@@ -343,7 +364,9 @@ class TestTheTable(Base):
                 s = run["stats"]
                 self.assertEqual((r.returncode, s["mode"], s["reason"], s["deferred_battery"]),
                                  (0, "defer", reason, 0))
-                self.assertEqual([c[0] for c in self.d.calls()], ["record-run"])
+                # no step ran; a tick that only the schedule puts off cleans up (its own tests below)
+                self.assertEqual([c[0] for c in self.d.calls() if c[0] not in ("jobmeta", "gc") or reason != "policy_off"],
+                                 ["record-run"])
                 self.assertEqual(self.d.venv_calls(), [])
 
     def test_a_live_search_makes_the_gpu_steps_yield(self):
@@ -391,7 +414,7 @@ class TestTheUserComingBack(Base):
         self.assertFalse([c for c in self.d.calls() if c in HEAVY_CLI])
         self.assertNotIn("daily_day", self.d.jobmeta())
         self.assertFalse((self.d.gpu / "yield.request").exists())       # the watcher took its request back
-        self.assertFalse(list(self.d.state.glob("run/user-returned.*")))
+        self.assertFalse(list(self.d.state.glob("run/stop.*")))
         self.assertEqual(self.d.derived_calls(), ["check"])             # no re-derive after it either
 
     def test_the_user_returns_between_heavy_steps(self):
@@ -432,7 +455,63 @@ class TestTheDailySteps(Base):
         self.assertTrue((self.d.state / "logs" / ("job-%s.log" % day)).exists())
         self.d.reset(keep_meta=True)
         r, run = self.tick()                                              # the same day: once only
-        self.assertFalse([c for c in self.d.calls() if c in HEAVY_CLI[:2]])
+        self.assertFalse([c for c in self.d.calls() if c in HEAVY_CLI[:1] + (["gc"],)])
+
+    def test_the_clean_up_of_vectors_runs_once_a_day_on_any_schedule_and_at_once_when_due(self):
+        self.d.idle.write_text("1")                                       # somebody works: light ticks all day
+        r, run = self.tick()
+        self.assertEqual(run["stats"]["mode"], "light")
+        self.assertIn(["gc"], self.d.calls())
+        self.d.reset(keep_meta=True)
+        self.tick()
+        self.assertNotIn(["gc"], self.d.calls())                          # done today, and nothing waits
+        self.assertEqual(self.d.removal_calls(), ["vectors-due"])
+        self.d.reset(keep_meta=True)
+        self.tick(STUB_VECTORS_DUE_RC="0")                                # a text was forgotten since
+        self.assertIn(["gc"], self.d.calls())
+
+    def test_a_clean_up_of_vectors_that_failed_is_tried_on_the_next_tick(self):
+        self.d.idle.write_text("1")
+        r, run = self.tick(STUB_GC_RC="1")
+        self.assertEqual(run["ok"], 0)
+        self.assertNotIn("gc_day", self.d.jobmeta())
+        self.d.reset(keep_meta=True)
+        self.tick()
+        self.assertIn(["gc"], self.d.calls())
+
+    def test_a_tick_that_only_the_schedule_defers_cleans_up_and_reads_nothing(self):
+        self.d.profile(schedule={"policy": "off"})
+        r, run = self.tick()
+        self.assertEqual((run["stats"]["mode"], run["stats"]["reason"]), ("defer", "policy_off"))
+        self.assertEqual(self.d.removal_calls(), ["tidy"])
+        self.assertIn(["gc"], self.d.calls())
+        self.assertFalse([c for c in self.d.calls() if c[0] in ("collect", "pages", "embed", "report")])
+        self.assertEqual(self.d.venv_calls(), [])
+        self.d.reset(keep_meta=True)
+        self.tick(HAYFIND_FAKE_BATTERY="1")                               # off, and on battery too: nothing at all
+        self.assertEqual((self.d.removal_calls(), [c for c in self.d.calls() if c == ["gc"]]), ([], []))
+
+    def test_a_store_that_is_left_out_isnt_copied(self):
+        state = self.d.state / "state"
+        state.mkdir(mode=0o700, exist_ok=True)
+        (state / "apple-raw").write_text("")
+        notes, rem = self.d.root / "NoteStore.sqlite", self.d.root / "rem"
+        notes.write_text("notes")
+        rem.mkdir()
+        for n in ("Data-aaaa.sqlite", "Data-bbbb.sqlite"):
+            (rem / n).write_text(n)
+        raw = self.d.state / "stores" / "raw"
+        env = {"HAYFIND_NOTES_DB": str(notes), "HAYFIND_REM_DIR": str(rem)}
+        self.tick(**env)
+        self.assertEqual(sorted(p.name for p in raw.iterdir()),
+                         ["Data-aaaa.sqlite", "Data-bbbb.sqlite", "NoteStore.sqlite"])
+        self.tick(STUB_LEFT_OUT="Data-bbbb", **env)                       # and the copy of before goes
+        self.assertEqual(sorted(p.name for p in raw.iterdir()), ["Data-aaaa.sqlite", "NoteStore.sqlite"])
+        before = (raw / "NoteStore.sqlite").stat().st_mtime_ns
+        notes.write_text("notes, newer")
+        self.tick(STUB_MAY_COPY_RC="1", **env)                            # nobody can tell: nothing is copied
+        self.assertEqual((raw / "NoteStore.sqlite").stat().st_mtime_ns, before)
+        self.assertIn("can't tell which stores are left out", self.d.log())
 
     def test_before_three_no_daily_steps(self):
         r, run = self.tick(HAYFIND_FAKE_NOW="02:59")
@@ -567,6 +646,32 @@ class TestTheModels(Base):
         self.assertEqual([l.split("hayfind-run ", 1)[1] for l in self.d.venv_calls()], [HEAVY_EMBED])
         self.assertNotIn("embed-next", self.d.log())
 
+    def test_the_new_space_gets_only_the_minutes_the_main_embed_left(self):
+        """Real minutes on the real clock, since each reading is a process of its own: a main embed of 61 seconds, in
+        a tick with a budget of one minute (the new space isn't started) and, at the same time, in one with three."""
+        jobs = {}
+        for budget in (1, 3):
+            d = Deploy()
+            self.addCleanup(d.close)
+            p = d.pkg / "scheduler.py"
+            text = p.read_text()
+            line = 'HEAVY = {"embed_minutes": 60,'
+            self.assertEqual(text.count(line), 1)
+            p.write_text(text.replace(line, line.replace("60", str(budget))))
+            d.select(main="fake-emb", next="new-emb", main_from="record")
+            jobs[budget] = d, subprocess.Popen(d.argv(), env=d.env(HAYFIND_FAKE_NOW="02:00", _STUB_MAIN_S="61"),
+                                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for d, p in jobs.values():
+            self.addCleanup(p.wait)
+            self.assertEqual(p.wait(150), 0, d.log())
+        for budget, left in ((1, None), (3, 2)):
+            with self.subTest(budget=budget):
+                d = jobs[budget][0]
+                want = [HEAVY_EMBED.replace("60", str(budget))]
+                want += [] if left is None else [NEXT_EMBED.replace("60", str(left))]
+                self.assertEqual([l.split("hayfind-run ", 1)[1] for l in d.venv_calls()], want, d.log())
+                self.assertEqual("the main embed used this tick's heavy budget" in d.log(), left is None, d.log())
+
     def test_the_new_space_waits_when_main_didnt_end_0_or_the_user_came_back(self):
         self.d.select(main="fake-emb", next="new-emb", main_from="record")
         for what, env, want in (("main yielded to a search", {"STUB_EMBED_RC": "75"}, "deferred_gpu"),
@@ -649,10 +754,23 @@ class TestTheRederive(Base):
         self.tick(HAYFIND_FAKE_BATTERY="1")                              # deferred: nothing at all
         self.assertEqual(self.d.derived_calls(), [])
 
-    def test_a_heavy_tick_gates_and_applies_by_a_deadline(self):
+    def test_no_step_is_given_a_time_of_day(self):
+        """A step that starts after midnight would read an HH:MM as the next evening's (common.deadline_left)."""
+        self.samples()
+        for now in ("22:50", "23:59", "12:00"):
+            with self.subTest(now):
+                self.d.reset()
+                r, run = self.tick(HAYFIND_FAKE_NOW=now)
+                self.assertEqual(r.returncode, 0, r.stderr + self.d.log())
+                self.assertEqual(self.d.derived_calls()[-1], "apply --limit 500 --minutes 20")
+                steps = self.d.derived_calls() + [l.split("hayfind-run ", 1)[1] for l in self.d.venv_calls()]
+                self.assertIn(HEAVY_EMBED, steps)
+                self.assertFalse([s for s in steps if re.search(r"[0-9]:[0-9]|--deadline", s)], steps)
+
+    def test_a_heavy_tick_gates_and_applies_for_its_minutes(self):
         r, run = self.tick(HAYFIND_FAKE_NOW="10:00")
         self.assertEqual(r.returncode, 0, r.stderr + self.d.log())
-        self.assertEqual(self.d.derived_calls(), ["check", "gate", "apply --limit 500 --deadline 10:20"])
+        self.assertEqual(self.d.derived_calls(), ["check", "gate", "apply --limit 500 --minutes 20"])
         self.assertEqual(run["stats"]["steps_failed"], 0)
 
     def test_a_failed_gate_applies_nothing(self):
@@ -677,7 +795,7 @@ class TestTheRederive(Base):
         r, run = self.tick(HAYFIND_FAKE_NOW="02:00")                    # before 03:00: no daily steps
         self.assertEqual((r.returncode, run["stats"]["steps_failed"]), (0, 0), r.stderr + self.d.log())
         self.assertEqual([l.split("hayfind-run ", 1)[1] for l in self.d.venv_calls()], [HEAVY_EMBED, RANK])
-        self.assertEqual(self.d.derived_calls(), ["check", "gate", "apply --limit 500 --deadline 02:20"])
+        self.assertEqual(self.d.derived_calls(), ["check", "gate", "apply --limit 500 --minutes 20"])
         log = self.d.log()
         self.assertLess(log.index("step rederive-rank:"), log.index("step rederive-apply:"))
 
@@ -689,7 +807,7 @@ class TestTheRederive(Base):
         self.d.reset()
         r, run = self.tick()
         self.assertEqual((r.returncode, self.d.venv_calls()), (0, []), r.stderr + self.d.log())
-        self.assertEqual(self.d.derived_calls()[-1], "apply --limit 500 --deadline 10:20")
+        self.assertEqual(self.d.derived_calls()[-1], "apply --limit 500 --minutes 20")
         self.d.select(main="fake-emb", main_from="record")              # light: no re-derive past the check
         self.d.reset()
         r, run = self.tick(HAYFIND_FAKE_IDLE="5")
@@ -720,7 +838,7 @@ class TestTheRederive(Base):
         r, run = self.tick(STUB_RANK_RC="5")
         s = run["stats"]
         self.assertEqual((r.returncode, s["steps_failed"], s["deferred_gpu"]), (0, 0, 1), r.stderr + self.d.log())
-        self.assertEqual(self.d.derived_calls()[-1], "apply --limit 500 --deadline 10:20")
+        self.assertEqual(self.d.derived_calls()[-1], "apply --limit 500 --minutes 20")
         self.assertIn("deferred: GPU busy (rederive-rank)", self.d.log())
 
     def test_hayfind_run_starts_the_derived_module(self):

@@ -128,6 +128,7 @@ class WholeRun(object):
         for place in (str(self.tmp), str(self.th), B.account_home() + "/"):
             self.assertNotIn(place, text)
         self.assertEqual(B.query_text_places(r), [])
+        self.assertEqual(B.set_private_strings(B.dates_only(json.loads(text)), B.account_home(), []), [])
         for q in self.set.questions.values():
             self.assertNotIn(q, text)
 

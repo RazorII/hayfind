@@ -189,7 +189,7 @@ def cmd_migrate(a):
             try:
                 out = schema.migrate_v1(db, zone, data_version=data_version)
             except (schema.SchemaError, sqlite3.Error) as e:
-                C.log_event("schema-migrate", ok=False, error=str(e)[:300], backup=backup.name)
+                C.log_event("schema-migrate", ok=False, error=C.error_words(e)[:300], backup=backup.name)
                 return die(EXIT_REFUSED, "the migration failed and was rolled back: the index is still version %d "
                                          "(backup kept at %s): %s" % (info["from"], backup, e))
             C.log_event("schema-migrate", ok=True, from_version=out["from"], to_version=out["to"],

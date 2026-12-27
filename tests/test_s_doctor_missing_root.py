@@ -6,7 +6,7 @@ nothing there, on /usr/bin/python3 (3.9).
 A missing source fails every collect only when collect's own rule counts it as required (docs/contracts.md 2.4): a
 root the profile names, or a source whose documents the index holds. So:
 - doctor's reader row warns for it (exit 0: collect still starts and reads the rest), saying what is missing and
-  the fix ("make the folder, or take it out of roots" for a root), and never the path; a missing source collect
+  the fix ("make the folder, or take it out of your folders" for a root), and never the path; a missing source collect
   skips stays info, a later root that is missing warns as collect's root-missing alert does (test_s_doctor_rule
   has the rest), and once the folder is made the row is ok;
 - a convo folder that isn't there warns only once the index holds a conversation, and an index that can't be read
@@ -36,11 +36,12 @@ require_temp_home("test_s_doctor_missing_root")
 
 from test_s_doctor import Doctor, tools    # noqa: E402
 
-ROOT_TEXT = "no folder the profile lists under roots is there"
-ROOT_FIX = "make the folder, or take it out of roots"
+ROOT_TEXT = "none of your folders is there"
+ROOT_FIX = "make the folder, or take it out of your folders"
 INDEXED_TEXT = "what it reads isn't there, though the index holds its documents"
 UNKNOWN_TEXT = "what it reads isn't there, and the index can't be read to tell whether it holds its documents"
-SOURCE_FIX = "bring it back, or switch the source off in the profile's sources (its documents stay searchable)"
+SOURCE_FIX = ("bring it back, or switch the source off in the profile's sources (its documents are kept, but no search "
+              "finds them while it's off)")
 FDA = "Full Disk Access may have dropped"
 
 # Run with the world's environment: makes the index (its own schema) and adds one invented document, its id and

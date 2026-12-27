@@ -138,9 +138,7 @@ FORMS = ".github/ISSUE_TEMPLATE"
 PASS_THROUGH = {"collect": "collect.py", "pages": "fetch.py", "report": "report.py", "embed": "embed.py",
                 "replay": "replay.py"}
 # What the documents name today that the command line doesn't have, as (file, problem).
-KNOWN_GAPS = (
-    # none today
-)
+KNOWN_GAPS = ()
 
 # --- commands
 
@@ -217,6 +215,8 @@ TOOL_WORDS = ("tool", "tools", "toolset", "toolsets", "tool's")
 SERVER_NAMES = ("hayfind", "hayfind mcp")      # the server itself: not a tool's name
 SERVER_PART = re.compile(r"hayfind[:/.]")             # `hayfind/search`: a client's way of writing the server's tool
 ABBREVIATIONS = ("e.g", "i.e", "cf", "vs")             # a full stop after one ends no sentence
+# README.md's own sentence, which the checks change.
+README_TOOLS = ("It has three tools, `search`, `read` and `link` (where a file is, and a link to it when it has one),")
 FOLLOW_UP = ("they", "these", "those", "both", "namely", "they're")   # "… two tools. They are `a` and `b`."
 INTRO_ENDS = ("below", "following", "follow", "here")      # "The tools are listed below." before a list
 TOOL_NAME = re.compile(r"[A-Za-z0-9_.-]{1,128}\Z")    # what a tool's name can be; a command line can't
@@ -1541,19 +1541,19 @@ class DocsChecks(object):
                 self.assertEqual(tool_problems(text, self.tools), [])
         self.assertEqual(tool_problems("An MCP server gives a model tools. The tools `jq` and `sed` are other "
                                        "programs.", self.tools),
-                         ["`jq` is named as a tool of hayfind mcp, which lists only search, read",
-                          "`sed` is named as a tool of hayfind mcp, which lists only search, read"])
+                         ["`jq` is named as a tool of hayfind mcp, which lists only search, read, link",
+                          "`sed` is named as a tool of hayfind mcp, which lists only search, read, link"])
         self.assertEqual(tool_problems("`hayfind mcp` has two tools, `search` and `forget`.", self.tools),
-                         ["`forget` is named as a tool of hayfind mcp, which lists only search, read"])
+                         ["`forget` is named as a tool of hayfind mcp, which lists only search, read, link"])
         self.assertEqual(tool_problems("Over MCP its tools `search`, `read` or `history` answer.", self.tools),
-                         ["`history` is named as a tool of hayfind mcp, which lists only search, read"])
+                         ["`history` is named as a tool of hayfind mcp, which lists only search, read, link"])
         self.assertEqual(tool_problems("All Tools lists `hayfind_write`.", self.tools),
                          ["`hayfind_write`: hayfind mcp has no tool write"])
         self.assertEqual(tool_problems("MCP tool `hayfind_mark` is never offered.", self.tools),
                          ["`hayfind_mark`: hayfind mcp has no tool mark"])         # once: the prefix rule's
         self.assertEqual(tool_problems("All Tools lists `hayfind_write` and `forget`.", self.tools),
                          ["`hayfind_write`: hayfind mcp has no tool write",
-                          "`forget` is named as a tool of hayfind mcp, which lists only search, read"])
+                          "`forget` is named as a tool of hayfind mcp, which lists only search, read, link"])
 
     def test_tool_names_in_other_phrasings(self):
         bad = {
@@ -1569,7 +1569,7 @@ class DocsChecks(object):
         for text, names in bad.items():
             with self.subTest(text=text):
                 self.assertEqual(tool_problems(text, self.tools),
-                                 ["`%s` is named as a tool of hayfind mcp, which lists only search, read" % n
+                                 ["`%s` is named as a tool of hayfind mcp, which lists only search, read, link" % n
                                   for n in names])
         for text in ("MCP tool hayfind_forget, unquoted.", "In Osaurus the tool is hayfind_history."):
             with self.subTest(text=text):
@@ -1631,15 +1631,15 @@ class DocsChecks(object):
         return d
 
     def test_the_documents_own_tool_sentences_are_held(self):
-        forget = "`forget` is named as a tool of hayfind mcp, which lists only search, read"
+        forget = "`forget` is named as a tool of hayfind mcp, which lists only search, read, link"
         for rel, old, new in (
-                ("README.md", "It has two tools, `search` and `read`,", "It has two tools, `search` and `forget`,"),
-                ("README.md", "It has two tools, `search` and `read`,", "It has two tools, search and forget,"),
-                ("README.md", "It has two tools, `search` and `read`,", "It has two tools (`search` and `forget`),"),
-                ("README.md", "It has two tools, `search` and `read`,", "It has `search` and `forget`,"),
-                ("docs/other-apps.md", "`hayfind mcp` has two tools, `search` and `read`,",
+                ("README.md", README_TOOLS, "It has two tools, `search` and `forget`,"),
+                ("README.md", README_TOOLS, "It has two tools, search and forget,"),
+                ("README.md", README_TOOLS, "It has two tools (`search` and `forget`),"),
+                ("README.md", README_TOOLS, "It has `search` and `forget`,"),
+                ("docs/other-apps.md", "`hayfind mcp` has three tools, `search`, `read` and `link`,",
                  "`hayfind mcp` has two tools, `search` and `forget`,"),
-                ("docs/other-apps.md", "`hayfind mcp` has two tools, `search` and `read`,",
+                ("docs/other-apps.md", "`hayfind mcp` has three tools, `search`, `read` and `link`,",
                  "`hayfind mcp` has two tools: `search`, which finds, and `forget`, which forgets,")):
             with self.subTest(rel=rel, new=new):
                 got = [p for p in all_problems(self._docs_with(rel, old, new)) if p not in KNOWN_GAPS]
@@ -1680,7 +1680,7 @@ class DocsChecks(object):
         for text, names in bad.items():
             with self.subTest(text=text):
                 self.assertEqual(tool_problems(text, self.tools),
-                                 ["`%s` is named as a tool of hayfind mcp, which lists only search, read" % n
+                                 ["`%s` is named as a tool of hayfind mcp, which lists only search, read, link" % n
                                   for n in names])
         self.assertEqual(tool_problems("Over MCP, use hayfind\\_forget.", self.tools),
                          ["`hayfind_forget`: hayfind mcp has no tool forget"])
@@ -1761,7 +1761,7 @@ class DocsChecks(object):
         self.assertNotEqual(all_problems(d), list(KNOWN_GAPS))    # a new gap fails the real check
         (d / "docs" / "contracts.md").write_text("The profile is checked.\n", encoding="utf-8")
         self.assertNotEqual(all_problems(d), gap)                 # fixed: a list still naming it fails
-        self.assertEqual(all_problems(d), list(KNOWN_GAPS))       # and the list as it is passes
+        self.assertEqual(all_problems(d), [])
         (d / "docs" / "other-apps.md").write_text("Then `hayfind mcp serve`.\n", encoding="utf-8")
         self.assertEqual(all_problems(d), [("docs/other-apps.md", "`hayfind mcp`: no subcommand serve")])
 
@@ -1771,7 +1771,7 @@ class DocsChecks(object):
         return tool_problems(text, self.tools)
 
     def test_tool_lists_headings_and_tables_apart_from_their_intro(self):
-        want = ["`forget` is named as a tool of hayfind mcp, which lists only search, read"]
+        want = ["`forget` is named as a tool of hayfind mcp, which lists only search, read, link"]
         for text in ("`hayfind mcp` has these tools:\n\n- `search`: finds\n- `forget`: forgets\n",
                      "`hayfind mcp` has these tools:\n\n- `search`: finds\n\n- `forget`: forgets\n",
                      "## hayfind mcp\n\n### Tools\n\n- `search`: finds\n- `forget`: forgets\n",
@@ -1791,7 +1791,7 @@ class DocsChecks(object):
                 self.assertEqual(self._forget(text), want)
 
     def test_tool_names_in_more_sentences(self):
-        want = ["`forget` is named as a tool of hayfind mcp, which lists only search, read"]
+        want = ["`forget` is named as a tool of hayfind mcp, which lists only search, read, link"]
         for text in ("Over MCP, `search` and `forget` are its tools.",
                      "The two tools `hayfind mcp` offers are `search` and `forget`.",
                      "Over MCP there are two tools here, `search` and `forget`.",
@@ -1847,7 +1847,7 @@ class DocsChecks(object):
                 self.assertEqual(self.cmd(text), [])
 
     def test_tool_names_in_nested_lists_pseudo_headings_and_following_sentences(self):
-        want = ["`forget` is named as a tool of hayfind mcp, which lists only search, read"]
+        want = ["`forget` is named as a tool of hayfind mcp, which lists only search, read, link"]
         for text in ("- `hayfind mcp` has these tools:\n  - `search`: finds\n  - `forget`: forgets\n- Another item.\n",
                      "**MCP tools**\n\n- `search`\n- `forget`\n",
                      "__The tools over MCP:__\n\n- `search`\n- `forget`\n",
@@ -1889,7 +1889,7 @@ class DocsChecks(object):
                 self.assertEqual(self.cmd(text), [])
 
     def test_tool_lists_after_other_intros_and_in_more_places(self):
-        want = ["`forget` is named as a tool of hayfind mcp, which lists only search, read"]
+        want = ["`forget` is named as a tool of hayfind mcp, which lists only search, read, link"]
         for text in ("Over MCP: two tools.\n\n- `search`\n- `forget`\n",
                      "Over MCP the tools are listed below.\n\n- `search`\n- `forget`\n",
                      "Tools over MCP\n\n- `search`\n- `forget`\n",
@@ -1921,7 +1921,7 @@ class DocsChecks(object):
     # --- the shapes the third round reads: a name beside a tool `hayfind mcp` lists, whatever the wording
 
     def test_names_in_a_run_beside_a_listed_tool_are_tools(self):
-        want = ["`forget` is named as a tool of hayfind mcp, which lists only search, read"]
+        want = ["`forget` is named as a tool of hayfind mcp, which lists only search, read, link"]
         dot, em = chr(0xB7), chr(0x2014)
         for text in ("The `hayfind mcp` server has `search` and `forget`.",
                      "`hayfind mcp` runs an MCP server. The server offers `search` and `forget`.",
@@ -1963,7 +1963,7 @@ class DocsChecks(object):
                 self.assertEqual(self._forget(text), want)
 
     def test_list_items_table_columns_and_headings_beside_a_listed_tool_are_tools(self):
-        want = ["`forget` is named as a tool of hayfind mcp, which lists only search, read"]
+        want = ["`forget` is named as a tool of hayfind mcp, which lists only search, read, link"]
         for text in ("`hayfind mcp` offers these:\n\n- `search`\n- `forget`\n",
                      "`hayfind mcp` provides the following:\n\n- `search`: finds\n- `forget`: forgets\n",
                      "The MCP server exposes:\n\n- `search`\n- `forget`\n",
@@ -1990,9 +1990,9 @@ class DocsChecks(object):
                 self.assertEqual(self._forget(text), want)
 
     def test_tool_lists_placed_in_the_documents_are_held(self):
-        forget = "`forget` is named as a tool of hayfind mcp, which lists only search, read"
+        forget = "`forget` is named as a tool of hayfind mcp, which lists only search, read, link"
         for rel, old, new in (
-                ("README.md", "It has two tools, `search` and `read`,", "It offers `search` and `forget`,"),
+                ("README.md", README_TOOLS, "It offers `search` and `forget`,"),
                 ("README.md", "\n\nKnow what that hands over:",
                  "\n\n- `search`: finds\n- `forget`: forgets\n\nKnow what that hands over:"),
                 ("README.md", "\n\nKnow what that hands over:",

@@ -83,6 +83,7 @@ out["unscoped"] = run(["search", "quokka", "--exact", "--no-log"])
 out["sent"] = sent
 out["answer"] = srv.dispatch({"v": 1, "op": "search", "query": "q", "mode": "exact", "scope": {"paths": [folder]}},
                              os.geteuid())
+out["forgot"] = srv.dispatch({"v": 1, "op": "forget", "doc_id": folder + "/letter.md"}, os.geteuid())
 out["events"] = "".join(f.read_text() for f in sorted(C.P.logs.glob("events-*.jsonl"))) if C.P.logs.is_dir() else ""
 print(json.dumps(out))
 '''
@@ -122,6 +123,7 @@ class TestWithoutTheGuard(unittest.TestCase):
         self.assertEqual(got["answer"]["error"], "refused")
         self.assertIn("guard", got["answer"]["detail"])
         self.assertNotIn("deny lists can't be loaded", got["answer"]["detail"])
+        self.assertEqual(got["forgot"], {"ok": True, "doc_id": None}, got["events"])   # it could look for it
         self.assertIn("deny lists can't be loaded", got["events"])     # said where the owner looks: the event log
 
 

@@ -41,6 +41,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 from _harness import LIBEXEC, PKG, SRC, require_temp_home  # noqa: E402
 from _state_folder_sweep import profile as fixture_profile  # noqa: E402
@@ -48,7 +49,8 @@ from _state_folder_sweep import profile as fixture_profile  # noqa: E402
 require_temp_home("_state_folder_make_checks")
 
 TIMEOUT = 120
-SENTENCE = "%s doesn't exist: `hayfind setup` creates it, with its Time Machine exclusion"
+NOT_SET_UP = "hayfind isn't set up yet: run `hayfind setup` in Terminal"
+SENTENCE = "%s doesn't exist: `hayfind setup --no-deploy` creates it, with its Time Machine exclusion"
 JOB_SCRIPTS = ("run_job.sh", "job_steps.sh", "deploy.sh")
 
 
@@ -105,6 +107,9 @@ class HelperChecks(object):
         self.SF = statefolder
         self.tmp = tree("hf-sfh-")
         self.addCleanup(remove, self.tmp)
+        there = mock.patch.dict(os.environ, {"HAYFIND_PROFILE": __file__})     # a file is there; nobody reads it
+        there.start()
+        self.addCleanup(there.stop)
         self.home = os.path.join(self.tmp, "a", "state")
 
     def make_home(self, m=0o700):
@@ -119,7 +124,21 @@ class HelperChecks(object):
             os.umask(old)
 
     def test_the_wording(self):
-        self.assertEqual(self.SF.missing_text("/x/state"), SENTENCE % "/x/state")
+        """With a profile the folder is made again; with none, hayfind isn't set up yet. The profile's place is
+        config's own."""
+        from hayfind import setup
+        for env in ({"HOME": self.tmp}, {"HOME": self.tmp + "/"}, {"HOME": self.tmp, "HAYFIND_PROFILE": "~/p é.json"},
+                    {"HOME": self.tmp, "HAYFIND_PROFILE": os.path.join(self.tmp, "x", "mine.json")}):
+            with self.subTest(env=env):
+                self.assertEqual(self.SF.missing_text("/x/state", env), NOT_SET_UP)
+                self.assertEqual(self.SF.setup_command(env), "hayfind setup")
+                path = setup.profile_path(env)[0]
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write("{}")
+                self.assertEqual(self.SF.missing_text("/x/state", env), SENTENCE % "/x/state")
+                self.assertEqual(self.SF.setup_command(env), "hayfind setup --no-deploy")
+                os.unlink(path)
 
     def test_without_the_state_folder_nothing_is_made(self):
         for path in (os.path.join(self.home, "run"), os.path.join(self.home, "run", "code-inuse"), self.home):

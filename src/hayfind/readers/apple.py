@@ -197,22 +197,45 @@ def _read_status(path, n=100):
         raise
 
 
-def _notes_excluded():
-    """True when the profile's exclusions (exclude.paths, exclude.marker_file) cover the Notes store: it is then
-    neither read nor copied, probes ok (there is nothing to read) and yields no note, so its notes leave the
-    index through the collector's delete guards. Reminders' stores are listed through guard.walk, which applies
-    the exclusions itself."""
-    paths, keys, marker = G.exclusions()
-    if not (paths or keys or marker):
-        return False                                 # no exclusions: nothing to resolve
-    return G.excluded(C.NOTES_DB) or G.excluded(notes_source())
+def flat(rules, held=None):
+    """`rules` for raw mode, where this program may not look into the apps' folders: a place's path decides, with where
+    the profile's folders lead, as `rules` find it now or, where the disk doesn't say, `held` has it
+    (locations.Rules.leads())."""
+    from hayfind import locations
+    return locations.by_text(rules.s, rules.leads(held))
+
+
+def _left_out(place, rules):
+    """True when the person leaves out `place`, a store in the app's own folder. Raises guard.Changed (an OSError) when
+    the disk doesn't say. In raw mode this program may not look into the app's folder at all, only /bin/cp may, so a
+    marker file in there can't be seen: the place's path then decides (flat())."""
+    return G.excluded(place, flat(rules if rules is not None else C.rules()) if _raw_mode() else rules)
+
+
+def _notes_excluded(rules=None):
+    """True when the person leaves out the Notes store: it is then neither read nor copied, probes ok (there is
+    nothing to read) and yields no note. For a profile from before 0.1.7 its notes leave the index through the
+    collector's delete guards; beside `locations` they stay until they are removed on purpose."""
+    rules = rules if rules is not None else C.rules()
+    return _left_out(C.NOTES_DB, rules) or (_raw_mode() and G.excluded(notes_source(), rules))
 
 
 def _rem_stores(ctx):
     """[(path, stat)] of every Data-*.sqlite in the Reminders Stores folder, through guard.walk (which skips
-    what the user excluded and records it in ctx.excluded)."""
+    what the person leaves out and records it). In raw mode the copies are listed, so the app's own folder is asked
+    about first."""
     root = str(reminders_dir())
-    return list(G.walk(root, ctx, max_depth=1, want=lambda n: n.startswith("Data-") and n.endswith(".sqlite")))
+    if _raw_mode() and _left_out(C.REM_DIR, G.rules_of(ctx)):
+        G._note_excluded(ctx, "", G.rules_of(ctx))
+        return []
+    out = []
+    for p, st in G.walk(root, ctx, max_depth=1, want=lambda n: n.startswith("Data-") and n.endswith(".sqlite")):
+        name = os.path.basename(p)
+        if _raw_mode() and _left_out(os.path.join(str(C.REM_DIR), name), None):  # the copy of one left out by itself
+            G._note_excluded(ctx, name, G.rules_of(ctx))
+        else:
+            out.append((p, st))
+    return out
 
 
 def probe(source, fresh=False, stats=None):
@@ -221,8 +244,12 @@ def probe(source, fresh=False, stats=None):
     import collections
     stats = stats if stats is not None else collections.Counter()
     if source == "note":
-        if _notes_excluded():
-            return "ok"                              # excluded: nothing to read, so nothing is read
+        try:
+            if _notes_excluded():
+                return "ok"                          # left out: nothing to read, so nothing is read
+        except G.Changed as e:
+            C.log_event("probe-refused", source="note", reason=e.strerror)
+            return "denied"
         src = notes_source()
         status = _read_status(src)
         if status == "ok" and fresh:
@@ -247,7 +274,9 @@ def probe(source, fresh=False, stats=None):
         if "" in ctx.unlisted:
             return "denied"
         if not found:
-            return "ok" if getattr(ctx, "excluded", None) else "missing"   # every store excluded: nothing to read
+            if getattr(ctx, "excluded", None) or getattr(ctx, "left_out", None):
+                return "ok"                          # every store left out: nothing to read
+            return "missing"
         status = "ok"
         for p, _ in found:
             s = _read_status(p)
@@ -344,9 +373,25 @@ def note_text(zdata):
 
 # ------------------------------------------------------------------ notes
 
+def _store_out(ctx, source, name):
+    """Tells the collect that a store ("" for the whole app) is left out, so what isn't yielded of it isn't gone."""
+    held = getattr(ctx, "stores_out", None)
+    if held is None:
+        _incomplete(ctx, source)
+    else:
+        held.add((source, name))
+
+
 def _notes(ctx):
-    if _notes_excluded():
-        C.log_event("store-excluded", source="note")    # gone: its notes go through the delete guards
+    try:
+        if _notes_excluded(G.rules_of(ctx)):
+            C.log_event("store-excluded", source="note")
+            if not G.rules_of(ctx).old:              # the collect's removal step takes its notes, not "it's gone"
+                _store_out(ctx, "note", "")
+            return                                   # an older profile's go through the delete guards
+    except G.Changed as e:
+        C.log_event("store-copy-failed", source="note", error=e.strerror)
+        _incomplete(ctx, "note")
         return
     known = [d for d in ctx.known if d.startswith("note:")]
     try:
@@ -371,7 +416,7 @@ def _notes(ctx):
         rows = db.execute(q).fetchall()
     except sqlite3.Error as e:
         ctx.stats["errors"] += 1
-        C.log_event("store-read-failed", source="note", error=str(e)[:300])
+        C.log_event("store-read-failed", source="note", error=C.error_words(e)[:300])
         _incomplete(ctx, "note")
         return
     finally:
@@ -415,7 +460,12 @@ def _notes(ctx):
 # ------------------------------------------------------------------ reminders
 
 def _reminders(ctx):
-    for p, st in _rem_stores(ctx):
+    stores = _rem_stores(ctx)
+    for name in getattr(ctx, "left_out", None) or ():
+        _store_out(ctx, "reminder", name)
+    if ctx.unlisted:
+        _incomplete(ctx, "reminder")                 # a store that isn't read: its reminders are no gone ones
+    for p, st in stores:
         if C.deadline_passed(ctx.deadline):
             return
         name = os.path.basename(p)
@@ -447,7 +497,7 @@ def _reminders(ctx):
             rows = db.execute(q).fetchall()
         except sqlite3.Error as e:
             ctx.stats["errors"] += 1
-            C.log_event("store-read-failed", source="reminder", store=name, error=str(e)[:300])
+            C.log_event("store-read-failed", source="reminder", store=name, error=C.error_words(e)[:300])
             _incomplete(ctx, "reminder")
             continue
         finally:

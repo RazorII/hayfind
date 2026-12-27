@@ -52,6 +52,10 @@ class Roots(World):
             return json.load(f)
 
 
+def rows(*folders):
+    return [{"path": p, "index": True} for p in folders]
+
+
 class TestRoots(unittest.TestCase):
     def setUp(self):
         self.w = Roots(self)
@@ -62,8 +66,10 @@ class TestRoots(unittest.TestCase):
         r = w.setup("--no-deploy", "--root", notes, "--root", docs, "--root", notes + "/",
                     HAYFIND_FAKE_MEMSIZE_GB="16")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(w.data()["roots"], [notes, docs], "in order, once each")
-        self.assertEqual(config.load(w.prof, env={"HOME": w.home}).path_list("roots"), [notes, docs])
+        self.assertEqual(w.data()["locations"], rows(notes, docs), "in order, once each")
+        self.assertIn("  %s: %s\n" % S.NAMES_ON, r.stdout)
+        self.assertEqual((w.data()["id_roots"], w.data()["contract_version"]), ([notes], 2))
+        self.assertNotIn("roots", w.data())
         self.assertIn("root %s: no Full Disk Access needed" % notes, r.stdout)
         self.assertIn("root %s: in ~/Documents, which macOS protects" % docs, r.stdout)
         self.assertIn("Full Disk Access", r.stdout)
@@ -79,7 +85,7 @@ class TestRoots(unittest.TestCase):
                            capture_output=True, text=True,
                            timeout=300, stdin=subprocess.DEVNULL, cwd=w.home)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertEqual(w.data()["roots"], [notes])
+        self.assertEqual(w.data()["locations"], rows(notes))
 
     def test_an_existing_profile_gains_the_roots_it_lacks(self):
         w = self.w
@@ -92,9 +98,9 @@ class TestRoots(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("roots added: %s" % new, r.stdout)
         after = w.data()
-        self.assertEqual(after["roots"], [old, new])
-        self.assertEqual({k: v for k, v in after.items() if k != "roots"},
-                         {k: v for k, v in before.items() if k != "roots"}, "every other key as written")
+        self.assertEqual(after["locations"], rows(old, new))
+        self.assertEqual({k: v for k, v in after.items() if k != "locations"},
+                         {k: v for k, v in before.items() if k != "locations"}, "every other key as written")
         self.assertEqual(stat.S_IMODE(os.stat(w.prof).st_mode), 0o640)
         with open(w.prof) as f:
             text = f.read()
@@ -103,6 +109,16 @@ class TestRoots(unittest.TestCase):
         self.assertIn("kept as it is", r.stdout)
         with open(w.prof) as f:
             self.assertEqual(f.read(), text)
+
+    def test_a_profile_made_without_one_is_named_by_the_first_it_gets(self):
+        w = self.w
+        first, later = w.folder("first"), w.folder("later")
+        self.assertEqual(w.setup("--no-deploy", HAYFIND_FAKE_MEMSIZE_GB="16").returncode, 0)
+        self.assertEqual((w.data()["locations"], w.data().get("id_roots"), "roots" in w.data()), ([], None, False))
+        for add, now in ((first, [first]), (later, [first, later])):
+            r = w.setup("--no-deploy", "--root", add)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual((w.data()["locations"], w.data()["id_roots"]), (rows(*now), [first]))
 
     def test_a_named_profile_gains_them_too(self):
         w = self.w
@@ -128,6 +144,19 @@ class TestRoots(unittest.TestCase):
                 r = w.setup("--no-deploy", "--root", bad)
                 self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
                 self.assertIn("--root", r.stderr)
+        self.assertFalse(os.path.exists(w.prof))
+        self.assertEqual(w.lines("tmutil.txt"), [])
+
+    def test_one_that_would_never_be_read_is_refused_first(self):
+        w = self.w
+        quiet = w.folder("Quiet")
+        with open(os.path.join(quiet, ".hayfind-ignore"), "w"):
+            pass
+        for bad, said in ((w.folder(".ssh"), "never reads"), (quiet, ".hayfind-ignore")):
+            with self.subTest(bad=bad):
+                r = w.setup("--no-deploy", "--root", bad)
+                self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+                self.assertIn(said, r.stderr)
         self.assertFalse(os.path.exists(w.prof))
         self.assertEqual(w.lines("tmutil.txt"), [])
 

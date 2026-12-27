@@ -5,7 +5,7 @@
   the rows migrate seeded (no hash) get their reader's hash once it writes, first_seen kept.
 - schema.seed_names() (the sources a version 1 index allowed, which migrate seeds) are the built-in readers
   the registry installs, in their listing order, every one of them built in.
-- The files and purchase readers' first folder (_root()) is the profile's first root: common's environment
+- The files and purchase readers' first folder is the profile's first root: common's environment
   override when set, else roots[0], else no folder at all. The purchase reader's named places stop there; the
   files reader's go on with the profile's other roots (it reads every one).
 
@@ -73,7 +73,7 @@ class TestTheSourcesTable(unittest.TestCase):
             self.assertEqual(self.rows(h), {"textdir": (first, new)})    # first_seen kept, the hash its spec's now
 
     def test_a_migrated_index_gets_the_hashes_as_its_readers_write(self):
-        top = Path(RS.files._root())
+        top = Path(str(C.FIRST_ROOT))
         note = top / "wiring-check.md"
         made = []
         for p, text in ((top / "CLAUDE.md", "# Root\n"), (note, "# Plan\n\nlantern quokka\n")):
@@ -154,7 +154,7 @@ from hayfind import common as C
 from hayfind import collect as L
 from hayfind import sources as S
 from hayfind.readers import files
-out = {"files_root": files._root(), "files_places": list(files.READER.named_places),
+out = {"files_root": str(C.FIRST_ROOT), "files_places": list(files.READER.named_places),
        "roots_file": [str(p) for p in C.ROOTS["file"]], "root_paths": [str(p) for p in C.ROOT_PATHS],
        "probe": L._probe_files()}
 if "purchase" in S.names():                                     # the owner's purchase reader, a plug-in

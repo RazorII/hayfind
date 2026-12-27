@@ -449,11 +449,12 @@ def settings_from(profile=None):
 # ------------------------------------------------------------------ one alert
 
 
-def alert(kind, subject, body="", debounce_s=DEBOUNCE_S, attachments=None, profile=None):
+def alert(kind, subject, body="", debounce_s=DEBOUNCE_S, attachments=None, profile=None, logs=True):
     """Send `subject` through the profile's notifier unless the same kind+subject went out within debounce_s.
     attachments: [(filename, bytes, "type/subtype")], e.g. the report's PDF. profile: a config.Profile to use
-    instead of loading one. Returns "sent" (the backend did its job), "dry run", "debounced" or "not sent: …",
-    whatever the backend: the report's once-only mail and collect count on these words."""
+    instead of loading one. logs: end the body with where the logs are, as for everything that went wrong. Returns
+    "sent" (the backend did its job), "dry run", "debounced" or "not sent: …", whatever the backend: the report's
+    once-only mail and collect count on these words."""
     attachments = list(attachments or [])
     st, note = settings_from(profile)
     backend, problems = find_backend(st["backend"], st["plugin_paths"])
@@ -467,7 +468,7 @@ def alert(kind, subject, body="", debounce_s=DEBOUNCE_S, attachments=None, profi
     body = str(body or "").strip()
     if len(body) > MAX_BODY:
         body = body[:MAX_BODY] + "\n…"
-    body = (body + "\n\n" if body else "") + LOG_HINT + ("\n" + note if note else "")
+    body = "\n\n".join(x for x in (body, "\n".join(x for x in (LOG_HINT if logs else "", note) if x)) if x)
     sig = hashlib.sha1(("%s\x00%s" % (kind, subject)).encode("utf-8")).hexdigest()[:16]
     sd = _state_dir()
     path = sd / "alerts.json"

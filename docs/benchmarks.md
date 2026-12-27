@@ -191,7 +191,8 @@ warning in any sample. Verdict: not seen. The third build took 0.90 times the fi
 (their median), and the first was the slowest of the three. A run counts as throttled only when `pmset` reports a
 thermal or performance warning, or macOS's thermal state reaches serious or critical (fair doesn't count), or the
 last build runs at least 1.15 times slower than the first on the same slices of texts (their median). Within a build
-the texts go shortest first, so its last slices are slower on any Mac.
+the texts went shortest first up to 0.1.6, so its last slices were slower on any Mac. Since 0.1.7 they go in the order
+`docs/contracts.md` gives under `order.first`, and by length only within each 1,024 texts.
 
 From 0.1.6 our runs also record the chip's temperature, the fans and the power while they ran, and so does any run
 given `--sensors` (*How to rerun*, below): each run's *Test conditions* table, under its benchmark's table in
@@ -321,8 +322,8 @@ python3 scripts/bench_belebele.py run --data ~/bench/belebele --test-home ~/benc
   --tier small --label my-small --out ~/bench/out-belebele \
   --hayfind-src ~/.hayfind/code --venv-python ~/.hayfind/venv/bin/python \
   --gpu-lock-dir ~/.hayfind/run --share-gpu-lock
-python3 scripts/bench_belebele.py table ~/bench/out-belebele/result.json
 python3 scripts/bench_belebele.py combine --out ~/bench/my-belebele.json ~/bench/out-*/result.json
+python3 scripts/bench_belebele.py table ~/bench/my-belebele.json
 ```
 
 `--tier small` measures `f2llm-v2-0.6b` on any Mac, `--tier small --embedder voyage-4-nano` measures `voyage-4-nano`, `--tier medium` tier 2's model, and `--tier large` tier 3's with its reranker (it needs 48 GB). Every run also ranks each question with hayfind's exact search and fuses the two lists (Fused with exact search).
@@ -331,7 +332,7 @@ tier 3, 98% of it reranking. Each run needs its own `--test-home` and `--out`. `
 since a shell reads `>` as a redirect) measures only those pairs; English over English is always added, since every
 drop is measured from it. The two GPU lock options let the run take turns with the hayfind on the Mac, so the two
 never hold models at the same time. `combine` puts finished runs of one Mac into one file. It refuses a run with fake
-models, a failed run, a run on other data than Belebele's published files, a home folder's path, this Mac's host or
+models, a failed run, a run on other data than Belebele's published files, any path, an email address, this Mac's host or
 account name (and any name given with `--refuse`) and a time of day. `table` reads that file too. `python3
 scripts/bench_belebele.py run --help` lists every option, and the script's docstring says what it measures and what
 it refuses.
@@ -512,8 +513,8 @@ PDFs with. The run writes the set into its test home, indexes it there and downl
 ```bash
 python3 scripts/bench_files.py run --test-home ~/bench/th-files --tier small --label my-small \
   --out ~/bench/out-files --wheel ~/bench/hayfind-0.1.6-py3-none-any.whl
-python3 scripts/bench_files.py table ~/bench/out-files/result.json
 python3 scripts/bench_files.py combine --out ~/bench/my-files.json ~/bench/out-files*/result.json
+python3 scripts/bench_files.py table ~/bench/my-files.json
 ```
 
 `--tier small --embedder voyage-4-nano` or `--embedder f2llm-v2-0.6b` picks either of tier 1's models, `--tier
@@ -527,16 +528,16 @@ the set came out byte for byte as published and that this Mac's pdftotext reads 
 was written; it stops if hayfind's privacy rules hold back any of the set. `compare` takes two runs and says,
 for each group of questions, which ranked the right documents better, as *Tier 1's default* does above. `combine`
 puts finished runs of one Mac into one file. It refuses a run with fake models, a failed run, a run on another set
-than the published one, a home folder's path, this Mac's host or account name (and any name given with
+than the published one, any path, an email address, this Mac's host or account name (and any name given with
 `--refuse`), a time of day, and any field that could hold a question's text. `table` reads that file too. `python3 scripts/bench_files.py
 generate --out ~/bench/files-set` writes the set alone, with each question's answer in `key.json`, and `grade
 ~/bench/files-set answers.jsonl` counts how many of a chat model's answers keep their question's fact.
 `python3 scripts/bench_files.py run --help` lists every option, and the script's docstring says what it measures
 and what it refuses.
 
-To add your runs to [All runs](#all-runs), drag the file `combine` wrote into the *Benchmark result* field of a
-[test report](https://github.com/RazorII/hayfind/issues/new?template=3-test-report.yml), and say there whether we
-may add it, with or without your GitHub username. If the file passes our check, we add it.
+To add your runs to [All runs](#all-runs), drag the file `combine` wrote into a
+[Files and PDFs report](https://github.com/RazorII/hayfind/issues/new?template=7-files-and-pdfs.yml), and say there
+whether we may add it, with or without your GitHub username. If the file passes our check, we add it.
 
 ## Why tier 1's default changed in 0.1.6
 
@@ -592,6 +593,28 @@ memory pressure normal and used no swap. We haven't measured a Mac with 12 GB, o
 To use the other model, `hayfind profile set-tier small --embedder voyage-4-nano` or `--embedder f2llm-v2-0.6b`, then
 `hayfind setup --models`. On a Mac with less than 12 GB, `voyage-4-nano` is still the one to try for text mostly not
 in English.
+
+## Why Osaurus gets Qwen 3.5 4B
+
+From 0.1.7, `hayfind mcp connect osaurus` gives a new hayfind agent Qwen 3.5 4B (`mlx-community/Qwen3.5-4B-nvfp4`),
+which Osaurus runs itself. It's small enough for a Mac with 16 GB, and it was already the model in our guide when
+Osaurus still needed Ollama.
+
+We compared it with Raptor 0.7 (`OsaurusAI/Raptor-0.7-4B-JANG_6M`), a model of about the same size. Both answered the
+same 30 questions about the invented documents of our Files and PDFs benchmark, on a MacBook Air (M1, 16 GB) with
+Osaurus 1.0.25 and thinking off. We read every answer ourselves.
+
+| | Qwen 3.5 4B | Raptor 0.7 |
+|---|---|---|
+| Right answers | 24 of 30 | 18 of 30 |
+| Median time per question | 24.7 s | 50.3 s |
+| Download | 3.0 GB | 3.4 GB |
+
+We also asked Qwen 3.5 4B nine questions on the same Mac, once in Osaurus and once in Ollama 0.40.19. It took 27.1 s per
+question on average in Osaurus and 28.1 s in Ollama. That's about the same, so a new user doesn't need Ollama.
+
+This was a first comparison to pick a model, with one run each. It isn't one of the benchmarks above, and its files
+aren't in the repo. The larger model the guide names for Macs with 64 GB wasn't part of it.
 
 ## Fused with exact search
 
@@ -982,16 +1005,18 @@ Osaurus's rate over Ollama's for each pair below, from its Overall rows. The lin
 ```mermaid
 %%{init: {"xyChart": {"plotReservedSpacePercent": 40}}}%%
 xychart-beta horizontal
-    x-axis ["27B DFlash 2 prefill (Osaurus 1.0.17 on M5 Pro 64 GB)", "27B DFlash 2 decode (Osaurus 1.0.17 on M5 Pro 64 GB)", "4B prefill (Osaurus 1.0.17 on M5 Pro 64 GB)", "4B decode (Osaurus 1.0.17 on M5 Pro 64 GB)"]
+    x-axis ["27B DFlash 2 prefill (Osaurus 1.0.17 on M5 Pro 64 GB)", "27B DFlash 2 decode (Osaurus 1.0.17 on M5 Pro 64 GB)", "4B prefill (Osaurus 1.0.17 on M5 Pro 64 GB)", "4B decode (Osaurus 1.0.17 on M5 Pro 64 GB)", "4B prefill (Osaurus 1.0.21 on M5 Pro 64 GB)", "4B decode (Osaurus 1.0.21 on M5 Pro 64 GB)", "4B prefill (Osaurus 1.0.25 on M1 16 GB)", "4B decode (Osaurus 1.0.25 on M1 16 GB)"]
     y-axis "Osaurus over Ollama" 0 --> 1.5
-    bar [0.931, 0.872, 0.834, 1.220]
-    line [1.000, 1.000, 1.000, 1.000]
+    bar [0.931, 0.872, 0.834, 1.220, 0.789, 1.282, 0.918, 1.185]
+    line [1.000, 1.000, 1.000, 1.000, 1.000, 1.000, 1.000, 1.000]
 ```
 
 | Date | Mac | macOS | Pair | Ollama | Osaurus | Checks held | Prefill | Decode | From |
 |---|---|---|---|---|---|---|---|---|---|
 | [2026-12-05](benchmarks/runner-speed/2026-12-05-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 27.2.1 | 27B DFlash 2 | 0.40.21 | 1.0.17 | 13 of 13 | 0.93, about as fast | 0.87, slower | ours |
 | [2026-12-05](benchmarks/runner-speed/2026-12-05-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 27.2.1 | 4B | 0.40.21 | 1.0.17 | 13 of 13 | 0.83, slower | 1.22, faster | ours |
+| [2026-12-13](benchmarks/runner-speed/2026-12-13-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 27.2.1 | 4B | 0.40.22 | 1.0.21 | 13 of 13 | 0.79, slower | 1.28, faster | ours |
+| [2026-12-26](benchmarks/runner-speed/2026-12-26-macbookair10-1-1.json) | Apple M1, 16 GB, MacBookAir10,1 | 27.3 | 4B | 0.40.19 | 1.0.25 | 13 of 13 | 0.92, about as fast | 1.19, faster | ours |
 
 <!-- End of the part scripts/benchmark_results.py page writes. -->
 
@@ -1004,18 +1029,18 @@ test home goes too (the tier-3 run reads about 33 GB of model files, which the c
 python3 scripts/bench_scifact.py fetch --data ~/bench/scifact            # about 8 MB, checked by hash
 python3 scripts/bench_scifact.py run --data ~/bench/scifact --test-home ~/bench/th-t1 \
   --tier small --label my-t1 --out ~/bench/out-t1 --wheel ~/bench/hayfind-0.1.6-py3-none-any.whl
-python3 scripts/bench_scifact.py table ~/bench/out-t1/result.json
 python3 scripts/bench_scifact.py combine --data ~/bench/scifact --out ~/bench/my-runs.json ~/bench/out-*/result.json
+python3 scripts/bench_scifact.py table ~/bench/my-runs.json
 ```
 
-Run `hayfind setup` once on the Mac first, so the packages and the models are in its caches (the run copies them in
-as clones and downloads nothing). Setup fetches only the models of the tier it picks for the Mac's memory, so a
+Run `hayfind setup --venv` once on the Mac first, so the packages and the models are in its caches (the run copies them
+in as clones and downloads nothing). Setup fetches only the models of the tier it picks for the Mac's memory, so a
 `--tier small` run on a Mac with 24 GB or more finds its model only if it is already in the cache. If hayfind
 already runs on the Mac, let the run share its GPU lock, so the two never hold models at the same time: add
 `--gpu-lock-dir ~/.hayfind/run --share-gpu-lock`. `--tier small` measures `f2llm-v2-0.6b` on any Mac, `--tier small --embedder voyage-4-nano` measures `voyage-4-nano`, `--tier medium` tier 2's model, and `--tier large` tier 3's with its reranker (it needs 48 GB). Every run also searches in exact mode and scores the fast and exact lists fused. `--builds 3` builds the index three
 times back to back. `score` recomputes the quality from a run's `answers-*.jsonl`. `combine` puts finished runs into
 one file, with each run's start and end kept as their dates. It refuses a run with fake models, a failed or dry run,
-a home folder's path, this Mac's host or account name (and any name given with `--refuse`), a time of day, and any
+any path, an email address, this Mac's host or account name (and any name given with `--refuse`), a time of day, and any
 query's text (given `--data`, anywhere in a run). `table` reads that file too.
 `python3 scripts/bench_scifact.py run --help` lists every option, and the script's docstring says what it measures
 and what it refuses.

@@ -58,12 +58,12 @@ import unicodedata
 from urllib.parse import unquote
 
 from hayfind import common as C
+from hayfind.file_links import URL_MOST
 from hayfind.hooks import LinkHit, OpenLink
 
 LOAD_WAIT_S = 12            # how long a call waits for the plug-ins, counted from when their load began
 LINK_BUDGET_S = 1.0         # the hooks' time for one answer, in all
 SPARE_S = 2.0               # what a search keeps of its call's time for the server when it waits for the names
-URL_MOST = 2048
 WHERE_MOST = 2048
 READ_MOST = 4               # a place longer than this many times WHERE_MOST is refused unread (a url past URL_MOST is)
 PROBLEMS = ("slow", "failed", "refused", "budget")    # the call log's word, the first that arose here
@@ -377,7 +377,10 @@ def _root():
 def hit_for(r, field, root):
     """The LinkHit for result (or document) `r`, with a copy of its source object under `field`."""
     info = r.get(field) if field else None
-    return LinkHit(source=_text(r.get("source")), doc_id=_text(r.get("doc_id")), path=_text(r.get("path")),
+    full, path = r.get("full_path"), _text(r.get("path"))
+    if path and not path.startswith("/") and isinstance(full, str) and full.endswith("/" + path):
+        root = full[:-len(path) - 1] or "/"              # as the server has it now: this process may be older
+    return LinkHit(source=_text(r.get("source")), doc_id=_text(r.get("doc_id")), path=path,
                    root=root, info=copy.deepcopy(info) if isinstance(info, dict) else None)
 
 

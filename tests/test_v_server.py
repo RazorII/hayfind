@@ -736,9 +736,17 @@ class TestServer(Base):
         dj.write_text(json.dumps({"tree_hash": "aaa"}))
         p = w.server()
         self.assertTrue(w.ask({"v": 1, "op": "ping"})["ok"])
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(s.close)
+        s.settimeout(30)
+        s.connect(w.sock)
+        # More than the socket holds, so this returns once the server reads it: it looked at the hash after the request
+        # before, and is at this one.
+        s.sendall(b" " * 200_000)
         self.assertIsNone(p.poll(), "same hash: still running")
         dj.write_text(json.dumps({"tree_hash": "bbb"}))
-        self.assertTrue(w.ask({"v": 1, "op": "ping"})["ok"], "the current request is still answered")
+        s.sendall(b'{"v": 1, "op": "ping"}\n')
+        self.assertTrue(json.loads(s.makefile().readline())["ok"], "the current request is still answered")
         self.assertEqual(p.wait(10), 0)
         self.assertIn("new code deployed", w.err(p))
 

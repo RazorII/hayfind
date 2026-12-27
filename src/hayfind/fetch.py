@@ -70,6 +70,7 @@ import email.utils
 import fcntl
 import hashlib
 import ipaddress
+import itertools
 import json
 import os
 import re
@@ -89,6 +90,7 @@ from typing import Callable, Optional
 
 from hayfind import common as C
 from hayfind import redact
+from hayfind import removal
 from hayfind import schema
 from hayfind.cli import json_text, term_text
 
@@ -818,11 +820,14 @@ def _row(db, url_norm):
     return dict(zip(COLS, r)) if r else None
 
 
-def links_of(db, url_norm):
-    """(sorted session ids, earliest link time as an ISO time in the index's zone, or None)."""
+def links_of(db, url_norm, off=()):
+    """(sorted session ids, earliest link time as an ISO time in the index's zone, or None), without the links of
+    what is hidden while the sources in `off` are switched off."""
+    from hayfind import sources as S
     sessions, first = [], None
-    for sid, ts in db.execute("SELECT session_id, MIN(first_ts) FROM links WHERE url_norm=? GROUP BY session_id"
-                              " ORDER BY session_id", (url_norm,)):
+    seen, args = S.link_sql(off)
+    for sid, ts in db.execute("SELECT l.session_id, MIN(l.first_ts) FROM links l WHERE l.url_norm=? AND %s GROUP BY"
+                              " l.session_id ORDER BY l.session_id" % seen, [url_norm] + args):
         sessions.append(sid)
         d = C.parse_ts(ts)
         if d and (first is None or d < first):
@@ -858,7 +863,7 @@ def rebuild_from_manifest(db, stats):
                 continue
             if isinstance(d, dict) and d.get("url_norm") and d.get("status") in STATUSES:
                 by_url.setdefault(C.nfc(d["url_norm"]), []).append(d)
-    have = {r[0] for r in db.execute("SELECT url_norm FROM pages")}
+    have = {r[0] for r in db.execute("SELECT url_norm FROM pages")} | removal.pages_to_clean(db)
     added = 0
     for u, lines in by_url.items():
         if u in have:
@@ -889,12 +894,26 @@ def _snap_ok(name):
     return bool(name) and bool(_SNAP_NAME.fullmatch(name)) and os.path.isfile(str(C.P.snap / name))
 
 
-def sync_queue(db, stats):
+def _shown(db, off):
+    """Whether a pages row may be requested or listed, as a function of its url_norm: not when only conversations
+    link to it and those are off (`off`, sources.off_sources). The row stays, so the page comes back with them."""
+    if "convo" not in off:
+        return lambda u: True
+    from hayfind import sources as S
+    seen, args = S.link_sql(off)
+    kept = {C.nfc(u) for (u,) in db.execute("SELECT DISTINCT l.url_norm FROM links l WHERE " + seen, args)}
+    return lambda u: u in kept
+
+
+def sync_queue(db, stats, off=()):
     """Queue every linked URL the pages table doesn't have yet: `pending`, or `skipped`/`routed` straight
     away. Moves first_linked earlier when an older session links a known page, and re-applies the skip list
-    to pages that never came back ok (a rule added later still stops them before any request)."""
+    to pages that never came back ok (a rule added later still stops them before any request). A link in a
+    document that's hidden because its app is off (`off`) queues nothing."""
+    from hayfind import sources as S
     first = {}
-    for u, ts in db.execute("SELECT url_norm, first_ts FROM links"):
+    seen, args = S.link_sql(off)
+    for u, ts in db.execute("SELECT l.url_norm, l.first_ts FROM links l WHERE " + seen, args):
         if not u:
             continue
         u = C.nfc(u)
@@ -963,10 +982,10 @@ class Run:
     def budget(self, seconds):
         """(timeout, cut): a tool call's wall-clock budget, shortened so the run still ends about a minute
         after --deadline, when the caller gave one; cut says the deadline shortened it."""
-        if self.deadline is None:
+        left = C.deadline_left(self.deadline)
+        if left is None:
             return seconds, False
-        dl = self.deadline if self.deadline.tzinfo else self.deadline.replace(tzinfo=C.ZONE)
-        left = (dl - datetime.now(C.ZONE)).total_seconds() + 60
+        left += 60
         return (max(30, left), True) if left < seconds else (seconds, False)
 
     def cut_by_deadline(self, cut):
@@ -1230,16 +1249,13 @@ def _resolve(host, port):
 
 
 def _decode(body, content_type):
-    """The page's text: the charset the header names, else a <meta> one, else UTF-8 (bad bytes replaced)."""
+    """The page's text: the charset the header names, else a <meta> one, else UTF-8 (common.decode_text)."""
     m = re.search(r"charset=[\"']?([A-Za-z0-9._:-]+)", content_type or "", re.I)
     cs = m.group(1) if m else None
     if not cs:
         m = re.search(rb"<meta[^>]+charset=[\"']?([A-Za-z0-9._:-]+)", body[:4096], re.I)
         cs = m.group(1).decode("ascii", "replace") if m else "utf-8"
-    try:
-        return body.decode(cs, "replace")
-    except LookupError:
-        return body.decode("utf-8", "replace")
+    return C.decode_text(body, cs)
 
 
 class _HtmlText(HTMLParser):
@@ -1491,7 +1507,7 @@ def run_route(run, row, kind, arg):
     except EngineError as e:
         run.engine_error(str(e))
     except Exception as e:                       # noqa: BLE001: a plug-in route's own bug
-        run.engine_error("route %s: %s: %s" % (route.name, type(e).__name__, e))
+        run.engine_error("route %s: %s" % (route.name, C.error_text(e)))
 
 
 # ------------------------------------------------------------------ the Wayback step
@@ -1676,9 +1692,12 @@ def _select(db, new, retry):
     return out
 
 
-def fetch(run, new=True, retry=False, rows=None):
-    """Request every selected page once (rows=None: select by new/retry)."""
+def fetch(run, new=True, retry=False, rows=None, off=()):
+    """Request every selected page once (rows=None: select by new/retry), but none that only the documents of an app
+    that's off link to (`off`), however it was selected."""
     rows = _select(run.db, new, retry) if rows is None else rows
+    shown = _shown(run.db, off)
+    rows = [r for r in rows if shown(r["url_norm"])]
     live, wayback = [], []
     for row in rows:
         if run.deadline_passed():
@@ -1734,6 +1753,13 @@ def _lock():
     except OSError:
         os.close(fd)
         return None
+    try:
+        removal.sign(fd)
+        C.heed_way(True)                                 # from here on it ends when a command waits for the lock
+    except BaseException:
+        C.heed_way(False)
+        os.close(fd)
+        raise
     return fd
 
 
@@ -1792,7 +1818,7 @@ def main(argv=None, profile=None):
         print(term_text("pages: %s" % SF.missing_text(C.HOME)), file=sys.stderr)
         return 3
     if a.cmd == "list":
-        return _cmd_list(a)
+        return _cmd_list(a, profile)
     deadline = None
     if a.cmd == "fetch":
         if a.max is not None and a.max < 0:
@@ -1842,6 +1868,19 @@ def main(argv=None, profile=None):
             print("pages: already running")
             return 0
         try:
+            # The switches count as they are now that the lock is held: must_stop, which ends a run when the profile
+            # moves, compares with the profile as it is from here on, so an older reading would never be noticed.
+            if a.cmd != "sync" and C.profile_changed():
+                print("pages: the profile changed meanwhile, so nothing was requested",
+                      file=sys.stderr)
+                return 5 if a.cmd == "refetch" else 0
+            try:
+                off = _off(profile)
+            except SettingsError as e:
+                if a.cmd != "sync":
+                    print(term_text("pages: %s" % e), file=sys.stderr)
+                    return 1
+                off = frozenset()                        # sync requests nothing, and a fetch asks again
             try:
                 db = C.open_index()
             except (FileNotFoundError, OSError) as e:
@@ -1851,10 +1890,11 @@ def main(argv=None, profile=None):
                 print(term_text("pages: refused: %s" % " ".join(str(e).split())), file=sys.stderr)
                 return 5
             try:
-                return _cmd(a, db, deadline, target)
+                return _cmd(a, db, deadline, target, off)
             finally:
                 db.close()
         finally:
+            C.heed_way(False)
             os.close(fd)
 
 
@@ -1870,11 +1910,22 @@ def _forgotten(db, url_norm):
                       ["page:" + url_norm] + sorted(urls)).fetchone() is not None
 
 
-def _cmd(a, db, deadline, target):
+def _off(profile=None):
+    """sources.off_sources for this run; SettingsError when the profile can't be read."""
+    from hayfind import config, sources as S
+    try:
+        return S.off_sources(profile)
+    except config.ProfileError as e:
+        raise SettingsError("the profile can't be read: %s" % e)
+
+
+def _cmd(a, db, deadline, target, off=None):
+    off = _off() if off is None else off
     if a.cmd == "refetch" and _forgotten(db, target):
         print(term_text("pages: %s was forgotten (forget), so it is never fetched again" % target), file=sys.stderr)
         return 5
-    if a.cmd == "refetch" and _row(db, target) is None and not links_of(db, target)[0]:
+    if a.cmd == "refetch" and (not _shown(db, off)(target)
+                               or _row(db, target) is None and not links_of(db, target)[0]):
         # Only a page a session linked qualifies. Fetching any URL handed to the CLI would let text that
         # came back in a search hit (a fetched page anyone can write) send private words to a host of its
         # choosing through a pre-approved command.
@@ -1894,19 +1945,19 @@ def _cmd(a, db, deadline, target):
     ok = False
     try:
         rebuild_from_manifest(db, run.stats)
-        sync_queue(db, run.stats)
+        sync_queue(db, run.stats, off)
         if a.cmd == "fetch":
             new = a.new or a.all or not a.retry
-            fetch(run, new=new, retry=a.retry or a.all)
+            fetch(run, new=new, retry=a.retry or a.all, off=off)
         elif a.cmd == "refetch":
             row = _row(db, target)
             if row is None:
-                _, first = links_of(db, target)
+                _, first = links_of(db, target, off)
                 db.execute("INSERT INTO pages(url_norm, url, status, attempts, first_linked) VALUES (?,?,'pending',0,?)",
                            (target, target, first))
                 db.commit()
                 row = _row(db, target)
-            fetch(run, rows=[row])
+            fetch(run, rows=[row], off=off)
         ok = run.engine_errors == 0
     finally:
         shutil.rmtree(str(run.incoming), ignore_errors=True)
@@ -1918,7 +1969,11 @@ def _cmd(a, db, deadline, target):
     return 0 if ok else 1
 
 
-def _cmd_list(a):
+def _cmd_list(a, profile=None):
+    try:
+        off = _off(profile)
+    except SettingsError:                                    # what is off can't be told: as if chats were
+        off = frozenset(["convo"])
     try:
         db = C.open_index(readonly=True)
     except (FileNotFoundError, OSError) as e:
@@ -1931,10 +1986,9 @@ def _cmd_list(a):
             q += " WHERE status=?"
             args.append(a.status)
         q += " ORDER BY first_linked IS NULL, first_linked DESC, url_norm"
-        if a.limit:
-            q += " LIMIT %d" % max(0, a.limit)
-        for r in db.execute(q, args):
-            d = dict(zip(COLS, r))
+        shown = _shown(db, off)
+        rows = (d for d in (dict(zip(COLS, r)) for r in db.execute(q, args)) if shown(d["url_norm"]))
+        for d in itertools.islice(rows, max(0, a.limit) if a.limit else None):
             if a.json:
                 print(json_text(json.dumps(d, ensure_ascii=False)))
             else:

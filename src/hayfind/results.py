@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 
+from hayfind import file_links as FL
 from hayfind import sources as S
 
 
@@ -90,7 +91,9 @@ def _snippet(text, needle=None, width=300):
 def result_for(db, group, rank, snippet_from=None):
     """The result dict for one group. score_vec is group["score_vec"] or group["score"], score_rr
     is group["score_rr"] (the server adds it in full mode). snippet_from (exact mode) picks the line that
-    holds that string instead of the chunk's opening. `flags` are the document's quality flags (doc_flags).
+    holds that string instead of the chunk's opening. `flags` are the document's quality flags (doc_flags); where the
+    file is and the links to it are file_links.fields', for the document `path` names; `mentions` holds the first files
+    it mentions (mentions.of).
     Every installed reader's result_field is a key (None but for the document's own reader, whose object its
     spec builds: source_object); a document whose reader is no longer installed carries no source object."""
     rep = group["rep"]
@@ -116,6 +119,9 @@ def result_for(db, group, rank, snippet_from=None):
         "score_rr": _round(group.get("score_rr")),
         "state": state, "flags": doc_flags(extra),
     }
+    res.update(FL.fields(db, doc_id, source, path, state))
+    from hayfind import mentions                         # late: it loads common, which loads a reader that needs this
+    res["mentions"] = mentions.of(db, doc_id, source, path)
     for f in S.result_fields():
         res[f] = None
     field, obj = source_object(db, doc_id, source, extra)

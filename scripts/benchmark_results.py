@@ -106,6 +106,8 @@ PAIRS = (
     ("qwen3.8-27b-mxfp8", "27B MXFP8", ("qwen3.8:27b-mxfp8",), ("osaurusai/qwen3.8-27b-mxfp8",)),
 )
 ANOTHER_MODEL = "another model"
+# A short tag that held a pair's own build when it ran, told by its size and quantization: a short tag can move on.
+SAME_BUILD = {("qwen3.5:4b", 3973305013, "nvfp4"): "qwen3.5:4b-nvfp4"}
 
 
 class Stop(Exception):
@@ -416,6 +418,9 @@ def pair_name(pair):
         else ""
     b = (_get(pair, "second", "model", "id") or "").lower() if isinstance(_get(pair, "second", "model", "id"), str) \
         else ""
+    size, quant = _get(pair, "first", "model", "size_bytes"), _get(pair, "first", "model", "quantization")
+    if isinstance(size, int) and isinstance(quant, str):
+        a = SAME_BUILD.get((a, size, quant), a)
     for _key, name, ollama, osaurus in PAIRS:
         if a in ollama and b in osaurus:
             return name

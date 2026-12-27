@@ -63,21 +63,26 @@ _ORIGIN_KINDS = {"builtin": "built-in", "entry_point": "entry point", "plugin": 
 def _readers():
     """The installed readers (name, where each came from, what it needs) and the ones the registry refused;
     `off` lists the installed readers the profile switches off (its `sources` switches), `missing` the sources
-    a switch turns on that no installed reader serves."""
+    a switch turns on that no installed reader serves. `off_not_installed`, only when there is one: the sources
+    a switch turns off whose reader isn't installed, hidden from searches all the same."""
     from hayfind import sources as S
     try:
         reg = S.registry()
     except Exception as e:                           # noqa: BLE001 — a profile that can't be read, say
         return {"installed": [], "refused": [], "error": "%s: %s" % (type(e).__name__, e)}
     try:
-        switches = S.switch_state()
+        switches, off = S.switch_state(), S.off_sources()
     except Exception:                                # noqa: BLE001 — no switches to read: every reader is on
-        switches = {}
-    return {"installed": [{"name": n, "origin": reg.origin(n), "permissions": list(reg.get(n).permissions)}
-                          for n in reg.names()],
-            "refused": [str(e) for e in reg.refused],
-            "off": sorted(n for n, v in switches.items() if v == "off"),
-            "missing": sorted(n for n, v in switches.items() if v == "missing")}
+        switches, off = {}, ()
+    out = {"installed": [{"name": n, "origin": reg.origin(n), "permissions": list(reg.get(n).permissions)}
+                         for n in reg.names()],
+           "refused": [str(e) for e in reg.refused],
+           "off": sorted(n for n, v in switches.items() if v == "off"),
+           "missing": sorted(n for n, v in switches.items() if v == "missing")}
+    gone = sorted(n for n in off if n not in reg)
+    if gone:
+        out["off_not_installed"] = gone
+    return out
 
 
 # Runs are ordered by the instant they started, not by their text: a started time carries the zone it was
@@ -103,6 +108,17 @@ def _not_later(a, b):
     return ia <= ib
 
 
+def _schedule():
+    """What the index job does or waits for (when.now), its schedule and what waits; None when it can't be told."""
+    try:
+        from hayfind import when
+        k = when.look()
+        return dict(when.now(k), lines=when.lines(k), waiting=k["tick"]["waiting"],
+                    schedule={n: k["sched"].get(n) for n in ("big", "new", "night", "quiet_hours", "why")})
+    except Exception:                                # noqa: BLE001 — status still answers without it
+        return None
+
+
 def gather_status(scan=True, server=True):
     """What `status --json` shows. server=False leaves out the server block (its "server" stays {}): the server's
     own status op calls it so, since that block asks the server for its status, which the server can't answer
@@ -121,6 +137,9 @@ def gather_status(scan=True, server=True):
             st["index"] = {"documents": per, "chunks": db.execute("SELECT COUNT(*) FROM chunks").fetchone()[0],
                            "index_gen": C.meta_get(db, "index_gen"), "size_mb": round(C.P.index_db.stat().st_size / 1e6, 1)}
             st["index"]["not_installed"] = _not_installed(set(per) | set(_recorded(db)))
+            hidden = _hidden_pages(db)
+            if hidden:
+                st["index"]["hidden_pages"] = hidden
             st["index"]["schema_version"] = version
             st["index"]["needs_migrate"] = bool(version) and version < schema.VERSION
             # A collect that read protected sources probes their access (access.<source>); the hourly job's
@@ -186,6 +205,9 @@ def gather_status(scan=True, server=True):
                 cov = None
         if cov is not None:
             covered, missing = cov.get("covered") or 0, cov.get("missing") or 0
+            so_far = cov.pop("order", None)              # for _gather_progress
+            if role == "main" and server:
+                _gather_progress(st, dict(cov, order=so_far))
             cov["pct"] = round(100.0 * covered / (covered + missing), 1) if covered + missing else None
             # The file is written at the index_gen embed saw; collect moves the index on after that. A coverage
             # counted at another gen says nothing about the chunks gained since, so estimate the gap and say so.
@@ -199,6 +221,8 @@ def gather_status(scan=True, server=True):
                 cov["pct"] = round(100.0 * (n_chunks - n) / n_chunks, 1) if n_chunks else None
         st["vectors"][role] = {"key": key, "folder": f.name if f else None, "coverage": cov}
     if server:
+        st["schedule"] = _schedule()
+        _gather_folders(st, scan)
         from hayfind import client
         st["server"]["launchd"] = client.agent_info() if client.is_real_home() else None
         st["server"]["direct_socket"] = C.P.sock_direct.exists()
@@ -232,8 +256,52 @@ def gather_status(scan=True, server=True):
             st.setdefault("warnings", []).append("MAIN vectors cover only %s%% of chunks" % cov["pct"])
     for w in list(sel.get("problems") or []) + list(sel.get("warnings") or []):
         st.setdefault("warnings", []).append("models: %s" % w)
+    for w in _misspelt_switches():
+        st.setdefault("warnings", []).append(w)
     _gather_hooks(st, scan)
     return st
+
+
+def _gather_progress(st, cov):
+    """by_meaning: what search by meaning is ready for while many texts wait (order.progress). It may name a folder of
+    order.first, so it isn't in what the server answers either."""
+    from hayfind import config, order
+    from hayfind import sources as S
+    try:
+        prof = config.load()
+        said = order.progress(cov, st["index"]["index_gen"], prof.get("order.first"), S.off_sources(prof))
+    except Exception:                                # noqa: BLE001 — status still answers without it
+        return
+    if said:
+        st["by_meaning"] = said
+
+
+def _gather_folders(st, scan):
+    """The folders whose drive doesn't answer, the left-out ones that aren't there any more, and what the next index run
+    removes or holds back and whether a clean-up is due (seconds for a big index, so not with --no-scan), and how many
+    documents wait for a secret scan. Paths, so not in what the server answers."""
+    from hayfind import config
+    from hayfind import overview as O
+    try:
+        r, there = O.looked(config.load())
+        silent, gone = O.no_answer(there), O.left_out_gone(r, there)
+        said = O.to_be_removed(there is None) if scan else None
+        held = O.held_back() if said == "waiting" else {}
+        due, left = O.clean_up_due(), O.scan_left()
+    except Exception:                                # noqa: BLE001 — status still answers without them
+        return
+    if silent:
+        st["no_answer"] = silent
+    if gone:
+        st["left_out_gone"] = gone
+    if said is not None:
+        st["to_be_removed"] = said
+    if held:
+        st["held_back"] = held
+    if due:
+        st["clean_up_due"] = True
+    if left:
+        st["scan_left"] = left
 
 
 def _status_hooks():
@@ -247,9 +315,10 @@ def _status_hooks():
     return hooks.collect("status", paths)
 
 
-# The keys status sets itself after the hooks have run, when there is something to say: never a hook's, even
+# The keys status sets only when there is something to say, two of them after the hooks have run: never a hook's, even
 # while st doesn't hold them yet.
-HOOK_RESERVED = ("warnings", "hook_problems")
+HOOK_RESERVED = ("warnings", "hook_problems", "no_answer", "left_out_gone", "to_be_removed", "held_back",
+                 "clean_up_due", "scan_left", "by_meaning")
 
 
 def _gather_hooks(st, scan):
@@ -309,6 +378,25 @@ def _not_installed(names):
         return []
 
 
+def _hidden_pages(db):
+    """How many pages in the index no search finds because only documents of an app that's off link to them."""
+    from hayfind import sources as S
+    try:
+        return len(S.hidden_pages(db, S.off_sources()))
+    except Exception:                                # noqa: BLE001 — no switches to read: _readers says so
+        return 0
+
+
+def _misspelt_switches():
+    """The profile's switches no reader could answer to (`CHATS`, say), which switch nothing, in the words of the
+    profile's own warnings, as doctor shows them."""
+    from hayfind import config
+    try:
+        return [w for w in config.load().warnings if w.startswith("unknown key sources.")]
+    except Exception:                                # noqa: BLE001 — _readers says that it can't be read
+        return []
+
+
 def _recorded(db):
     from hayfind import sources as S
     return S.known(db)
@@ -340,10 +428,17 @@ def _coverage_words(st, cov):
         cov.get("pct"), cov["estimated_missing"], int(cov["index_gen"]), int(st["index"]["index_gen"]))
 
 
+HIDDEN_PAGES = "   (%d hidden while chats are off)"
+
+
 def render_status(st):
+    from hayfind import overview as O
     out = ["hayfind status · %s" % st["home"]]
+    if st.get("schedule"):
+        out.append("now: %s" % st["schedule"]["text"])
     ix = st["index"]
-    rd_off = set((st.get("readers") or {}).get("off") or [])
+    rd = st.get("readers") or {}
+    rd_off = set(rd.get("off") or []) | set(rd.get("off_not_installed") or [])
     if not ix:
         out.append("index: none yet (run collect)")
     else:
@@ -356,11 +451,27 @@ def render_status(st):
             states = ix["documents"].get(src, {})
             if states:
                 out.append("  %-9s %s%s" % (src, " · ".join("%s %d" % (k, v) for k, v in sorted(states.items())),
+                                            O.off_words(src, sum(states.values())) if src in rd_off else
                                             "   (reader not installed: still searchable)" if src in gone else
-                                            "   (off: not collected, still searchable)" if src in rd_off else ""))
+                                            HIDDEN_PAGES % ix["hidden_pages"]
+                                            if src == "page" and ix.get("hidden_pages") else ""))
             elif src in gone:
                 out.append("  %-9s none left   (reader not installed)" % src)
-    rd = st.get("readers") or {}
+            elif src in rd_off:
+                out.append("  %-9s%s" % (src, O.off_words(src, 0)))
+    if st.get("held_back"):                          # what the next run of the index job doesn't take either
+        out += O.held_words(st["held_back"])
+    elif st.get("to_be_removed"):
+        out.append("to be removed: %s" % O.TO_BE_REMOVED[st["to_be_removed"]])
+    if st.get("clean_up_due"):
+        out.append(O.CLEAN_UP_DUE)
+    if st.get("scan_left"):
+        out.append(O.scan_left_words(st["scan_left"]))
+    if st.get("no_answer"):
+        from hayfind.profile_store import NO_ANSWER
+        out += [NO_ANSWER % O.shown(p) for p in st["no_answer"]]
+    if st.get("left_out_gone"):
+        out.append(O.gone_words(st["left_out_gone"]))
     if rd.get("installed"):
         out.append("readers:")
         for r in rd["installed"]:
@@ -369,7 +480,7 @@ def render_status(st):
                                           " · needs " + ", ".join(r["permissions"]) if r.get("permissions") else "",
                                           " · off" if r["name"] in rd_off else ""))
     if rd.get("off"):
-        out.append("off (the profile's sources switches; not collected): " + ", ".join(rd["off"]))
+        out.append(O.OFF_LINE + ", ".join(O.app_name(n) for n in rd["off"]))
     if rd.get("missing"):
         out.append("switched on but no reader installed: " + ", ".join(rd["missing"]))
     for e in rd.get("refused") or []:
@@ -409,6 +520,9 @@ def render_status(st):
         out.append("vectors %s (%s): %s%s" % (role, v["folder"] or v["key"],
                                               _coverage_words(st, cov) if cov else "none yet",
                                               "; becomes main once complete" if role == "next" else ""))
+    if st.get("by_meaning"):
+        from hayfind import order
+        out.append("search by meaning: " + order.words(st["by_meaning"], O.shown))
     srv = st["server"]
     if srv.get("launchd"):
         out.append("server: launchd agent loaded, %s%s" % (srv["launchd"].get("state") or "?",

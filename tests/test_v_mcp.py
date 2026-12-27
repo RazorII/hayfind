@@ -1,5 +1,5 @@
 """test_v_mcp.py: `hayfind mcp` and `hayfind mcp connect` on the venv's Python (the
-newer one): the protocol, the two read-only tools and that nothing else is reachable, the id cleaning, hayfind's errors as
+newer one): the protocol, the three read-only tools and that nothing else is reachable, the id cleaning, hayfind's errors as
 tool errors, no server ever started, progress and the call's budget, a call log without text, and the settings
 `connect` prints for each app.
 

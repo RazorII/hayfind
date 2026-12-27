@@ -3,6 +3,7 @@
     profile set-tier TIER|auto [--embedder KEY] [--dry-run] [--json]
     profile set-reranker on|off [--dry-run] [--json]
     models show [--json]
+    models check
     models challenger-ready [--json]
 
 set-tier writes a tier (0-3, exact, small, medium or large; auto: the tier for this Mac's memory) and its models
@@ -15,14 +16,17 @@ if nothing is recorded yet and that space holds vectors, at any coverage (models
 it while the embed job (`embed run --model next`) builds the new space in its own folder beside it; the new one
 takes over only once it covers every chunk (models.settle). Only with no vectors anywhere is the new embedder's
 space the one searches use from the start. --dry-run reports what the real run would do, the record it would
-write included, and writes nothing. Exit 0 written (or shown, --dry-run), 2 usage (an unknown tier, an embedder
-the tier doesn't offer), 3 the profile can't be written or wouldn't load.
+write included, and writes nothing. An embedder that won't run on this Mac (fit.py) is refused, --dry-run too, unless
+the profile runs it already; one that is tight is written, and the notes say what that means. Exit 0 written (or
+shown, --dry-run), 2 usage (an unknown tier, an embedder the tier doesn't offer or this Mac can't run), 3 the profile
+can't be written or wouldn't load.
 
 set-reranker switches the tier's reranker: off writes models.reranker null, so a full search answers exactly
 as a fast one does (as on a tier without a reranker: the reranker never loads, and no note says it was skipped);
 on writes the tier's own reranker (tiers.json) back. It changes nothing else, builds nothing and records
 nothing: the vector spaces stay as they are. On a tier without a reranker of its own (0 to 2), on is refused
-with a message naming the tier; off there leaves a null models.reranker as it is. set-tier writes the tier's
+with a message naming the tier, and so is a reranker whose memory floor is above this Mac's memory, which would never
+load; off there leaves a null models.reranker as it is. set-tier writes the tier's
 own reranker again. While the reranker is off, replay doesn't score it and `hayfind report` leaves out its
 "keep the reranker?" pair ("no reranker configured"). --dry-run and --json as for set-tier; exit 0 written
 (or shown), 2 usage (on for a tier without a reranker), 3 the profile can't be written or wouldn't load.
@@ -53,6 +57,8 @@ from pathlib import Path
 
 from hayfind import common as C
 from hayfind import config
+from hayfind import newcommands as N
+from hayfind import profile_store
 from hayfind import tiers
 from hayfind.cli import EXIT_OK, EXIT_NONE, EXIT_USAGE, die
 
@@ -62,7 +68,8 @@ EXIT_PROFILE = 3
 
 
 def profile_path(env=None):
-    """(path, named): the profile file in use, as config.load finds it (HAYFIND_PROFILE, else the default)."""
+    """(path, named): the profile file in use, as config.load finds it (HAYFIND_PROFILE, else the default), to name it
+    in a text: "." for a HAYFIND_PROFILE that is set but empty, which every read refuses."""
     env = os.environ if env is None else env
     v = env.get(config.ENV_PROFILE)
     if v is not None:
@@ -70,21 +77,13 @@ def profile_path(env=None):
     return Path(config.expand(config.DEFAULT_PATH, env)), False
 
 
-def _read_raw(path, named):
+def _raw(env):
     """The profile file's own JSON object (not merged with the defaults); {} for a missing default file.
     config.ProfileError when it can't be read."""
-    try:
-        with open(str(path), encoding="utf-8") as f:
-            raw = json.load(f)
-    except FileNotFoundError:
-        if named:
-            raise config.ProfileError("unreadable", "%s doesn't exist" % path, path=str(path))
-        return {}
-    except (OSError, ValueError) as e:
-        raise config.ProfileError("unreadable", "can't read %s: %s" % (path, e), path=str(path))
-    if not isinstance(raw, dict):
-        raise config.ProfileError("not_object", "%s isn't a JSON object" % path, path=str(path))
-    return raw
+    seen = profile_store.read(env=env)
+    if seen.data is None:
+        raise seen.error
+    return seen.data
 
 
 def tier_changes(raw, tier, embedder=None):
@@ -118,41 +117,59 @@ def tier_changes(raw, tier, embedder=None):
     return new, changes
 
 
-def _write(path, obj):
-    """Writes the profile in one rename, keeping the file's mode (0600 for a new one) and following a link to
-    the file it names."""
-    real = Path(os.path.realpath(str(path)))
-    real.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+def _runs(raw):
+    """The embedder the profile object `raw` runs; None on the exact tier, whatever its models say."""
     try:
-        mode = os.stat(str(real)).st_mode & 0o777
-    except FileNotFoundError:
-        mode = 0o600
-    tmp = real.with_name(".%s.%d.tmp" % (real.name, os.getpid()))
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
-    try:
-        os.write(fd, (json.dumps(obj, indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
-        os.fchmod(fd, mode)
-    finally:
-        os.close(fd)
-    os.replace(str(tmp), str(real))
+        if raw.get("tier") is not None and tiers.tier_of(raw["tier"])["tier"] == 0:
+            return None
+    except ValueError:
+        return None
+    models = raw.get("models")
+    return models.get("embedder") if isinstance(models, dict) else None
+
+
+def _fitting(raw, tier, embedder, memsize):
+    """tier_changes, refused (ValueError) when it would start running an embedder that won't run on this Mac. One the
+    profile runs already is never refused: `hayfind models check` says what's wrong with it."""
+    from hayfind import fit                                   # it brings the scheduler: not at every command's start
+    new, changes = tier_changes(raw, tier, embedder)
+    runs = _runs(new)
+    if runs != _runs(raw):
+        f = fit.check(runs, memsize)
+        if f.verdict == fit.WONT_RUN:
+            raise ValueError(" ".join(fit.sentences(f)))
+    return new, changes
+
+
+def _change(work, who, env):
+    """Writes what `work` ((new object, changes) of the profile's own object) makes of the profile as it is now; the
+    config.Profile it leaves."""
+    def change(raw):
+        new, changes = work(copy.deepcopy(raw))
+        return new if changes else raw
+    return profile_store.mutate(change, who, env=env).profile
 
 
 def set_tier(word, embedder=None, dry_run=False, env=None):
     """The work of `profile set-tier`, as a dict. Raises config.ProfileError when the profile can't be read or the
-    result wouldn't load, ValueError for a tier or embedder that doesn't exist, OSError when the profile can't
-    be written. Nothing is written with dry_run."""
+    result wouldn't load, ValueError for a tier or embedder that doesn't exist or won't run on this Mac, OSError when
+    the profile can't be written. Nothing is written with dry_run. "fit" in the answer is the embedder's fit.Fit, as
+    a dict and without the memory free now."""
+    from hayfind import fit
+    memsize = tiers.memsize_bytes()
     if str(word).strip().lower() == "auto":
-        tier = tiers.pick(tiers.memsize_bytes())
+        tier = tiers.pick(memsize)
     else:
         tier = tiers.tier_of(word)                            # with the embedder this Mac's memory gives it
-        tier["embedder"], tier["embedder_options"] = tiers.embedder_for(tier["tier"], tiers.memsize_bytes())
-    path, named = profile_path(env)
-    raw = _read_raw(path, named)
-    new, changes = tier_changes(raw, tier, embedder)
+        tier["embedder"], tier["embedder_options"] = tiers.embedder_for(tier["tier"], memsize)
+    path, _named = profile_path(env)
+    raw = _raw(env)
+    new, changes = _fitting(raw, tier, embedder, memsize)
+    fits = fit.check(_runs(new), memsize)
     text = json.dumps(new, indent=2, ensure_ascii=False) + "\n"
     prof = config.loads(text, source=str(path), env=env)      # refuses what wouldn't load, before anything changes
     out = {"ok": True, "profile": str(path), "tier": tier["tier"], "tier_name": tier["name"], "changes": changes,
-           "dry_run": bool(dry_run), "pinned": None, "notes": []}
+           "dry_run": bool(dry_run), "pinned": None, "fit": dict(fits._asdict()), "notes": []}
     if tier.get("why"):
         out["notes"].append(tier["why"])
     from hayfind import models as M
@@ -164,7 +181,7 @@ def set_tier(word, embedder=None, dry_run=False, env=None):
             out["notes"].append("would record the space searches use now (%s) first" % would["folder"])
     elif changes:
         out["pinned"] = M.keep_main()                         # "pinned": the space with vectors is now recorded
-        _write(path, new)
+        prof = _change(lambda now: _fitting(now, tier, embedder, memsize), "hayfind profile set-tier", env)
     sel = tiers.select(prof, C.P.vec_dir, M.MODELS, M.RERANKERS, lock_of=M.lock_for, record=record)
     out["selection"] = {k: sel[k] for k in ("exact_only", "target", "dtype", "main", "main_from", "main_folder",
                                             "next", "next_folder", "challenger", "reranker")}
@@ -176,6 +193,8 @@ def set_tier(word, embedder=None, dry_run=False, env=None):
     elif sel["main"] and sel["main_from"] == "profile" and changes.get("models.embedder"):
         out["notes"].append("no vector space holds vectors yet: %s's is the one searches use from the start"
                             % sel["main"])
+    if _runs(new) != _runs(raw):
+        out["notes"] += fit.sentences(fits)                   # tight; nothing for one that fits
     return out
 
 
@@ -190,7 +209,7 @@ def cmd_profile(a):
         return die(EXIT_PROFILE, "profile set-tier: %s" % e)
     except ValueError as e:
         return die(EXIT_USAGE, "profile set-tier: %s" % e)
-    except OSError as e:
+    except (OSError, profile_store.Changed) as e:
         return die(EXIT_PROFILE, "profile set-tier: can't write the profile: %s" % e)
     if a.json:
         print(json.dumps(out, ensure_ascii=False, indent=1))
@@ -301,21 +320,33 @@ def reranker_changes(raw, tier, word):
     return new, changes
 
 
+def _reranking(raw, word, source, env):
+    """(new profile object, changes, its tier): reranker_changes on the tier `raw` names; refused (ValueError) when it
+    would turn on a reranker this Mac could never load. ProfileError when `raw` or the result wouldn't load."""
+    now = dict({"contract": config.CONTRACT, "contract_version": config.CONTRACT_VERSION}, **raw)   # {}: no file yet
+    tier = tiers.tier_of(config.loads(json.dumps(now), source=source, env=env).get("tier"))
+    new, changes = reranker_changes(raw, tier, word)
+    if changes and word == "on":
+        from hayfind import fit
+        want = tiers.select(config.loads(json.dumps(new), source=source, env=env))
+        f = fit.reranker(want["reranker"], want["reranker_min_free_gib"], tiers.memsize_bytes())
+        if f.verdict == fit.WONT_RUN:
+            raise ValueError(fit.reranker_refusal(f))
+    return new, changes, tier
+
+
 def set_reranker(word, dry_run=False, env=None):
     """The work of `profile set-reranker`, as a dict. Raises config.ProfileError when the profile can't be read
     or the result wouldn't load, ValueError for a word other than on or off, or on for a tier without a
-    reranker, OSError when the profile can't be written. Nothing is written with dry_run, or when nothing
-    changes."""
+    reranker or one this Mac could never load, OSError when the profile can't be written. Nothing is written with
+    dry_run, or when nothing changes."""
     w = str(word).strip().lower()
-    path, named = profile_path(env)
-    raw = _read_raw(path, named)
-    now = dict({"contract": config.CONTRACT, "contract_version": config.CONTRACT_VERSION}, **raw)   # {}: no file yet
-    tier = tiers.tier_of(config.loads(json.dumps(now), source=str(path), env=env).get("tier"))
-    new, changes = reranker_changes(raw, tier, w)
+    path, _named = profile_path(env)
+    new, changes, tier = _reranking(_raw(env), w, str(path), env)
     text = json.dumps(new, indent=2, ensure_ascii=False) + "\n"
     prof = config.loads(text, source=str(path), env=env)      # refuses what wouldn't load, before anything changes
     if changes and not dry_run:
-        _write(path, new)
+        prof = _change(lambda now: _reranking(now, w, str(path), env)[:2], "hayfind profile set-reranker", env)
     from hayfind import models as M
     sel = tiers.select(prof, C.P.vec_dir, M.MODELS, M.RERANKERS, lock_of=M.lock_for)
     st = reranker_state(sel)
@@ -346,7 +377,7 @@ def cmd_set_reranker(a):
         return die(EXIT_PROFILE, "profile set-reranker: %s" % e)
     except ValueError as e:
         return die(EXIT_USAGE, "profile set-reranker: %s" % e)
-    except OSError as e:
+    except (OSError, profile_store.Changed) as e:
         return die(EXIT_PROFILE, "profile set-reranker: can't write the profile: %s" % e)
     if a.json:
         print(json.dumps(out, ensure_ascii=False, indent=1))
@@ -414,6 +445,8 @@ def challenger_ready():
 
 
 def cmd_models(a):
+    if N.line(a):
+        return N.run(a)
     if a.models_cmd == "show":
         out = show()
         if a.json:
@@ -447,7 +480,7 @@ def cmd_models(a):
 # ------------------------------------------------------------------ the subcommands
 
 
-def register(sub):
+def register(sub, every=False):
     p = sub.add_parser("profile", help="change the profile: set-tier, set-reranker")
     ps = p.add_subparsers(dest="profile_cmd")
     ps.required = True
@@ -470,4 +503,13 @@ def register(sub):
     s.add_argument("--json", action="store_true")
     s = ms.add_parser("challenger-ready", help="exit 0 when the daily challenger step should run")
     s.add_argument("--json", action="store_true")
+    if N.offered("models check", every):
+        N.leaf(ms, "check", "models check", "Show which search models fit this Mac's memory.")
+    if N.offered("models set embedder", every):
+        c = ms.add_parser("set", allow_abbrev=False).add_subparsers(dest="models_set")
+        c.required = True
+        s = N.leaf(c, "embedder", "models set embedder", "Change the model that searches by meaning. hayfind then "
+                   "builds a new index beside the old one.")
+        s.add_argument("name", metavar="NAME", type=N.word)
+        N.changes(s)
     return {"profile": cmd_profile, "models": cmd_models}

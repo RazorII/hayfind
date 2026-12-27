@@ -13,9 +13,9 @@ The whole plan runs twice: with page fetching off and with it on. None may make 
 the missing folder above it, and argparse must take every command line built (so each run reaches the command
 itself). `setup` is left out: it is the command that makes the state folder.
 
-The values an option or positional gets come from its type and choices, or by its name from VALUES (a time where a
-command wants HH:MM, the invented benchmark files calibrate-reword measures, and so on); the options themselves
-always come from the parsers, so an option added later is run too. selftest runs on a tree of one module and no
+The values an option or positional gets come from its type and choices, from BY_TYPE, or by its name from VALUES (a
+time where a command wants HH:MM, the invented benchmark files calibrate-reword measures, and so on); the options
+themselves always come from the parsers, so an option added later is run too. selftest runs on a tree of one module and no
 tests (its hidden --engine), since its own run is the whole suite. Every run gets its own HOME and a profile made
 from the tests' fixture and invented overlay, with no plug-in folders, page fetching off (or on, with curl
 /usr/bin/false, so no run can reach the network) and the GPU lock in its default place (the state folder's run/),
@@ -53,7 +53,12 @@ VALUES = {"deadline": "23:59", "since": "2026-01-01", "until": "2026-01-02", "st
           "ended": "2026-01-01T00:05:00+00:00", "stats": "{}", "queries": "{q}", "reword": "{r}",
           "pdf": "{tmp}/out/report.pdf", "engine": "{engine}", "url": "http://127.0.0.1:9/invented",
           "source": "files", "model": "main", "tier": "small", "ref": "last", "query": "invented words",
-          "value": "1", "timeout": "1", "wait_gpu": "0.01", "max_minutes": "0.01"}
+          "value": "1", "timeout": "1", "wait_gpu": "0.01", "max_minutes": "0.01", "minutes": "0.01",
+          "settings": "index=on", "setting": "names.search=on", "name": "chats", "old": "{tmp}/was", "new": "{tmp}"}
+# The same by the name of the option's own type, where two commands share a dest: first `pause`'s `until`.
+BY_TYPE = {"pause_for": "1h", "schedule_pair": "big=night"}
+# Options that a command takes only behind its positionals.
+LAST = ("--apply",)
 # A command whose own run, with nothing more, would run for long: what it gets besides.
 BASE_EXTRA = {("selftest",): ("--engine",)}
 
@@ -188,6 +193,8 @@ def profile(folder, fetch=False):
 def value(act, fill):
     if act["choices"]:
         return act["choices"][0]
+    if act["type"] in BY_TYPE:
+        return BY_TYPE[act["type"]]
     if act["dest"] in VALUES:
         v = VALUES[act["dest"]]
         for k, x in fill.items():
@@ -228,7 +235,8 @@ def argvs(node, prefix, fill, path=()):
     if not node["subs"] or not node["subs_required"]:
         out.append((path, prefix + base + pos_args(False)))
         for a in loose:
-            out.append((path, prefix + base + args(a) + pos_args(False)))
+            out.append((path, prefix + base + (pos_args(False) + args(a) if a["opts"][0] in LAST else
+                                               args(a) + pos_args(False))))
             for c in (a["choices"] or [])[1:]:          # an option's other choices, each alone
                 out.append((path, prefix + base + [a["opts"][0], c] + pos_args(False)))
         later = {d for g in node["groups"] for d in g[1:]}
@@ -308,9 +316,11 @@ class StateFolderSweepChecks(object):
     def one(self, path, argv, prof=None):
         run = self.new_run()
         argv = [a.replace("{tmp}", run) for a in argv]
+        own = shutil.copy(prof, os.path.join(run, "profile.json")) if prof else None    # a command may change it
         try:
-            r = subprocess.run([sys.executable, "-I", "-B", str(LIBEXEC / "hayfind")] + argv, env=self.env(run, prof),
-                               capture_output=True, text=True, timeout=TIMEOUT, stdin=subprocess.DEVNULL, cwd=run)
+            r = subprocess.run([sys.executable, "-I", "-B", str(LIBEXEC / "hayfind")] + argv, env=self.env(run, own),
+                               capture_output=True, text=True, errors="replace",     # connect --mcpb prints a zip
+                               timeout=TIMEOUT, stdin=subprocess.DEVNULL, cwd=run)
             rc, err = r.returncode, r.stderr
         except subprocess.TimeoutExpired:
             rc, err = None, "timed out after %d s" % TIMEOUT

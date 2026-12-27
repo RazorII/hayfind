@@ -12,7 +12,16 @@ security problem.
   the id ``add``: a ``dropdown`` labelled "Adding your result", whose options are the three answers in their order
   (``ADD_ANSWERS``) and which is ``required: true``, the bare boolean, so no report comes without an answer.
 * **The benchmarks in the test report.** 3-test-report.yml's "What you tried" field (the id ``tried``) offers the
-  SciFact and the Belebele benchmark (``BENCHMARK_CHOICES``), in that order and next to each other.
+  SciFact, the Belebele and the Files and PDFs benchmark (``BENCHMARK_CHOICES``), in that order and next to each other.
+* **A result goes to its own form.** A page in docs/ links to each of ``RESULT_FORMS``. So do both places in SUPPORT.md:
+  the table's row that names the benchmark, and its sentence under "Five tests need no files of yours at all"
+  (``GUIDE_WORDS``). The test report's "Benchmark result" field (the id ``benchmark``) asks for no file: no "drag",
+  "drop", "attach" or "upload" in it.
+* **A form GitHub takes and a reporter can follow.** Every form has a name, a description, a title and labels, no two
+  forms have one name, no two fields of a form share an id or a label, and each script a form names is in scripts/.
+* **Links to the forms.** Every ``issues/new?template=<name>`` in the documents, the forms, src/ and scripts/ names a
+  form that is there, and a link whose text is "<something> report" names the form of that name: "Files and PDFs
+  report" can't lead to the test report.
 * **No upload field.** Every field of every form is one of the five types the forms use (markdown, input,
   textarea, dropdown, checkboxes), and no line of a form names the ``upload`` type.
 * **The chooser.** config.yml keeps blank issues enabled (``blank_issues_enabled: true``, the boolean written bare)
@@ -32,17 +41,27 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATES = ROOT / ".github" / "ISSUE_TEMPLATE"
 FORMS = ("1-bug.yml", "2-search-result.yml", "3-test-report.yml", "4-runner-speed.yml", "5-scifact.yml",
-         "6-belebele.yml")
+         "6-belebele.yml", "7-files-and-pdfs.yml")
 RESULT_FORMS = ("4-runner-speed.yml", "5-scifact.yml",
-                "6-belebele.yml")      # the forms that take a benchmark's result file
+                "6-belebele.yml", "7-files-and-pdfs.yml")      # the forms that take a benchmark's result file
 ADD_ANSWERS = ("Add it, with my GitHub username", "Add it, without my username", "Don't add it")
-BENCHMARK_CHOICES = ("the SciFact benchmark", "the Belebele benchmark")    # the test report's benchmarks, in order
+BENCHMARK_CHOICES = ("the SciFact benchmark", "the Belebele benchmark",
+                     "the Files and PDFs benchmark")                       # the test report's benchmarks, in order
 CONFIG = TEMPLATES / "config.yml"
 SUPPORT = ROOT / "SUPPORT.md"
 FIELD_TYPES = ("markdown", "input", "textarea", "dropdown", "checkboxes")
 ADVISORY = "/security/advisories/new"
 
 KEY = re.compile(r"^(?P<key>[A-Za-z0-9_-]+):(?:[ ]+(?P<value>.*))?$")
+TEMPLATE = re.compile(r"issues/new\?template=([^\s)\"'&#>\]]*)")
+SCRIPT = re.compile(r"\bscripts/[A-Za-z0-9_.-]*[A-Za-z0-9]")
+FILE_ASKED = re.compile(r"\b(?:drag|drop|attach|upload)", re.I)
+# What SUPPORT.md calls each result form's benchmark: (in its table's row, in the paragraph on the five tests).
+GUIDE_WORDS = {"4-runner-speed.yml": ("Ollama and Osaurus", "The runner speed test"),
+               "5-scifact.yml": ("the SciFact benchmark", "The SciFact benchmark"),
+               "6-belebele.yml": ("Belebele's passages", "The Belebele benchmark"),
+               "7-files-and-pdfs.yml": ("the Files and PDFs set", "The Files and PDFs benchmark")}
+REPORT_LINK = re.compile(r"\[([^\[\]]*)\s+report\]\([^()\s]*issues/new\?template=([^()\s&#]*)\)")
 UPLOAD = re.compile(r"""^\s*(?:-\s+)?type:\s*["']?upload["']?\s*(?:#.*)?$""")
 
 
@@ -212,6 +231,80 @@ def benchmark_choice_problems(name, text):
     return []
 
 
+def linking_files():
+    """The files that can link to a form: the documents, the forms, and the scripts and code that print a link."""
+    out = list(ROOT.glob("*.md"))
+    for folder, pattern in (("docs", "*.md"), ("claude-plugin", "*.md"), (".github", "*.md"), (".github", "*.yml"),
+                            ("src", "*.py"), ("scripts", "*.py")):
+        out += (ROOT / folder).rglob(pattern)
+    return sorted(out)
+
+
+def link_problems(where, text, names):
+    """The links to a form that isn't one of `names` ({file name: the form's name}), and the links "[<name>
+    report](...)" to a form of another name (a form's name can leave out "report"). A link's text may be split over two
+    lines."""
+    problems = ["%s: a link to %s, which is no form" % (where, got) for got in TEMPLATE.findall(text)
+                if got not in names]
+    for words, got in REPORT_LINK.findall(text):
+        words = " ".join(words.split())
+        if got in names and words.lower() != re.sub(r" report$", "", names[got]).lower():
+            problems.append('%s: the link "%s report" leads to the form %r' % (where, words, names[got]))
+    return problems
+
+
+def guide_problems(text):
+    """The places in SUPPORT.md that lead a benchmark's result elsewhere than to its own form: the table's row naming
+    the benchmark, and the part of the paragraph on the five tests from its name up to the next benchmark's."""
+    rows = [ln for ln in text.splitlines() if ln.startswith("| ")]
+    five = "".join(ln for ln in text.splitlines() if ln.startswith("Five tests need no files of yours at all."))
+    starts = sorted(five.find(words[1]) for words in GUIDE_WORDS.values())
+    problems = []
+    for form, (in_row, in_five) in sorted(GUIDE_WORDS.items()):
+        at = five.find(in_five)
+        part = five[at:min([s for s in starts if s > at] + [len(five)])] if at >= 0 else ""
+        for where, got in (("the table", [TEMPLATE.findall(ln) for ln in rows if in_row in ln]),
+                           ("the five tests", [TEMPLATE.findall(part)])):
+            if got != [[form]]:
+                problems.append("SUPPORT.md, %s: %s leads to %r" % (where, form, got))
+    return problems
+
+
+def form_problems(name, text):
+    """A form with no name, description, title or labels, one with an id or a label two fields share, and one that names
+    a script that isn't there."""
+    problems = ["%s: names %s, which isn't there" % (name, s) for s in sorted(set(SCRIPT.findall(text)))
+                if not (ROOT / s).is_file()]
+    try:
+        top = mapping(lines_of(text))
+        got = fields(text)
+        labels = [value(mapping(keys["attributes"][1]), "label") for keys in got if "attributes" in keys]
+    except Unreadable as e:
+        return problems + ["%s: %s" % (name, e)]
+    problems += ["%s: no %s" % (name, key) for key in ("name", "description", "title", "labels")
+                 if not (value(top, key) or "").strip("[]\"' ")]
+    for what, given in (("id", [value(keys, "id") for keys in got]), ("label", labels)):
+        problems += ["%s: the %s %r twice" % (name, what, v) for v in sorted({v for v in given if v})
+                     if given.count(v) > 1]
+    problems += ["%s: a field with no id" % name for keys in got
+                 if value(keys, "type") != "markdown" and not value(keys, "id")]
+    return problems
+
+
+def file_asked_problems(name, text):
+    """Anything but one field with the id benchmark whose description, whole, asks for no file: none to drag, drop,
+    attach or upload."""
+    try:
+        got = [keys for keys in fields(text) if value(keys, "id") == "benchmark"]
+        if len(got) != 1:
+            return ["%s: %d fields with the id benchmark, want 1" % (name, len(got))]
+        inline, under = mapping(got[0]["attributes"][1]).get("description", ("", []))
+        description = "\n".join([inline] + under)
+    except Unreadable as e:
+        return ["%s: %s" % (name, e)]
+    return ["%s: the benchmark field asks for a file" % name] if FILE_ASKED.search(description) else []
+
+
 def config_problems(text):
     """Blank issues not enabled by the bare boolean true (a quoted "true" is a string), or no contact link to the
     private security advisory form."""
@@ -301,6 +394,74 @@ class TestTheForms(unittest.TestCase):
                                              "        - the Belebele benchmark\n"),
                     self.changed(text, "    id: tried\n", "    id: tested\n")):
             self.assertNotEqual(benchmark_choice_problems("form", bad), [])
+
+    def names(self):
+        return {p.name: value(mapping(lines_of(self.read(p))), "name") for p in forms()}
+
+    def test_every_link_to_a_form_names_the_right_one(self):
+        names = self.names()
+        for path in linking_files():
+            text = path.read_text(encoding="utf-8")
+            with self.subTest(file=str(path.relative_to(ROOT))):
+                self.assertEqual(link_problems(path.name, text, names), [])
+
+    def test_the_guide_and_the_benchmarks_own_pages_link_to_every_result_form(self):
+        pages = "\n".join(self.read(p) for p in sorted((ROOT / "docs").glob("*.md")))
+        self.assertEqual(sorted(set(RESULT_FORMS) - set(TEMPLATE.findall(pages))), [])
+        self.assertEqual(sorted(GUIDE_WORDS), sorted(RESULT_FORMS))
+        self.assertEqual(guide_problems(self.read(SUPPORT)), [])
+
+    def test_the_guide_rule_catches_one_place_put_back(self):
+        text = self.read(SUPPORT)
+        for form in RESULT_FORMS:
+            link = r"\[[^\[\]]* report\]\([^()]*template=%s\)" % re.escape(form)
+            places = [m.span() for m in re.finditer(link, text)]
+            self.assertEqual(len(places), 2, form)
+            for start, end in places:
+                with self.subTest(form=form, at=start):
+                    old = "[test report](https://github.com/RazorII/hayfind/issues/new?template=3-test-report.yml)"
+                    self.assertEqual(len(guide_problems(text[:start] + old + text[end:])), 1)
+                    self.assertEqual(len(guide_problems(text[:start] + "report" + text[end:])), 1)
+
+    def test_every_form_has_its_heads_its_own_ids_and_scripts_that_are_there(self):
+        for path in forms():
+            with self.subTest(form=path.name):
+                self.assertEqual(form_problems(path.name, self.read(path)), [])
+        names = list(self.names().values())
+        self.assertEqual(len(names), len(set(names)))
+
+    def test_the_form_rule_catches_what_it_is_for(self):
+        text = self.read(TEMPLATES / "7-files-and-pdfs.yml")
+        title, labels = 'title: "Files and PDFs: "\n', 'labels: ["test report"]\n'
+        for bad in (self.changed(text, "    id: notes\n", "    id: table\n"),
+                    self.changed(text, "    id: notes\n", ""),
+                    self.changed(text, "      label: Notes\n", "      label: The table\n"),
+                    self.changed(text, "scripts/bench_files.py", "scripts/bench_file.py"),
+                    self.changed(text, "scripts/bench_files.py", "scripts/bench_files"),
+                    self.changed(text, title, ""), self.changed(text, title, 'title: ""\n'),
+                    self.changed(text, labels, ""), self.changed(text, labels, "labels: []\n"),
+                    self.changed(text, "name: Files and PDFs report\n", "")):
+            self.assertEqual(len(form_problems("form", bad)), 1)
+
+    def test_the_link_rule_catches_what_it_is_for(self):
+        names = self.names()
+        link = "a [%s](https://github.com/RazorII/hayfind/issues/new?template=%s)"
+        self.assertEqual(link_problems("doc", link % ("Files and\nPDFs report", "7-files-and-pdfs.yml"), names), [])
+        self.assertEqual(link_problems("doc", link % ("report form", "4-runner-speed.yml"), names), [])
+        for words, form in (("Files and PDFs report", "7-files-pdfs.yml"), ("report form", "7-files-and-pdfs.yaml"),
+                            ("Files and PDFs report", "3-test-report.yml"), ("test report", "7-files-and-pdfs.yml")):
+            self.assertEqual(len(link_problems("doc", link % (words, form), names)), 1, (words, form))
+
+    def test_the_test_report_takes_no_benchmark_file(self):
+        text = self.read(TEMPLATES / "3-test-report.yml")
+        self.assertEqual(file_asked_problems("3-test-report.yml", text), [])
+        for ask in ("Or drag it here.", "Or drop it here.", "Or attach it here.", "Attaching it works too.",
+                    "Or upload it here."):
+            self.assertEqual(len(file_asked_problems("form", self.changed(text, "Link that issue here.", ask))), 1, ask)
+        line = "      description: A benchmark's file goes"
+        for bad in (self.changed(text, line, "      description: |\n        Attach it here. A benchmark's file goes"),
+                    self.changed(text, "    id: benchmark\n", "    id: result-file\n")):
+            self.assertNotEqual(file_asked_problems("form", bad), [])
 
     def test_the_upload_rule_catches_what_it_is_for(self):
         text = self.read(TEMPLATES / FORMS[0])

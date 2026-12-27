@@ -2350,6 +2350,12 @@ class TestTheReaders(unittest.TestCase):
         for key, _name, ollama, osaurus in BR.PAIRS:
             self.assertEqual((ollama, osaurus), (kit.MATCHED_PAIRS[key]["ollama"], kit.MATCHED_PAIRS[key]["osaurus"]))
         self.assertEqual([p[1] for p in BR.PAIRS], ["4B", "27B NVFP4", "27B DFlash 2", "27B MXFP8"])
+        short = {"first": {"model": {"id": "qwen3.5:4b", "size_bytes": 3973305013, "quantization": "nvfp4"}},
+                 "second": {"model": {"id": "mlx-community/Qwen3.5-4B-nvfp4"}}}
+        self.assertEqual(BR.pair_name(short), "4B")
+        for key, other in (("size_bytes", 3973305014), ("quantization", "Q4_K_M"), ("size_bytes", None)):
+            model = dict(short["first"]["model"], **{key: other})
+            self.assertEqual(BR.pair_name(dict(short, first={"model": model})), "another model", (key, other))
         both = {"first": {"model": {"id": "qwen3.8:27b-mlx"}},
                 "second": {"model": {"id": "mlx-community/Qwen3.8-27B-nvfp4"}}}
         self.assertEqual(BR.pair_name(both), "27B NVFP4")

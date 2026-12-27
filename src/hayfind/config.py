@@ -5,7 +5,9 @@ HAYFIND_PROFILE variable, ~/.config/hayfind/profile.json. A missing file at the 
 defaults; a missing file at a path someone named is an error, so a typo can't silently drop the roots.
 Objects merge deeply into the defaults; lists and null replace. A value of the wrong type on a known key
 raises ProfileError naming the key; an unknown key (one with a dot in its name included: keys nest, they are
-never written dotted) is left out of the profile and listed in `Profile.warnings`.
+never written dotted) is left out of the profile and listed in `Profile.warnings`. The folder keys (FOLDER_KEYS) are
+checked by hayfind.locations. Only profile_store.py writes the file; it works on parse()'s object, which still holds
+the unknown keys.
 
 The module is called `config` because the standard library already has a module named `profile`.
 
@@ -26,7 +28,10 @@ import sys
 import unicodedata
 
 CONTRACT = "profile"
+# A profile with `roots` is version 1, and so is one that doesn't say. One with `locations` is NEWEST_VERSION; this
+# hayfind reads both.
 CONTRACT_VERSION = 1
+NEWEST_VERSION = 2
 DEFAULT_PATH = "~/.config/hayfind/profile.json"
 ENV_PROFILE = "HAYFIND_PROFILE"
 ENV_HOME = "HAYFIND_HOME"
@@ -96,6 +101,14 @@ DEVICES = ("auto", "mps", "cpu")
 THERMAL = ("nominal", "fair", "serious", "critical")          # macOS thermal states
 PRESSURE = ("normal", "warn", "critical")                     # macOS memory-pressure levels
 POLICIES = ("idle", "light", "off")                           # schedule.policy (scheduler.POLICIES)
+BIG = ("idle", "night", "never")                              # schedule.big: when big jobs run
+NEW = ("now", "idle", "night")                                # schedule.new: when new files are embedded
+SCANS = ("index", "pdf", "none")                              # scans.answer
+SHARE = ("counts", "names")                                   # suggest.share
+MARK = "going_back"                        # in a profile written for 0.1.6 (profile_store.going_back)
+LENIENT = ("order", "order.first")         # a wrong value is left out, with a warning: an order stops no run
+NOT_FIRST = " (ignored, so hayfind's own order is used)"
+FOLDER_KEYS = ("locations", "id_roots", "exclude.patterns")   # beside `roots` and `exclude.paths`; hayfind.locations
 
 
 def _v_name(v):
@@ -126,6 +139,11 @@ def _v_strings(v):
     return None if all(isinstance(x, str) and x for x in v) else "must hold non-empty strings"
 
 
+def _v_first(v):
+    from hayfind import order
+    return order.wrong(v)
+
+
 def _v_names(v):
     for x in v:
         if not isinstance(x, str) or not _READER.match(x):
@@ -135,6 +153,12 @@ def _v_names(v):
 
 def _v_quiet(v):
     return None if _QUIET.match(v) else "must look like 22:00-07:00"
+
+
+def _v_night(v):
+    if not _QUIET.match(v):
+        return "must look like 01:00-06:00"
+    return "must not start and end at the same time" if v[:5] == v[6:] else None
 
 
 def _v_timezone(v):
@@ -241,6 +265,9 @@ SCHEMA = {
                           doc="the dtype an embedder's vector space is built in (part of its lock); auto: the "
                               "tier's, unless setup's timing probe chose one"),
     "roots": Field("list", check=_v_paths, default=[]),
+    "locations": Field("list|null", default=None, doc="the folders to index and to leave out; in place of roots and "
+                                                      "exclude.paths in a version 2 profile"),
+    "id_roots": Field("list|null", default=None, doc="the folders document ids are made from; hayfind writes it"),
     "sources": Field("object", default=_d("sources")),
     "sources.<name>": Field("bool"),
     "exclude": Field("object", default=_d("exclude")),
@@ -251,12 +278,17 @@ SCHEMA = {
                                    "letter case and Unicode form, as a case-insensitive volume compares names (a "
                                    "sharp s matches \"ss\", a name in NFC matches it in NFD), and a symlinked file "
                                    "whose target lies under one is not read"),
+    "exclude.patterns": Field("list", default=[], doc="file name patterns left out in every folder (beside "
+                                                      "locations only)"),
     "tags": Field("object", default=_d("tags")),
     "tags.marker_file": Field("str|null", check=_v_nonempty, default=None),
     "tags.depth": Field("int", check=_v_range(0, 8), default=1),
     "plugin_paths": Field("list", check=_v_paths, default=[]),
     "schedule": Field("object", default=_d("schedule")),
-    "schedule.policy": Field("str", enum=POLICIES, default="idle"),
+    "schedule.policy": Field("str", enum=POLICIES, default="idle", doc="the key before schedule.big and schedule.new"),
+    "schedule.big": Field("str", enum=BIG, default="idle", doc="when big jobs run"),
+    "schedule.new": Field("str", enum=NEW, default="now", doc="when new and changed files are embedded"),
+    "schedule.night": Field("str", check=_v_night, default="01:00-06:00", doc="the hours night means"),
     "schedule.idle_min_s": Field("int", check=_v_min(0), default=300),
     "schedule.heavy_needs_ac": Field("bool", default=True),
     "schedule.light_on_battery": Field("bool", default=False),
@@ -308,6 +340,16 @@ SCHEMA = {
                            doc="the page fetcher to use; null: the first one installed"),
     "pages.helper_python": Field("str|null", check=_v_path, default=None,
                                  doc="the interpreter a route's helper runs on, for routes that use it"),
+    "scans": Field("object", default={}),
+    "scans.answer": Field("str|null", enum=SCANS, default=None, doc="the answer about scanned PDFs"),
+    "names": Field("object", default={}),
+    "names.search": Field("bool", default=False, doc="let searches find files no reader takes, by name"),
+    "order": Field("object", default={}),
+    "order.first": Field("list", check=_v_first, default=[],
+                         doc="what search by meaning gets ready first: notes, files, … or folders"),
+    "suggest": Field("object", default={}),
+    "suggest.share": Field("str", enum=SHARE, default="counts",
+                           doc="what the setup server may tell an app about folders"),
     "bench": Field("object", default={}),
     "bench.dir": Field("str|null", check=_v_path, default=None,
                        doc="the embedding benchmark folder whose model rows the install's drift check compares"),
@@ -372,9 +414,22 @@ def _type_ok(v, types):
     return False
 
 
+def _wrong(dotted, v, fld):
+    """What is wrong with the value of a key the schema has, or None."""
+    if not _type_ok(v, fld.types):
+        return "%s must be %s, not %s" % (dotted, " or ".join(fld.types), _json_type(v))
+    if v is None:
+        return None
+    if fld.enum and v not in fld.enum:
+        return "%s must be one of %s, not %r" % (dotted, ", ".join(fld.enum), v)
+    bad = fld.check(v) if fld.check is not None else None
+    return "%s %s" % (dotted, bad) if bad else None
+
+
 def _check_tree(data, prefix, warnings, path):
     """Check every key of `data` (a user's profile, before merging) against SCHEMA. Returns a copy without the
-    unknown keys, each of which gets a warning: an ignored key must not reach the merged profile."""
+    unknown keys and the LENIENT ones with a wrong value, each of which gets a warning: an ignored key must not reach
+    the merged profile."""
     kept = {}
     for k, v in data.items():
         dotted = "%s.%s" % (prefix, k) if prefix else str(k)
@@ -386,21 +441,29 @@ def _check_tree(data, prefix, warnings, path):
             warnings.append("unknown key %s (ignored)" % dotted)
             continue
         kept[k] = v
-        if not _type_ok(v, fld.types):
-            raise ProfileError("bad_value", "%s must be %s, not %s" % (dotted, " or ".join(fld.types),
-                                                                        _json_type(v)), key=dotted, path=path)
-        if v is None:
+        if dotted in FOLDER_KEYS:                           # _check_folders, with a sentence for each mistake
             continue
-        if fld.enum and v not in fld.enum:
-            raise ProfileError("bad_value", "%s must be one of %s, not %r" % (dotted, ", ".join(fld.enum), v),
-                               key=dotted, path=path)
-        if fld.check is not None:
-            bad = fld.check(v)
-            if bad:
-                raise ProfileError("bad_value", "%s %s" % (dotted, bad), key=dotted, path=path)
+        bad = _wrong(dotted, v, fld)
+        if bad and dotted in LENIENT:
+            del kept[k]
+            warnings.append(bad + NOT_FIRST)
+            continue
+        if bad:
+            raise ProfileError("bad_value", bad, key=dotted, path=path)
         if isinstance(v, dict) and not fld.open:
             kept[k] = _check_tree(v, dotted, warnings, path)
     return kept
+
+
+def _check_folders(prof, warnings, path):
+    """The folder keys of a profile, checked by hayfind.locations."""
+    from hayfind import locations
+    try:
+        rows = locations.settings(prof.get, prof._env).rows
+    except locations.LocationsError as e:
+        raise ProfileError("bad_value", str(e).partition(": ")[2], key=e.key, path=path)
+    if rows is None:
+        warnings.append("exclude.patterns counts only beside locations (ignored)")
 
 
 def _json_type(v):
@@ -417,6 +480,34 @@ def _json_type(v):
     if isinstance(v, dict):
         return "an object"
     return type(v).__name__
+
+
+def at(data, dotted):
+    """The value at a dotted key of plain JSON data, or None."""
+    for part in dotted.split("."):
+        if not isinstance(data, dict) or part not in data:
+            return None
+        data = data[part]
+    return copy.deepcopy(data)
+
+
+def old_policy(big):
+    """schedule.policy for a value of schedule.big, for a hayfind before 0.1.7, which knows no hours for work."""
+    return "light" if big == "never" else "idle"
+
+
+def schedule_in_force(prof):
+    """(big, new, why): when heavy and light embedding run, and which of the profile's keys say so. `why` is
+    "default" (none is there), "new" (schedule.big and schedule.new), "old" (schedule.policy alone) or "changed back":
+    both are there and don't fit each other, so the old key was changed after going back to 0.1.6, and it counts.
+    big is "off", and new with it, for the old key's `off`: every tick defers."""
+    old = prof.given("schedule.policy")
+    given = any(prof.given(k) is not None for k in ("schedule.big", "schedule.new"))
+    big, new = prof.get("schedule.big"), prof.get("schedule.new")
+    if old is None or given and old == old_policy(big):
+        return big, new, "new" if given else "default"
+    return {"idle": ("idle", "now"), "light": ("never", "now"), "off": ("off", "off")}[old] + (
+        "changed back" if given else "old",)
 
 
 def merge(base, over):
@@ -436,15 +527,22 @@ def _nfc(s):
     return unicodedata.normalize("NFC", s) if s else s
 
 
+def one_slash(p):
+    """`p` with one slash where it begins with more: macOS reads //Users/example as /Users/example, but
+    os.path.normpath and pathlib keep two, so the same folder would be compared as two places."""
+    return "/" + p.lstrip("/") if p.startswith("//") else p
+
+
 def expand(p, env=None):
-    """`~` expanded (from env["HOME"] when `env` carries one), NFC-normalised. Nothing is resolved on disk."""
+    """`~` expanded (from env["HOME"] when `env` carries one), NFC-normalised, with one leading slash (one_slash).
+    Nothing is resolved on disk."""
     p = _nfc(str(p))
     if p == "~" or p.startswith("~/"):
         home = (env or {}).get("HOME") if env is not None else None
         if home:
-            return _nfc(home.rstrip("/") + p[1:]) if p != "~" else _nfc(home)
-        return _nfc(os.path.expanduser(p))
-    return p
+            return one_slash(_nfc(home.rstrip("/") + p[1:]) if p != "~" else _nfc(home))
+        return one_slash(_nfc(os.path.expanduser(p)))
+    return one_slash(p)
 
 
 def state_home(env=None):
@@ -481,12 +579,13 @@ def system_zone(env=None):
 
 class Profile:
     """A loaded profile (frozen). `data` is a copy of the merged JSON; `source` the file it came from
-    (None for the defaults); `warnings` the unknown keys and other notes."""
+    (None for the defaults); `warnings` the unknown keys and other notes; given() what the file itself says."""
 
-    __slots__ = ("_data", "_source", "_warnings", "_env")
+    __slots__ = ("_data", "_given", "_source", "_warnings", "_env")
 
-    def __init__(self, data, source=None, warnings=(), env=None):
+    def __init__(self, data, source=None, warnings=(), env=None, given=None):
         object.__setattr__(self, "_data", copy.deepcopy(data))
+        object.__setattr__(self, "_given", copy.deepcopy(data if given is None else given))
         object.__setattr__(self, "_source", source)
         object.__setattr__(self, "_warnings", tuple(warnings))
         object.__setattr__(self, "_env", dict(env) if env is not None else None)
@@ -526,6 +625,10 @@ class Profile:
                 _, fld = schema_entry(dotted)
                 return copy.deepcopy(fld.default) if fld is not None else None
         return copy.deepcopy(cur)
+
+    def given(self, dotted):
+        """The value at a dotted key when the profile itself has it, else None: never a default."""
+        return at(self._given, dotted)
 
     def path_list(self, key, env=None):
         """The paths at `key` (a list, or one string), with ~ expanded and NFC-normalised; [] for null. For
@@ -585,8 +688,8 @@ def deployed_plugins():
     return _DEPLOYED[0]
 
 
-def load(path=None, env=None):
-    """The profile at `path`, else at $HAYFIND_PROFILE, else at the default path (see the module doc)."""
+def place(path=None, env=None):
+    """(path, named): where load() looks: `path`, else $HAYFIND_PROFILE, else the default, which nobody named."""
     env_map = os.environ if env is None else env
     named = True
     if path:
@@ -598,18 +701,29 @@ def load(path=None, env=None):
                                "default (%s)" % (ENV_PROFILE, DEFAULT_PATH))
     else:
         raw, named = DEFAULT_PATH, False
-    p = expand(raw, env_map)
+    return expand(raw, env_map), named
+
+
+def load(path=None, env=None):
+    """The profile at `path`, else at $HAYFIND_PROFILE, else at the default path (see the module doc)."""
+    blob, p = read_bytes(path, env)
+    return Profile(defaults(), None, (), env=env, given={}) if blob is None else loads(blob, source=p, env=env)
+
+
+def read_bytes(path=None, env=None):
+    """(the profile file's bytes, its path) as load() reads it; None for the bytes when the default file isn't there.
+    ProfileError unreadable for one that should be there and isn't, or that can't be read."""
+    p, named = place(path, env)
     try:
         with open(p, "rb") as f:
-            blob = f.read()
+            return f.read(), p
     except FileNotFoundError:
         if not named and not os.path.lexists(p):       # nothing there at all: the defaults
-            return Profile(defaults(), None, (), env=env)
+            return None, p
         raise ProfileError("unreadable", "no profile at %s%s" % (p, " (a link to a file that is gone)"
                                                                  if os.path.lexists(p) else ""), path=p)
     except OSError as e:
         raise ProfileError("unreadable", "can't read %s: %s" % (p, e.strerror or e), path=p)
-    return loads(blob, source=p, env=env)
 
 
 class _Pairs(list):
@@ -658,8 +772,8 @@ def _finite_float(text):
     return v
 
 
-def loads(blob, source=None, env=None):
-    """A Profile from JSON text or bytes (what load() does once the file is read). Strict JSON: a key given
+def parse(blob, source=None):
+    """The JSON object in a profile's text or bytes as it stands, unknown keys and all. Strict JSON: a key given
     twice in one object is bad_value (naming its dotted key), and NaN, Infinity, -Infinity, a number too large
     for a float (1e999) and nesting more than MAX_DEPTH levels deep are not_json. A RecursionError from the
     parser (about 1000 levels) or from _unpair() becomes not_json too, so none ever leaves here."""
@@ -676,6 +790,13 @@ def loads(blob, source=None, env=None):
         raise _too_deep(source) from None
     if not isinstance(data, dict):
         raise ProfileError("not_object", "%s must hold a JSON object" % (source or "the profile"), path=source)
+    return data
+
+
+def loads(blob, source=None, env=None):
+    """A Profile from JSON text or bytes (what load() does once the file is read), checked: parse()'s errors, and
+    those for a wrong contract, a newer version and a bad value."""
+    data = parse(blob, source)
     warnings = []
     if data.get("contract") != CONTRACT:
         raise ProfileError("wrong_contract", "%s says contract %r; a profile says %r"
@@ -683,14 +804,20 @@ def loads(blob, source=None, env=None):
     if "contract_version" not in data:
         warnings.append("contract_version is missing; read as %d" % CONTRACT_VERSION)
         data["contract_version"] = CONTRACT_VERSION
+    if MARK in data:                                     # written for 0.1.6, and 0.1.7 is back
+        from hayfind import profile_store
+        data, note = profile_store.opened(data, env)
+        warnings += [note] if note else []
     ver = data["contract_version"]
     if isinstance(ver, bool) or not isinstance(ver, int):
         raise ProfileError("bad_value", "contract_version must be an integer", key="contract_version", path=source)
-    if ver > CONTRACT_VERSION:
+    if ver > NEWEST_VERSION:
         raise ProfileError("newer_version", "%s is profile version %d; this hayfind reads up to %d"
-                           % (source or "the profile", ver, CONTRACT_VERSION), key="contract_version", path=source)
+                           % (source or "the profile", ver, NEWEST_VERSION), key="contract_version", path=source)
     data = _check_tree(data, "", warnings, source)
-    return Profile(merge(_DEFAULTS, data), source, warnings, env=env)
+    if ver != CONTRACT_VERSION or any(at(data, k) is not None for k in FOLDER_KEYS):
+        _check_folders(Profile(merge(_DEFAULTS, data), source, env=env, given=data), warnings, source)
+    return Profile(merge(_DEFAULTS, data), source, warnings, env=env, given=data)
 
 
 def effective(profile=None, env=None):

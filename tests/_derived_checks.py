@@ -18,7 +18,6 @@ import sqlite3
 import stat
 import tempfile
 import unicodedata
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -119,8 +118,8 @@ class Tools(object):
 
 
 def pdf_producer(version="1.0", info="1.0"):
-    return {"tool": "pdftotext", "tool_version": version, "route": "layer", "engines": {"pdfinfo": info},
-            "packs": []}
+    return {"tool": "pdftotext", "tool_version": version, "route": "layer", "packs": [],
+            "engines": {"pdfinfo": info, "pdf_rules": files_reader.PDF_RULES}}
 
 
 def office_producer(version="27.0 (A1)"):
@@ -134,7 +133,7 @@ def write_world(t, pdfs=PDF_TEXT, office=OFFICE_TEXT, md=MD_TEXT):
 
 def remove(rel):
     """Delete a file under the files root (the reader's own _root, as the test tree set it)."""
-    os.unlink(os.path.join(files_reader._root(), rel))
+    os.unlink(os.path.join(str(C.FIRST_ROOT), rel))
 
 
 def snapshot(t):
@@ -234,7 +233,7 @@ class DerivedChecks(object):
 
     def test_producer_key_is_the_sha256_of_the_canonical_json(self):
         import hashlib
-        p = pdf_producer("26.11.0", "26.11.0")
+        p = dict(pdf_producer("26.11.0"), engines={"pdfinfo": "26.11.0"})
         text = ('{"engines":{"pdfinfo":"26.11.0"},"packs":[],"route":"layer","tool":"pdftotext",'
                 '"tool_version":"26.11.0"}')
         self.assertEqual(D.canonical(p), text)
@@ -433,7 +432,7 @@ class DerivedChecks(object):
             write_world(t)
             t.collect(["file"])
             t.tools.set("pdftotext", "version", "2.0")
-            self.assertEqual(D.check(out=quiet), {"pdf": "moved", "office": "same"})
+            self.assertEqual(D.check(out=quiet), {"pdf": "moved", "office": "same", "eml": "first"})
             self.assertEqual(queue("pdf"), sorted("file:" + r for r in PDF_TEXT))
             self.assertEqual(queue("office"), [])
             self.assertEqual(dict(store_rows("SELECT source_kind, producer_key FROM producer_current"))["pdf"],
@@ -442,7 +441,7 @@ class DerivedChecks(object):
                              {D.producer_key(pdf_producer())})
             moved = events("producer-moved")
             self.assertEqual([(e["source_kind"], e["version"], e["queued"]) for e in moved], [("pdf", "2.0", 3)])
-            self.assertEqual(D.check(out=quiet), {"pdf": "same", "office": "same"})
+            self.assertEqual(D.check(out=quiet), {"pdf": "same", "office": "same", "eml": "same"})
             self.assertEqual(len(events("producer-moved")), 1)
             # textutil comes with the system: a system update moves it, and queues only the Word file
             t.tools.office_version = "27.1 (B2)"
@@ -481,8 +480,9 @@ class DerivedChecks(object):
                 self.assertEqual(files_reader.documents_of(db, "image"), [])
             finally:
                 db.close()
-            self.assertEqual(D.check(out=quiet), {"pdf": "first", "office": "first"})
-            self.assertEqual(queue(), [])                              # a first producer moves nothing
+            self.assertEqual(D.check(out=quiet), {"pdf": "first", "office": "first", "eml": "first"})
+            # a first producer moves nothing, but one that names hayfind's rules queues what older rules read
+            self.assertEqual(queue(), sorted("file:" + r for r in PDF_TEXT))
             t.tools.set("pdftotext", "version", "2.0")
             t.write("docs/b.pdf", PDF_TEXT["docs/b.pdf"] + " Changed.")
             t.collect(["file"])                                        # b is made by 2.0; a and c by an unknown one
@@ -507,7 +507,7 @@ class DerivedChecks(object):
             write_world(t)
             t.collect(["file"])
             with mock.patch.object(files_reader, "PDFTOTEXT", "/nonexistent/not-on-path/pdftotext"):
-                self.assertEqual(D.check(out=quiet), {"office": "same"})
+                self.assertEqual(D.check(out=quiet), {"office": "same", "eml": "first"})
             self.assertEqual(queue(), [])
 
     # ---------------------------------------------------------------- the gate
@@ -572,8 +572,7 @@ class DerivedChecks(object):
             self.assertEqual(t.alerts_sent, [])
             self.assertEqual(len(events("rederive-released")), 1)
             self.assertEqual(D.apply(limit=1, out=quiet), {"done": 1, "changed": 1, "failed": 0, "left": 2})
-            past = datetime.now(timezone.utc) - timedelta(minutes=1)
-            self.assertEqual(D.apply(deadline=past, out=quiet), {"done": 0, "changed": 0, "failed": 0, "left": 2})
+            self.assertEqual(D.apply(minutes=0, out=quiet), {"done": 0, "changed": 0, "failed": 0, "left": 2})
             self.assertEqual(D.apply(out=quiet), {"done": 2, "changed": 2, "failed": 0, "left": 0})
             after = snapshot(t)
             self.assertEqual([d[0] for d in after["docs"]], ids_before)
@@ -704,13 +703,13 @@ class DerivedChecks(object):
             with mock.patch.object(files_reader, "MAX_BINARY_BYTES", 10):
                 self.assertIsNone(files_reader.rederive("file:docs/a.pdf", staging))
             # what the walk no longer reads: a skipped folder (the profile's exclude.dir_names), hidden names, a
-            # path the guard excludes (looked up lazily: the guard may not have excluded() yet)
+            # file the profile leaves out
             with mock.patch.object(files_reader, "SKIP_DIRS", set(files_reader.SKIP_DIRS) | {"docs"}):
                 self.assertIsNone(files_reader.rederive("file:docs/a.pdf", staging))
             for hidden in (".private/x.pdf", "docs/.x.pdf"):
                 t.write(hidden, PDF_TEXT["docs/a.pdf"])
                 self.assertIsNone(files_reader.rederive("file:" + hidden, staging), hidden)
-            with mock.patch.object(files_reader.G, "excluded", lambda p: p.endswith("/a.pdf"), create=True):
+            with mock.patch.dict(C.SETTINGS, {"exclude.paths": [os.path.join(str(C.FIRST_ROOT), "docs", "a.pdf")]}):
                 self.assertIsNone(files_reader.rederive("file:docs/a.pdf", staging))
                 doc = files_reader.rederive("file:docs/b.pdf", staging)
                 D.take(doc.doc_id, doc.content_hash)
@@ -743,10 +742,11 @@ class DerivedChecks(object):
             self.assertEqual(t.tools.calls().count("pdftotext -v"), D.VERSION_TRIES)   # read again, then unknown
             self.assertEqual(events("producer-moved"), [])
             self.assertEqual(sorted(doc_producers(t)), ["file:docs/letter.docx"])      # made, but by nobody named
-            self.assertEqual(D.check(out=quiet), {"office": "same"})                   # check reads it the same way
-            t.tools.set("pdftotext", "version", "1.0")
-            self.assertEqual(D.check(out=quiet)["pdf"], "same")
+            self.assertEqual(D.check(out=quiet), {"office": "same", "eml": "first"})   # check reads it the same way
             self.assertEqual(queue(), [])
+            t.tools.set("pdftotext", "version", "1.0")
+            self.assertEqual(D.check(out=quiet)["pdf"], "same")                        # which rules read them, nobody
+            self.assertEqual(queue(), ["file:" + r for r in sorted(list(PDF_TEXT) + ["docs/d.pdf"])])     # says
             t.tools.set("pdftotext", "version", "2.0")                                 # a real move: they have text
             self.assertEqual(D.check(out=quiet)["pdf"], "moved")
             self.assertEqual(sorted(store_rows("SELECT doc_id, from_key FROM rederive_queue")),
@@ -793,8 +793,9 @@ class DerivedChecks(object):
             self.assertEqual(D.gate(out=quiet), {"pdf": ("release", "better")})
             before = snapshot(t)
             t.tools.set("pdftotext", "mode", "empty")
-            self.assertEqual(D.apply(out=quiet), {"done": 0, "changed": 0, "failed": 3, "left": 3})
+            self.assertEqual(D.apply(out=quiet), {"done": 0, "changed": 0, "failed": 3, "left": 0})
             self.assertEqual(snapshot(t), before)
+            self.assertEqual(queue("pdf", "skipped"), sorted("file:" + r for r in PDF_TEXT))    # as it would again
 
     def test_a_version_that_comes_back_gives_its_new_queue_its_verdict(self):
         with world() as t:
@@ -928,7 +929,8 @@ class DerivedChecks(object):
             with mock.patch("sys.stderr"):
                 self.assertEqual(D.main(["sample", "--n", "0"]), 2)
                 self.assertEqual(D.main(["nonsense"]), 2)
-                self.assertEqual(D.main(["apply", "--deadline", "25:99"]), 2)
+                self.assertEqual(D.main(["apply", "--minutes", "-1"]), 2)
+                self.assertEqual(D.main(["apply", "--deadline", "23:10"]), 2)
             with mock.patch("sys.stdout"):
                 self.assertEqual(D.main(["gate"]), 0)
                 self.assertEqual(D.main(["apply"]), 0)

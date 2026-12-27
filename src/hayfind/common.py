@@ -11,7 +11,7 @@ stdlib only; runs on /usr/bin/python3 3.9.6 (and on the venv's 3.14). It writes 
 
 Environment variables read here (each wins over the profile key named after it):
   HAYFIND_HOME          state folder (default ~/.hayfind)
-  HAYFIND_FIRST_ROOT    the files root (profile: the first of `roots`; none by default)
+  HAYFIND_FIRST_ROOT    the files root (profile: the first of `roots`; none by default; not beside `locations`)
   HAYFIND_PROJECTS      Claude Code transcripts (profile: readers.convo.projects; default ~/.claude/projects)
   HAYFIND_NOTES_DB      NoteStore.sqlite
   HAYFIND_REM_DIR       the Reminders Stores folder
@@ -23,9 +23,13 @@ Environment variables read here (each wins over the profile key named after it):
 """
 from __future__ import annotations
 
+import codecs
 import datetime as dt
+import errno
+import fcntl
 import functools
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -35,12 +39,14 @@ import sys
 import time
 import unicodedata
 import urllib.parse
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
 from hayfind import config
 from hayfind import sources
+from hayfind import statefolder as SF
 
 # ------------------------------------------------------------------ the profile
 
@@ -55,6 +61,7 @@ def _load_profile():
 
 
 PROFILE, SETTINGS = _load_profile()
+_LOADED = config.place()[0], PROFILE.data   # which file, and what it said when this process started (profile_changed)
 
 
 def reader_setting(reader, key, default=None):
@@ -65,14 +72,69 @@ def reader_setting(reader, key, default=None):
 # ------------------------------------------------------------------ paths
 
 def _env_path(var, default):
-    return Path(os.environ.get(var) or default).expanduser()
+    return Path(config.one_slash(str(Path(os.environ.get(var) or default).expanduser())))
 
 
 NO_ROOT = Path("/nonexistent/hayfind/no-root")  # FIRST_ROOT when the profile names no root: never a folder, so
                                                 # the files probe says missing and nothing is read or deleted
 HOME = _env_path("HAYFIND_HOME", "~/.hayfind")
-ROOT_PATHS = tuple(Path(p) for p in SETTINGS["roots"])   # the profile's roots, in order; FIRST_ROOT is the first
+
+
+def folder_key(key):
+    """A folder key of the profile as hayfind.locations.settings() asks for it: SETTINGS where it has the key (its
+    paths are expanded), else the profile's own value (`locations`, `id_roots`, `exclude.patterns`)."""
+    return SETTINGS[key] if key in SETTINGS else PROFILE.get(key)
+
+
+def has_rows():
+    """True when the profile keeps its folders in `locations`, False for one from before 0.1.7 (`roots`)."""
+    return folder_key("locations") is not None
+
+
+# The folders a files document's name is made from, in order: beside `locations` the profile's `id_roots`, else its
+# roots. A name relative to the first one (FIRST_ROOT) says nothing about whether the folder is read: rules() does.
+ROOT_PATHS = tuple(Path(config.expand(str(p))) for p in folder_key("id_roots") or ()) if has_rows() else tuple(
+    Path(p) for p in SETTINGS["roots"])
 FIRST_ROOT = _env_path("HAYFIND_FIRST_ROOT", ROOT_PATHS[0] if ROOT_PATHS else NO_ROOT)
+if has_rows():                                           # the variable names a root, and there are none beside rows
+    FIRST_ROOT = ROOT_PATHS[0] if ROOT_PATHS else NO_ROOT
+
+
+def _plainer(p):
+    """An exclude.paths entry with one of macOS's own prefixes before another (/.nofollow/.vol/…) without the first,
+    which names nothing: locations takes one off."""
+    from hayfind import denylist
+    q = "/" + str(p).lstrip("/") if str(p).startswith("/") else str(p)
+    while denylist.system_prefix(q) in ("/.nofollow", "/.resolve"):
+        rest = "/" + "/".join(q.split("/")[2 if q.startswith("/.nofollow") else 3:])
+        if not denylist.system_prefix(rest):
+            return p
+        p = q = rest
+    return p
+
+
+def rules(disk=True, dir_names=None, leads=None):
+    """A new hayfind.locations.Rules for the profile this process runs with: which places are read, which are left
+    out, and what a document is called. Make one for each run and each request (it keeps what it looked up).
+    `dir_names`: the folder names never entered, when they aren't the profile's. `leads` (file_links.leads(db)): for rules
+    that don't ask the disk, where the profile's folders led in the last run."""
+    from hayfind import locations
+
+    def key(k):
+        v = folder_key(k)
+        return [_plainer(p) for p in v] if k == "exclude.paths" and v else v
+    if has_rows():
+        s = locations.settings(key)
+    else:                                                # FIRST_ROOT and ROOT_PATHS as they are now (tests move them)
+        roots = [str(p) for p in (FIRST_ROOT,) + tuple(ROOT_PATHS[1:])]
+        if roots == [str(NO_ROOT)]:
+            roots = []
+        s = locations.settings(lambda k: roots if k == "roots" else key(k))
+    if dir_names is not None:
+        s = s._replace(dir_names=tuple(sorted(dir_names)))
+    return locations.Rules(s, disk=disk, leads=leads)
+
+
 def _reader_path(reader, key, default):
     v = reader_setting(reader, key, default)
     if not isinstance(v, str) or not v.strip():
@@ -245,6 +307,127 @@ def nfc(s):
     return unicodedata.normalize("NFC", s) if s else s
 
 
+_CODE_PAGE = re.compile(r"(?:x-)?(?:cp|ms|win|windows|ibm|dos)-?(\d{3,5})\Z")
+# Names in use that Python has under another one: RFC 1556's two for Hebrew (the letters' order, not other bytes), and
+# IANA's for Microsoft's Shift JIS.
+_ALIASES = {"iso-8859-8-i": "iso-8859-8", "iso-8859-8-e": "iso-8859-8", "windows-31j": "cp932"}
+# Read as browsers read them: as the Windows code page that has the same letters, and more where these have none.
+_WIDER = {"iso8859-1": "cp1252", "tis-620": "cp874", "iso8859-11": "cp874"}
+_MARK = re.compile("[\u2010-\u2026]")                    # dashes, curly quotes, bullet, ellipsis
+_ACCENT = re.compile("[a-z]{0}|{0}[a-z][a-z]".format("[\xc0-\xd6\xd8-\xf6\xf8-\u024f\u1e00-\u1eff]"))
+_SMALL_LATIN = re.compile("[\xdf-\xf6\xf8-\xff]")
+
+
+def _can_encode(ch, codec):
+    try:
+        return bool(ch.encode(codec))
+    except UnicodeError:
+        return False
+
+
+def _as_utf8(raw, text, codec):
+    """decode_text's rule: the bytes read as UTF-8 where they are UTF-8 under a wrong label, else None; `text` is what
+    they read as in the label's charset."""
+    utf8 = raw.decode("utf-8", "replace")
+    count = Counter(c for c in utf8 if c > "\x7f")
+    chars = [c for c in count if c != "\ufffd" and unicodedata.category(c) not in ("Cc", "Cn", "Co")]
+    good = sum(count[c] for c in chars)
+    if good < 4 * (sum(count.values()) - good):          # one bad byte can cost three characters
+        return None
+    if text.replace("\ufffd", "").isascii() or _MARK.search(utf8):
+        return utf8
+    need = 3 if _SMALL_LATIN.search(text) else 1         # more where the label reads small accented letters itself
+    if len(list(itertools.islice(_ACCENT.finditer(utf8), need))) == need:
+        return utf8
+    known = sum(_can_encode(c, codec) for c in chars)
+    if known > 1 and len(utf8) < len(text):
+        return utf8
+    signs = sum(unicodedata.category(c)[0] not in "LM" for c in set(text) if "\x7f" < c != "\ufffd")
+    few = 2 * signs >= len(chars) or "\ufffd" in text and "\ufffd" not in utf8
+    return utf8 if len(chars) >= (3 if few else 12) else None
+
+
+def decode_text(raw, charset):
+    """A mail part's or a web page's bytes as text: read in the charset the label names, else as UTF-8, a replacement
+    character for each byte that has no letter. Python doesn't know every name in use (windows-874, Outlook's for
+    Thai mail, only from 3.14, and x-windows-874 not even then), so an unknown one is tried again as cp<its number>,
+    without its "x-", or by _ALIASES.
+
+    The label can be wrong. The bytes are read as UTF-8 instead where that loses at most one in five of the characters
+    beyond ASCII and gives what another charset's bytes hardly ever give by accident: a dash, a curly quote or an
+    ellipsis; an accented letter beside small ones (three where the label reads small accented letters too); two
+    characters the label's charset has, in a text shorter than the label's; or many different characters (twelve; three
+    where the label loses some or reads mostly signs). Also where the label reads nothing beyond ASCII. Pure ASCII
+    bytes always follow the label.
+
+    A few short words can be either. Those stay with the label when UTF-8 shows none of that (a Chinese word under a
+    Thai or Japanese label, whether or not Python knows its name; a word in capitals with one accent), and come out as
+    UTF-8 when it does though the label was right (half-width katakana or a Polish word before a sign, a Thai word
+    joined to a Latin one, a Polish, Thai, Korean or Chinese word with a damaged byte)."""
+    name = (charset or "utf-8").strip().lower().replace("_", "-")
+    page = _CODE_PAGE.match(name)
+    other = "cp" + page.group(1) if page else name[2:] if name.startswith("x-") else _ALIASES.get(name, name)
+    for n in (name, other, "utf-8"):
+        try:
+            codec = codecs.lookup(n).name
+            codec = _WIDER.get(codec, codec)
+            text = raw.decode(codec, "replace")
+            break
+        except (LookupError, ValueError):                # unknown, or no charset for text ("hex", "undefined")
+            pass
+    if codec.startswith("utf-8") or raw.isascii():
+        return text
+    return _as_utf8(raw, text, codec) or text
+
+
+_LIGATURES = {0xFB00: "ff", 0xFB01: "fi", 0xFB02: "fl", 0xFB03: "ffi", 0xFB04: "ffl", 0xFB05: "st", 0xFB06: "st"}
+
+
+def _thai(pattern):
+    """The pattern compiled, its K a Thai consonant, S a sign that only follows a letter (a vowel after, above or
+    below it, a tone mark or another mark) and T a tone mark."""
+    for k, chars in (("K", "\u0e01-\u0e2e"), ("S", "\u0e30-\u0e3a\u0e45\u0e47-\u0e4e"), ("T", "\u0e48-\u0e4b")):
+        pattern = pattern.replace(k, chars)
+    return re.compile(pattern)
+
+
+# Spaces no Thai spelling has. Before a sign the character before it can carry (two signs that can't meet stay apart,
+# as in a list of vowels), and between a leading vowel and its consonant.
+_THAI_SIGN = _thai(" (?:(?<=[K] )(?=[S])|(?<=[\u0e31\u0e34-\u0e39\u0e4d] )(?=[T])|(?<=[T] )(?=[\u0e30\u0e32\u0e33])|"
+                   "(?<=[KT]\u0e4d )(?=\u0e32)|(?<=[K][T] )(?=\u0e4d\u0e32)|"    # sara am as two characters
+                   "(?<=[\u0e34\u0e38] )(?=\u0e4c)|(?<=\u0e32 )(?=\u0e30)|(?<=[\u0e40-\u0e44] )(?=[K]))")
+# Before a consonant, after what ends no syllable: mai han-akat, or sara e with a consonant and sara i or ii, a tone
+# mark on them or not. And before one or two silent consonants (the last has a thanthakhat).
+_THAI_OPEN = _thai(" (?:(?:(?<=\u0e31 )|(?<=\u0e31[T] )|(?<=\u0e40[K][\u0e34\u0e35] )|(?<=\u0e40[K][\u0e34\u0e35][T] ))"
+                   "(?=[K])|(?<=[KS] )(?=[K]{1,2}[\u0e34\u0e38]?\u0e4c))")
+# The same before a consonant without a sign of its own, so one that closes the syllable: after sara uee, with a tone
+# mark or not; after maitaikhu, but for the word KO KAI + maitaikhu; after a tone mark on a consonant that has no
+# vowel above, below or in front, but for the word BO BAIMAI + mai ek. KO KAI with a tone mark is a word too, in
+# Northern Thai and in casual writing, and CHO CHAN and O ANG with one are taken for casual ones: after these three
+# only the space in the words that end in O ANG + NO NU goes ("before", "lump", "soft").
+_THAI_CLOSED = _thai(" (?:(?<=\u0e37 )|(?<=\u0e37[T] )|(?<=[\u0e02-\u0e2e]\u0e47 )|(?<=[\u0e40\u0e41]\u0e01\u0e47 )|"
+                     "(?<=[K][T] )(?<![\u0e40-\u0e44][K][T] )(?<![\u0e40-\u0e44][K][K][T] )(?<!\u0e1a\u0e48 )"
+                     "(?:(?<![\u0e01\u0e08\u0e2d][T] )|(?=\u0e2d\u0e19(?![S]))))(?=[K](?![S]))")
+_STARTS = re.compile("[\x00-\x7f]|(?![\u1160-\u11ff\U00016d40-\U00016d7f])[^\\W_]")   # composes with nothing before it
+
+
+def pdf_clean(text):
+    """A PDF's text without the spaces pdftotext puts inside a Thai word where the PDF places a mark by hand, as far
+    as the spelling shows them (an exact search misses a word split so), the Latin ligatures as letters, in NFC (but
+    for a run of over 500 combining marks). A space that could stand between two words stays, so some words stay
+    split."""
+    text = text.translate(_LIGATURES)
+    for rule in (_THAI_SIGN, _THAI_OPEN, _THAI_CLOSED):  # the signs first: the other two look at whole syllables
+        text = rule.sub("", text)
+    out, i = [], 0
+    while i < len(text):                                 # NFC in pieces that end before a letter or an ASCII
+        m = _STARTS.search(text, i + 500, i + 1000)      # character: on Python 3.9 its time grows with the square of
+        j = m.start() if m else i + 1000                 # a run of combining marks
+        out.append(nfc(text[i:j]))
+        i = j
+    return "".join(out)
+
+
 def windows(text, size=WINDOW, overlap=OVERLAP):
     """corpus.windows, verbatim."""
     if len(text) <= size:
@@ -352,8 +535,8 @@ def zone_date(ts):
 
 
 def parse_deadline(hhmm):
-    """`--deadline HH:MM` → today at that time in the index's zone (already past if the time has gone). None
-    stays None."""
+    """`--deadline HH:MM`, as a person types it → today at that time in the index's zone (already past if the
+    time has gone). None stays None. Parsed once, when the command starts: what it returns carries the date."""
     if not hhmm:
         return None
     if isinstance(hhmm, datetime):
@@ -365,12 +548,165 @@ def parse_deadline(hhmm):
     return now.replace(hour=int(m.group(1)), minute=int(m.group(2)), second=0, microsecond=0)
 
 
-def deadline_passed(deadline):
+def step_deadline(minutes):
+    """A deadline `minutes` from now (deadline_left has the rules); None stays None."""
+    return None if minutes is None else time.monotonic() + 60.0 * float(minutes)
+
+
+def deadline_left(deadline):
+    """Seconds until a deadline, 0 or less once it has passed; None without one. The one place that says when a step
+    that ends on time ends. A deadline is one of two things:
+
+    - How long a step may take: step_deadline(minutes), which the step itself asks for when it starts, so its time is
+      whole however long the steps before it took. It counts on time.monotonic(): midnight and a changed system time
+      don't move it, and time the Mac sleeps doesn't count. The value never leaves its process (no file, argument or
+      environment variable): Apple's Python 3.9 counts time.monotonic() from each process's own start. Between
+      processes go minutes.
+    - A time of day a person gave: parse_deadline()'s datetime. It carries the date, so after midnight it has passed
+      and never means the next evening.
+
+    A step the job starts is given minutes, never an HH:MM: that has no date, and the step may start after midnight."""
     if deadline is None:
-        return False
+        return None
+    if isinstance(deadline, (int, float)):
+        return deadline - time.monotonic()
     if deadline.tzinfo is None:
         deadline = deadline.replace(tzinfo=ZONE)
-    return datetime.now(ZONE) >= deadline
+    return deadline.timestamp() - time.time()
+
+
+def deadline_passed(deadline):
+    """Whether a step has to end now: its time is up, or it holds the collect or the page lock and has to make way
+    (must_stop), which goes for a step without a deadline too."""
+    if must_stop():
+        return True
+    left = deadline_left(deadline)
+    return left is not None and left <= 0
+
+
+# Making way. Whoever takes something out of the index at once (hayfind.removal) holds a lock on run/make-way.lock while
+# it waits for the collect and page locks. The step that holds one of those looks here wherever it asks whether its
+# time is up, and ends itself. The kernel drops the lock with the process, so a request never outlives who made it.
+#
+# The order of the locks. Whoever holds one takes only what stands further down, or tries once without waiting:
+#   1. job.lock (the index job)
+#   2. collect.lock (a collect, a re-read, `removal tidy`, a command that takes something out)
+#   3. pages.lock (a page fetch, which never takes collect.lock; a command that takes something out, after 2)
+#   4. make-way.lock (only ever tried)
+#   5. the lock of the profile's folder, then the state folder's (profile_store._locked, _state_locked: both give up
+#      after some seconds)
+# The GPU's, the server's and the update's locks stand apart: nobody waits for one of these while holding one of those.
+WAY_FILE = "make-way.lock"   # in run/: held by a command that waits for a step to stop (removal.make_way)
+WAY_LOOK_S = 0.25
+# A step that ends early every time never comes to its last part. After STOPS_ENOUGH stops in a row the next one goes on
+# although somebody waits, for STOPS_REST_S seconds, twice as long after each further stop. A changed profile still
+# ends it.
+STOPS_FILE = "way-stops"     # in run/: how many collects in a row ended for a command that waited
+STOPS_ENOUGH, STOPS_REST_S = 3, 300
+
+
+class _Way(object):
+    def __init__(self):
+        self.on, self.stop, self.next, self.stamp, self.rest = False, None, 0.0, None, 0.0
+
+
+_WAY = _Way()
+
+
+def heed_way(on, rest=0):
+    """Called with True by a step that has just taken the collect or the page lock, and with False when it gives it
+    back. In between must_stop() answers for it. `rest`: for so many seconds it doesn't make way (way_rest)."""
+    _WAY.__init__()
+    if on:
+        _WAY.stamp = _profile_stamp()
+        _WAY.rest = time.monotonic() + rest
+        _WAY.on = True
+
+
+def way_stops():
+    """How many collects in a row ended for a command that waited, the last one included."""
+    try:
+        with open(str(P.run / STOPS_FILE)) as f:
+            return max(0, int(f.read(20)))
+    except (OSError, ValueError):
+        return 0
+
+
+def way_rest():
+    """How long the collect that starts now goes on although a command waits, in seconds."""
+    n = way_stops() - STOPS_ENOUGH
+    return 0 if n < 0 else STOPS_REST_S * 2 ** min(n, 5)
+
+
+def way_counted(stopped):
+    """At the end of a collect: `stopped` says that it ended for a command that waited, else it came to its end and
+    the count starts again. The count is only a help: that it can't be written stops nobody."""
+    try:
+        if stopped:
+            fd = os.open(str(P.run / STOPS_FILE), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+            try:
+                n = b"%d\n" % (way_stops() + 1)
+                os.ftruncate(fd, 0)
+                os.pwrite(fd, n, 0)
+            finally:
+                os.close(fd)
+        else:
+            os.unlink(str(P.run / STOPS_FILE))
+    except OSError:
+        pass
+
+
+def must_stop(now=False):
+    """Why this step has to end, or None: "way" when somebody waits for its lock, "profile" when the profile isn't the
+    one this process loaded, so that nothing more is read or stored by rules that are over. Once said it stays. It
+    looks at most every WAY_LOOK_S seconds, or `now`."""
+    w = _WAY
+    if not w.on or w.stop:
+        return w.stop
+    t = time.monotonic()
+    if now or t >= w.next:
+        w.next = t + WAY_LOOK_S
+        if t >= w.rest and _way_wanted():
+            w.stop = "way"
+        else:
+            stamp = _profile_stamp()
+            if stamp != w.stamp:
+                w.stamp = stamp
+                if profile_changed():
+                    w.stop = "profile"
+        if w.stop:
+            log_event("step-stops", why=w.stop)
+    return w.stop
+
+
+def _way_wanted():
+    try:
+        fd = os.open(str(P.run / WAY_FILE), os.O_RDONLY)
+    except OSError:                                      # nobody ever asked
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return False
+    except OSError as e:
+        return e.errno in (errno.EWOULDBLOCK, errno.EAGAIN)
+    finally:
+        os.close(fd)
+
+
+def _profile_stamp():
+    try:
+        st = os.stat(config.place()[0])
+        return st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size
+    except (OSError, ValueError):                        # none at all, or one nobody may look at
+        return None
+
+
+def profile_changed():
+    """True when the profile's file says something else than what this process loaded, or can't be read now."""
+    try:
+        return config.place()[0] == _LOADED[0] and config.load().data not in (_LOADED[1], PROFILE.data)
+    except Exception:                                    # noqa: BLE001 (half written, or not to be used)
+        return True
 
 
 def _private_file(path):
@@ -400,8 +736,7 @@ def open_index(readonly=False):
             db = sqlite3.connect(str(path), timeout=30)
     else:
         if not HOME.is_dir():
-            raise FileNotFoundError("%s doesn't exist: `hayfind setup` creates it, with its Time Machine exclusion"
-                                    % HOME)
+            raise FileNotFoundError(SF.missing_text(HOME))
         _private_file(path)
         db = sqlite3.connect(str(path), timeout=30)
         db.execute("PRAGMA journal_mode=WAL")
@@ -484,10 +819,11 @@ def normalize_url(url):
 # ------------------------------------------------------------------ folder tags
 
 @functools.lru_cache(maxsize=8)
-def _workstations(root, marker=None, depth=1):
+def _workstations(root, marker=None, depth=1, rows=None):
     """{tag: tag} for every folder under `root`, down to `depth` levels, that holds a file named `marker`;
     the tag is the folder's NFC path relative to `root`. Hidden folders and symlinked folders are skipped.
-    No marker, or a depth under 1: no tags."""
+    No marker, or a depth under 1: no tags. `rows` (a fingerprint of the rules) says that the profile has `locations`:
+    then only folders that are read are listed or looked into, those brought back inside a left-out one too."""
     out = {}
     if not marker or not depth or depth < 1:
         return out
@@ -508,7 +844,31 @@ def _workstations(root, marker=None, depth=1):
             if level < depth:
                 walk(path, tag, level + 1)
 
-    walk(str(Path(root)), "", 1)
+    if rows is None:
+        walk(str(Path(root)), "", 1)
+        return out
+    judge = rules()
+
+    def read(d):
+        a = judge.read(d, is_dir=True)
+        return a.known and a.yes
+
+    def look(d, level):
+        if level and os.path.lexists(os.path.join(d, marker)):
+            tag = judge.id(d)
+            if tag and not os.path.isabs(tag):
+                out[tag] = tag
+        if level < depth:
+            for _name, path in subdirs(d):
+                if read(path):
+                    look(path, level + 1)
+
+    if read(root):
+        look(root, 0)
+    for start in judge.starts():                         # a folder brought back inside one that isn't read
+        tag = "" if start.missing else judge.id(start.real)
+        if tag and not os.path.isabs(tag) and tag.count("/") < depth:
+            look(start.real, tag.count("/") + 1)
     return out
 
 
@@ -518,7 +878,12 @@ def workstations(refresh=False):
     also its tag: {"Garden": "Garden", "Garden/Tools": "Garden/Tools"}. No marker in the profile: {}."""
     if refresh:
         _workstations.cache_clear()
-    return dict(_workstations(str(FIRST_ROOT), TAG_MARKER, TAG_DEPTH))
+    if not has_rows():
+        return dict(_workstations(str(FIRST_ROOT), TAG_MARKER, TAG_DEPTH))
+    if not TAG_MARKER:
+        return {}
+    from hayfind import locations
+    return dict(_workstations(str(FIRST_ROOT), TAG_MARKER, TAG_DEPTH, locations.fingerprint(rules(disk=False).s)))
 
 
 def ws_tags_for(path_rel):
@@ -578,10 +943,48 @@ def is_dataless(st):
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
 
 
+class NoAnswer(Exception):
+    """The disk didn't say in time what a question needs (infolder.in_time): a drive that stopped answering. Neither
+    a yes nor a no, and no OSError, which many places take for "not there"."""
+
+
+def _name_on_disk(typed, leads):
+    """What the file at the absolute path `typed` is called in the index, None for a place that isn't read. Asked by
+    its text first, so that nothing outside the folders that are read is looked at; then on the disk, in one go with a
+    time limit, since the rules look at the folder of every row. For a place that is left out below a folder that is
+    read, that folder is asked about instead: so as long as a drive doesn't answer, both raise NoAnswer, and the answer
+    doesn't tell which places are left out. `leads` is file_links.leads(), where the folders were last seen to
+    lead."""
+    def ask(judge):
+        a = judge.read(typed)
+        return None if a.known and not a.yes else judge.id(typed)
+
+    def by_text():
+        """typed itself, the nearest folder above it that is read, or None."""
+        judge = rules(disk=False, leads=leads)
+        if ask(judge) is not None:
+            return typed
+        up = os.path.dirname(typed)
+        while up != os.path.dirname(up):
+            if judge.read(up, is_dir=True).yes:
+                return up
+            up = os.path.dirname(up)
+        return None
+    from hayfind import infolder
+    near = infolder.in_time(infolder.LINKS, by_text)
+    if near is None:
+        return None
+    if near == typed:
+        return infolder.in_time("the rules", lambda: ask(rules()))
+    infolder.in_time("the rules", lambda: rules().place(near))
+    return None
+
+
 def resolve_doc(db, ref):
     """A doc_id from anything a person or session would type: a doc_id, a files-root path (absolute, ~ or
     relative), a transcript path, a URL, a session uuid or its 8-character prefix. None if nothing (or
-    more than one document) matches."""
+    more than one document) matches. Raises NoAnswer when only the disk could tell (a path spelled otherwise than in
+    the index) and a drive doesn't answer."""
     if ref is None:
         return None
     r = nfc(str(ref).strip())
@@ -600,10 +1003,12 @@ def resolve_doc(db, ref):
         return None
     if r.startswith("~"):
         r = nfc(os.path.expanduser(r))
+    r = config.one_slash(r)                          # as the folders below are spelled
     if r.endswith(".jsonl"):
         m = _UUID.search(os.path.basename(r))
         if m:
             return exists("convo:" + m.group(0).lower())
+    typed = r
     if r.startswith("/"):
         for base in (FIRST_ROOT, PROJECTS):
             b = nfc(str(base))
@@ -623,7 +1028,15 @@ def resolve_doc(db, ref):
                           ("convo:" + r.lower() + "%",)).fetchall()
         return rows[0][0] if len(rows) == 1 else None
     rel = r.strip("/")
-    return exists("file:" + rel) or _one(db, "path", rel)
+    hit = exists("file:" + rel) or _one(db, "path", rel)
+    if hit is None and typed.startswith("/") and has_rows():     # another spelling, or below a later naming folder
+        try:                                         # a place that isn't read answers like one that isn't there
+            from hayfind import file_links
+            name = _name_on_disk(typed, file_links.leads(db))
+            hit = exists("file:" + name) if name is not None else None
+        except (OSError, ValueError, RecursionError):    # a NUL, half a surrogate pair, a path too deep to look up
+            return None
+    return hit
 
 
 def _one(db, col, value):
@@ -657,6 +1070,37 @@ def log_event(kind, **fields):
             os.close(fd)
     except OSError:
         pass
+
+
+# Where sqlite's and FTS5's errors begin to repeat a value: a title or a whole chunk that isn't UTF-8, or the query.
+_VALUE_RE = re.compile(" with text |(?<=malformed MATCH expression: )| ?\\bnear \"|, got \"|(?<=no such column: )|"
+                       "(?<=unrecognized token: )|(?<=unknown special query: )|(?<=bad JSON path: )")
+
+
+def error_words(e):
+    """What an error says, for a log line or an answer: cut where sqlite repeats a value of a database or of a
+    query (_VALUE_RE)."""
+    said = str(e)
+    m = _VALUE_RE.search(said)
+    return said[:m.start()] if m else said
+
+
+def error_text(e):
+    """The error's type and its error_words."""
+    return "%s: %s" % (type(e).__name__, error_words(e))
+
+
+def print_error(e):
+    """The traceback of `e` and of the errors behind it on stderr (a log, for the server and the job), each error's own
+    line as error_text gives it, which traceback.print_exc wouldn't cut."""
+    import traceback
+    chain = []
+    while e is not None and e not in chain:
+        chain.append(e)
+        e = e.__cause__ or (None if e.__suppress_context__ else e.__context__)
+    for x in reversed(chain):
+        print("Traceback (most recent call last):\n%s%s" % ("".join(traceback.format_tb(x.__traceback__)),
+                                                            error_text(x)), file=sys.stderr, flush=True)
 
 # ------------------------------------------------------------------ processes for hayfind mcp's switch
 
@@ -719,9 +1163,8 @@ def wait_ac(what, deadline=None):
     print("%s: on battery, waiting for the charger" % what, file=sys.stderr, flush=True)
     t0 = time.time()
     while on_battery():
-        if deadline is not None:
-            dl = deadline if deadline.tzinfo else deadline.replace(tzinfo=ZONE)
-            left = (dl - datetime.now(ZONE)).total_seconds()
+        left = deadline_left(deadline)
+        if left is not None:
             if left <= 0:
                 print("%s: deadline passed while on battery" % what, file=sys.stderr, flush=True)
                 return False

@@ -306,7 +306,7 @@ class TestTheLocksMessage(unittest.TestCase):
         (word, msg), r = w.take_lock(prof)
         self.assertEqual(word, "FileNotFoundError", r.stdout + r.stderr)
         self.assertIn("gpu.lock_dir", msg)
-        self.assertIn("`hayfind setup` makes", msg)
+        self.assertIn("`hayfind setup --no-deploy` makes", msg)
         self.assertIn(os.path.join(w.home, "gpu-parent"), msg)
         self.assertFalse(os.path.exists(os.path.join(w.home, "gpu-parent")), "the lock never makes the parent")
 

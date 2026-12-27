@@ -1,13 +1,13 @@
 """derived.py: the derived-text store, producers and the re-derive gate (docs/contracts.md 1.4 and 1.5).
 
     python -m hayfind.derived check | sample [--n N] [--kind K] | decide [--rank] [--kind K] | gate [--n N]
-                              | apply [--limit N] [--deadline HH:MM] | forget | status [--json]
+                              | apply [--limit N] [--minutes N] | forget | status [--json]
 
 The store is one SQLite file in the state folder, derived.db (0600, never synced), beside index.db:
 
   derived_text      text records (1.1) the core keeps for files whose text isn't indexed straight from them;
                     primary key (source_sha256, unit, anchor, producer_key); `stale` once their producer was replaced
-  producer_current  which producer is current for each kind of source (pdf, office, image, audio, ...)
+  producer_current  which producer is current for each kind of source (pdf, office, eml, image, audio, ...)
   seen_paths        path -> source_sha256, size, mtime_ns: a file is hashed again only when its size or mtime changes
   producers         every producer seen: its key, its kind and its JSON (the versions the readers recorded)
   rederive_queue    the documents a moved producer left behind, and how far each got
@@ -22,9 +22,10 @@ Where producers come from. A reader that converts a file hands its producer over
 content_hash, kind, producer) as it yields the document, or failed(doc_id, content_hash, kind) when its converter
 failed (the files reader: pdftotext with pdfinfo for PDFs, textutil for Word, RTF and OpenDocument files, each
 version read once per run, never per file; a version that can't be read is read again, up to three times a run,
-and a producer whose version can't be read isn't handed over). The collector's replace_doc then calls record(): the
-document's doc_producer rows in index.db name that producer (none for text a reader read as it is, a failed
-conversion, or an unnamed producer), and the first time a process sees a producer it is noted here (note()).
+and a producer whose version can't be read isn't handed over; hayfind itself for mail). The collector's replace_doc
+then calls record(): the document's doc_producer rows in index.db name that producer (none for text a reader read as
+it is, a failed conversion, or an unnamed producer), and the first time a process sees a producer it is noted here
+(note()).
 check() reads the installed producers' versions itself, so a new version is seen even when no file changed.
 
 When a kind's current producer moves (any change of tool, version, route, engine or pack), producer_current moves
@@ -34,6 +35,14 @@ kind's documents no row names whose indexed text has a body (made by a producer 
 were kept; never a failed conversion). A version that already has a verdict gives its new queue that verdict.
 Documents re-made since (a changed file, a full collect) leave the queue on their own (prune()).
 
+hayfind's own rules. A producer whose text also depends on rules of hayfind's names their version as the engine
+"<kind>_rules", a whole number (rules_of()). A document whose producer names an older version, or none, or that no
+row names, was read by older rules, and its file won't change by itself. So such a document is made again once: the
+sample is taken as ever, and unless more of its documents got worse than better, each counted alone (vote()), these
+documents are released, also when the text is the same, through any number of versions of the tool (the documents of
+the current rules follow the verdict). For a kind with rules the first producer queues the documents no row names, and
+every check() adds those that aren't waiting in the queue and still have older rules' text.
+
 The gate (1.5). sample() re-derives 30 queued documents of a kind (some the search log found first, then a stable
 spread, walking on past any that can't be made now) with the producer installed now, through the secret scan, into
 the side table; a failed conversion is tried again at the next sample. decide() scores old text against new:
@@ -41,10 +50,11 @@ conversion errors (a document with a text layer that failed in two sample runs),
 (no_text_layer, garbled_text, underread), the share of garbled characters, and, with a ranker
 (replay.sample_ranker, on the venv), the rank of every logged found document in the sample with its old and its
 new text; without a ranker a kind whose sample holds a document a logged search with a query vector found waits.
-Only "better, or the same with fewer flags" releases the full re-derive: apply() then makes each released
-document's text again and stores it through replace_doc, whose savepoint drops the old chunks only as the new ones
-land; a document whose conversion fails there keeps its indexed text. Otherwise the version is skipped for that
-kind, logged once, and, when the new text was worse, the owner is told once (an alert with counts only).
+Only "better, or the same with fewer flags" releases the full re-derive (what older rules of hayfind's read goes by
+vote() alone, without ranks or conversion errors): apply() then makes each released document's text again and stores it through replace_doc, whose
+savepoint drops the old chunks only as the new ones land; a document whose conversion fails there, or whose new text
+lost much of the indexed one (lost_text()), keeps its indexed text. Otherwise the version is skipped for that kind, logged once, and, when the new text was worse, the owner is
+told once (an alert with counts only).
 
 Exit codes: 0 done (also when collect holds its lock: nothing is touched); 1 failed; 2 usage; 3 no state folder;
 5 decide --rank couldn't have the GPU (deferred), or sample, gate and apply refused to start because the deny-lists
@@ -65,13 +75,16 @@ import importlib
 import json
 import os
 import re
+import signal
 import shutil
 import sqlite3
 import subprocess
 import sys
+import time
 import unicodedata
 import urllib.parse
 import uuid
+from collections import Counter
 from datetime import datetime
 
 from hayfind import common as C
@@ -83,19 +96,28 @@ GARBLED_EPS = 0.0005             # a garbled share this close counts as the same
 APPLY_BATCH = 50                 # documents per secret scan and commit in the full re-derive
 APPLY_TRIES = 3                  # runs a released document whose conversion fails is tried in before it is skipped
 SAMPLE_TRIES = 2                 # runs a sampled document must fail to convert in before it counts as an error
-SAMPLE_WALK = 3                  # a sample tries at most this many times n documents to make n
+SAMPLE_WALK = 3                  # a sample tries at most this many times n documents to make n (those it can read)
 VERSION_TRIES = 3                # reads of a tool's version a run makes before it takes "unknown" for an answer
 STATES = ("queued", "released", "skipped", "done")
 UNITS = ("page", "turn", "image")
 LANG_BASES = ("detected", "hinted", "forced", "requested", "unknown")
 SHA_RE = re.compile(r"[0-9a-f]{64}\Z")
+REFUSED = -1                     # a sampled document's tries when the secret scan refused it: sampled, without a vote
+# The alert when what hayfind's own rules read again got worse, and the sentence the one for a
+# new converter gains when the documents older rules read are made again all the same.
+RULES_WORSE = ("derived: hayfind read a sample of %d %s documents again, and the new text was worse than the indexed "
+               "one (%d got worse, %d better). The indexed text stays and is still searchable. You don't need to do "
+               "anything: the next version of hayfind or of the converter tries again. Documents that change are still "
+               "read the new way.")
+OLDER_ANYWAY = "%d documents that an older hayfind read are read again all the same."
+OWN_TOOL = "hayfind"             # the tool of a producer that is hayfind's own reading of a file's bytes, no converter
 UNKNOWN = "unknown"              # the from_key of a document no doc_producer row names (made before they were kept)
 KIND_RE = re.compile(r"[a-z][a-z0-9_]{0,23}\Z")
 
 # kind -> the module that makes that kind's text: its rederive(doc_id, staging) makes one document again with the
 # producer installed now, current_producers() names the producers it would use now ({kind: producer}), and
 # documents_of(index, kind) lists every document of the kind it holds.
-REDERIVERS = {"pdf": "hayfind.readers.files", "office": "hayfind.readers.files"}
+REDERIVERS = {"pdf": "hayfind.readers.files", "office": "hayfind.readers.files", "eml": "hayfind.readers.files"}
 
 DDL = """
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -134,6 +156,7 @@ CREATE TABLE IF NOT EXISTS rederive_queue(
   state       TEXT NOT NULL DEFAULT 'queued' CHECK(state IN ('queued','released','skipped','done')),
   queued_at   TEXT NOT NULL,
   tries       INTEGER NOT NULL DEFAULT 0,
+  content_hash TEXT,
   PRIMARY KEY(doc_id, to_key));
 CREATE INDEX IF NOT EXISTS rederive_queue_kind ON rederive_queue(source_kind, state);
 CREATE TABLE IF NOT EXISTS rederive_sample(
@@ -201,6 +224,13 @@ def canonical(producer):
 def producer_key(producer):
     """SHA-256 (lowercase hex) of the producer's canonical JSON, UTF-8."""
     return hashlib.sha256(canonical(producer).encode("utf-8")).hexdigest()
+
+
+def rules_of(kind, producer):
+    """The version of hayfind's own rules a producer of `kind` names (its engine "<kind>_rules", a whole number); 0
+    when it names none."""
+    v = str(((producer or {}).get("engines") or {}).get("%s_rules" % kind) or "")
+    return int(v) if re.match(r"[0-9]{1,9}\Z", v) else 0
 
 
 def _check_kind(kind):
@@ -312,12 +342,14 @@ def record(db, doc):
     kind, producer = made
     key = producer_key(producer)
     db.execute("INSERT INTO doc_producer(doc_id, producer_key) VALUES (?, ?)", (doc.doc_id, key))
+    from hayfind import mentions
+    mentions.converted(db, doc.doc_id)                  # a text at last: the next run looks for the files it mentions
     if (str(C.HOME), key) not in _NOTED:
         _NOTED.add((str(C.HOME), key))                  # tried once: check() notes it at the next run if this fails
         try:
             note(kind, producer, index=db)
         except Exception as e:                          # noqa: BLE001  (the store never stops a collect)
-            C.log_event("producer-note-failed", source_kind=kind, error="%s: %s" % (type(e).__name__, str(e)[:200]))
+            C.log_event("producer-note-failed", source_kind=kind, error=C.error_text(e)[:240])
     return key
 
 # ------------------------------------------------------------------ the store
@@ -344,6 +376,12 @@ def open_store(readonly=False):
     con.execute("PRAGMA busy_timeout=30000")
     con.execute("PRAGMA journal_mode=WAL")
     con.executescript(DDL)
+    if "content_hash" not in {r[1] for r in con.execute("PRAGMA table_info(rederive_queue)")}:     # a 0.1.6 store
+        try:
+            con.execute("ALTER TABLE rederive_queue ADD COLUMN content_hash TEXT")
+        except sqlite3.OperationalError as e:           # another process was first
+            if "duplicate column" not in str(e):
+                raise
     con.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?)", (SCHEMA_VERSION,))
     con.commit()
     return con
@@ -355,8 +393,9 @@ def _store(con):
 
 def note(kind, producer, index=None, con=None):
     """A producer seen making `kind`'s text: registered in `producers`, and made the kind's current one. The first
-    producer of a kind just becomes current. A different one moves producer_current (move()). Returns "first",
-    "same" or "moved". index: an open index connection to read doc_producer from (else one is opened read-only)."""
+    producer of a kind just becomes current; when it names rules of hayfind's, it queues the documents older rules
+    read (_queue_older()). A different one moves producer_current (move()). Returns "first", "same" or "moved".
+    index: an open index connection to read doc_producer from (else one is opened read-only)."""
     _check_kind(kind)
     producer = normal_producer(producer)
     key = producer_key(producer)
@@ -368,7 +407,7 @@ def note(kind, producer, index=None, con=None):
             row = con.execute("SELECT producer_key FROM producer_current WHERE source_kind=?", (kind,)).fetchone()
             if row is None:
                 con.execute("INSERT INTO producer_current(source_kind, producer_key) VALUES (?, ?)", (kind, key))
-                result, n = "first", 0
+                result, n = "first", _queue_older(con, kind, key, index)
             elif row[0] == key:
                 result, n = "same", 0
             else:
@@ -390,26 +429,80 @@ def move(con, kind, new_key, index=None):
     indexed text has a body (made by a producer nobody recorded: before rows were kept, as in an index migrated from
     version 1, or while the tool's version couldn't be read; from_key "unknown"). A failed conversion has no row and
     no body, so it isn't queued. A key that already has a verdict (a version that comes back) gives the documents it
-    queues that verdict at once: released or skipped, never left waiting for a sample it won't take. Returns how
-    many were queued."""
+    queues that verdict at once (_outcome): released or skipped, never left waiting for a sample it won't take.
+    Returns how many were queued."""
     con.execute("INSERT INTO producer_current(source_kind, producer_key) VALUES (?, ?) "
                 "ON CONFLICT(source_kind) DO UPDATE SET producer_key=excluded.producer_key", (kind, new_key))
-    old = [k for (k,) in con.execute("SELECT producer_key FROM producers WHERE source_kind=? AND producer_key!=?",
-                                     (kind, new_key))]
     con.execute("DELETE FROM rederive_queue WHERE source_kind=?", (kind,))
     con.execute("DELETE FROM rederive_sample WHERE source_kind=?", (kind,))
+    con.execute("UPDATE derived_text SET stale=1 WHERE producer_key IN (SELECT producer_key FROM producers WHERE "
+                "source_kind=? AND producer_key!=?)", (kind, new_key))
+    return _enqueue(con, kind, new_key, _others(con, kind, new_key, index), index)
+
+
+def _others(con, kind, key, index):
+    """[(doc_id, from_key)]: the kind's documents whose text another producer than `key` made (their doc_producer row
+    names it), and those of _unattributed()."""
+    old = [k for (k,) in con.execute("SELECT producer_key FROM producers WHERE source_kind=? AND producer_key!=?",
+                                     (kind, key))]
     rows = []
-    if old:
-        ph = ",".join("?" * len(old))
-        con.execute("UPDATE derived_text SET stale=1 WHERE producer_key IN (%s)" % ph, old)
-        rows = _index_rows(index, "SELECT doc_id, producer_key FROM doc_producer WHERE producer_key IN (%s)" % ph, old)
-    rows += [(d, UNKNOWN) for d in _unattributed(kind, index)]
-    v = _verdict(con, kind, new_key)
-    state = "queued" if v is None else "released" if v[0] == "release" else "skipped"
-    now = C.now_iso()
-    con.executemany("INSERT OR IGNORE INTO rederive_queue(doc_id, source_kind, from_key, to_key, state, queued_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?)", [(d, kind, k, new_key, state, now) for d, k in rows])
-    return len(rows)
+    for i in range(0, len(old), 500):
+        part = old[i:i + 500]
+        rows += _index_rows(index, "SELECT doc_id, producer_key FROM doc_producer WHERE producer_key IN (%s)"
+                            % ",".join("?" * len(part)), part)
+    return rows + _unattributed(con, kind, index)
+
+
+def _older(con, kind, key, from_keys):
+    """Those of from_keys whose producer names an older version of hayfind's rules than `key`'s does, or none
+    (UNKNOWN and a key the store doesn't hold among them). Empty when `key` names no rules."""
+    made = {k: rules_of(kind, json.loads(p)) for k, p in con.execute(
+        "SELECT producer_key, producer FROM producers WHERE source_kind=?", (kind,))}
+    now = made.get(key, 0)
+    return {k for k in from_keys if made.get(k, 0) < now}
+
+
+def _enqueue(con, kind, key, rows, index=None):
+    """Queue (doc_id, from_key) rows for `key`, inside the caller's transaction, in the state its verdict gives them
+    (queued without one). A document that has a row for `key` keeps it, unless that is done: then it has another
+    producer's text again (its folder was away when it was its turn, or an older hayfind read it since), and the row
+    starts anew. So does a skipped one whose content changed since it was queued (an older hayfind indexed the change):
+    what kept it out was said of another text. Returns how many were queued."""
+    v = _verdict(con, kind, key)
+    older = _older(con, kind, key, {k for _, k in rows})
+    ids, has = [d for d, _ in rows], {}
+    for i in range(0, len(ids), 500):
+        part = ids[i:i + 500]
+        has.update(_index_rows(index, "SELECT doc_id, content_hash FROM documents WHERE doc_id IN (%s)"
+                               % ",".join("?" * len(part)), part))
+    now, before = C.now_iso(), con.total_changes
+    con.executemany("INSERT INTO rederive_queue(doc_id, source_kind, from_key, to_key, state, queued_at, "
+                    "content_hash) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(doc_id, to_key) DO UPDATE SET "
+                    "from_key=excluded.from_key, state=excluded.state, queued_at=excluded.queued_at, tries=0, "
+                    "content_hash=excluded.content_hash WHERE state='done' OR (state='skipped' AND "
+                    "content_hash != excluded.content_hash)",
+                    [(d, kind, k, key, "queued" if v is None else _outcome(v, k in older), now, has.get(d))
+                     for d, k in rows])
+    return con.total_changes - before
+
+
+def _outcome(v, older):
+    """A queued document's state once its producer has a verdict (_verdict): for a document older rules of hayfind's
+    read, released unless the sample stops those; for any other, released when the verdict releases; else skipped."""
+    return "released" if (not v[2] if older else v[0] == "release") else "skipped"
+
+
+def _queue_older(con, kind, key, index=None):
+    """The kind's documents that older rules of hayfind's read and that aren't in the queue for `key` are put into it,
+    inside the caller's transaction: at a kind's first producer, and at every check() (text stored while a version
+    couldn't be read, or by a hayfind that knew no such rules). Nothing for a producer that names no rules. Returns
+    how many."""
+    row = con.execute("SELECT producer FROM producers WHERE producer_key=?", (key,)).fetchone()
+    if row is None or not rules_of(kind, json.loads(row[0])):
+        return 0
+    rows = _others(con, kind, key, index)
+    older = _older(con, kind, key, {k for _, k in rows})
+    return _enqueue(con, kind, key, [(d, k) for d, k in rows if k in older], index)
 
 
 def _index_rows(index, sql, args=()):
@@ -432,10 +525,11 @@ def _index_rows(index, sql, args=()):
             index.close()
 
 
-def _unattributed(kind, index):
-    """The kind's documents (its module's documents_of) that no doc_producer row names and whose indexed text has a
-    body (a chunk holds more than its header line): text some producer made. A failed conversion is stored as its
-    header alone, so it isn't one."""
+def _unattributed(con, kind, index):
+    """[(doc_id, from_key)]: the kind's documents (its module's documents_of) whose producer the store doesn't know and
+    whose indexed text has a body (a chunk holds more than its header line): text some producer made. No doc_producer
+    row names them (from_key UNKNOWN), or theirs holds a key that isn't in `producers` (a store made anew beside an
+    index that was there). A failed conversion is stored as its header alone, so it isn't one."""
     mod = REDERIVERS.get(kind)
     fn = getattr(importlib.import_module(mod), "documents_of", None) if mod else None
     if fn is None:
@@ -450,18 +544,18 @@ def _unattributed(kind, index):
         docs = fn(index, kind)
         if not docs:
             return []
-        named = set()
+        known, by = {k for (k,) in con.execute("SELECT producer_key FROM producers")}, {}
         for i in range(0, len(docs), 500):
             part = docs[i:i + 500]
-            named.update(d for (d,) in index.execute("SELECT DISTINCT doc_id FROM doc_producer WHERE doc_id IN (%s)"
-                                                     % ",".join("?" * len(part)), part))
-        rest = sorted(d for d in docs if d not in named)
+            by.update(index.execute("SELECT doc_id, producer_key FROM doc_producer WHERE doc_id IN (%s)"
+                                    % ",".join("?" * len(part)), part).fetchall())
+        rest = sorted(d for d in docs if by.get(d) not in known)
         body = set()
         for i in range(0, len(rest), 500):
             part = rest[i:i + 500]
             body.update(d for (d,) in index.execute("SELECT DISTINCT doc_id FROM chunks WHERE doc_id IN (%s) AND "
                                                     "instr(text, char(10)) > 0" % ",".join("?" * len(part)), part))
-        return [d for d in rest if d in body]
+        return [(d, by.get(d, UNKNOWN)) for d in rest if d in body]
     except sqlite3.OperationalError as e:
         if "no such table" in str(e):
             return []
@@ -610,6 +704,19 @@ def unsee(con, paths):
     con.executemany("DELETE FROM seen_paths WHERE path=?", [(C.nfc(str(p)),) for p in paths])
 
 
+def drop(con, paths, docs):
+    """Everything kept of files (by path) and documents (by doc_id) that hayfind took out: for hayfind.removal. How many
+    rows went."""
+    with con:
+        n = con.total_changes
+        unsee(con, paths)
+        for d in docs:
+            con.execute("DELETE FROM rederive_queue WHERE doc_id=?", (d,))
+            con.execute("DELETE FROM rederive_sample WHERE doc_id=?", (d,))
+    forget(con)
+    return con.total_changes - n
+
+
 def forget(con=None):
     """1.4's forgetting: derived text whose source_sha256 no seen_paths row points to is deleted, so nothing derived
     outlives its source. Run at every collect. Returns how many rows went."""
@@ -638,7 +745,8 @@ def say(text):
 
 def check(con=None, index=None, out=say):
     """Read each installed producer's version now (once each) and note it, so a new version is seen even when no
-    file changed; then prune the queue and forget orphaned text. Returns {kind: "first"|"same"|"moved"}."""
+    file changed; prune the queue; queue what older rules of hayfind's read and the queue doesn't hold (_queue_older);
+    then forget orphaned text. Returns {kind: "first"|"same"|"moved"}."""
     con, own = _store(con)
     res = {}
     try:
@@ -651,6 +759,11 @@ def check(con=None, index=None, out=say):
             for kind, producer in sorted(producers.items()):
                 res[kind] = note(kind, producer, index=index, con=con)
         prune(con, index)
+        for kind in sorted(k for k, r in res.items() if r == "same"):
+            with con:                                    # after prune(): what that marked done can be queued again
+                n = _queue_older(con, kind, current(con, kind)[0], index)
+            if n:
+                C.log_event("rederive-older-rules", source_kind=kind, queued=n)
         forget(con)
     finally:
         if own:
@@ -724,25 +837,26 @@ class _Staging(object):
             self.dir = C.P.staging / ("rederive-%s-%d-%s" % (_stamp(), os.getpid(), uuid.uuid4().hex[:12]))
             SF.make(self.dir, C.HOME, exclusive=True)   # staging/ and this run's own folder (new), each 0700
         except BaseException:
-            os.close(self.lock)
+            L._unlock(self.lock)
             raise
         return self.dir
 
     def __exit__(self, *a):
+        from hayfind import collect as L
         shutil.rmtree(str(self.dir), ignore_errors=True)
-        os.close(self.lock)
+        L._unlock(self.lock)
 
 
 def _make_one(fn, kind, doc_id, staging):
     """One document made again with the producer installed now: ("made", Doc, producer_key); ("failed", Doc, None)
-    when its converter failed; ("unnamed", Doc, None) when its text was made but the run can't name the producer (its
-    version couldn't be read); ("gone", None, None) when its original is gone or the reader wouldn't read it any
-    more; ("unavailable", None, None) when it is there but can't be read now. The caller take()s the hand-over."""
+    when its converter failed (a Doc with some text all the same is a mail whose HTML body took too long);
+    ("unnamed", Doc, None) when its text was made but the run can't name the producer (its version couldn't be read);
+    ("gone", None, None) when its original is gone or the reader wouldn't read it any more; ("unavailable", None, why)
+    when it is there but can't be read now. The caller take()s the hand-over."""
     try:
         doc = fn(doc_id, staging)
-    except Unavailable as e:
-        C.log_event("rederive-unavailable", source_kind=kind, error=str(e)[:200])
-        return "unavailable", None, None
+    except Unavailable as e:                             # the caller logs how many: there can be thousands
+        return "unavailable", None, str(e)[:200]
     if doc is None:
         return "gone", None, None
     made = peek(doc.doc_id, doc.content_hash)
@@ -756,14 +870,17 @@ def _make_one(fn, kind, doc_id, staging):
 def _walk(kind, key, order, staging, n):
     """Documents of `order` made again, in order, until n are made: one whose conversion fails, one the run can't
     name and one that can't be read now don't count, and the walk goes on to the next, up to SAMPLE_WALK * n tries
-    or n failed conversions. {"made": [(doc_id, Doc)], "failed": [doc_id], "gone": [doc_id], "skipped": [doc_id]
+    or n failed conversions. One that can't be read now is no try either: on a Mac whose files are mostly in iCloud
+    alone, the walk would else end at the same ones every time. A mail made without its HTML body, which took too
+    long, says little about the new text: it is skipped, unless the walk makes nothing else (or such mail would be
+    read again at every gate). {"made": [(doc_id, Doc)], "failed": [doc_id], "gone": [doc_id], "skipped": [doc_id]
     (can't be read or named now), "moved": bool}; moved: a document came back made by another producer than `key`
     (then nothing is made)."""
     fn = _rederiver(kind)
     if fn is None:
         raise RuntimeError("no re-deriver for %s" % kind)
     got = {"made": [], "failed": [], "gone": [], "skipped": [], "moved": False}
-    tried = 0
+    tried, slow = 0, []
     for d in order:
         if len(got["made"]) >= n or len(got["failed"]) >= n or tried >= SAMPLE_WALK * n:
             break
@@ -771,20 +888,28 @@ def _walk(kind, key, order, staging, n):
         if st == "gone":
             got["gone"].append(d)
             continue
+        if st == "unavailable":
+            got["skipped"].append(d)
+            continue
         tried += 1
         if st == "made" and pk == key:
             got["made"].append((d, doc))
             continue
-        if doc is not None:
-            take(doc.doc_id, doc.content_hash)
+        take(doc.doc_id, doc.content_hash)
         if st == "made":
             for _, m in got["made"]:
                 take(m.doc_id, m.content_hash)
             return dict(got, made=[], moved=True)
-        if st == "failed":
+        if st == "failed" and not _body([ch.text for ch in doc.chunks]).strip():
             got["failed"].append(d)
+        elif st == "failed":
+            slow.append((d, doc))
         else:
             got["skipped"].append(d)
+    if got["made"]:
+        got["skipped"] += [d for d, _ in slow]
+    else:
+        got["made"] = slow[:n]
     return got
 
 
@@ -794,9 +919,10 @@ def sample(kind=None, n=SAMPLE_N, con=None, out=say):
     stable spread, walking on past any that can't be made now (_walk). A document whose conversion fails goes into
     the side table as failed, and the next sample of that version tries it once more (the only thing a sample does
     once taken), so one failed run never decides alone; one that can't be read at that second try is dropped from
-    the sample, so it never holds the decision up. Nothing is sampled for a kind whose installed producer isn't
-    its current one (check() moves it first). Reads the originals (/usr/bin/python3), under collect's lock: while
-    collect runs, nothing is done. Returns {kind: documents made}."""
+    the sample, so it never holds the decision up. One the secret scan refuses stays in the sample without a vote
+    (REFUSED), so a kind it refuses whole is decided too, and not sampled again at every gate. Nothing is sampled for a
+    kind whose installed producer isn't its current one (check() moves it first). Reads the originals
+    (/usr/bin/python3), under collect's lock: while collect runs, nothing is done. Returns {kind: documents made}."""
     from hayfind import collect as L
     from hayfind import redact as X
     con, own = _store(con)
@@ -814,7 +940,8 @@ def sample(kind=None, n=SAMPLE_N, con=None, out=say):
             if con.execute("SELECT 1 FROM rederive_sample WHERE to_key=? LIMIT 1", (key,)).fetchone():
                 live_ = set(live)
                 again = [d for (d,) in con.execute("SELECT doc_id FROM rederive_sample WHERE to_key=? AND "
-                                                   "chunks='null' AND tries<? ORDER BY doc_id", (key, SAMPLE_TRIES))
+                                                   "chunks='null' AND tries BETWEEN 0 AND ? ORDER BY doc_id",
+                                                   (key, SAMPLE_TRIES - 1))
                          if d in live_]
                 if again:
                     todo.append((k, key, again, len(again), True))
@@ -848,20 +975,23 @@ def sample(kind=None, n=SAMPLE_N, con=None, out=say):
                                         "made_at, tries) VALUES (?, ?, ?, ?, ?, 0)",
                                         [(k, key, d, json.dumps(by_id[d], ensure_ascii=False), now)
                                          for d, _ in got["made"] if d in by_id])
+                        refused = [d for d, _ in got["made"] if d not in by_id]
+                        con.executemany("INSERT OR REPLACE INTO rederive_sample(source_kind, to_key, doc_id, chunks, "
+                                        "made_at, tries) VALUES (?, ?, ?, 'null', ?, ?)",
+                                        [(k, key, d, now, REFUSED) for d in refused])
                         con.executemany("INSERT INTO rederive_sample(source_kind, to_key, doc_id, chunks, made_at, "
                                         "tries) VALUES (?, ?, ?, 'null', ?, 1) ON CONFLICT(to_key, doc_id) DO UPDATE "
                                         "SET chunks='null', tries=tries+1, made_at=excluded.made_at",
                                         [(k, key, d, now) for d in got["failed"]])
                         con.executemany("UPDATE rederive_queue SET state='done' WHERE doc_id=? AND to_key=?",
                                         [(d, key) for d in got["gone"]])
-                        # gone, or (tried again) not readable now or held back by the secret scan: its one failure
-                        # stops holding the decision up
-                        dropped = got["skipped"] + [d for d, _ in got["made"] if d not in by_id] if again else []
+                        # gone, or (tried again) not readable now: its one failure stops holding the decision up
+                        dropped = got["skipped"] if again else []
                         con.executemany("DELETE FROM rederive_sample WHERE doc_id=? AND to_key=?",
                                         [(d, key) for d in got["gone"] + dropped])
                     res[k] = len(by_id)
                     C.log_event("rederive-sampled", source_kind=k, n=len(by_id), failed=len(got["failed"]),
-                                unreadable=len(got["skipped"]), gone=len(got["gone"]))
+                                unreadable=len(got["skipped"]), gone=len(got["gone"]), refused=len(refused))
                     out("derived: %s: %d documents re-derived into the sample%s" % (
                         k, len(by_id), ", %d failed to convert" % len(got["failed"]) if got["failed"] else ""))
         except L.AlreadyRunning:
@@ -873,14 +1003,71 @@ def sample(kind=None, n=SAMPLE_N, con=None, out=say):
 
 
 def _verdict(con, kind, key):
-    row = con.execute("SELECT verdict, reason FROM rederive_verdict WHERE source_kind=? AND to_key=?",
+    """(verdict, reason, stop) of a kind's producer, None without one. stop: whether the documents older rules of
+    hayfind's read keep their text too (vote())."""
+    row = con.execute("SELECT verdict, reason, score FROM rederive_verdict WHERE source_kind=? AND to_key=?",
                       (kind, key)).fetchone()
-    return row
+    return row and (row[0], row[1], bool(json.loads(row[2]).get("stop", row[1] == "worse")))
 
 
 def _body(chunks):
     """A document's text without its chunks' header lines (every chunk starts with one)."""
     return "\n".join(t.split("\n", 1)[1] if "\n" in t else "" for t in chunks)
+
+
+def lost_text(old, new, kind=None):
+    """True when a document's new chunk texts hold under SAMPLE_UNDERREAD of the readable characters its old ones have,
+    both as common.pdf_clean leaves them (so joined Thai or composed letters lose nothing), without spaces and what
+    garbled_chars counts. A letter the old text has fewer of counts as its UTF-8 bytes from there on: read in a wrong
+    charset it was up to that many characters, and the right text isn't the poorer one for being shorter.
+    A mail's body, what follows its first empty line, is also measured alone: its From, To and Subject can be longer."""
+    old, new = _body(old), _body(new)
+    return _lost(old, new) or (kind == "eml" and _lost(old.partition("\n\n")[2], new.partition("\n\n")[2]))
+
+
+def _lost(old, new):
+    from hayfind import replay as RP
+    old, new = Counter(C.pdf_clean(old)), Counter(C.pdf_clean(new))
+    readable = lambda ch: not ch.isspace() and not RP.garbled_chars(ch)          # noqa: E731
+    had = sum(n for ch, n in old.items() if readable(ch))
+    kept = sum(min(n, old[ch]) + max(0, n - old[ch]) * len(ch.encode("utf-8")) for ch, n in new.items() if readable(ch))
+    return kept < RP.SAMPLE_UNDERREAD * had
+
+
+def _uncut(old, new):
+    """`new` without a last character that is broken, when `old` was misread: the two share under half the letters
+    beyond ASCII that either has. A text cut inside its last letter shows that only once it is read right, and is
+    no worse for it."""
+    from hayfind import replay as RP
+    text = new.rstrip()
+    if not text or not RP.garbled_chars(text[-1]):
+        return new
+    had, has = (Counter(ch for ch in x if ord(ch) > 127 and ch.isalpha()) for x in (old, text))
+    most = max(sum(had.values()), sum(has.values()))
+    return text[:-1] if sum((had & has).values()) * 2 < most else new
+
+
+def vote(old, new, kind=None):
+    """{"docs_better", "docs_worse", "stop"}: how many documents in both (doc_id -> chunk texts) got better and worse,
+    each counted alone. Worse: it lost text (lost_text), is newly flagged garbled_text, or its garbled share rose by
+    more than GARBLED_EPS, one broken character at the end of a text misread before aside (_uncut); better: the reverse
+    of any. One that is flagged garbled_text before and after has no vote.
+    stop: more got worse than better, and not one document alone, unless the sample holds no other."""
+    from hayfind import replay as RP
+    docs = set(old) & set(new)
+    better = worse = 0
+    for d in docs:
+        o, n = (C.pdf_clean(_body(x[d])) for x in (old, new))
+        o, n = RP.text_quality(o), RP.text_quality(_uncut(o, n))
+        was, now = ("garbled_text" in q["flags"] for q in (o, n))
+        if was and now:
+            continue
+        rose = n["garbled"] / float(n["chars"] or 1) - o["garbled"] / float(o["chars"] or 1)
+        if now or rose > GARBLED_EPS or lost_text(old[d], new[d], kind):
+            worse += 1
+        elif was or rose < -GARBLED_EPS or lost_text(new[d], old[d], kind):
+            better += 1
+    return {"docs_better": better, "docs_worse": worse, "stop": worse > better and (worse > 1 or len(docs) == 1)}
 
 
 def _has_text(chunks):
@@ -889,17 +1076,23 @@ def _has_text(chunks):
     return "no_text_layer" not in RP.text_quality(_body(chunks))["flags"]
 
 
-def score(old, new, ranker=None, index=None):
+def score(old, new, ranker=None, index=None, own=False):
     """Old text against new for the documents in both: {"n", "flags_old", "flags_new", "garbled_old", "garbled_new",
     "chars_old", "chars_new", "rank", "flagged", "errors", "failed"} (rank: replay.rank_summary of the ranker's rows,
-    or None without a ranker; errors and failed are decide()'s). old and new: doc_id -> the document's chunk texts."""
+    or None without a ranker; errors and failed are decide()'s). old and new: doc_id -> the document's chunk texts,
+    compared as common.pdf_clean leaves them, so a text that is only composed (NFC) isn't one that lost characters.
+    own: hayfind's own reading of the bytes made them (OWN_TOOL), so only their garbled characters are flagged: a
+    letter read in the wrong charset is up to three characters, so the right text is the shorter one."""
     from hayfind import replay as RP
     docs = sorted(set(old) & set(new))
     s = {"n": len(docs), "flags_old": 0, "flags_new": 0, "chars_old": 0, "chars_new": 0, "garbled_old": 0.0,
          "garbled_new": 0.0, "rank": None, "flagged": {}, "errors": 0, "failed": 0}
     g_old = g_new = 0
     for d in docs:
-        qo, qn = RP.compare_texts(_body(old[d]), _body(new[d]))
+        qo, qn = RP.compare_texts(C.pdf_clean(_body(old[d])), C.pdf_clean(_body(new[d])))
+        if own:
+            for q in (qo, qn):
+                q["flags"] = [f for f in q["flags"] if f == "garbled_text"]
         s["flags_old"] += len(qo["flags"])
         s["flags_new"] += len(qn["flags"])
         for f in qn["flags"]:
@@ -954,11 +1147,19 @@ def _wait(con, kind, key, why, out):
 def decide(kind=None, ranker=None, con=None, out=say):
     """Score each kind's sample and decide: release the full re-derive (its queue rows become released) or skip the
     version for that kind (they become skipped, the verdict is logged once, and a worse one is told to the owner
-    once). The side table is emptied either way. A conversion error is a sampled document whose indexed text has a
-    text layer and that failed to convert in SAMPLE_TRIES sample runs; one that failed in fewer makes the kind wait
-    for the next sample (_wait), as does, without a ranker, a sampled document a logged search with a query vector
-    found (decide --rank compares its ranks). Returns {kind: (verdict, reason)}, or ("wait", why) for a kind that
-    waits."""
+    once). The side table is emptied either way.
+
+    The documents that older rules of hayfind's read are judged one by one (vote()): they are released unless more of
+    them got worse than better. No rank and no failed conversion counts against them (apply() keeps the text of the
+    document it can't convert), so they wait for neither.
+
+    The others differ by their tool alone and are judged as a whole (judge()). A conversion error is a sampled one
+    whose indexed text has a text layer and that failed to convert in SAMPLE_TRIES sample runs; one that failed in
+    fewer makes the kind wait for the next sample (_wait), as does, without a ranker, a sampled one a logged search
+    with a query vector found (decide --rank compares its ranks). Their verdict is the kind's; where the sample has
+    none, it is what the vote says, and one that stops the older ones stops these too.
+
+    Returns {kind: (verdict, reason)}, or ("wait", why) for a kind that waits."""
     con, own = _store(con)
     res = {}
     try:
@@ -977,67 +1178,103 @@ def decide(kind=None, ranker=None, con=None, out=say):
                                     % ",".join("?" * len(rows)), sorted(d for d, _, _ in rows)):
                 old.setdefault(d, []).append(t)
             new = {d: c for d, c, _ in rows if c is not None}
-            errors = {d: t for d, c, t in rows if c is None and _has_text(old.get(d, []))}
+            froms = dict(con.execute("SELECT doc_id, from_key FROM rederive_queue WHERE source_kind=? AND to_key=? "
+                                     "AND state='queued'", (k, key)))
+            older = _older(con, k, key, set(froms.values()))
+            tool = {d for d, _, _ in rows if froms.get(d) not in older}
+            errors = {d: t for d, c, t in rows if c is None and t != REFUSED and d in tool
+                      and _has_text(old.get(d, []))}
             if any(t < SAMPLE_TRIES for t in errors.values()):
                 res[k] = _wait(con, k, key, "conversion", out)
                 continue
-            if ranker is None and set(new) & _found()[1]:
+            if ranker is None and set(new) & tool & _found()[1] and _ranks_compared():
                 res[k] = _wait(con, k, key, "ranks", out)
                 continue
-            idx = C.open_index(readonly=True) if ranker is not None else None
+            both = {d: c for d, c in new.items() if d in old}
+            by_tool = {d: c for d, c in both.items() if d in tool}
+            by_rules = {d: c for d, c in both.items() if d not in tool}
+            idx = C.open_index(readonly=True) if ranker is not None and tool else None
             try:
-                s = score({d: old[d] for d in new if d in old}, new, ranker, idx)
+                s = score(old, by_tool if tool else both, ranker if tool else None, idx, _own(producer))
             finally:
                 if idx is not None:
                     idx.close()
             s["errors"] = len(errors)
-            s["failed"] = len(rows) - len(new)
-            verdict, reason = judge(s)
+            s["failed"] = sum(1 for _, c, t in rows if c is None and t != REFUSED)
+            s.update(vote(old, by_rules or both, k))
+            stopped = s["stop"] and (by_rules or not tool)
+            if stopped:
+                verdict, reason = "skip", "worse"
+            elif tool:
+                verdict, reason = judge(s)
+            else:
+                verdict, reason = ("release", "better") if s["docs_better"] > s["docs_worse"] else ("skip", "same")
             with con:
                 con.execute("INSERT INTO rederive_verdict(source_kind, to_key, verdict, reason, score, at) "
                             "VALUES (?, ?, ?, ?, ?, ?)", (k, key, verdict, reason, json.dumps(s, sort_keys=True),
                                                           C.now_iso()))
-                con.execute("UPDATE rederive_queue SET state=? WHERE source_kind=? AND to_key=? AND state='queued'",
-                            ("released" if verdict == "release" else "skipped", k, key))
+                released = 0
+                for f in sorted(set(froms.values())):
+                    state = _outcome((verdict, reason, s["stop"]), f in older)
+                    n = con.execute("UPDATE rederive_queue SET state=? WHERE source_kind=? AND to_key=? AND from_key=? "
+                                    "AND state='queued'", (state, k, key, f)).rowcount
+                    released += n if state == "released" and verdict != "release" else 0
                 con.execute("DELETE FROM rederive_sample WHERE to_key=?", (key,))
             res[k] = (verdict, reason)
-            _told(k, key, producer, verdict, reason, s, out)
+            _told(k, key, producer, verdict, reason, s, out, released, len(by_rules) if stopped else 0)
     finally:
         if own:
             con.close()
     return res
 
 
-def _told(kind, key, producer, verdict, reason, s, out):
+def _told(kind, key, producer, verdict, reason, s, out, by_rules=0, voted=0):
     """The verdict in the event log (once: the verdict row is written once per kind and producer), and for a worse
-    one an alert to the owner with counts only."""
+    one an alert to the owner with counts only. by_rules: how many documents a skipped version releases all the same,
+    because older rules of hayfind's read them. voted: how many sampled documents of older rules the version was
+    stopped by, 0 when it wasn't by them."""
     tool = (producer or {}).get("tool")
     version = (producer or {}).get("tool_version")
     rank = s.get("rank") or {}
     C.log_event("rederive-" + ("released" if verdict == "release" else "skipped"), source_kind=kind, reason=reason,
                 tool=tool, version=version, key=key[:12], n=s["n"], flags_old=s["flags_old"],
                 flags_new=s["flags_new"], garbled_old=s["garbled_old"], garbled_new=s["garbled_new"],
-                errors=s.get("errors", 0), rank=rank or None)
+                errors=s.get("errors", 0), rank=rank or None, older_rules=by_rules,
+                docs_better=s.get("docs_better", 0), docs_worse=s.get("docs_worse", 0))
     errors = ", %d failed to convert" % s["errors"] if s.get("errors") else ""
     out("derived: %s %s (%s): %d sampled%s, flags %d -> %d, garbled %.4f -> %.4f%s" % (
         kind, "released" if verdict == "release" else "skipped", reason, s["n"], errors, s["flags_old"],
         s["flags_new"], s["garbled_old"], s["garbled_new"],
         ", ranks better %d, same %d, worse %d" % (rank["better"], rank["same"], rank["worse"]) if rank.get("n") else ""))
+    if by_rules:
+        out("derived: %s: %d read by older rules of hayfind released" % (kind, by_rules))
     if verdict == "skip" and reason == "worse":
         try:
             from hayfind import notify
-            notify.alert("rederive-skipped-%s" % kind, "%s text from %s %s is worse; not re-derived" % (
-                kind, tool or "the new producer", version or ""),
+            notify.alert("rederive-skipped-%s" % kind, "%s text from %s is worse; not re-derived" % (
+                kind, " ".join(v for v in (tool or "the new producer", version) if v)),
+                RULES_WORSE % (voted, kind, s["docs_worse"], s["docs_better"]) if voted else
                 "derived: a sample of %d %s documents made again by the producer installed now scored worse than "
                 "their indexed text (%sflags %d -> %d, garbled share %.4f -> %.4f%s), so the indexed text was kept "
-                "and this version is skipped for %s. Documents that change are still converted by it.\nLog: %s" % (
+                "and this version is skipped for %s. Documents that change are still converted by it.%s\nLog: %s" % (
                     s["n"], kind, "%d failed to convert twice; " % s["errors"] if s.get("errors") else "",
                     s["flags_old"], s["flags_new"], s["garbled_old"], s["garbled_new"],
                     "; found documents ranked better %d, same %d, worse %d" % (rank["better"], rank["same"],
                                                                              rank["worse"]) if rank.get("n") else "",
-                    kind, C.P.logs / ("events-%s.jsonl" % datetime.now(C.ZONE).strftime("%Y-%m"))))
+                    kind, " " + OLDER_ANYWAY % by_rules if by_rules else "",
+                    C.P.logs / ("events-%s.jsonl" % datetime.now(C.ZONE).strftime("%Y-%m"))))
         except Exception as e:                          # an alert that can't go out never stops the gate
-            C.log_event("alert-failed", alert="rederive-skipped-%s" % kind, error=repr(e)[:200])
+            C.log_event("alert-failed", alert="rederive-skipped-%s" % kind, error=C.error_text(e)[:200])
+
+
+def _ranks_compared():
+    """False when the profile runs no embedder (the exact tier): no `decide --rank` will come to compare ranks."""
+    from hayfind import models
+    return bool(models.MAIN)
+
+
+def _own(producer):
+    return (producer or {}).get("tool") == OWN_TOOL
 
 
 def gate(kind=None, n=SAMPLE_N, ranker=None, out=say):
@@ -1048,41 +1285,61 @@ def gate(kind=None, n=SAMPLE_N, ranker=None, out=say):
 # ------------------------------------------------------------------ the full re-derive
 
 
-def _lost_text(db, doc_id, doc):
-    """True when a document made again has no text layer where its indexed text has one: storing it would lose
-    text the index holds."""
-    from hayfind import replay as RP
-    new = RP.text_quality(_body([ch.text for ch in doc.chunks]))
-    return "no_text_layer" in new["flags"] and _has_text(
+def _lost_text(db, doc_id, doc, kind):
+    """lost_text() of a document made again against its indexed text."""
+    return lost_text([t for (t,) in db.execute("SELECT text FROM chunks WHERE doc_id=? ORDER BY seq", (doc_id,))],
+                     [ch.text for ch in doc.chunks], kind)
+
+
+def _lost_lines(db, doc_id, doc):
+    """True when a mail made again without its HTML body, which took too long, has fewer lines than its indexed text:
+    that one had the body. (Lines, not characters: a wrong charset gives more of those.)"""
+    lines = lambda chunks: sum(1 for ln in _body(chunks).split("\n") if ln.strip())     # noqa: E731
+    return lines([ch.text for ch in doc.chunks]) < lines(
         [t for (t,) in db.execute("SELECT text FROM chunks WHERE doc_id=? ORDER BY seq", (doc_id,))])
 
 
-def apply(limit=None, deadline=None, out=say):
+def _on_term(gone):
+    """SIGTERM asks apply() to stop: it goes into `gone`, and the loop ends after the document in hand. The handler
+    there was, or None off the main thread."""
+    try:
+        return signal.signal(signal.SIGTERM, lambda signum, frame: gone.append(signum))
+    except ValueError:
+        return None
+
+
+def apply(limit=None, minutes=None, out=say):
     """The full re-derive of the released documents (the heavy window): each is made again with the current producer,
     goes through the secret scan and is stored with collect.replace_doc, whose savepoint deletes the old chunks only
     as the new ones go in; its queue row is then done. A document whose original is gone is done too (the next collect
-    deletes it). A document whose conversion fails, or whose new text has no text layer where its indexed text has
-    one, is never stored: its chunks, full-text rows and producer row stay as they are, it stays released for the
-    next run, and after APPLY_TRIES runs it is skipped (logged with counts only). A kind whose installed producer
-    isn't the released one (it moved again, or its version can't be read now) waits for a later run. Stops between
-    documents once the deadline passes. Reads the originals and writes the index, under collect's lock
-    (/usr/bin/python3). Returns {"done", "changed", "failed", "left"}."""
+    deletes it). A document whose conversion fails, or whose new text lost much of its indexed text (lost_text), is
+    never stored: its chunks, full-text rows and producer row stay as they are. One that lost text is skipped at once,
+    one that failed after APPLY_TRIES runs (both logged with counts only). One that can't be read now (in iCloud alone,
+    say) stays released however often. A document that left the index since it was queued is never stored, and one the
+    secret scan refuses is skipped. A kind whose installed producer isn't the released one (it moved again, or its
+    version can't be read now) waits for a later run.
+
+    Stops between documents: on a SIGTERM (the job's watcher), with `minutes` once they have passed since it started (common.step_deadline), however many
+    documents there were; without them after `limit` documents, not counting those that are gone or can't be
+    read now. The next document is always of the kind that had the least time in this run, so no kind waits for another
+    to finish. Reads the originals and writes the index, under collect's lock (/usr/bin/python3). Returns {"done",
+    "changed", "failed", "left"}."""
     from hayfind import collect as L
     from hayfind import redact as X
+    deadline = C.step_deadline(minutes)
     res = {"done": 0, "changed": 0, "failed": 0, "left": 0}
+    gone = []
+    before = _on_term(gone)
     con = open_store()
     try:
         prune(con)
-        todo = []
-        for k in kinds(con):
-            key, _ = current(con, k)
-            todo += [(k, key, d) for d in queued(con, k, "released")]
-        if limit:
-            todo = todo[:limit]
+        todo = {k: queued(con, k, "released")[::-1] for k in kinds(con)}         # each popped from its end
+        todo = {k: ds for k, ds in todo.items() if ds}
         if not todo:
             return res
         installed = _installed()
         failures = []                                    # [(doc_id, to_key)] not stored this run
+        tried, unavailable, why, lost = 0, 0, None, 0
         try:
             with _Staging() as staging:
                 db = C.open_index()
@@ -1100,38 +1357,65 @@ def apply(limit=None, deadline=None, out=say):
                     if kept:
                         C.bump(db, "index_gen")          # in the same commit, so a reader's cache sees the change
                     db.commit()
-                    with con:
-                        con.executemany("UPDATE rederive_queue SET state='done' WHERE doc_id=? AND to_key=?",
-                                        [(d, key) for d, key, _ in batch])
+                    stored = {nd.doc_id for nd in kept}
+                    with con:                            # refused: not done, or check() would queue it every time
+                        con.executemany("UPDATE rederive_queue SET state=? WHERE doc_id=? AND to_key=?",
+                                        [("done" if doc is None or d in stored else "skipped", d, key)
+                                         for d, key, doc in batch])
                     res["changed"] += len(kept)
                     res["done"] += len(batch)
                     del batch[:]
-                held = set()
+                keys = {k: current(con, k)[0] for k in todo}
+                own = {k for k in todo if _own(current(con, k)[1])}
+                spent = dict.fromkeys(todo, 0.0)         # seconds each kind had in this run
+                for k in sorted(todo):
+                    if installed.get(k) != keys[k]:
+                        del todo[k]
+                        out("derived: %s's installed producer isn't the released one; its re-derive waits" % k)
+                        C.log_event("rederive-apply-held", source_kind=k)
+                k = None
                 try:
-                    for k, key, d in todo:
-                        if C.deadline_passed(deadline):
+                    while todo:
+                        now = time.monotonic()
+                        if k is not None:
+                            spent[k] += now - since
+                            if not todo.get(k):
+                                todo.pop(k, None)
+                                if not todo:
+                                    break
+                        if gone or C.deadline_passed(deadline) or (limit and deadline is None and tried >= limit):
                             break
-                        if k in held:
-                            continue
-                        if installed.get(k) != key:
-                            held.add(k)
-                            out("derived: %s's installed producer isn't the released one; its re-derive waits" % k)
-                            C.log_event("rederive-apply-held", source_kind=k)
+                        k, since = min(todo, key=lambda x: (spent[x], x)), now
+                        key, d = keys[k], todo[k].pop()
+                        if not db.execute("SELECT 1 FROM documents WHERE doc_id=?", (d,)).fetchone():
+                            batch.append((d, key, None))   # forgotten, or deleted by a collect, since prune()
                             continue
                         st, doc, pk = _make_one(_rederiver(k), k, d, staging)
                         if st == "unavailable":          # can't be read now: stays released for a later run
+                            unavailable, why = unavailable + 1, pk
                             continue
+                        tried += st != "gone"
                         if st == "gone":
                             batch.append((d, key, None))
-                        elif st == "made" and pk == key and not _lost_text(db, d, doc):
+                        elif st == "made" and pk == key and not _lost_text(db, d, doc, k):
+                            batch.append((d, key, doc))
+                        elif st == "failed" and k in own and not (_lost_lines(db, d, doc)
+                                                                  or _lost_text(db, d, doc, k)):
+                            take(doc.doc_id, doc.content_hash)     # the index has no more of it: stored as it is
+                            made_by(doc.doc_id, doc.content_hash, k, current(con, k)[1])
                             batch.append((d, key, doc))
                         else:
                             take(doc.doc_id, doc.content_hash)
                             if (st == "made" and pk != key) or st == "unnamed":
-                                held.add(k)
+                                todo.pop(k)
                                 out("derived: %s's producer changed again or can't be named; the re-derive waits" % k)
                                 C.log_event("rederive-apply-held", source_kind=k)
-                            else:                        # failed, or no text where the index has some
+                            elif st == "made":           # lost much of the indexed text, as it would again
+                                lost += 1
+                                with con:
+                                    con.execute("UPDATE rederive_queue SET state='skipped' WHERE doc_id=? AND "
+                                                "to_key=?", (d, key))
+                            else:
                                 failures.append((d, key))
                             continue
                         if len(batch) >= APPLY_BATCH:
@@ -1147,6 +1431,12 @@ def apply(limit=None, deadline=None, out=say):
         except L.AlreadyRunning:
             out("derived: collect is running; nothing re-derived")
             return res
+        if unavailable:
+            C.log_event("rederive-unavailable", n=unavailable, error=why)
+        res["failed"] = len(failures) + lost
+        if lost:
+            C.log_event("rederive-lost-text", n=lost)
+            out("derived: %d kept their indexed text and are skipped: the new one lost much of it" % lost)
         if failures:
             given_up = 0
             with con:
@@ -1154,13 +1444,14 @@ def apply(limit=None, deadline=None, out=say):
                     con.execute("UPDATE rederive_queue SET tries=tries+1 WHERE doc_id=? AND to_key=?", (d, key))
                     given_up += con.execute("UPDATE rederive_queue SET state='skipped' WHERE doc_id=? AND to_key=? "
                                             "AND state='released' AND tries>=?", (d, key, APPLY_TRIES)).rowcount
-            res["failed"] = len(failures)
             C.log_event("rederive-convert-failed", n=len(failures), given_up=given_up)
-            out("derived: %d kept their indexed text: the conversion failed or lost the text layer%s" % (
+            out("derived: %d kept their indexed text: the conversion failed%s" % (
                 len(failures), "; %d skipped after %d runs" % (given_up, APPLY_TRIES) if given_up else ""))
         res["left"] = sum(len(queued(con, k, "released")) for k in kinds(con))
     finally:
         con.close()
+        if before is not None:
+            signal.signal(signal.SIGTERM, before)
     C.log_event("rederive-applied", **res)
     out("derived: %d re-derived (%d changed), %d left" % (res["done"], res["changed"], res["left"]))
     return res
@@ -1169,7 +1460,8 @@ def apply(limit=None, deadline=None, out=say):
 
 
 def status():
-    """{"kinds": {kind: {"current": {tool, tool_version, key}, "queue": {state: n}, "verdict": [verdict, reason]}},
+    """{"kinds": {kind: {"current": {tool, tool_version, rules, key}, "queue": {state: n}, "verdict": [verdict,
+    reason]}},
     "derived_text": {"rows", "stale"}, "seen_paths": n}; {} before the store exists."""
     try:
         con = open_store(readonly=True)
@@ -1183,8 +1475,9 @@ def status():
                                  "GROUP BY state", (k, key)).fetchall())
             v = _verdict(con, k, key)
             out["kinds"][k] = {"current": {"tool": (producer or {}).get("tool"),
-                                           "tool_version": (producer or {}).get("tool_version"), "key": key[:12]},
-                               "queue": q, "verdict": list(v) if v else None}
+                                           "tool_version": (producer or {}).get("tool_version"),
+                                           "rules": rules_of(k, producer), "key": key[:12]},
+                               "queue": q, "verdict": list(v[:2]) if v else None}
         r = con.execute("SELECT COUNT(*), COALESCE(SUM(stale), 0) FROM derived_text").fetchone()
         out["derived_text"] = {"rows": r[0], "stale": r[1]}
         out["seen_paths"] = con.execute("SELECT COUNT(*) FROM seen_paths").fetchone()[0]
@@ -1209,8 +1502,8 @@ def main(argv=None):
     p.add_argument("--rank", action="store_true", help="also compare found documents' ranks (venv, GPU lock)")
     p.add_argument("--wait-gpu", type=float, default=20, help="minutes to wait for the GPU lock with --rank")
     p = sub.add_parser("apply", help="re-derive the released documents into the index")
-    p.add_argument("--limit", type=int)
-    p.add_argument("--deadline", help="HH:MM: stop cleanly between documents after it")
+    p.add_argument("--limit", type=int, help="documents at most; with --minutes the time decides instead")
+    p.add_argument("--minutes", type=float, help="stop cleanly between documents once this many have passed")
     sub.add_parser("forget", help="delete derived text no seen path points to")
     p = sub.add_parser("status")
     p.add_argument("--json", action="store_true")
@@ -1227,13 +1520,9 @@ def main(argv=None):
     if a.cmd != "status" and not C.HOME.is_dir():
         print(term_text("derived: %s" % SF.missing_text(C.HOME)), file=sys.stderr)
         return 3
-    deadline = None
-    if a.cmd == "apply":                                # a bad deadline is a usage error, before any refusal
-        try:
-            deadline = C.parse_deadline(a.deadline)
-        except ValueError as e:
-            print(term_text("derived: %s" % e), file=sys.stderr)
-            return 2
+    if a.cmd == "apply" and a.minutes is not None and not 0 <= a.minutes < float("inf"):     # nan is neither
+        print("derived: --minutes must be 0 or more", file=sys.stderr)        # a usage error, before any refusal
+        return 2
     if a.cmd in ("sample", "gate", "apply"):            # they read originals through the guard, as collect does
         from hayfind import collect as L
         if L.GUARD_ERROR is not None:                   # refused as collect refuses: one line, exit 5, nothing read
@@ -1262,7 +1551,7 @@ def main(argv=None):
                     return 5
                 raise
         elif a.cmd == "apply":
-            apply(a.limit, deadline)
+            apply(a.limit, a.minutes)
         elif a.cmd == "forget":
             print("derived: %d rows forgotten" % forget())
         else:
@@ -1274,7 +1563,8 @@ def main(argv=None):
             else:
                 for k, v in sorted(st["kinds"].items()):
                     print(term_text("%s: %s %s, queue %s%s" % (
-                        k, v["current"]["tool"], v["current"]["tool_version"] or "?",
+                        k, v["current"]["tool"], v["current"]["tool_version"]
+                        or ("rules %d" % v["current"]["rules"] if v["current"]["rules"] else "?"),
                         ", ".join("%s %d" % kv for kv in sorted(v["queue"].items())) or "empty",
                         "; %s (%s)" % tuple(v["verdict"]) if v["verdict"] else "")))
                 print("derived text: %d rows, %d stale; %d seen paths" % (st["derived_text"]["rows"],
@@ -1283,7 +1573,7 @@ def main(argv=None):
         print(term_text("derived: %s" % e), file=sys.stderr)
         return 2
     except (OSError, sqlite3.Error, X.SecretScanError) as e:
-        print(term_text("derived: %s: %s" % (type(e).__name__, e)), file=sys.stderr)
+        print(term_text("derived: %s" % C.error_text(e)), file=sys.stderr)
         return 1
     return 0
 

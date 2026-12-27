@@ -36,15 +36,25 @@ def exact_strings(q):
     return found if found else ([q.strip()] if q.strip() else [])
 
 
+def _forms(s):
+    """The string, and what common.pdf_clean makes of it when that differs: a word pasted from a PDF keeps the space
+    or the ligature that the indexed text of a PDF has lost."""
+    s = C.nfc(s)
+    clean = C.pdf_clean(s)
+    return [s] if clean == s else [s, clean]
+
+
 def _phrase(s):
-    return '"%s"' % C.fts_text(C.nfc(s)).replace('"', " ")
+    phrases = ['"%s"' % C.fts_text(f).replace('"', " ") for f in _forms(s)]
+    return phrases[0] if len(phrases) == 1 else "(%s)" % " OR ".join(phrases)
 
 
 def _terms_query(q):
     """eval_a2.bm25's form: every word (and Thai bigram) of the query, OR-ed. Used only when the whole query
     was the phrase and it matched nothing, so a natural question asked in exact mode (the --fallback-exact
     path while the GPU is busy) still gets the chunks that share its words, ranked by bm25."""
-    terms = [t for t in re.findall(r"\w+", C.fts_text(C.nfc(q)).lower()) if len(t) > 1]
+    forms = [[t for t in re.findall(r"\w+", C.fts_text(f).lower()) if len(t) > 1] for f in _forms(q)]
+    terms = forms[0] + [t for t in forms[-1] if t not in forms[0]]       # and what the cleaned query adds
     return " OR ".join('"%s"' % t.replace('"', "") for t in terms) if terms else None
 
 
@@ -90,9 +100,11 @@ def scope_sql(scope, doc_alias="d", chunk_alias="c", known=()):
     return where, args
 
 
-def _match(db, match, scope, pool):
+def _match(db, match, scope, pool, off=()):
     from hayfind import sources as S
     where, args = scope_sql(scope, known=S.known(db))
+    shown, more = S.visible_sql(off)                  # an app that's off: left out before the ranking, never after it
+    where, args = where + shown, args + more
     sql = ("SELECT fts.rowid, bm25(fts) FROM fts JOIN chunks c ON c.chunk_id = fts.rowid "
            "JOIN documents d ON d.doc_id = c.doc_id WHERE fts MATCH ?"
            + "".join(" AND " + w for w in where) + " ORDER BY bm25(fts) LIMIT ?")
@@ -105,7 +117,9 @@ def _match(db, match, scope, pool):
 def exact_groups(db, query, scope, n=C.TOP_LOGGED, pool=C.POOL):
     """(groups, strings, how): fold_and_group's groups for the top `n` documents, the strings searched
     for, and how they matched ("and", "or", "terms" or "none"). bm25 is lower-is-better; a group's
-    "bm25" is its best chunk's value."""
+    "bm25" is its best chunk's value. Nothing of an app that's off is among them, whatever the scope says
+    (sources.off_sources)."""
+    from hayfind import sources as S
     strings = exact_strings(query)
     if not strings:
         return [], [], "none"
@@ -115,8 +129,9 @@ def exact_groups(db, query, scope, n=C.TOP_LOGGED, pool=C.POOL):
         tq = _terms_query(query)
         if tq:
             tries.append(("terms", tq))
+    off = S.off_sources()
     for how, match in tries:
-        rows = _match(db, match, scope, pool)
+        rows = _match(db, match, scope, pool, off)
         if rows:
             ranked = [r[0] for r in rows]
             bm = {r[0]: r[1] for r in rows}
@@ -128,12 +143,14 @@ def exact_groups(db, query, scope, n=C.TOP_LOGGED, pool=C.POOL):
 
 
 def snippet_needle(db, group, strings):
-    """The first searched string that occurs in the group's best chunk (case-insensitive, NFC)."""
+    """The first searched string that occurs in the group's best chunk (case-insensitive, NFC): as it was
+    typed, or as common.pdf_clean makes it when only that occurs."""
     r = db.execute("SELECT text FROM chunks WHERE chunk_id=?", (group["best_chunk"],)).fetchone()
     text = C.nfc(r[0]).casefold() if r else ""
     for s in strings:
-        if C.nfc(s).casefold() in text:
-            return s
+        for form in _forms(s):
+            if form.casefold() in text:
+                return form
     return None
 
 

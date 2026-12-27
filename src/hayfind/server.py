@@ -12,6 +12,7 @@ connection has --read-timeout seconds to send its request line, so a stuck clien
     {"v":1,"op":"search","query":"…","mode":"full|fast|exact","scope":{…Scope…},"k":8,
      "asker":"claude-session","initiator":"owner","session_id":"…","log":true,"fallback_exact":false}
     {"v":1,"op":"show","doc_id":"…","chunk":null} · {"v":1,"op":"forget","doc_id":"…"}
+    {"v":1,"op":"link","path":"/…","asker":"mcp"}
     {"v":1,"op":"mark","search_id":12|"last","outcome":"used","docs":["1"],"found":null,"note":null,
      "asker":"cli","session_id":"…"} · {"v":1,"op":"history","limit":20}
 
@@ -20,8 +21,8 @@ The query API of docs/contracts.md 3. Every request carries "v": 1; a missing or
 front end never reads the index itself. Who asks is the peer's uid, read from the socket (getpeereid): the
 server's own user is the owner. forget, shutdown, replay, report and history are the owner's alone, and anyone else
 gets `forbidden` for them (and only for them); anyone else gets ping and status without detail ({ok, pong,
-v} and {ok, v, up}), searches without timings or the index block, and a mark answered as one for a search
-the log doesn't hold. The owner's status carries what `status --json` shows under "status". replay and
+v} and {ok, v, up}), searches without timings or the index block, a refusal for every link, and a mark answered as
+one for a search the log doesn't hold. The owner's status carries what `status --json` shows under "status". replay and
 report still run from the command line, not over the socket. A document someone may not see reads as
 missing, never as forbidden.
 On a profile that runs no embedder (tier 0, or no usable embedder) a search by meaning is answered in exact
@@ -57,6 +58,7 @@ way on its first request.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import ctypes
 import dataclasses
 import errno
@@ -64,7 +66,6 @@ import fcntl
 import json
 import math
 import os
-import re
 import select
 import signal
 import socket
@@ -73,14 +74,16 @@ import struct
 import subprocess
 import sys
 import time
-import traceback
 from datetime import datetime
 from pathlib import Path
 
 from hayfind import common as C  # noqa: E402
 from hayfind import gpu as gpu_lock  # noqa: E402
 from hayfind import models as M  # noqa: E402
+from hayfind import profile_store  # noqa: E402
+from hayfind import removal  # noqa: E402
 from hayfind import statefolder as SF  # noqa: E402
+from hayfind.readers import names  # noqa: E402
 
 PROTO = 1
 GPU_WAIT_S = 90
@@ -100,7 +103,9 @@ SHOW_KEYS = ("doc_id", "source", "title", "date", "date_last", "path", "state", 
 # documents (notes and reminders, which have none; a plug-in's, which may share one path, as the rows of one
 # file do) are recorded by doc id, however many documents share the path at the time.
 FORGET_BY_PATH = ("file", "page", "convo")
-SNAPSHOT_NAME = re.compile(r"[A-Za-z0-9._-]+\.md")         # a page snapshot's name under pages/snap/ (fetch's)
+NO_ANSWER = "a drive isn't answering, so hayfind can't tell which document that path is"
+FORGET_NO_ANSWER = "a drive isn't answering. Nothing was forgotten: try again later"
+FORGET_WAIT_S = 5.0       # how long forget waits for a run it asked to stop; searches wait meanwhile
 
 EXIT_OK, EXIT_USAGE, EXIT_NO_HOME, EXIT_SOCKET, EXIT_BUSY = 0, 2, 3, 4, 5
 
@@ -211,7 +216,8 @@ def is_owner(uid):
 
 def _for_others(op, resp):
     """What a peer who isn't the owner gets back: ping and status without detail, a search without its
-    timings and index block, an internal error without its detail, no GPU owner record."""
+    timings and index block, an internal error without its detail, no GPU owner record, no place of a file and no
+    link to it (_unplaced), and no file by its name."""
     if not resp.get("ok"):
         drop = ("owner", "detail") if resp.get("error") == "internal" else ("owner",)
         return {k: v for k, v in resp.items() if k not in drop}
@@ -220,8 +226,16 @@ def _for_others(op, resp):
     if op == "status":
         return {"ok": True, "v": PROTO, "up": True}
     if op == "search":
-        return {k: v for k, v in resp.items() if k not in ("timings", "index")}
-    return resp
+        resp = {k: v for k, v in resp.items() if k not in ("timings", "index", "names")}
+        return dict(resp, results=[_unplaced(r) for r in resp.get("results") or []])
+    return dict(resp, doc=_unplaced(resp["doc"])) if isinstance(resp.get("doc"), dict) else resp
+
+
+def _unplaced(r):
+    """A result or document without its whole path, its place, its links and the files it mentions: they tell how the
+    owner's folders lie, and a link opens on the owner's own iPhone only."""
+    from hayfind.file_links import CALLED, FIELDS
+    return {k: v for k, v in r.items() if k not in FIELDS and k not in (CALLED, "mentions")}
 
 
 def restarting(why):
@@ -279,29 +293,6 @@ def exact_only_profile(models=None):
         return False
 
 
-def _try_lock(path):
-    """The lock file at `path` held (an fd), or None while another process holds it: run/collect.lock (a
-    collect) or run/pages.lock (a page fetch). Makes run/ as the other commands do, never the state folder itself:
-    without it, statefolder.Missing and nothing made."""
-    SF.make(C.P.run, C.HOME)
-    fd = os.open(str(path), os.O_RDWR | os.O_CREAT, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError as e:
-        os.close(fd)
-        if e.errno in (errno.EWOULDBLOCK, errno.EAGAIN):
-            return None
-        raise
-    return fd
-
-
-def _release(fd):
-    try:
-        fcntl.flock(fd, fcntl.LOCK_UN)
-    finally:
-        os.close(fd)
-
-
 def _index_keeper():
     """A read-only connection to index.db, opened before this process writes it and closed after the writer.
     The venv's SQLite deletes -wal and -shm when its last connection to a WAL database closes, and Apple's
@@ -321,20 +312,6 @@ def _index_keeper():
         return None
     return keep
 
-
-def _remove_snapshots(names):
-    """Removes these page snapshots from pages/snap/ (regular files only); how many went."""
-    n = 0
-    for name in names:
-        p = C.P.snap / name
-        try:
-            if not os.path.isfile(str(p)) or os.path.islink(str(p)):
-                continue
-            os.unlink(str(p))
-            n += 1
-        except OSError as e:
-            C.log_event("forget_snapshot_failed", error="%s: %s" % (type(e).__name__, e))
-    return n
 
 # ------------------------------------------------------------------ small helpers
 
@@ -440,6 +417,14 @@ def record_search(row):
 # ------------------------------------------------------------------ the server
 
 
+def app_off_words(source):
+    """What a search that names an app that's off is told (MSG-17)."""
+    from hayfind import overview as O
+    words = O.APP_WORDS.get(source)
+    return ("%s is switched off in hayfind, so this search leaves it out. "
+            "`hayfind apps on %s --apply` brings it back." % (words[0] if words else source, O.app_name(source)))
+
+
 class Server(object):
     def __init__(self, mode, listener, sock_path, idle_s, read_timeout, gpu_wait, grace):
         self.mode, self.listener, self.sock_path = mode, listener, sock_path
@@ -520,7 +505,7 @@ class Server(object):
             req = json.loads(line.decode("utf-8"))
             if not isinstance(req, dict):
                 raise ValueError("not an object")
-        except (ValueError, UnicodeDecodeError):
+        except (ValueError, UnicodeDecodeError, RecursionError):
             resp = {"ok": False, "error": "bad-request"}
         else:
             if moved and req.get("op") != "shutdown" and type(req.get("v")) is int and req.get("v") == PROTO:
@@ -565,6 +550,8 @@ class Server(object):
             return self._search(req, owner)
         if op == "show":
             return self.op_show(req, owner)
+        if op == "link":
+            return self.op_link(req, owner)
         if op == "mark":
             return self.op_mark(req, owner)
         if op == "forget":
@@ -578,20 +565,16 @@ class Server(object):
 
     @staticmethod
     def _internal(op, e):
-        traceback.print_exc()
-        C.log_event("server_error", op=op, error="%s: %s" % (type(e).__name__, e))
-        return {"ok": False, "error": "internal", "detail": "%s: %s" % (type(e).__name__, e)}
+        """The answer to a request that failed, and its lines in server.log and the event log: none repeats a value
+        sqlite put in its error (error_text)."""
+        C.print_error(e)
+        C.log_event("server_error", op=op, error=C.error_text(e))
+        return {"ok": False, "error": "internal", "detail": C.error_text(e)}
 
     def _search(self, req, owner=True):
         """A search in any mode. Its scope is checked first, so a source nothing answers to is refused rather
-        than dropped (which would widen the search). exact is answered from the index here, and so is a full or
-        fast search on a profile that runs no embedder (exact_only_profile: tier 0, or no usable embedder), which
-        is logged as exact; a note says why only to the owner, and only when the profile is exact only by
-        mistake (the selection's exact_why), since tier 0 is a choice. Otherwise full and fast go to op_search,
-        unless this server can't search by meaning at all (no_vectors_why: no-vectors, before any GPU lock), and
-        with fallback_exact a search that can't run by meaning (busy, no vectors, a lock mismatch, a failed
-        sanity check, an internal error) is answered in exact mode, with a note saying why; the log keeps the
-        mode asked for. The note names who holds the GPU, or why there are no vectors, only to the owner."""
+        than dropped (which would widen the search). The owner's answer gets `names` here, whichever way the texts
+        were found."""
         err = self._check_scope(req)
         if err:
             return err
@@ -599,6 +582,42 @@ class Server(object):
         forms, err = self._resolve_folders(req, missing)
         if err:
             return err
+        if not owner and missing:                     # which folder it is, is the owner's to know
+            from hayfind import infolder
+            missing = [infolder.ROOT_NOTE_OTHERS]
+        resp = self._search_texts(req, owner, forms, missing)
+        return dict(resp, names=self._names(req, forms)) if owner and resp.get("ok") else resp
+
+    def _names(self, req, forms):
+        """The files whose name fits the search (found_names.find). None of them when the list can't be read, or when
+        the profile moved meanwhile: the texts are the answer, and what may be named is decided by the profile now."""
+        from hayfind import found_names
+        from hayfind import sources as S
+        try:
+            if not C.P.index_db.exists():
+                return []
+            off = S.off_sources()
+            db = C.open_index(readonly=True)
+            try:
+                got = found_names.find(db, C.nfc(str(req.get("query") or "")), C.Scope.from_json(req.get("scope")),
+                                       forms, off)
+            finally:
+                db.close()
+            return [] if got and self.settings_moved() else got
+        except Exception as e:                                    # noqa: BLE001
+            C.log_event("names-search", error=type(e).__name__)
+            return []
+
+    def _search_texts(self, req, owner, forms, missing):
+        """The search of what hayfind has read, `forms` being its folders and `missing` the notes about them
+        (_resolve_folders). exact is answered from the index here, and so is a full or fast search on a profile
+        that runs no embedder (exact_only_profile: tier 0, or no usable embedder), which is logged as exact; a
+        note says why only to the owner, and only when the profile is exact only by mistake (the selection's
+        exact_why), since tier 0 is a choice. Otherwise full and fast go to op_search, unless this server can't
+        search by meaning at all (no_vectors_why: no-vectors, before any GPU lock), and with fallback_exact a
+        search that can't run by meaning (busy, no vectors, a lock mismatch, a failed sanity check, an internal
+        error) is answered in exact mode, with a note saying why; the log keeps the mode asked for. The note
+        names who holds the GPU, or why there are no vectors, only to the owner."""
         if req.get("mode") == "exact":
             return self.op_search_exact(req, notes=missing, forms=forms)
         unable = None
@@ -635,20 +654,25 @@ class Server(object):
 
     def _resolve_folders(self, req, notes=None):
         """(forms, None) for the scope's folders as documents.path spells them (infolder.resolve, against the paths
-        the index holds), ([], None) when there are none, or (None, a `refused` answer) for a folder this server
-        won't search. The detail says nothing the disk told the server (infolder.Refused). `notes` gets
-        infolder.resolve's."""
+        the index and the list of names hold), ([], None) when there are none, or (None, a `refused` answer) for a
+        folder this server won't search. The detail says nothing the disk told the server (infolder.Refused).
+        `notes` gets infolder.resolve's."""
         scope = req.get("scope")
         paths = scope.get("paths") if isinstance(scope, dict) else None
         if not paths:
             return [], None
         from hayfind import infolder
-        known = []
+        from hayfind.readers import names
+        known, leads = [], None
         if C.P.index_db.exists():
+            from hayfind import file_links
             db = C.open_index(readonly=True)
             try:
+                leads = file_links.leads(db)
                 known = [r[0] for r in db.execute("SELECT DISTINCT path FROM documents WHERE source = 'file' "
                                                   "AND path IS NOT NULL AND path <> ''")]
+                known += [f for f in names.folders(db) if f]        # a folder that holds nothing but films
+                known += names.called(db, map(str, paths))          # and the film itself
             except sqlite3.OperationalError as e:         # an index with no tables yet holds no paths; a lock
                 if "no such table" not in str(e):         # or an I/O error is an error, never the typed spelling
                     raise
@@ -656,7 +680,8 @@ class Server(object):
             finally:
                 db.close()
         try:
-            return infolder.resolve([infolder.normalise(p) for p in paths], known, notes=notes), None
+            return infolder.resolve([infolder.normalise(p) for p in paths], known, notes=notes,
+                                    leads=leads), None
         except infolder.Refused as e:
             return None, {"ok": False, "error": "refused", "detail": str(e)}
         except ValueError as e:                           # _check_scope read them first: a backstop, said as there
@@ -704,7 +729,8 @@ class Server(object):
         `exclude_sessions`, `tags` and `paths` are each null or a list of strings. `tags`, the contract's name for
         what Scope calls `ws`, is taken as `ws`; both, differing, is refused. Every source
         the scope names must be an installed reader's name or alias, or a source the index holds whose reader
-        is gone (its documents stay searchable); an alias is given as its reader's name."""
+        is gone (its documents stay searchable); an alias is given as its reader's name. A scope whose sources are
+        all switched off is refused as well, saying so."""
         scope = req.get("scope")
         if isinstance(scope, (str, bytes)):            # Scope.from_json takes a JSON string too: check what it holds
             try:
@@ -774,7 +800,56 @@ class Server(object):
                 out.append(name)
         if out != asked:
             req["scope"] = dict(scope, sources=out)
+        off = self._off_named(out)
+        if off and len(off) == len(out):                  # every app it names is off: never a bare empty answer
+            return {"ok": False, "error": "bad-request", "detail": " ".join(app_off_words(s) for s in off)}
         return None
+
+    # -------------------------------------------------- an app that's off (sources.off_sources)
+
+    @staticmethod
+    def _off_named(asked):
+        """The sources in `asked` (reader names) that are off, in its order. [] for a scope that names every installed
+        source, which is how a front end sends a search that names none."""
+        from hayfind import sources as S
+        if not asked or S.covers_all(asked):
+            return []
+        off = S.off_sources()
+        return [s for s in asked if s in off]
+
+    def _off_notes(self, req):
+        """The notes of a search that names an app that's off beside one that isn't."""
+        from hayfind import sources as S
+        scope = req.get("scope")
+        asked = scope.get("sources") if isinstance(scope, dict) else None
+        named = self._off_named(asked)
+        if asked and "page" in asked and "convo" not in asked and "page" not in named and "convo" in S.off_sources():
+            named.append("convo")                         # the pages only its documents link to are hidden with it
+        return [app_off_words(s) for s in named]
+
+    def _off_since(self, off):
+        """The answer instead of one made with `off` (sources.off_sources as it was then) when an app has been switched
+        off since, else None. Each op that returns a document's text asks it last, before it logs or answers, since a
+        model that loads or a disk that is slow takes seconds. The server leaves, as for any profile that moved, so
+        the client asks one started afresh."""
+        from hayfind import sources as S
+        if S.off_sources() <= off:
+            return None
+        self.stop = self.stop or "the profile changed since this server started"
+        return restarting("the profile changed since this server started; ask again")
+
+    @staticmethod
+    def _shown_mask(mx, mask, off):
+        """The matrix's mask without what is hidden while the apps in `off` are off, before anything is ranked, so
+        hidden documents take no place in the pool. `mask` itself when nothing is off."""
+        from hayfind import sources as S
+        if not off:
+            return mask
+        ix = C.open_index(readonly=True)
+        try:
+            return mx.without(mask, off, S.hidden_pages(ix, off))
+        finally:
+            ix.close()
 
     @staticmethod
     def _index_sources():
@@ -915,12 +990,13 @@ class Server(object):
         try:
             st = CS.gather_status(scan=False, server=False)
         except Exception as e:                                    # noqa: BLE001
-            C.log_event("server_status_failed", error="%s: %s" % (type(e).__name__, e))
-            return {"status": None, "status_error": "%s: %s" % (type(e).__name__, e)}
+            C.log_event("server_status_failed", error=C.error_text(e))
+            return {"status": None, "status_error": C.error_text(e)}
         st["server"] = {}
         return {"status": st}
 
     def op_search(self, req, notes=(), forms=None):
+        from hayfind import sources as S
         t_all = time.perf_counter()
         query = C.nfc(str(req.get("query") or "")).strip()
         if not query:
@@ -937,7 +1013,7 @@ class Server(object):
         if err:
             return err
         mask_scope = dataclasses.replace(scope, paths=list(forms or []) if scope.paths else [])
-        notes, timings = list(notes), {"load_ms": 0}
+        notes, timings = self._off_notes(req) + list(notes), {"load_ms": 0}
         t0 = time.perf_counter()
         err = self.ensure_embedder() or self.ensure_matrix()
         if err:
@@ -948,7 +1024,8 @@ class Server(object):
         qv = self.emb.encode_queries([query])[0]
         timings["embed_ms"] = _ms(t0)
         t0 = time.perf_counter()
-        ids, scores = mx.top(qv, mx.mask(mask_scope), C.POOL)
+        off = S.off_sources()
+        ids, scores = mx.top(qv, self._shown_mask(mx, mx.mask(mask_scope), off), C.POOL)
         timings["knn_ms"] = _ms(t0)
         ix = C.open_index(readonly=True)
         try:
@@ -982,6 +1059,9 @@ class Server(object):
             results = [C.result_for(ix, g, i + 1) for i, g in enumerate(shown_groups)]
         finally:
             ix.close()
+        moved = self._off_since(off)
+        if moved:
+            return moved
         shown = [g["rep"] for g in shown_groups]
         if mx.coverage < COVERAGE_NOTE_BELOW:
             notes.append("index building: %d%% of chunks have vectors" % int(math.floor(mx.coverage * 100)))
@@ -1011,9 +1091,9 @@ class Server(object):
                     raise unlogged
                 search_id = record_search(row)
             except Exception as e:                                # noqa: BLE001: a search still answers
-                traceback.print_exc()
+                C.print_error(e)
                 notes.append("not logged: %s" % type(e).__name__)
-                C.log_event("server_log_failed", error="%s: %s" % (type(e).__name__, e))
+                C.log_event("server_log_failed", error=C.error_text(e))
         return {"ok": True, "search_id": search_id, "mode_used": mode_used, "notes": notes, "timings": timings,
                 "paths": list(scope.paths),
                 "index": {"coverage": round(mx.coverage, 4), "index_gen": mx.index_gen, "vec_gen": mx.vec_gen},
@@ -1038,7 +1118,8 @@ class Server(object):
         mask_scope = dataclasses.replace(scope, paths=list(forms or []) if scope.paths else [])
         if not C.P.index_db.exists():
             return {"ok": False, "error": "no-vectors", "detail": "no index yet: run collect"}
-        from hayfind import exact
+        from hayfind import exact, sources as S
+        off = S.off_sources()
         db = C.open_index(readonly=True)
         try:
             groups, strings, how = exact.exact_groups(db, query, mask_scope, n=max(k, C.TOP_LOGGED))
@@ -1046,7 +1127,10 @@ class Server(object):
             index_gen = C.meta_get(db, "index_gen")
         finally:
             db.close()
-        notes = list(notes)
+        moved = self._off_since(off)
+        if moved:
+            return moved
+        notes = list(notes) + self._off_notes(req)
         if how == "terms":
             notes.append("exact: no phrase matched; ranked by the query's words (bm25)")
         total_ms = int((time.time() - t0) * 1000)
@@ -1064,7 +1148,7 @@ class Server(object):
                     "rr_top": None, "shown": [r["doc_id"] for r in results], "timings": {"total_ms": total_ms},
                     "notes": notes})
             except Exception as e:                                # noqa: BLE001
-                C.log_event("server_log_failed", error="%s: %s" % (type(e).__name__, e))
+                C.log_event("server_log_failed", error=C.error_text(e))
                 notes.append("not logged: %s" % type(e).__name__)
         return resp
 
@@ -1074,7 +1158,9 @@ class Server(object):
         session or its prefix). A document that doesn't match, or that the asker may not see, is {"ok": true,
         "doc": null} alike. For the owner, unless `log` is false, the read is kept with the search of the same
         `asker` and `session_id` that showed the document (searchlog.record_open); a show that names no asker keeps
-        none, and a log that can't take it never fails the read."""
+        none, and a log that can't take it never fails the read. A document of an app that's off, and a page only
+        such documents link to, is answered as one that isn't there. When only the disk could tell which document a
+        path means and a drive doesn't answer, the owner gets `busy`, and anyone else what they get for no document."""
         ref = req.get("doc_id")
         if not isinstance(ref, str) or not ref.strip():
             return {"ok": False, "error": "bad-request", "detail": "show takes a doc_id"}
@@ -1083,13 +1169,17 @@ class Server(object):
             return {"ok": False, "error": "bad-request", "detail": "chunk is a number"}
         if not C.P.index_db.exists():
             return {"ok": True, "doc": None}
-        from hayfind import results as RS
+        from hayfind import file_links as FL, mentions, results as RS, sources as S
+        off = S.off_sources()
         db = C.open_index(readonly=True)
         try:
-            doc = C.resolve_doc(db, ref)
+            try:
+                doc = C.resolve_doc(db, ref)
+            except C.NoAnswer:
+                return {"ok": False, "error": "busy", "detail": NO_ANSWER} if owner else {"ok": True, "doc": None}
             row = db.execute("SELECT %s FROM documents WHERE doc_id=?" % ", ".join(SHOW_KEYS),
                              (doc,)).fetchone() if doc else None
-            if row is None or not self.visible(row, owner):
+            if row is None or not self.visible(row, owner) or S.hidden(db, row[0], off):
                 return {"ok": True, "doc": None}
             doc = row[0]
             q = "SELECT seq, date, text, redactions FROM chunks WHERE doc_id=?" + (" AND seq=?" if chunk is not None else "")
@@ -1100,22 +1190,45 @@ class Server(object):
                 d["extra"] = json.loads(d["extra"] or "{}")
             except ValueError:
                 d["extra"] = {}
-            d["tags"] = [list(t) for t in tags]
+            d["tags"] = [list(t) for t in tags if t[0] != "session" or "convo" not in off]    # who linked a page
             d["chunks"] = [{"seq": s, "date": dt_, "text": t, "redactions": n} for s, dt_, t, n in chunks]
             d["flags"] = RS.doc_flags(d["extra"])
+            d.update(FL.fields(db, doc, d["source"], d["path"], d["state"]))
+            d["mentions"] = mentions.of(db, doc, d["source"], d["path"], mentions.SHOWN_WHOLE)
             field, obj = RS.source_object(db, doc, d["source"], d["extra"])
             if field and field not in d:
                 d[field] = obj
         finally:
             db.close()
+        moved = self._off_since(off)
+        if moved:
+            return moved
         if owner and "asker" in req and req.get("log", True):
             try:                                                  # a log failure never fails the read
                 from hayfind import searchlog
                 searchlog.record_open(doc, str(req.get("asker") or "cli"), req.get("session_id") or None)
             except Exception as e:                                # noqa: BLE001
-                traceback.print_exc()
-                C.log_event("server_log_failed", error="%s: %s" % (type(e).__name__, e))
+                C.print_error(e)
+                C.log_event("server_log_failed", error=C.error_text(e))
         return {"ok": True, "doc": d}
+
+    def op_link(self, req, owner=True):
+        """The link to the file or folder whose full path is `path`, and where it is in words (hayfind.asked_link):
+        {"ok", "link", "where", "note", "file"}, or one refusal that says nothing of why. The disk isn't
+        asked about the path. Not a search and not a read: nothing is logged. Anyone but the owner is refused every
+        path, as they get no link and no place from a search either."""
+        from hayfind import asked_link, sources as S
+        if not asked_link.well_formed(req.get("path")):
+            return dict(asked_link.BAD)
+        if not owner or not C.P.index_db.exists():
+            return asked_link.refused()
+        off = S.off_sources()
+        db = C.open_index(readonly=True)
+        try:
+            resp = asked_link.look(db, req["path"], off)
+        finally:
+            db.close()
+        return self._off_since(off) or resp
 
     def op_mark(self, req, owner=True):
         """An explicit outcome for a logged search (searchlog.mark): `search_id` (a number or "last"),
@@ -1169,39 +1282,76 @@ class Server(object):
         plug-in's document), whatever else shares the path today. A conversation's links and file list go with
         it. A page is never fetched again: its pages row is set skipped (reason "forgotten") with no snapshot,
         and its snapshots (the row's and every one the fetch manifest lists for its URL, unless another page
-        names it) are removed once the transaction is in. Refused (busy) while a collect holds its lock, or for
-        a page while a page fetch holds its own, since either would store it again. {"ok": true, "doc_id":
-        null} when nothing matches."""
+        names it) are removed once the transaction is in, with the manifest's lines. A collect, a re-read or, for a
+        page, a page fetch that is running is asked to stop, since it would store the document again; refused (busy)
+        when it hasn't within FORGET_WAIT_S. {"ok": true, "doc_id":
+        null} when nothing matches. An entry of the list of names goes the same way (_forget_name). When a drive that
+        doesn't answer would have to say which document is meant, nothing is forgotten: `busy`."""
+        from hayfind import moving
+        moving.said()
+        try:
+            resp = self._forget(req)
+        except C.NoAnswer:
+            resp = {"ok": False, "error": "busy", "detail": FORGET_NO_ANSWER}
+        if resp.get("doc_id"):
+            self._renew_old_form()
+        said = moving.said()                              # it may have ended a folder's move that was cut off
+        if said:
+            resp["said"] = said
+        return resp
+
+    @staticmethod
+    def _renew_old_form():
+        """0.1.6 has to know of a `forget` too, should somebody go back. When a drive doesn't answer, the next collect
+        makes the file (profile_store.after_hand_edit); the settings aren't held meanwhile."""
+        from hayfind import infolder
+        try:
+            infolder.in_time("the settings for 0.1.6", profile_store.renew_old_form)
+        except C.NoAnswer as e:
+            C.log_event("old_form_waits", what=str(e))
+        except (OSError, ValueError) as e:                # the document is forgotten all the same
+            C.log_event("old_form_waits", what=type(e).__name__)
+
+    def _forget(self, req):
         ref = req.get("doc_id")
         if not isinstance(ref, str) or not ref.strip():
             return {"ok": False, "error": "bad-request", "detail": "forget takes a doc_id"}
         if not C.P.index_db.exists():
             return {"ok": True, "doc_id": None}
-        lock = _try_lock(C.P.collect_lock)
-        if lock is None:
-            return {"ok": False, "error": "busy", "detail": "a collect is running: forget once it has ended"}
-        pages_lock, snaps = None, []
-        try:
+        from hayfind import infolder
+        pages = self._is_page(ref)                        # raises NoAnswer before a lock is taken or anybody stopped
+        waits = self._waiting_move(ref)                   # the locks finish a folder's move that was cut off
+        with removal.make_way(FORGET_WAIT_S, pages=pages) as left:      # what holds a lock is asked to stop
+            if left:
+                what = "a collect" if C.P.collect_lock in left else "a page fetch"
+                return {"ok": False, "error": "busy", "detail": "%s is running: forget once it has ended" % what}
             keep = _index_keeper()                        # opened before the writer, closed after it
             try:
                 db = C.open_index()
                 try:
                     if db.in_transaction:
                         db.commit()
+                    came = infolder.in_time("what 0.1.6 forgot", profile_store.forgotten_in_016, FORGET_WAIT_S)
+                    if came is not None:
+                        removal.rename_forgotten(db, came)
                     db.execute("BEGIN IMMEDIATE")
                     doc = C.resolve_doc(db, ref)
                     row = db.execute("SELECT doc_id, source, path FROM documents WHERE doc_id=?",
                                      (doc,)).fetchone() if doc else None
+                    resp = self._forget_name(db, ref) if row is None else None
+                    if row is None and resp is None and waits is not None:
+                        row, resp = self._forget_moved(db, ref, *waits)
                     if row is None:
-                        db.rollback()
-                        return {"ok": True, "doc_id": None}
-                    doc_id, source, path = row
-                    if source == "page":
-                        pages_lock = _try_lock(C.P.run / "pages.lock")
-                        if pages_lock is None:
+                        if resp is None:
                             db.rollback()
-                            return {"ok": False, "error": "busy",
-                                    "detail": "a page fetch is running: forget once it has ended"}
+                            return {"ok": True, "doc_id": None}
+                        db.commit()
+                        return resp
+                    doc_id, source, path = row
+                    if source == "page" and not pages:   # it came meanwhile, and the page lock isn't held
+                        db.rollback()
+                        return {"ok": False, "error": "busy", "detail": "a page fetch is running: forget once it has "
+                                                                        "ended"}
                     key = path if (path and source in FORGET_BY_PATH) else None
                     now = C.now_iso()
                     if key is not None:
@@ -1209,19 +1359,18 @@ class Server(object):
                                    "UPDATE SET doc_id=excluded.doc_id, at=excluded.at", (key, doc_id, now))
                     else:
                         db.execute("INSERT INTO forgotten(path, doc_id, at) VALUES (NULL, ?, ?)", (doc_id, now))
-                    n = db.execute("DELETE FROM chunks WHERE doc_id=?", (doc_id,)).rowcount
-                    db.execute("DELETE FROM doc_tags WHERE doc_id=?", (doc_id,))
-                    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='doc_producer'").fetchone():
-                        db.execute("DELETE FROM doc_producer WHERE doc_id=?", (doc_id,))
-                    if source == "convo":
-                        sid = doc_id.split(":", 1)[-1]
-                        db.execute("DELETE FROM links WHERE session_id=?", (sid,))
-                        db.execute("DELETE FROM session_files WHERE session_id=?", (sid,))
+                    if source == "file" and path:         # a package that holds it isn't listed any more
+                        names.forget(db, path)
                     if source == "page":
-                        snaps = self._forget_page(db, doc_id.split(":", 1)[-1])
-                    db.execute("DELETE FROM documents WHERE doc_id=?", (doc_id,))
+                        removal.forget_page(db, doc_id.split(":", 1)[-1])
+                    n = removal.remove(db, [doc_id], vectors=True).chunks
                     C.bump(db, "index_gen")
                     db.commit()
+                    if source == "page":
+                        snaps = self._clean_pages(db)
+                except profile_store.Busy:
+                    return {"ok": False, "error": "busy", "detail": "another program is changing the settings: forget "
+                                                                    "again in a moment"}
                 except BaseException:
                     if db.in_transaction:
                         db.rollback()
@@ -1231,43 +1380,118 @@ class Server(object):
             finally:
                 if keep is not None:
                     keep.close()
-        finally:
-            if pages_lock is not None:
-                _release(pages_lock)
-            _release(lock)
         resp = {"ok": True, "doc_id": doc_id, "source": source, "path": path,
                 "skipped_by": "path" if key is not None else "doc_id", "chunks_deleted": n}
         if source == "page":
-            resp["snapshots_deleted"] = _remove_snapshots(snaps)
-        C.log_event("forget", doc_id=doc_id, source=source, by=resp["skipped_by"], chunks=n,
+            resp["snapshots_deleted"] = snaps
+        C.log_event("forget", doc_id="page" if source == "page" else doc_id,      # no web address in a log
+                    source=source, by=resp["skipped_by"], chunks=n,
                     snapshots=resp.get("snapshots_deleted"))
         return resp
 
     @staticmethod
-    def _forget_page(db, url_norm):
-        """Inside forget's transaction: the page's pages row becomes skipped (reason "forgotten") with no
-        snapshot and no retry, which no fetch selects and the page reader doesn't read; returns the snapshot
-        names to remove afterwards: the row's and the fetch manifest's for this URL, less any another page's row
-        or manifest line names."""
-        row = db.execute("SELECT snapshot FROM pages WHERE url_norm=?", (url_norm,)).fetchone()
-        mine, others = set([row[0]] if row and row[0] else []), set()
+    def _waiting_move(ref):
+        """(The journal, what the list of names tells `ref` by) while a folder's move that was cut off waits for its
+        end, else None. The locks are taken next, and with them the move is finished: from then on nothing has the name
+        the person knows the document by."""
+        from hayfind import moving
         try:
-            with open(str(C.P.manifest), encoding="utf-8", errors="replace") as fh:
-                for line in fh:
-                    try:
-                        d = json.loads(line)
-                    except ValueError:
-                        continue
-                    if isinstance(d, dict) and isinstance(d.get("snapshot"), str) and d.get("url_norm"):
-                        (mine if C.nfc(str(d["url_norm"])) == url_norm else others).add(d["snapshot"])
-        except OSError:
-            pass
-        others.update(r[0] for r in db.execute("SELECT snapshot FROM pages WHERE url_norm!=? AND snapshot IS NOT "
-                                               "NULL", (url_norm,)))
-        if row is not None:
-            db.execute("UPDATE pages SET status='skipped', reason='forgotten', snapshot=NULL, next_try=NULL "
-                       "WHERE url_norm=?", (url_norm,))
-        return sorted(s for s in mine - others if SNAPSHOT_NAME.fullmatch(s))
+            j = moving.pending()
+        except moving.Unfinished:                        # make_way says so, or puts it aside
+            return None
+        if j is None:
+            return None
+        listed = None
+        with contextlib.suppress(OSError, sqlite3.Error), contextlib.closing(C.open_index(readonly=True)) as db:
+            r = Server._entry(db, ref)
+            listed = None if r is None else (r.key, None if r.withheld else os.path.join(r.folder, r.name))
+        return j, listed
+
+    @staticmethod
+    def _forget_moved(db, ref, j, listed):
+        """(the document's row, None) or (None, the answer) for a name of before the move `j`, which was just finished;
+        (None, None) when there's nothing."""
+        from hayfind import moving
+        for name in moving.now_called(j, ref):
+            row = db.execute("SELECT doc_id, source, path FROM documents WHERE doc_id=?", ("file:" + name,)).fetchone()
+            if row is not None:
+                return row, None
+            resp = Server._forget_name(db, name)
+            if resp is not None:
+                return None, resp
+        if listed is None:                               # the move took the entry out: the next run lists the new name
+            return None, None
+        key, path = listed
+        if path is None:                                 # a hash of the old path, and the move leads to it
+            moving.remember(db, j)
+        else:
+            path = next(iter(moving.now_called(j, path)), path)
+        return None, Server._forget_entry(db, key, path)
+
+    @staticmethod
+    def _forget_name(db, ref):
+        """`ref` when it's no document but an entry of the list of names: by its id, or by its path. Recorded by its
+        path, as the document it may become; one that keeps no path (a secret was found in it) by its id. What the
+        index has read inside a package goes with it. The answer, in the caller's transaction, or None."""
+        r = Server._entry(db, ref)
+        return None if r is None else Server._forget_entry(db, r.key, None if r.withheld else os.path.join(
+            r.folder, r.name))
+
+    @staticmethod
+    def _entry(db, ref):
+        r = names.by_id(db, ref.strip())
+        if r is None:
+            p = C.nfc(os.path.expanduser(ref.strip()))
+            e = names.by_path(db, p[len("file:"):] if p.startswith("file:") else p)
+            r = names.by_id(db, e.id) if e is not None else None
+            if r is None:                                 # in a package that keeps no path: it can only go whole
+                over = next((x for x in (names.by_path(db, q) for q in names.packages_above(p)) if x is not None), None)
+                r = names.by_id(db, over.id) if over is not None and over.path is None else None
+        return r
+
+    @staticmethod
+    def _forget_entry(db, key, path):
+        now, n = C.now_iso(), 0
+        if path is None:
+            db.execute("INSERT INTO forgotten(path, doc_id, at) VALUES (NULL, ?, ?)", ("name:" + key, now))
+            names.forget(db, key=key)
+        else:
+            inside = [d for (d,) in db.execute("SELECT doc_id FROM documents WHERE source='file' AND "
+                                               "substr(path, 1, ?) = ?", (len(path) + 1, path + "/"))]
+            db.executemany("INSERT INTO forgotten(path, doc_id, at) VALUES (?, ?, ?) ON CONFLICT(path) DO UPDATE SET "
+                           "doc_id=excluded.doc_id, at=excluded.at",
+                           [(path, "file:" + path, now)] + [(d[len("file:"):], d, now) for d in inside])
+            n = removal.remove(db, inside, vectors=True).chunks
+            names.forget(db, path)
+        C.bump(db, "index_gen")
+        C.log_event("forget", doc_id="name:" + key, source="name", by="path" if path else "doc_id", chunks=n)
+        return {"ok": True, "doc_id": "name:" + key, "source": "file", "path": path,
+                "skipped_by": "path" if path else "doc_id", "chunks_deleted": n}
+
+    @staticmethod
+    def _is_page(ref):
+        """Whether `ref` names a web page's document, whose lock is needed as well; True when nobody can tell now.
+        op_forget looks again under the locks, and says busy when a page came meanwhile."""
+        try:
+            db = C.open_index(readonly=True)
+        except (OSError, sqlite3.Error):
+            return True
+        try:
+            return str(C.resolve_doc(db, ref) or "").startswith("page:")
+        except sqlite3.Error:
+            return True
+        finally:
+            db.close()
+
+    @staticmethod
+    def _clean_pages(db):
+        """The forgotten page's lines in the manifest and its snapshots go at once, while the page lock is held: how
+        many snapshots. What fails stays noted, and the next collect does it."""
+        try:
+            return removal.clean_pages(db)
+        except (OSError, sqlite3.Error) as e:
+            C.log_event("forget_snapshot_failed", error=C.error_text(e)[:120])
+            return 0
 
     # -------------------------------------------------- shutdown
 
@@ -1376,7 +1600,7 @@ def _turn_away(listener, other, grace):
 def serve(mode, bind_path=None, idle_s=C.IDLE_EXIT_S, read_timeout=READ_TIMEOUT_S, gpu_wait=GPU_WAIT_S,
           grace=LAUNCHD_GRACE_S):
     if not C.HOME.is_dir():
-        _say("%s doesn't exist: `hayfind setup` creates it, with its Time Machine exclusion" % C.HOME)
+        _say(SF.missing_text(C.HOME))
         return EXIT_NO_HOME
     C.P.run.mkdir(mode=0o700, exist_ok=True)
     listener = None

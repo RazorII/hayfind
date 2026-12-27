@@ -19,6 +19,7 @@ from hayfind import common as C
 from hayfind.cli import LIBEXEC, ROOT, EXIT_OK, EXIT_USAGE, EXIT_NO_INDEX, EXIT_SERVER, die, venv_python, code_file
 from hayfind.cli import EXIT_REFUSED
 from hayfind import schema
+from hayfind import statefolder as SF
 from hayfind import cmd_search
 
 # Modules that only run on the venv: the selftest doesn't py_compile them with /usr/bin/python3.
@@ -321,8 +322,7 @@ def cmd_calibrate(a):
         return die(1, "calibrate-reword: %s" % e)
     if a.write:
         if not C.HOME.is_dir():      # only `hayfind setup` makes the state folder
-            return die(EXIT_NO_INDEX, "%s doesn't exist: `hayfind setup` creates it, with its Time Machine "
-                                      "exclusion" % C.HOME)
+            return die(EXIT_NO_INDEX, SF.missing_text(C.HOME))
         searchlog.write_calibration(res)
     print("reword threshold %.2f: %.0f%% of %d question↔rewrite pairs reach it, %.2f%% of %d random pairs%s"
           % (res["threshold"], 100 * res["rewrite_pass"], res["n_pairs"], 100 * res["random_pass"], res["n_random"],

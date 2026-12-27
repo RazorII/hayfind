@@ -67,8 +67,8 @@ class LinkHit:
     source: str                  # the result's source, as the query API gives it
     doc_id: str
     path: str                    # "" when the result has none
-    root: str                    # the first root as the files reader reads it (HAYFIND_FIRST_ROOT counts), "" when
-                                 # the profile names none; a relative path is read against it
+    root: str                    # the folder a relative path is read against: the profile's first root, or the first
+                                 # of its `id_roots` beside `locations` (HAYFIND_FIRST_ROOT counts); "" for none
     info: Optional[dict] = None  # a copy of the result's source object (its reader's result_field), or None
 
 

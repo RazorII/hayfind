@@ -3,7 +3,7 @@
     hayfind setup [--plan] [--prefix P] [--root PATH …] [--venv] [--models] [--no-deploy]
                   [--load server|all | --unload]
     exit 0 done · 1 a step failed · 2 usage (a root that is no folder), or a test hook refused · 3 refused: this
-    state folder can't be used
+    state folder can't be used, or the drive of a --root folder or of one in the profile doesn't answer
 
 Every step is safe to repeat, in this order:
   1. The state folder (HAYFIND_HOME, else ~/.hayfind). Refused when it sits in a cloud-synced folder (iCloud
@@ -98,6 +98,7 @@ Standard library only; runs on /usr/bin/python3 3.9. Importing it does no I/O.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import copy
 import errno
 import fcntl
@@ -106,6 +107,7 @@ import os
 import plistlib
 import pwd
 import re
+import select
 import shutil
 import signal
 import subprocess
@@ -115,7 +117,9 @@ import unicodedata
 from pathlib import Path
 
 from hayfind import config
+from hayfind import denylist
 from hayfind import labels
+from hayfind import profile_store
 
 PKG = Path(__file__).resolve().parent
 TEMPLATES = PKG / "launchd"
@@ -142,10 +146,11 @@ DOWNLOAD_TIMEOUT_S = 6 * 3600                # one model's download
 # of that revision's snapshot, the files the model's loader reads (loader_files, from the revision's listing and
 # its modules.json); `resolve REPO REVISION` finds its config.json in the cache with the hub offline. Run as a
 # program (`python -I -B -c HUB_CODE ...`) it does one of the two; run with any other __name__ it only defines its
-# functions, which the tests call against a stand-in hub. Standard library and huggingface_hub only, Python 3.9 and
+# functions, which the tests call against a stand-in hub. With a fourth argument the download notes in that file what
+# it makes (Notes). Standard library and huggingface_hub only, Python 3.9 and
 # up; it never imports hayfind (models sets the hub offline at import). PLAN_CODE runs on this interpreter in a
 # child, so it reads the profile as it is on disk now: the models the profile runs, as JSON (models_wanted).
-HUB_CODE = r"""import glob, json, logging, posixpath, sys
+HUB_CODE = r"""import glob, json, logging, os, posixpath, sys, threading
 
 # What a model's loader reads, by sentence-transformers' and transformers' own layout. In the repository's root
 # (the root module's folder): every config (*.json: the model's, sentence-transformers' own, the tokenizer's, the
@@ -220,9 +225,87 @@ class NoTokenNotice(logging.Filter):
         return not (record.funcName == "_warn_on_warning_headers" and "HF_TOKEN" in record.getMessage())
 
 
-def download(repo, rev):
+class Notes(object):
+    # What this download makes in the cache, one JSON line each in the file `path`: {"what", "path", "id": [device,
+    # inode, time of birth]}. The guided setup takes out exactly that when the person says no (made.py). A path is
+    # noted when it wasn't there before the hub's own function made it (which holds the file's lock meanwhile) and is
+    # there after it. A version of the hub without one of these functions notes less, so more stays.
+    def __init__(self, path):
+        from huggingface_hub import _snapshot_download, file_download as fd
+        self.fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        self.part = threading.local()
+        self.around(fd, "_create_cachedir_tag", "tag", lambda folder: os.path.join(folder, "CACHEDIR.TAG"))
+        self.around(fd, "try_link_from_shared_store", "blob", lambda **k: k["blob_path"])
+        self.around(fd, "_create_symlink", "link", lambda src, dst, **k: dst)
+        self.around(_snapshot_download, "write_tree_cache", "tree",
+                    lambda folder, commit, entries: os.path.join(folder, "trees", commit + ".json"))
+        self.around(fd, "_download_to_tmp_and_move", "blob", self.starts)
+        real, fd.uuid = fd.uuid, self
+        self.uuid = real
+        publish = getattr(fd, "publish_blob_to_shared_store", None)
+        if publish is not None:
+            fd.publish_blob_to_shared_store = lambda **k: self.published(publish, k)
+
+    @staticmethod
+    def of(path):
+        st = os.lstat(path)
+        return [st.st_dev, st.st_ino, st.st_birthtime]
+
+    def put(self, what, path, there=True):
+        try:
+            line = {"what": what, "path": path, "id": self.of(path) if there else None}
+            os.write(self.fd, (json.dumps(line) + "\n").encode())
+        except OSError:
+            pass
+
+    def around(self, module, name, what, where):
+        real = getattr(module, name, None)
+        if real is None:
+            return
+
+        def noted(*a, **k):
+            path = os.path.abspath(str(where(*a, **k)))
+            was = os.path.lexists(path)
+            try:
+                return real(*a, **k)
+            finally:
+                self.part.of = None
+                if not was:
+                    self.put(what, path)
+        setattr(module, name, noted)
+
+    def starts(self, **k):
+        self.part.of = str(k["incomplete_path"])
+        return k["destination_path"]
+
+    def uuid4(self):
+        # The hub names the unfinished file after a random number of its own, so its name alone says whose it is.
+        n, of = self.uuid.uuid4(), getattr(self.part, "of", None)
+        if of:
+            self.put("part", "%s.%s.incomplete" % (os.path.splitext(os.path.abspath(of))[0], n.hex[:8]), False)
+        return n
+
+    def published(self, real, k):
+        # The file moves into the store all models share, and a link takes its place.
+        blob = os.path.abspath(str(k["blob_path"]))
+        try:
+            was = self.of(blob)
+        except OSError:
+            was = None
+        got = real(**k)
+        if was and os.path.islink(blob):
+            self.put("blob", blob)
+            to = os.path.realpath(blob)
+            if os.path.exists(to) and self.of(to) == was:
+                self.put("store", to)
+        return got
+
+
+def download(repo, rev, notes=None):
     logging.getLogger("huggingface_hub.utils._http").addFilter(NoTokenNotice())
     from huggingface_hub import HfApi, hf_hub_download, snapshot_download
+    if notes:
+        Notes(notes)
     listing = {}
     for f in HfApi().list_repo_tree(repo, recursive=True, revision=rev):
         size = getattr(f, "size", None)
@@ -255,11 +338,10 @@ def resolve(repo, rev):
 
 
 def main(argv):
-    if len(argv) != 3 or argv[0] not in ("download", "resolve"):
-        sys.exit("usage: download|resolve REPO REVISION")
-    op, repo, rev = argv
+    if len(argv) not in (3, 4) or argv[0] not in ("download", "resolve") or len(argv) == 4 and argv[0] != "download":
+        sys.exit("usage: download REPO REVISION [NOTES] | resolve REPO REVISION")
     try:
-        (download if op == "download" else resolve)(repo, rev)
+        (download if argv[0] == "download" else resolve)(*argv[1:])
     except Refused as e:
         sys.exit(str(e))
 
@@ -439,7 +521,12 @@ def holds_home(path, env=None):
 
 def state_place_problem(state, env=None):
     """(check id, what is wrong) for a state folder that can't be used where it is, else None: in a synced folder
-    ("state_synced"), in one macOS protects or at or above a home folder ("state_place")."""
+    ("state_synced"), in one macOS protects or at or above a home folder, or spelled so that neither can be told
+    ("state_place")."""
+    prefix = denylist.system_prefix(real(state))
+    if prefix:
+        return "state_place", ("the state folder %s goes through %s, a prefix of macOS's own, so hayfind can't tell "
+                               "where it is" % (state, prefix))
     where = synced_place(state, env)
     if where:
         return "state_synced", "the state folder %s is in %s" % (state, where)
@@ -629,13 +716,136 @@ def check_test_home(env=None):
                              "home; give HOME a temp folder", EXIT_USAGE)
 
 
-def _run(argv, timeout=120, env=None, cwd=None):
+def _run(argv, timeout=120, env=None, cwd=None, stderr=subprocess.PIPE):
     try:
-        r = subprocess.run([str(a) for a in argv], capture_output=True, text=True, timeout=timeout,
+        r = subprocess.run([str(a) for a in argv], stdout=subprocess.PIPE, stderr=stderr, text=True, timeout=timeout,
                            stdin=subprocess.DEVNULL, env=env, cwd=cwd)
-        return r.returncode, r.stdout, r.stderr
+        return r.returncode, r.stdout, r.stderr or ""
     except (OSError, subprocess.SubprocessError) as e:
         return 127, "", str(e)
+
+
+def _what_is_there(pipe):
+    """What lies in `pipe` now. A program that left the group may still hold its other end: nobody waits for that."""
+    os.set_blocking(pipe.fileno(), False)
+    out = []
+    while True:
+        try:
+            b = os.read(pipe.fileno(), 65536)
+        except OSError:
+            b = b""
+        if not b:
+            return b"".join(out)
+        out.append(b)
+
+
+def _one_line(path):
+    """A path as setup prints it: no control character and no line break in a name reaches Terminal."""
+    from hayfind import cli
+    return cli.term_text(" ".join(str(path).splitlines())).replace("\t", " ").encode(
+        "utf-8", "backslashreplace").decode("utf-8")
+
+
+def _wait_unreaped(pid, seconds):
+    """Wait until the child `pid` has ended, `seconds` at most, and leave it unreaped: until someone waits for it, its
+    number and its group's belong to nobody else."""
+    end = time.monotonic() + seconds
+    with contextlib.closing(select.kqueue()) as q:
+        exits = select.kevent(pid, filter=select.KQ_FILTER_PROC, flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT,
+                              fflags=select.KQ_NOTE_EXIT)
+        while True:
+            left = end - time.monotonic()
+            try:
+                if left <= 0 or any(e.fflags & select.KQ_NOTE_EXIT for e in q.control([exits], 1, min(left, 1.0))):
+                    return
+            except ProcessLookupError:                   # gone already, and not reaped: nobody else waits for it
+                return
+
+
+def start_beside(argv, env, log):
+    """Start `argv` in a session of its own while setup goes on, its output in the file `log`. It gets a pipe as its
+    input, which closes when this process ends."""
+    with open(log, "wb") as f:
+        return subprocess.Popen([str(a) for a in argv], stdin=subprocess.PIPE, stdout=f, stderr=f, env=env,
+                                start_new_session=True)
+
+
+def run_held(argv, env, timeout):
+    """The output of `argv` (text), or None when it fails or takes longer than `timeout` seconds. The program runs in a
+    session of its own, so a Ctrl-C here doesn't reach it, and with a pipe as its stdin that this process holds and
+    never writes to: it reads the end of it when this process is gone. Before this returns or raises, the program and
+    all that is still in its group get SIGKILL. What it says on stderr is dropped: it may name files."""
+    try:
+        p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env,
+                             start_new_session=True)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    try:
+        _wait_unreaped(p.pid, timeout)                   # its answer fits a pipe
+    finally:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)             # before p.wait(): from then on the number may be another's
+        except OSError:                                  # nobody left in it but the ended program
+            pass
+        done = p.wait()
+        out = _what_is_there(p.stdout) if done == 0 else b""
+        for f in (p.stdin, p.stdout):
+            f.close()
+    return out.decode("utf-8", "replace") if done == 0 else None
+
+
+class NotStarted(Exception):
+    """A program that couldn't be started, and why (strerror)."""
+
+
+STOP_WAIT_S = 5                          # from SIGTERM to SIGKILL
+
+
+def _stop(p):
+    """Ends the program `p`, and nothing it has started: SIGTERM, then SIGKILL when it is still there STOP_WAIT_S later
+    or when this is interrupted."""
+    if p.poll() is not None:
+        return
+    try:
+        p.terminate()
+        p.wait(STOP_WAIT_S)
+    except subprocess.TimeoutExpired:
+        pass
+    finally:
+        if p.poll() is None:
+            p.kill()
+            p.wait()
+
+
+def run_through_files(argv, folder, timeout, together=False, most=1 << 20, starting=contextlib.nullcontext,
+                      errors=None):
+    """(exit code, stdout, stderr) of `argv`: the code is None when it took longer than `timeout` seconds and was
+    stopped, and negative when a signal ended it. NotStarted when it couldn't be started. Its output goes through files
+    in `folder`, not a pipe: an app that it starts keeps them open and goes on, and nobody waits for that. Of each file
+    the first `most` bytes are read. `together`: both in stdout, in order. `errors`: a file descriptor that gets its
+    stderr instead, unread. The program is started inside `starting()`,
+    where a caller whose signal handlers raise has them wait until the program is known here and can be stopped."""
+    out, err = (os.path.join(folder, x) for x in ("out", "err"))
+    with open(out, "wb") as o, open(err, "wb") as e:
+        p, code = None, None
+        try:
+            with starting():
+                try:
+                    p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=o,
+                                         stderr=o if together else e if errors is None else errors)
+                except OSError as x:
+                    raise NotStarted(x.strerror or str(x))
+            code = p.wait(timeout)
+        except subprocess.TimeoutExpired:
+            pass
+        finally:                                         # Ctrl-C and SIGTERM too
+            if p is not None:
+                _stop(p)
+    said = []
+    for path in (out, err):
+        with open(path, "rb") as f:
+            said.append(f.read(most).decode("utf-8", "replace"))
+    return code, said[0], said[1]
 
 # ------------------------------------------------------------------ the tier
 
@@ -685,14 +895,20 @@ def choose_tier(mem_bytes, tiers=_NO_MODULE):
             "dtype": d.get("dtype"), "reranker_min_free_gib": d.get("reranker_min_free_gib"), "note": None}
 
 
+NAMES_ON = ("Files by name", "on: also finds photos, videos and other files hayfind can't read, by their name")
+
+
 def initial_profile(choice, prefix=None, roots=()):
-    """The profile a first setup writes: the tier and its models, the roots when any are given (--root), and a
-    label prefix when one is given. memory.reranker_min_free_gib is left out: the contract's null rule (the
-    larger of the tier's floor and 3/8 of the Mac's memory) gives the floor."""
-    d = {"contract": config.CONTRACT, "contract_version": config.CONTRACT_VERSION, "tier": choice["name"],
-         "models": {"embedder": choice.get("embedder"), "reranker": choice.get("reranker")}}
+    """The profile a first setup writes: the tier and its models, the folders (`locations`: a row for each
+    --root, none without; the first one names the documents, `id_roots`), files found by their name, and a label prefix
+    when one is given.
+    memory.reranker_min_free_gib is left out: the contract's null rule (the larger of the tier's floor and 3/8 of
+    the Mac's memory) gives the floor."""
+    d = {"contract": config.CONTRACT, "contract_version": config.NEWEST_VERSION, "tier": choice["name"],
+         "models": {"embedder": choice.get("embedder"), "reranker": choice.get("reranker")},
+         "locations": [{"path": r, "index": True} for r in roots], "names": {"search": True}}
     if roots:
-        d["roots"] = list(roots)
+        d["id_roots"] = [roots[0]]
     if prefix:
         d["launchd"] = {"label_prefix": labels.check_prefix(prefix)}
     config.loads(json.dumps(d))                                   # a ProfileError here is a bug in this module
@@ -716,6 +932,36 @@ def check_roots(paths, state, env=None):
             seen.add(key)
             out.append(_nfc(p))
     return out
+
+
+def refuse_silent(paths, env=None):
+    """SetupError (refused) when the drive of a --root folder doesn't answer, or that of a folder in the profile:
+    setup would wait for it. Nothing is asked beside a profile that can't be used, which step 3 says."""
+    from hayfind import plan
+    env = _env(env)
+    seen = profile_store.read(env=env)                   # without a path: no profile yet is no error then
+    if seen.error is not None:
+        return
+    try:
+        plan.answering(env, seen.data or {}, paths=[os.path.abspath(config.expand(p, env)) for p in paths])
+    except plan.Sorry as e:
+        raise SetupError(str(e), EXIT_REFUSED)
+
+
+def refuse_unread(roots, env=None):
+    """SetupError (refused) for a --root that a new profile's row wouldn't make hayfind read: one it never reads, or one
+    with a marker file."""
+    from hayfind import locations as L
+    if not roots:
+        return
+    prof = config.loads(json.dumps({"contract": config.CONTRACT, "contract_version": config.NEWEST_VERSION,
+                                    "locations": [{"path": r, "index": True} for r in roots], "id_roots": [roots[0]]}),
+                        env=_env(env))
+    rules = L.Rules(L.settings(prof.get, _env(env)))
+    for r in roots:
+        a = rules.read(rules.follow(r).stored, is_dir=True)
+        if a.known and not a.yes:
+            raise SetupError(_still_out(r, a, prof_marker({})), EXIT_REFUSED)
 
 
 def root_access(path, env=None):
@@ -743,7 +989,7 @@ def roots_text(roots, env=None):
     """One line per root: whether the index job needs Full Disk Access to read it."""
     lines = []
     for r in roots:
-        where = root_access(r, env)
+        where, r = root_access(r, env), _one_line(r)
         if where:
             lines.append("  root %s: %s, which macOS protects: the index job reads %s only once /bin/bash has Full "
                          "Disk Access (8.)" % (r, where, "them" if where.startswith("holds") else "it"))
@@ -752,54 +998,96 @@ def roots_text(roots, env=None):
     return lines
 
 
+def prof_marker(raw):
+    """The marker file's name in a profile's own object."""
+    v = config.at(raw, "exclude.marker_file")
+    return v if isinstance(v, str) else config.defaults()["exclude"]["marker_file"]
+
+
+def _still_out(path, a, marker):
+    """Why a folder isn't read although it has a row of its own now: `a` is the rules' answer (locations.Answer)."""
+    if a.rule == "marker":
+        return "There's a file named %s in %s, so %s stays left out. Remove that file first, then run this again." % (
+            marker, a.folder, path)
+    if a.rule == "left_out":
+        return "%s stays left out: `exclude.paths` in the profile still holds it" % path
+    return "hayfind never reads %s, and no setting changes that." % path
+
+
 def add_roots(path, roots, env=None):
-    """Adds the roots an existing profile at `path` doesn't hold yet, after its own: every other key kept as
-    written, the file written in one rename with its mode (following a link to the file it names), and checked
-    to load before anything changes. Returns the roots added. SetupError (refused) when the profile can't be
-    read, isn't an object or wouldn't load."""
+    """Adds the roots an existing profile at `path` doesn't hold yet, after its own, through profile_store's one write:
+    every other key kept as written, the file's mode kept, a link to the file followed, and checked to load before
+    anything changes. A profile that keeps its folders in `locations` gets an indexed row for each folder it doesn't
+    read whole yet; a left-out row for the same folder goes, and nothing is written to `roots`. Returns the folders
+    added. SetupError (refused) when the profile can't be read, isn't an object or wouldn't load."""
+    env = _env(env)
+    seen = profile_store.read(path, env)
+    if seen.data is None:
+        if seen.error.code == "not_object":
+            raise SetupError("the profile %s isn't a JSON object" % path, EXIT_REFUSED)
+        raise SetupError("the profile %s can't be read to add roots: %s" % (path, seen.error), EXIT_REFUSED)
+    added = []
+
+    def rows(raw):
+        from hayfind import locations as L
+        have = list(raw["locations"])
+
+        def judge(r):
+            """(the rules with the rows as they are now, the folder's Place, whether it's read)"""
+            prof = config.loads(json.dumps(dict(raw, locations=have)), env=env)
+            now = L.Rules(L.settings(prof.get, env))
+            here = now.follow(r)
+            return now, here, now.read(here.stored, is_dir=True)
+        for r in roots:
+            now, here, a = judge(r)
+            if a.known and a.yes:
+                continue
+            have = [h for h in have if not (isinstance(h, dict) and h.get("index") is False and here.stored
+                                            == now.follow(config.expand(str(h.get("path")), env)).stored)]
+            have.append({"path": r, "index": True})
+            if not raw.get("id_roots"):                              # the first folder names the documents
+                raw["id_roots"] = [r]
+            _now, _here, a = judge(r)
+            if a.known and not a.yes:
+                raise SetupError(_still_out(r, a, prof_marker(raw)), EXIT_REFUSED)
+            added.append(r)
+        if added:
+            raw["locations"] = have
+        return raw
+
+    def change(raw):
+        added[:] = []
+        if raw.get("locations") is not None:                         # `roots` beside it would be read by nobody
+            return rows(raw)
+        have = raw.get("roots") if isinstance(raw.get("roots"), list) else []
+        held = set()
+        for h in have:
+            if isinstance(h, str):
+                x = os.path.normpath(config.expand(h, env))
+                held.add(_fold(real(x), ignores_case(x)))
+        added[:] = [r for r in roots if _fold(real(r), ignores_case(r)) not in held]
+        if added:
+            raw["roots"] = list(have) + added
+        return raw
     try:
-        with open(path, encoding="utf-8") as f:
-            raw = json.load(f)
-    except (OSError, ValueError) as e:
-        raise SetupError("the profile %s can't be read to add roots: %s" % (path, e), EXIT_REFUSED)
-    if not isinstance(raw, dict):
-        raise SetupError("the profile %s isn't a JSON object" % path, EXIT_REFUSED)
-    have = raw.get("roots") if isinstance(raw.get("roots"), list) else []
-    held = set()
-    for h in have:
-        if isinstance(h, str):
-            x = os.path.normpath(config.expand(h, _env(env)))
-            held.add(_fold(real(x), ignores_case(x)))
-    added = [r for r in roots if _fold(real(r), ignores_case(r)) not in held]
-    if not added:
-        return []
-    raw["roots"] = list(have) + added
-    text = json.dumps(raw, indent=2, ensure_ascii=False) + "\n"
-    try:
-        config.loads(text, source=path, env=_env(env))
+        profile_store.mutate(change, "hayfind setup", path=path, env=env)
     except config.ProfileError as e:
         raise SetupError("the profile %s wouldn't load with these roots: %s" % (path, e), EXIT_REFUSED)
-    target = os.path.realpath(path)
-    try:
-        mode = os.stat(target).st_mode & 0o777
-    except OSError:
-        mode = 0o600
-    _write_file(target, text.encode("utf-8"), mode)
+    except profile_store.Refused as e:
+        raise SetupError(str(e), EXIT_REFUSED)
+    except (OSError, profile_store.Changed) as e:
+        raise SetupError("the profile %s can't be written to add roots: %s" % (path, e), EXIT_REFUSED)
     return added
 
 
-def write_profile(path, data):
+def write_profile(path, data, env=None):
     """Write the profile at `path` only when nothing is there (never over a file, a link or a folder): True when
-    written. Its folder is made 0700 when missing; the file is 0600."""
-    if os.path.lexists(path):
-        return False
-    folder = os.path.dirname(path)
-    if folder and not os.path.isdir(folder):
-        os.makedirs(folder, mode=0o700)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(json.dumps(data, indent=2) + "\n")
-    return True
+    written. Its folder is made 0700 when missing; the file is 0600. SetupError (refused) with profile_store's sentence
+    for settings that don't go together."""
+    try:
+        return profile_store.create(data, "hayfind setup", path=path, env=_env(env)) is not None
+    except profile_store.Refused as e:
+        raise SetupError(str(e), EXIT_REFUSED)
 
 # ------------------------------------------------------------------ the launchd jobs
 
@@ -1643,17 +1931,18 @@ def load_agents(kinds, rendered, state, launchctl, env=None, say=print, budget=N
 
 
 def unload_agents(state, launchctl, env=None, prefix=None, say=print, budget=None, poll=None):
-    """Boot out the three jobs and remove their plists from ~/Library/LaunchAgents; the state folder stays. Each
-    bootout is followed until launchd says it no longer lists the job (wait_unlisted, `budget` seconds at most, as
-    load_agents does), so a job said to be booted out is gone, and one launchd let go of though its bootout exited
-    non-zero counts as booted out. One still listed (or one `launchctl print` can't tell about) is a problem, and
-    its plist stays. A job taken out has its entry in LOAD_RECORD dropped (note_loads): no load of it is pending."""
+    """Boot out the three jobs, and a one-shot one that is still there (labels.ONE_SHOT), and remove their plists from
+    ~/Library/LaunchAgents; the state folder stays. Each bootout is followed until launchd says it no longer lists the
+    job (wait_unlisted, `budget` seconds at most, as load_agents does), so a job said to be booted out is gone, and one
+    launchd let go of though its bootout exited non-zero counts as booted out. One still listed (or one `launchctl
+    print` can't tell about) is a problem, and its plist stays. A job taken out has its entry in LOAD_RECORD dropped
+    (note_loads): no load of it is pending."""
     budget = RELOAD_BUDGET_S if budget is None else budget
     poll = RELOAD_POLL_S if poll is None else poll
     problems = []
     outcome = {}
     domain = "gui/%d" % os.getuid()
-    for label in labels.all_labels(prefix):
+    for label in labels.all_labels(prefix) + labels.one_shot_labels(prefix):
         if job_listing(launchctl, label)[0]:
             rc, out, err = _run([launchctl, "bootout", "%s/%s" % (domain, label)], timeout=60)
             left = wait_unlisted(launchctl, label, time.monotonic() + budget, poll)
@@ -1933,7 +2222,7 @@ def venv_python(py):
     return out if rc == 0 and out else None
 
 
-def make_venv(state, uv, say=print, constraints=None, env=None):
+def make_venv(state, uv, say=print, constraints=None, env=None, notes=None):
     """The venv at <state>/venv (the one step that downloads packages): CPython VENV_PYTHON_VERSION exactly, and
     the pinned model libraries installed with uv under the constraints file (venv_constraints), so every package
     in it, transitive ones included, is at an exact version, and compiled to bytecode, so the venv's first import
@@ -1943,7 +2232,10 @@ def make_venv(state, uv, say=print, constraints=None, env=None):
     Python; any other (another version, or one that can't be run) is made again in place (uv venv --clear, which
     refuses a folder that isn't a venv). Returns None, or the problem: a uv that isn't a program (uv_problem)
     before uv is asked anything; a uv venv or uv pip install that fails, with uv's own words from their end in whole
-    lines (said: as many as fit in 1,000 characters, and always the last line, however long), so no word is cut."""
+    lines (said: as many as fit in 1,000 characters, and always the last line, however long), so no word is cut.
+
+    `notes`: a file, as HUB_CODE's Notes writes it, that gets the venv made here; what uv venv says goes into the file
+    UV_WORDS beside it while it runs, so that it can be read after a kill too."""
 
     def said(err, out):
         lines = (err or out or "").strip().splitlines()
@@ -1970,8 +2262,16 @@ def make_venv(state, uv, say=print, constraints=None, env=None):
         how = "kept: its Python is %s" % VENV_PYTHON_VERSION
     else:
         clear = os.path.lexists(venv)
-        rc, out, err = _run([uv, "venv"] + (["--clear"] if clear else []) +
-                            ["--managed-python", "--python", VENV_PYTHON_VERSION, venv], timeout=1800)
+        argv = [uv, "venv"] + (["--clear"] if clear else []) + ["--managed-python", "--python", VENV_PYTHON_VERSION,
+                                                                venv]
+        if notes is None:
+            rc, out, err = _run(argv, timeout=1800)
+        else:
+            if not clear:
+                note(notes, "venv", venv)
+            rc, out, err = _run_into(argv, os.path.join(os.path.dirname(notes), UV_WORDS), 1800)
+            if not clear:
+                note(notes, "venv", venv)
         if rc != 0:
             return "uv venv exited %d %s" % (rc, said(err, out))
         how = ("made again on Python %s: it was %s" % (VENV_PYTHON_VERSION, found or "one whose Python can't be run")
@@ -1985,6 +2285,28 @@ def make_venv(state, uv, say=print, constraints=None, env=None):
         compiled = compile_venv(venv)
     say("  venv %s (%s; every package exact: %s; %s)" % (venv, how, path, compiled))
     return None
+
+
+UV_WORDS = "uv.txt"
+
+
+def _run_into(argv, words, timeout):
+    """_run, with what the program says on its error output in the file `words` from the first word on."""
+    with open(words, "ab") as f:
+        rc, out, err = _run(argv, timeout, stderr=f)
+    with open(words, encoding="utf-8", errors="replace") as f:
+        return rc, out, err or f.read()
+
+
+def note(notes, what, path):
+    """A line of `notes` about `path`, as HUB_CODE's Notes writes it; "id" is null when nothing is there yet."""
+    try:
+        st = os.lstat(path)
+        who = [st.st_dev, st.st_ino, st.st_birthtime]
+    except FileNotFoundError:
+        who = None
+    with open(notes, "a", encoding="utf-8") as f:
+        f.write(json.dumps({"what": what, "path": path, "id": who}) + "\n")
 
 
 def compile_venv(venv):
@@ -2060,17 +2382,18 @@ def hub_command(state, env=None):
 
 
 def hub_env(env, online):
-    """The environment of a hub run: the hub offline (HF_HUB_OFFLINE, TRANSFORMERS_OFFLINE) unless `online`, and
-    telemetry off either way; HF_HUB_CACHE set to hub_cache, so the hub downloads to and resolves from the folder
-    models.weights_present reads (and never follows XDG_CACHE_HOME, which models.hub_cache doesn't read)."""
+    """The environment of a hub run: the hub offline (HF_HUB_OFFLINE, TRANSFORMERS_OFFLINE) unless `online`; telemetry off
+    either way; no Hugging Face token of the person's sent along (HF_HUB_DISABLE_IMPLICIT_TOKEN), since the models are
+    public and a token says who asks; HF_HUB_CACHE set to hub_cache, so the hub downloads to and resolves from the
+    folder models.weights_present reads (and never follows XDG_CACHE_HOME, which models.hub_cache doesn't read)."""
     e = dict(_env(env))
     e["HF_HUB_CACHE"] = hub_cache(env)
     for k in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"):
         e.pop(k, None)
     if not online:
         e.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
-    e.update(HF_HUB_DISABLE_TELEMETRY="1", DO_NOT_TRACK="1", TOKENIZERS_PARALLELISM="false",
-             PYTHONDONTWRITEBYTECODE="1")
+    e.update(HF_HUB_DISABLE_TELEMETRY="1", HF_HUB_DISABLE_IMPLICIT_TOKEN="1", DO_NOT_TRACK="1",
+             TOKENIZERS_PARALLELISM="false", PYTHONDONTWRITEBYTECODE="1")
     return e
 
 
@@ -2141,10 +2464,11 @@ def plan_models_text(models):
     return text
 
 
-def models_step(state, env=None, say=print):
+def models_step(state, env=None, say=print, notes=None, stdout=None):
     """--models: downloads, of the pinned revision of each model the profile runs whose files aren't there, the
     files its loader reads (HUB_CODE's loader_files), saying the size tiers.json records for it, then proves each
-    resolves offline (its files, and its config.json with the hub offline). Returns the problems."""
+    resolves offline (its files, and its config.json with the hub offline). Returns the problems. `notes`: the file
+    HUB_CODE's Notes writes to; `stdout`: where the hub's own answer goes (standard error)."""
     env = _env(env)
     plan, why = models_plan(env)
     if why:
@@ -2166,9 +2490,10 @@ def models_step(state, env=None, say=print):
         fact = download_fact(m["key"], m["repo"], m["revision"])
         say("  %s: downloading%s" % (_label(m), " %s" % _gb(fact["bytes"]) if fact else ""))
         try:
-            r = subprocess.run([str(x) for x in hub + ["download", m["repo"], m["revision"]]], env=hub_env(env, True),
-                               cwd=home_dir(env), stdin=subprocess.DEVNULL, timeout=DOWNLOAD_TIMEOUT_S,
-                               stdout=sys.stderr)
+            argv = hub + ["download", m["repo"], m["revision"]] + ([notes] if notes else [])
+            r = subprocess.run([str(x) for x in argv], env=hub_env(env, True), cwd=home_dir(env),
+                               stdin=subprocess.DEVNULL, timeout=DOWNLOAD_TIMEOUT_S,
+                               stdout=sys.stderr if stdout is None else stdout)
             rc = r.returncode
         except (OSError, subprocess.SubprocessError) as e:
             rc = "%s: %s" % (type(e).__name__, e)
@@ -2207,11 +2532,13 @@ def run(a, env=None, say=print):
         resolve_tool("hub", env)                     # a stand-in it refuses is refused before anything is made
     prof_path, named = profile_path(env)
     check_state_place(state, env)
-    roots = check_roots(getattr(a, "root", None), state, env)
     have_profile = os.path.lexists(prof_path)
     if named and not have_profile:
         raise SetupError("the profile %s names (%s) doesn't exist: create it, or unset %s for the default %s"
                          % (config.ENV_PROFILE, prof_path, config.ENV_PROFILE, config.DEFAULT_PATH), EXIT_USAGE)
+    if getattr(a, "root", None):
+        refuse_silent(a.root, env)
+    roots = check_roots(getattr(a, "root", None), state, env)
     lock = None
     if have_profile:                                 # a GPU lock folder it refuses: refused before anything is made
         try:
@@ -2220,6 +2547,8 @@ def run(a, env=None, say=print):
             lock = None                              # step 3 says why the profile can't be used
         if lock:
             check_lock_dir(lock, env)
+    if not have_profile:
+        refuse_unread(roots, env)
     choice = None if have_profile else choose_tier(memsize())
     if a.plan:
         say("hayfind setup --plan (nothing is written)")
@@ -2259,18 +2588,28 @@ def run(a, env=None, say=print):
         return EXIT_OK
     problems = []
     say("1. state folder %s" % state)
+    new_here = not os.path.isdir(state)              # also with settings brought along from another Mac
     make_state(state, tmutil, say)
+    from hayfind import made
+    made.sweep_quietly(state, env, prof_path)        # what a guided setup that was killed left
     say("2. logs %s" % config.log_dir(env))
     os.makedirs(config.log_dir(env), exist_ok=True)
     say("3. profile %s" % prof_path)
     if have_profile:
         added = add_roots(prof_path, roots, env) if roots else []
+        if new_here:
+            from hayfind import whats_new
+            whats_new.note_new_mac(env)
         say("  there already: %s" % ("roots added: %s" % ", ".join(added) if added else "kept as it is"))
+    elif not write_profile(prof_path, initial_profile(choice, a.prefix, roots), env):
+        say("  there already: kept as it is")                  # written meanwhile by somebody else
     else:
-        write_profile(prof_path, initial_profile(choice, a.prefix, roots))
+        from hayfind import whats_new
+        whats_new.note_new_mac(env)
         say("  written: tier %d (%s)" % (choice["tier"], choice["name"]))
         if choice["note"]:
             say("  note: %s" % choice["note"])
+        say("  %s: %s" % NAMES_ON)
     for line in roots_text(roots, env):
         say(line)
     try:
@@ -2289,6 +2628,8 @@ def run(a, env=None, say=print):
                          EXIT_USAGE)
     hooks, hook_problems = setup_hooks(prof, env)
     problems += ["setup hook: %s" % p for p in hook_problems]
+    from hayfind import whats_new                        # not at the top: every command's parser imports this file
+    whats_new.note(env)                                  # before a deploy takes out the copy that says what was here
     if not a.no_deploy:
         say("4. deploy")
         rc, out = deploy(env)
@@ -2306,6 +2647,8 @@ def run(a, env=None, say=print):
     if models and not venv_failed:
         say("6. models")
         problems += models_step(state, env, say)
+        from hayfind import estimate
+        estimate.sweep_leftovers()                       # what a timing in a terminal left when it was killed
     say("7. launchd jobs")
     rendered = render_all(state, env, prefix)
     rendered = apply_job_hooks(rendered, hooks, state, env)
@@ -2343,8 +2686,7 @@ def add_arguments(p):
     p.add_argument("--plan", action="store_true", help="say what setup would do; write nothing")
     p.add_argument("--prefix", help="the launchd label prefix a new profile gets (reverse DNS)")
     p.add_argument("--root", action="append", metavar="PATH",
-                   help="a folder to index (repeatable): added to the profile's roots; says which need Full Disk "
-                        "Access")
+                   help="a folder to index (repeatable): added to your folders; says which need Full Disk Access")
     p.add_argument("--venv", action="store_true",
                    help="make the venv the model tiers need (downloads packages), then the models step")
     p.add_argument("--models", action="store_true",

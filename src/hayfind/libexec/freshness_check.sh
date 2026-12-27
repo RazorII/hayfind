@@ -4,9 +4,10 @@
 #   freshness_check.sh          the freshness job (<prefix>.freshness, daily; `hayfind setup` renders it), run
 #                               from the installed package, or from the deployed copy when the package sits in
 #                               a synced or protected folder. Alerts when: the newest ok `job` run that
-#                               wasn't deferred is older than 30 h; the index job (<prefix>.index) isn't loaded; a pinned model's
-#                               weights are missing; the state folder is gone. Prints "fresh" and exits 0 when
-#                               none of that holds.
+#                               wasn't deferred is older than 30 h, but for a pause; the first index or new
+#                               text waited through two nights (or two days) and nothing of it was done; the
+#                               index job (<prefix>.index) isn't loaded; a pinned model's weights are missing;
+#                               the state folder is gone. Prints "fresh" and exits 0 when none of that holds.
 #   freshness_check.sh --job    the index job's health step (the deployed copy): the weights, and the freshness
 #                               and server jobs loaded. Alerts, and always exits 0 (the job continues).
 #
@@ -94,7 +95,8 @@ materialise() {
 }
 for f in "$HERE/hayfind-run" "$PKG/__init__.py" "$PKG/notify.py" "$PKG/common.py" \
          "$PKG/sources.py" "$PKG/schema.py" "$PKG/records.py" "$PKG/results.py" "$PKG/config.py" "$PKG/registry.py" \
-         "$PKG/hooks.py" "$PKG/statefolder.py" "$PKG/../vendor/"*.py; do
+         "$PKG/hooks.py" "$PKG/statefolder.py" "$PKG/when.py" "$PKG/scheduler.py" "$PKG/whats_new.py" \
+         "$PKG/newcommands.py" "$PKG/../vendor/"*.py; do
   materialise "$f"
 done
 while IFS= read -r d; do
@@ -106,8 +108,9 @@ PROBLEMS=0
 alert() {   # signature-subject body
   PROBLEMS=$((PROBLEMS+1))
   echo "PROBLEM: $1 — $2"
-  /usr/bin/python3 -I -B "$HERE/hayfind-run" notify freshness "$1" "$2" || true
+  /usr/bin/python3 -I -B "$HERE/hayfind-run" notify freshness "$1" "$2"
 }
+when() { /usr/bin/python3 -I -B "$HERE/hayfind-run" when "$@"; }   # hayfind/when.py: missed, told, paused
 
 dataless_target() {   # follows the snapshot's symlink to its blob
   local flags
@@ -142,7 +145,7 @@ check_weights() {
 loaded() { "$LAUNCHCTL" print "gui/$(id -u)/$1" > /dev/null 2>&1; }
 
 if [ ! -d "$H" ]; then
-  alert "state folder gone" "$H doesn't exist, so nothing is indexed and nothing searches by meaning. Rebuild it with \`hayfind setup\`."
+  alert "state folder gone" "$H doesn't exist, so nothing is indexed and nothing searches by meaning. Make it again with \`hayfind setup --no-deploy\`; \`hayfind doctor\` then says what else is missing."
   [ "$MODE" = job ] && exit 0
   exit 1
 fi
@@ -154,12 +157,17 @@ if [ "$MODE" = fresh ]; then
   if [ ! -f "$H/index.db" ]; then
     alert "no index" "$H/index.db doesn't exist: the index job has never collected."
   else
+    # Work that waited through two nights (or two days) with nothing of it done: once, until something moves on. It
+    # names the reason, so a job that ran and only had to wait isn't called dead or stale as well.
+    missed="$(when missed)"
+    if [ -n "$missed" ]; then alert "${missed%%$'\n'*}" "${missed#*$'\n'}" && when told; fi
     # The newest ok job run that did work: a deferred tick (stats.mode "defer") writes ok 1 and collects
     # nothing. Newest by instant, not by text (offsets differ when the zone changed). A read-only open can't
     # read a WAL index that lost its -shm (a venv writer closed it last), so that case opens plainly.
     q="SELECT started FROM runs WHERE kind='job' AND ok=1 AND COALESCE(CASE WHEN json_valid(stats) THEN json_extract(stats, '\$.mode') END, '') <> 'defer' ORDER BY julianday(started) DESC, rowid DESC LIMIT 1"
     last=$(/usr/bin/sqlite3 -readonly "$H/index.db" "$q" 2>/dev/null) || last=$(/usr/bin/sqlite3 "$H/index.db" "$q" 2>/dev/null) || last=""
-    if [ -z "$last" ]; then
+    if [ -n "$missed" ]; then :
+    elif [ -z "$last" ]; then
       alert "index job never succeeded" "The runs table has no successful index job yet."
     else
       age=$(/usr/bin/python3 -I -B -c 'import sys, datetime as d
@@ -168,7 +176,7 @@ if not t.tzinfo:                                     # no offset: a time in the 
     import zoneinfo
     t = t.replace(tzinfo=zoneinfo.ZoneInfo(sys.argv[2])) if sys.argv[2] else t.astimezone()
 print(int((d.datetime.now(d.timezone.utc) - t).total_seconds() // 3600))' "$last" "$HF_TZ" 2>/dev/null || echo 9999)
-      if [ "$age" -gt "$MAX_AGE_H" ]; then
+      if [ "$age" -gt "$MAX_AGE_H" ] && ! when paused "$age"; then
         alert "index job stale" "The last successful index job started $age h ago ($last), more than $MAX_AGE_H h. The Mac may have been asleep or away from power; if it was on, check ~/Library/Logs/hayfind/launchd.err.log and the newest job log."
       fi
     fi
@@ -177,6 +185,9 @@ else
   loaded "$FRESH_LABEL" || alert "freshness agent not loaded" "$FRESH_LABEL isn't loaded, so a dead index job would go unnoticed. Load it with \`hayfind setup --load all\`."
   loaded "$SERVER_LABEL" || alert "server agent not loaded" "$SERVER_LABEL isn't loaded: searches fall back to a directly spawned server at the caller's priority. Load it with \`hayfind setup --load server\`."
 fi
+
+# After an upgrade nobody has looked at: one notification, a day later. It isn't a problem, so nothing here counts it.
+[ "$MODE" = fresh ] && /usr/bin/python3 -I -B "$HERE/hayfind-run" whats_new notice >/dev/null 2>&1
 
 if [ "$PROBLEMS" -eq 0 ]; then
   [ "$MODE" = fresh ] && echo "fresh" || echo "health ok"

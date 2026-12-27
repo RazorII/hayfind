@@ -678,7 +678,8 @@ class TestTheReload(unittest.TestCase):
         problems = S.unload_agents(b.state, b.launchctl, b.env, None, b.said.append, budget=10, poll=0.05)
         self.assertEqual(problems, [])
         self.assertEqual(os.listdir(la), [])
-        self.assertEqual(b.calls(), (["print", "bootout"] + ["print"] * 4) * 3)
+        self.assertEqual(b.calls(), (["print", "bootout"] + ["print"] * 4) * 3
+                         + ["print"])                      # and whether the one-shot job is still there
         for label in labels.all_labels():
             self.assertIn("  booted out %s" % label, b.said)
 
@@ -933,7 +934,7 @@ class TestADirectServerStillStarting(unittest.TestCase):
                      "`hayfind setup --load server`"):
             self.assertIn(word, problems[0])
 
-    def test_a_real_direct_server_started_during_the_bootstrap_is_asked_once_it_has_recorded_itself(self):
+    def test_a_real_direct_server_started_meanwhile_is_asked_once_recorded(self):
         b = Box(self)
         q = shlex.quote
         env = dict((k, v) for k, v in os.environ.items() if k.startswith("HAYFIND_") and k != "HAYFIND_HOME")
@@ -959,7 +960,7 @@ class TestADirectServerStillStarting(unittest.TestCase):
         self.assertIsNone(S.direct_server(b.state))
         self.assertEqual(b.start(["--launchd"], probe=True), 0)    # launchd's server takes the lock
 
-    def test_launchds_own_server_starting_meanwhile_is_waited_for_only_until_it_has_recorded_itself(self):
+    def test_launchds_own_server_starting_meanwhile_is_waited_for_until_recorded(self):
         b = Box(self)
         b.on_hook("during-bootstrap", b.standin_cmd(args=["--launchd"], record_delay_s=0.3))
         problems, took = b.load(budget=10.0)

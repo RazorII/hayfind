@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for running the test. Its results decide whether the Osaurus route can drop Ollama, so a report helps whatever it says. [docs/runner-speed.md](https://github.com/RazorII/hayfind/blob/main/docs/runner-speed.md) has the steps and the rules for a fair run. In the title, name the Mac's chip and memory and the pair, such as "Runner speed: M3, 24 GB, 4B".
+        Thanks for running the test. Its results decide whether the guide for Osaurus keeps the way with Ollama, so a report helps whatever it says. [docs/runner-speed.md](https://github.com/RazorII/hayfind/blob/main/docs/runner-speed.md) has the steps and the rules for a fair run. In the title, name the Mac's chip and memory and the pair, such as "Runner speed: M3, 24 GB, 4B".
 
         Paste the table `table` printed, and drag in the file `combine` wrote. Both leave out paths, names and times of day, but this issue is public: read them before you post them. Never post an access key, either app's logs or chats, or a screenshot that shows a folder's name or path.
   - type: dropdown
@@ -88,7 +88,7 @@ body:
     attributes:
       label: Settings you changed
       description: |
-        Anything in either app that isn't at its default, such as Ollama's context length (the Osaurus route sets it to 64k), Osaurus's Model Memory, Sampling Defaults or Tokens Per Chunk, or a prefill tuning (`osaurus bench --tune-prefill`). Say none if none.
+        Anything in either app that isn't at its default, such as Ollama's context length (the guide for Osaurus sets it to 64k), Osaurus's Model Memory, Sampling Defaults or Tokens Per Chunk, or a prefill tuning (`osaurus bench --tune-prefill`). Say none if none.
     validations:
       required: true
   - type: dropdown

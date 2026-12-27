@@ -104,24 +104,24 @@ result.json (contract "hayfind-bench-scifact", version 2):
 script_sha256 is the SHA-256 of this script's own file as it ran, so a run says which version of the script made it.
 The version goes up whenever a change to this script measures or judges differently, so runs of one version compare.
 
-The published set. `combine` puts several runs' result.json files into one file, the one to attach to a SciFact report:
-{"contract": "hayfind-bench-scifact-set", "version": 1, "runs": [result, ...]}, the runs in the order of their
-labels, the keys sorted. Each run's start and end are kept as their UTC date only, so a published set gives no time
-of day. Each input must be a finished run with real models (contract "hayfind-bench-scifact",
-version 1, fake_models false, neither failed nor a dry run), every label different. The set gets result.json's
-refusal as a whole, and more: it is refused if it names the account's home folder, any /Users/<name>/ path (the Shared
-folder's too), a /Users/<name> with no slash after it other than the Shared folder, the account's name, its full name
-or a word of it of four
-letters or more, this Mac's host name, computer name or local host name, or a name given with `--refuse` (the other
-Mac's host or account name, say), the names matched as whole words in any letter case; or if it holds a time of
-day anywhere else (a date with a clock time after it, or a clock time with its seconds or a zone), as the install
-figures given with `--install-figures` can: take it out of the run's result.json first. It is refused, too, if any
-run holds what could be a query's text: a "query", "text", "question" or "claim" key anywhere, or a "queries" that
-isn't a count, since a result carries query ids and counts only; and, given `--data` (the folder fetch wrote), any
-string, a key or a value, holding one of its queries' texts in any letter case, or a run whose queries' hash isn't
-that folder's. Without `--data` only those keys are looked for. Each input's private strings are looked for before
-anything else, and a message names the input and what kind of string (or which of those keys), never the string or
-where it is. `table` reads set files and result files alike.
+The published set. `combine` puts several runs' result.json files into one file, the one to attach to a SciFact
+report: {"contract": "hayfind-bench-scifact-set", "version": 1, "runs": [result, ...]}, the runs in the order of
+their labels, the keys sorted. Each run's start and end are kept as their UTC date only, so a published set gives no
+time of day. Each input must be a finished run with real models (contract "hayfind-bench-scifact", version 1,
+fake_models false, neither failed nor a dry run), every label different. The set gets result.json's refusal as a
+whole, and more: it is refused if it names the account's home folder, any /Users/<name>/ path (the Shared folder's
+too), a /Users/<name> with no slash after it other than the Shared folder, any other absolute path or one from a home
+folder (~/...), an email address, the account's name, its full name or a word of it of four letters or more, this
+Mac's host name, computer name or local host name, or a name given with `--refuse` (the other Mac's host or account
+name, say), the names matched as whole words in any letter case; or if it holds a time of day anywhere else (a date
+with a clock time after it, a clock time with its seconds or a zone, or, in what --label and --sensors-label gave,
+one with neither), as the install figures given with `--install-figures` can: take it out of the run's result.json
+first. It is refused, too, if any run holds what could be a query's text: a "query", "text", "question" or "claim"
+key anywhere, or a "queries" that isn't a count, since a result carries query ids and counts only; and, given
+`--data` (the folder fetch wrote), any string, a key or a value, holding one of its queries' texts in any letter
+case, or a run whose queries' hash isn't that folder's. Without `--data` only those keys are looked for. Each input's
+private strings are looked for before anything else, and a message names the input and what kind of string (or which
+of those keys), never the string or where it is. `table` reads set files and result files alike.
 
 Exit codes: 0 done, 1 a check failed (counts, hashes, a refusal by a step, an input or a set `combine` won't
 take), 2 usage, 3 refused (a test home or lock folder this script won't use, or an out file that is there
@@ -177,6 +177,17 @@ SET_DATE_KEYS = ("started_utc", "ended_utc")                     # a set keeps t
 # duration, is none of them.
 TIME_OF_DAY = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{1,2}:\d{2}|(?<![\d:])\d{1,2}:\d{2}:\d{2}"
                          r"|(?<![\d:])\d{1,2}:\d{2} ?(?:UTC|GMT|[+-]\d{2}:?\d{2})(?![\d:])")
+# A path a set never holds: an absolute one (a slash with something right after it, and nothing before it that makes it
+# a part of a word or of a relative path, so "M1/16 GB", "BeIR/scifact" and "count / 4.5" are none), one from a home
+# folder (~/x, ~name/x) or a file: address. SET_PLACES are the same on every Mac: /Users and its Shared folder, bare,
+# and the command bench_conditions.py's words name.
+SET_PATH = re.compile(r"(?<![\w.~/)-])/[^\s/][^\s'\"`]*|(?<![\w.~/):-])//+[^\s/]|(?<![\w.~/-])~(?:[A-Za-z_][\w.-]*)?/"
+                      r"|\bfile:/", re.I)
+SET_PLACES = ("/users", "/users/shared", "/bin/ps")
+EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+# A clock time with neither seconds nor a zone ("14:05"), looked for only in the labels typed for a run: elsewhere it
+# is a duration as often.
+LABEL_TIME = re.compile(r"(?<![\d:])(?:[01]?\d|2[0-3]):[0-5]\d(?![\d:])")
 NAME_MIN = 3                 # a name shorter than this is too common a word to refuse in a set
 NAME_PART_MIN = 4             # a word of the full name shorter than this ("Max") is refused only with the rest:
                               # alone it is too common, and a chip can be an "Apple M4 Max"
@@ -1790,16 +1801,36 @@ def user_folders(text):
                for m in re.findall(r"/Users/([^/\s\"'`$<>{}()\[\],;:*|\\]+)", text, re.I))
 
 
-def set_private_strings(text, home, names):
-    """What kinds of private string `text` holds: "a path" (the account's home folder, any /Users/<name>/ path by
-    write_result's own check, or a /Users/<name> with no slash after it), "a name" (one of `names`, by
-    private_names) and "a time of day" (TIME_OF_DAY). Never the strings themselves."""
+def set_paths(s):
+    """Whether the string `s` names a path (SET_PATH) other than one of SET_PLACES."""
+    return any(m.rstrip(":,;.)]}").lower() not in SET_PLACES for m in SET_PATH.findall(s))
+
+
+def typed_labels(doc):
+    """The labels typed for a run (--label, --sensors-label) in `doc`, a run's result or a set."""
+    runs = doc["runs"] if isinstance(doc, dict) and isinstance(doc.get("runs"), list) else [doc]
+    for r in runs:
+        if isinstance(r, dict):
+            conditions = r.get("conditions") if isinstance(r.get("conditions"), dict) else {}
+            sensors = conditions.get("sensors") if isinstance(conditions.get("sensors"), dict) else {}
+            for s in strings_in([r.get("run"), sensors.get("source")]):
+                yield s
+
+
+def set_private_strings(doc, home, names):
+    """What kinds of private string `doc` (a run's result or a set) holds in any value or key: "a path" (the account's
+    home folder, any /Users/<name>, or set_paths), "a name" (one of `names`, by private_names), "an email address"
+    (EMAIL) and "a time of day" (TIME_OF_DAY, and in typed_labels LABEL_TIME too). Never the strings themselves."""
+    text = json.dumps(doc, ensure_ascii=False, indent=1, sort_keys=True)
     kinds = []
-    if private_strings(text, [home, os.path.realpath(home)]) or user_folders(text):
+    if (private_strings(text, [home, os.path.realpath(home)]) or user_folders(text)
+            or any(set_paths(s) for s in strings_in(doc))):
         kinds.append("a path")
     if private_names(text, names):
         kinds.append("a name (the account's, a host's or one given with --refuse)")
-    if TIME_OF_DAY.search(text):
+    if EMAIL.search(text):
+        kinds.append("an email address")
+    if TIME_OF_DAY.search(text) or any(LABEL_TIME.search(s) for s in typed_labels(doc)):
         kinds.append("a time of day (a set keeps a run's start and end as dates only)")
     return kinds
 
@@ -1841,7 +1872,7 @@ def combine(paths, out, refuse=(), home=None, names=None, data=None):
         except (OSError, ValueError) as e:
             raise CheckFailed("%s can't be read as JSON (%s)" % (name, type(e).__name__))
         dates_only(result)
-        kinds = set_private_strings(json.dumps(result, ensure_ascii=False, indent=1, sort_keys=True), home, names)
+        kinds = set_private_strings(result, home, names)
         if kinds:
             raise CheckFailed("%s names %s; not combined" % (name, " and ".join(kinds)))
         if texts is not None:                                  # before check_run_result, which repeats some values
@@ -1860,8 +1891,7 @@ def combine(paths, out, refuse=(), home=None, names=None, data=None):
         runs.append(result)
     runs.sort(key=lambda r: r["run"])
     doc = {"contract": SET_CONTRACT, "version": SET_VERSION, "runs": runs}
-    text = json.dumps(doc, ensure_ascii=False, indent=1, sort_keys=True)
-    kinds = set_private_strings(text, home, names)
+    kinds = set_private_strings(doc, home, names)
     if kinds:
         raise CheckFailed("the set names %s; not written" % " and ".join(kinds))
     write_json(out, doc, mode=0o644)

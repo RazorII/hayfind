@@ -9,7 +9,7 @@ Thanks for helping. Open an issue first for anything bigger than a small fix, so
 | Change a model, a revision, a tier or a pin | an issue with measurements first: they change every index |
 | Anything else | an issue |
 
-If you work with Claude, the repo's [CLAUDE.md](CLAUDE.md) gives it the rules below.
+If you work with a coding agent, the repo's [AGENTS.md](AGENTS.md) gives it the rules below.
 
 ## Set up
 

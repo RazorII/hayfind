@@ -58,7 +58,7 @@ class TestCalibrateState(unittest.TestCase):
         r = self.cli(home, "--write")
         self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
         self.assertIn(home, r.stderr)
-        self.assertIn("`hayfind setup`", r.stderr)
+        self.assertIn("`hayfind setup --no-deploy`", r.stderr)
         self.assertFalse(os.path.lexists(os.path.join(self.tmp, "a")), "a folder was made")
 
     def test_without_write_nothing_is_made_either(self):

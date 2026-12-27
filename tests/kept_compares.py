@@ -10,8 +10,8 @@ outcome: caught (a test failed or errored) or not caught. A place marked never_d
 can't change an answer (the fold already finds whatever it finds), so no test can notice its removal; it is listed
 with the test that sweeps for a name where it would decide, which must pass in the run with nothing taken out.
 
-The list is checked against the code before anything runs: every code line of the guard and the files reader that
-names an earlier key (casefold, lower, _nfc_casefold, _low, the _FOLD_ lists, _DATA_CASEFOLDED, a SkipNames'
+The list is checked against the code before anything runs: every code line of the guard, the deny lists and the files
+reader that names an earlier key (casefold, lower, _nfc_casefold, _low, the _FOLD_ lists, _DATA_CASEFOLDED, a SkipNames'
 _before, folded_too, _under_either, qf, cf) is a place, feeds a place, or is the fold itself (ACCOUNTED). A place
 accounts only for the lines its own text covers, and an accounted line must be there as many times as the list
 says (once, unless TIMES says more). A line neither names, or an accounted line there more or fewer times, stops the
@@ -52,9 +52,10 @@ import tempfile
 import time
 import tokenize
 
+DENYLIST = "src/hayfind/denylist.py"                  # holds the fold itself
 GUARD = "src/hayfind/guard.py"
 FILES_READER = "src/hayfind/readers/files.py"
-SCANNED = (GUARD, FILES_READER)
+SCANNED = (DENYLIST, GUARD, FILES_READER)
 
 # The names an earlier compare is made of, in code (not in strings or comments).
 EARLIER_NAMES = frozenset((
@@ -101,8 +102,8 @@ PLACES = (
           FOLD, "the data volume's spelling, a part casefolded",
           proof="TestNeverDecides.test_a_casefold_the_fold_misses_is_never_ascii"),
     Place("safari",
-          '        if qn.startswith(_path_key(safari) + "/") or (qf is not None and qf.startswith(safari.casefold() + "/")):',
-          '        if qn.startswith(_path_key(safari) + "/"):',
+          '        if qn.startswith(k + "/") or (qf is not None and qf.startswith((cf or k) + "/")):',
+          '        if qn.startswith(k + "/"):',
           FOLD, "Safari's folder, a path casefolded"),
     Place("deny-list-path",
           "    keys, before = [qn], ([] if qf is None else [qf])",
@@ -111,10 +112,11 @@ PLACES = (
     Place("deny-list-path-as-written",
           "            before.append(p.casefold())",
           "            pass",
-          FOLD, "the deny-list, a path as written casefolded where taking the data volume off changed it"),
+          FOLD, "the deny-list, a path as written casefolded where taking the data volume off changed it",
+          proof="TestNeverDecides.test_a_casefold_the_fold_misses_is_never_ascii"),
     Place("deny-list-both",
-          "        if before and cf is not None:",
-          "        if False:",
+          "    return any(x in cf_at or x.startswith(cf_below) for x in before)",
+          "    return False",
           FOLD, "the deny-list, every casefolded compare"),
     Place("deny-list-key",
           "    return folded(c), (None if c.isascii() else c.casefold())",
@@ -196,11 +198,14 @@ PLACES = (
 FOLD_ITSELF = "the fold itself (an ASCII name: its lower case is its fold and its earlier key)"
 EXTENSIONS = "the files reader's extensions, compared in plain lower case: the same result for its list"
 ACCOUNTED = {
-    GUARD: {
+    DENYLIST: {
         'return name.lower()                             # what the four steps give an ASCII name, without them':
             FOLD_ITSELF,
         'return unicodedata.normalize("NFC", unicodedata.normalize("NFD", unicodedata.normalize("NFD", '
         'name).casefold()))': "the fold itself",
+        "return e.lower() if name in LOWER_CASE_LISTS else e": "an entry as it is loaded, no compare",
+    },
+    GUARD: {
         "def _nfc_casefold(name):": "skip-entry-*, skip-name, skip-name-nfc",
         "return C.nfc(name).casefold()": "skip-entry-*, skip-name, skip-name-nfc",
         "def _under_either(p, base):": "store-copies",
@@ -216,9 +221,11 @@ ACCOUNTED = {
         "folded())": "safari, deny-list-path",
         'if _deny_listed(q, p, qn, qf): return "credential store (deny-list)"  # RULE deny-list':
             "deny-list-path, deny-list-both",
-        "def _deny_listed(q, p, qn, qf):": "deny-list-path, deny-list-both",
-        "k, cf = _deny_key(c)": "deny-list-both, deny-list-key",
-        "if _under(x, cf):": "deny-list-both",
+        'if linked and _deny_listed(q, p, qn, qf, linked): return "credential store (a deny-list path is a link to it)"  # RULE deny-list-link':
+            "deny-list-path, deny-list-both",
+        "def _deny_listed(q, p, qn, qf, paths=None):": "deny-list-path, deny-list-both",
+        "before = [cf for _k, cf in map(_deny_key, paths) if cf is not None]": "deny-list-both, deny-list-key",
+        "k, cf = _deny_key(safari)": "safari, deny-list-key",
         "def _low(name):": "manager-*, file-name-*, file-part-*, safe-extension",
         "return name.casefold() if isinstance(name, _Spelled) else name.lower()":
             "manager-*, file-name-*, file-part-*, safe-extension",
@@ -226,7 +233,7 @@ ACCOUNTED = {
         "def matches(self, name, folded_too=True):": "lookup-rule-step, lookup-last-step",
         "self._before = frozenset(before)": "skip-entry-*, skip-name, skip-name-ascii",
         "low = name.lower()": "skip-name-ascii (and the fold itself)",
-        "return _under_either(_without_data_volume(p), _without_data_volume(stores))": "store-copies",
+        "return any(_under_either(q, _without_data_volume(s)) for s in _stores_spellings())": "store-copies",
     },
     FILES_READER: {
         "ext = os.path.splitext(rel)[1].lower()": EXTENSIONS,
@@ -236,6 +243,10 @@ ACCOUNTED = {
             EXTENSIONS,
         "k = KIND[os.path.splitext(it[0])[1].lower()]": EXTENSIONS,
         "kind = KIND[os.path.splitext(rel)[1].lower()]": EXTENSIONS,
+        "return KIND.get(os.path.splitext(rel)[1].lower())": EXTENSIONS,
+        "copy, now = stage_copy(p, ctx, os.path.splitext(rel)[1].lower(), rules)": EXTENSIONS,
+        'raw = next((v for k, v in msg.raw_items() if k.lower() == name.lower()), "")':
+            "none: a mail header's name, not a file's",
     },
 }
 # How many times an accounted line is there, where that is more than once.

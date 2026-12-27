@@ -316,7 +316,7 @@ class DenyCaseChecks(object):
             self.assertIsNotNone(G.refuse(dv + os.path.join(home, "Library/Safari/LastSession.plist"), is_dir=False))
         self.assertIsNone(G.refuse("/System/Volumes/Data" + os.path.join(home, "Library/Safari/Bookmarks.plist"),
                                    is_dir=False))
-        self.assertIsNone(G.refuse("/System/Volumes/Database" + os.path.join(home, ".ssh/config"), is_dir=False))
+        self.assertIsNone(G.refuse("/System/Volumes/Database" + os.path.join(home, "Library/Accounts"), is_dir=True))
 
     def test_a_root_spelled_through_the_data_volume_never_reaches_a_deny_listed_folder(self):
         h = self.invented_home()

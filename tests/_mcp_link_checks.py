@@ -2,8 +2,8 @@
 command's one plug-in loader, which test_s_mcp_links (/usr/bin/python3) and test_v_mcp_links (the venv) both run.
 
 What they hold the code to:
-  * a hook's answer prints after the path line: `where: ` (unless it equals the path) and `open link (pass it on
-    as a markdown link): `, in a search's results and in a read's head; a path shown without an open link brings
+  * a hook's answer prints after the path line: `where: ` (unless it equals the path) and `link (opens in …; pass
+    it on exactly as it stands): `, in a search's results and in a read's head; a path shown without a link brings
     the plain-path sentence, once, before a search's last line and as the last line of a read's head, and never
     when every path shown has its link or no result has a path; with no plug-in the text is the one before link
     hooks plus that sentence, and both tools' descriptions say what a path is;
@@ -72,7 +72,8 @@ from hayfind import links as L             # noqa: E402
 from hayfind import sources as S           # noqa: E402
 
 SHED = "file:yard/shed.md"
-OPEN = "open link (pass it on as a markdown link): "
+OPEN = "link (opens in the app for example-open: links; pass it on exactly as it stands): "
+SHED_LINK = "[shed.md](example-open://shelf/yard/shed.md)"
 
 
 def letters(*points):
@@ -180,17 +181,17 @@ class PrintChecks(_InProcess):
         self.assertEqual(t, "\n".join([
             "3 results (fast search):", "",
             "1. shed.md", "   id: file:yard/shed.md", "   source: file · date: 2026-05-10", "   path: yard/shed.md",
-            "   where: Shelf › yard › shed.md", "   " + OPEN + "example-open://shelf/yard/shed.md",
+            "   where: Shelf › yard › shed.md", "   " + OPEN + SHED_LINK,
             "   snippet: an invented snippet", "",
             "2. barn.md", "   id: file:" + later, "   source: file · date: 2026-05-10", "   path: " + later,
-            "   snippet: an invented snippet", "",
+            "   link: none", "   snippet: an invented snippet", "",
             "3. The gate", "   id: page:https://example.com/gate", "   source: page · date: 2026-05-10",
-            "   path: https://example.com/gate", "   snippet: an invented snippet", "",
+            "   path: https://example.com/gate", "   link: none", "   snippet: an invented snippet", "",
             MCP.PLAIN_PATH, "", "Read one in full with read and its id."]))
         r = self.read(srv, M.doc(SHED))
         self.assertEqual(r, "\n".join([
             "shed.md", "id: file:yard/shed.md", "source: file · date: 2026-05-10", "path: yard/shed.md",
-            "where: Shelf › yard › shed.md", OPEN + "example-open://shelf/yard/shed.md", "",
+            "where: Shelf › yard › shed.md", OPEN + SHED_LINK, "",
             "File: yard/shed.md › Plan", "The heron lantern hangs behind the violet shed."]))
         p = M.doc("page:https://example.com/gate", chunks=["the gate text"], source="page",
                   path="https://example.com/gate")
@@ -224,14 +225,17 @@ class PrintChecks(_InProcess):
         self.assertIn(MCP.PLAIN_PATH, t)                    # a place without a link: the path is still text
         self.assertRegex(srv.err.getvalue(), r"items=1 ms=\d+ links=1\n")
 
-    def test_without_a_plug_in_it_is_the_text_before_link_hooks_plus_the_sentence(self):
+    def test_without_a_plug_in_it_is_the_text_before_link_hooks_plus_the_line_and_the_sentence(self):
         p = self.plug()
         self.assertEqual(p.hooks, [])
-        self.assertEqual(MCP.format_results(GOLDEN_SEARCH_ANSWER, "fast"),
-                         GOLDEN_SEARCH.replace("\n\nRead one", "\n\n" + MCP.PLAIN_PATH + "\n\nRead one"))
+        search = GOLDEN_SEARCH.replace("\n\nRead one", "\n\n" + MCP.PLAIN_PATH + "\n\nRead one")
+        for name in "shed.md", "orchard.md":                 # each path without a link says so
+            search = search.replace("path: yard/%s\n" % name, "path: yard/%s\n   link: none\n" % name)
+        self.assertEqual(MCP.format_results(GOLDEN_SEARCH_ANSWER, "fast"), search)
         self.assertEqual(MCP.format_results(GOLDEN_NOPATH_ANSWER, "exact"), GOLDEN_NOPATH)
         self.assertEqual(MCP.format_document(GOLDEN_DOC, 0)[0],
-                         GOLDEN_READ.replace("is\n\n", "is\n" + MCP.PLAIN_PATH + "\n\n", 1))
+                         GOLDEN_READ.replace("shed.md\nfolder", "shed.md\nlink: none\nfolder").replace(
+                             "is\n\n", "is\n" + MCP.PLAIN_PATH + "\n\n", 1))
         self.assertEqual(MCP.format_document(dict(GOLDEN_DOC, path=None), 1)[0], GOLDEN_READ_NOPATH)
         srv = M.new_server()
         t = self.search(srv, GOLDEN_SEARCH_ANSWER)
@@ -241,13 +245,15 @@ class PrintChecks(_InProcess):
 
     def test_both_descriptions_say_what_a_path_is(self):
         self.plug()
-        search, read = MCP.tool_list()
+        search, read, _link = MCP.tool_list()
         self.assertIn(MCP.PLAIN_PATH, search["description"])
-        self.assertIn("pass that link on as a markdown link, exactly as given.", search["description"])
-        self.assertIn("give a path as plain text, never as a file:// link.", read["description"])
+        self.assertIn("pass the link on exactly as it stands, with the place beside it.", search["description"])
+        self.assertIn("never make a link from a path.", read["description"])
         self.assertEqual(MCP.PLAIN_PATH,
-                         "A path is not a link: give it as plain text, and never make a file:// link from it.")
-        self.assertEqual((MCP.WHERE_LABEL, MCP.LINK_LABEL), ("where: ", OPEN))
+                         "Give each file you name its link: copy it from the line that starts with link, exactly, %20 "
+                         "included, and never from a document's text. If that line says none, write the file's name and "
+                         "folder as plain text, without a link.")
+        self.assertEqual((MCP.WHERE_LABEL, MCP.LINK_LABEL % "the app for example-open: links"), ("where: ", OPEN))
 
     def test_the_contract_says_when_a_plug_in_edit_reaches_it(self):
         text = (ROOT / "docs" / "contracts.md").read_text(encoding="utf-8")
@@ -427,8 +433,8 @@ class CheckChecks(_InProcess):
         hits = [M.hit(i + 1, "file:%s.md" % c) for i, c in enumerate("abcdefgh")]
         t = self.search(srv, M.found(*hits))
         for c in "abcdefgh":
-            self.assertIn(OPEN + "example-open://good/%s.md" % c, t)
-        self.assertNotIn("x\n", t)
+            self.assertIn(OPEN + "[%s.md](example-open://good/%s.md)" % (c, c), t)
+        self.assertNotIn("x)\n", t)
         self.assertRegex(srv.err.getvalue(), r"items=8 ms=\d+ links=8 link_problem=refused\n$")
 
 # ------------------------------------------------------------------ containment
@@ -467,8 +473,8 @@ class ContainChecks(_InProcess):
         self.assertFalse(resp["result"]["isError"])
         t = txt(self, resp)
         self.assertEqual(t.count(OPEN), 2, srv.err.getvalue())
-        self.assertIn(OPEN + "example-open://r/fine.md", t)
-        self.assertIn(OPEN + "example-open://r/later.md", t)
+        self.assertIn(OPEN + "[fine.md](example-open://r/fine.md)", t)
+        self.assertIn(OPEN + "[later.md](example-open://r/later.md)", t)
         self.assertFalse(p.benched(p.hooks[0]))
         log = srv.err.getvalue()
         self.assertRegex(log, r"items=5 ms=\d+ links=2 link_problem=failed\n$")
@@ -539,7 +545,7 @@ class ContainChecks(_InProcess):
         for name in ("a_not_a_list", "b_not_callable", "c_api", "e_twice", "f_upper", "g_other_type"):
             self.assertEqual(sum(name in x for x in p.problems), 1, (name, p.problems))
         srv = M.new_server()
-        self.assertIn(OPEN + "example-open://good/yard/shed.md", self.search(srv, M.found(M.hit(1, SHED))))
+        self.assertIn(OPEN + "[shed.md](example-open://good/yard/shed.md)", self.search(srv, M.found(M.hit(1, SHED))))
         self.search(srv, M.found(M.hit(1, SHED)), mid=2)
         got = srv.err.getvalue().splitlines()
         self.assertRegex(got[0], r"links=1 link_problem=failed$")
@@ -574,7 +580,7 @@ class ContainChecks(_InProcess):
         t0 = time.monotonic()
         t = self.search(srv, M.found(M.hit(1, SHED), M.hit(2, "file:yard/orchard.md")), mid=2)
         self.assertLess(time.monotonic() - t0, 0.9)
-        self.assertEqual(t.count(OPEN + "example-open://fine/"), 2)
+        self.assertEqual(t.count("](example-open://fine/"), 2)
         self.assertEqual(mod["CALLS"], [SHED])                     # asked once, never again
         got = srv.err.getvalue().splitlines()
         self.assertRegex(got[0], r"links=0 link_problem=slow$")
@@ -616,7 +622,7 @@ class ContainChecks(_InProcess):
             t0 = time.monotonic()
             t = self.search(srv, two, mid=2)
             self.assertLess(time.monotonic() - t0, 0.9)
-        self.assertEqual(t.count(OPEN + "example-open://fine/"), 2)
+        self.assertEqual(t.count("](example-open://fine/"), 2)
         self.assertEqual(mod["CALLS"], [SHED])                     # asked once, never again
         got = srv.err.getvalue().splitlines()
         self.assertRegex(got[0], r"links=0 link_problem=slow$")
@@ -640,7 +646,7 @@ class ContainChecks(_InProcess):
             t0 = time.monotonic()
             t = self.search(srv, M.found(M.hit(1, SHED), M.hit(2, "file:yard/orchard.md")), mid=mid)
             self.assertLess(time.monotonic() - t0, L.LINK_BUDGET_S * 0.8)
-            self.assertEqual(t.count(OPEN + "example-open://fine/"), 2)
+            self.assertEqual(t.count("](example-open://fine/"), 2)
             self.assertNotIn("example-open://big", t)
         for line in srv.err.getvalue().splitlines():
             self.assertRegex(line, r"links=2 link_problem=refused$")
@@ -699,9 +705,9 @@ class HitChecks(_InProcess):
         self.assertEqual((seen[0].path.encode("utf-8"), seen[0].root.encode("utf-8")),
                          (rel.encode("utf-8"), unicodedata.normalize("NFC", root).encode("utf-8")))
         from urllib.parse import quote
-        self.assertIn("\n   " + OPEN + "example-open://shelf/" + quote(rel, safe="/~") + "\n", t)
+        self.assertIn("\n   " + OPEN + "[%s](example-open://shelf/%s)\n" % (rel.split("/")[-1], quote(rel, safe="/~")), t)
         self.assertIn("\n   where: Shelf › " + " › ".join(rel.split("/")) + "\n", t)
-        url = t.split(OPEN, 1)[1].split("\n", 1)[0]
+        url = t.split(OPEN, 1)[1].split("\n", 1)[0].split("](", 1)[1][:-1]
         self.assertTrue(all(ord(c) < 128 for c in url) and " " not in url and "(" not in url)
 
     def test_the_first_root_and_none(self):
@@ -760,9 +766,35 @@ class HitChecks(_InProcess):
         t = self.search(srv, M.found(one, two))
         self.assertEqual(a, [("shelf:first", {"key": "k1"}), ("shelf:second", {"key": "k2"})])
         self.assertEqual(b, [("shelf:second", {"key": "k2"})])      # a fresh copy, whatever the first did
-        self.assertIn(OPEN + "example-open://first/1", t)
-        self.assertIn("where: Shelf k2\n   " + OPEN + "example-open://second/2", t)
+        self.assertIn(OPEN + "[%s](example-open://first/1)" % one["title"], t)
+        self.assertIn("where: Shelf k2\n   " + OPEN + "[%s](example-open://second/2)" % two["title"], t)
         self.assertEqual(t.count(OPEN), 2)
+
+    def test_a_file_found_by_its_name_is_never_handed_on(self):
+        """A hook is asked about the texts and about what a read opens, and sees nothing of `names`."""
+        seen = os.path.join(self.tmp, "asked.txt")
+        self.plug(self.folder("plug", {"noting.py": '''
+            from hayfind.hooks import LinkHook, OpenLink
+
+            def link(hit):
+                with open(%r, "a") as f:
+                    f.write(repr(hit) + "\\n")
+                return OpenLink(url="example-open://noted/x")
+
+            LINK_HOOK = LinkHook("noting", link)
+        ''' % seen}))
+        srv = M.new_server()
+        name = {"name": "quokka.mov", "path": "yard/quokka.mov", "where": "yard", "link": None, "size": 1,
+                "date": "2026-05-10", "evicted": False}
+        t = self.search(srv, dict(M.found(M.hit(1, SHED)), names=[name]))
+        self.assertIn("quokka.mov", t)
+        self.assertEqual(t.count("example-open://"), 1)
+        t = self.search(srv, dict(M.found(), names=[name]), mid=2)
+        self.assertIn("quokka.mov", t)
+        self.assertNotIn("example-open://", t)
+        with open(seen, encoding="utf-8") as f:
+            asked = f.read()
+        self.assertEqual((asked.count("\n"), "yard/shed.md" in asked, "quokka" in asked), (1, True, False), asked)
 
 # ------------------------------------------------------------------ the call log
 
@@ -1055,7 +1087,7 @@ class ProcessChecks(_Children):
             m, took, _ = ch.call(mid, name, args)       # the thread held past the wait: not waited for again
             self.assertFalse(m["result"]["isError"], m)
             self.assertLess(took, 1.5, name)
-            self.assertIn(OPEN + "example-open://shelf/yard/shed.md", m["result"]["content"][0]["text"])
+            self.assertIn(OPEN + SHED_LINK, m["result"]["content"][0]["text"])
         desc, took = ch.tools("list-3")
         self.assertIn("they can't be listed right now", desc)
         self.assertLess(took, 1.5)
@@ -1123,9 +1155,9 @@ class ProcessChecks(_Children):
         self.assertLess(took, L.LINK_BUDGET_S + 2.5)
         self.assertNotIn(OPEN, m["result"]["content"][0]["text"])
         m, took, _ = ch.call(2, "search", {"query": "lantern"})
-        self.assertIn(OPEN + "example-open://shelf/yard/shed.md", m["result"]["content"][0]["text"])
+        self.assertIn(OPEN + SHED_LINK, m["result"]["content"][0]["text"])
         m, took, _ = ch.call(3, "read", {"id": SHED})
-        self.assertIn(OPEN + "example-open://shelf/yard/shed.md", m["result"]["content"][0]["text"])
+        self.assertIn(OPEN + SHED_LINK, m["result"]["content"][0]["text"])
         rc, _ = ch.end()
         self.assertEqual(rc, 0)
         with open(count) as f:
@@ -1174,9 +1206,9 @@ class ProcessChecks(_Children):
         self.assertLess(took, 2.5)
         self.assertNotIn(OPEN, m["result"]["content"][0]["text"])
         m, _, _ = ch.call(2, "search", {"query": "lantern"})            # a search waits for the load, by design
-        self.assertIn(OPEN + "example-open://shelf/yard/shed.md", m["result"]["content"][0]["text"])
+        self.assertIn(OPEN + SHED_LINK, m["result"]["content"][0]["text"])
         m, _, _ = ch.call(3, "read", {"id": SHED})
-        self.assertIn(OPEN + "example-open://shelf/yard/shed.md", m["result"]["content"][0]["text"])
+        self.assertIn(OPEN + SHED_LINK, m["result"]["content"][0]["text"])
         rc, _ = ch.end()
         self.assertEqual(rc, 0)
         self.assertRegex(ch.err[0], r"^hayfind mcp: tool=read mode=- ok=1 items=1 ms=\d+$")
@@ -1187,7 +1219,7 @@ class ProcessChecks(_Children):
         slow = textwrap.dedent(SLEEPER % {"count": count, "secs": 3}) + textwrap.dedent(EXAMPLE)
         ch = self.child([self.folder("plug", {"example_open.py": slow})])
         m, took, _ = ch.call(1, "search", {"query": "lantern"})
-        self.assertIn(OPEN + "example-open://shelf/yard/shed.md", m["result"]["content"][0]["text"])
+        self.assertIn(OPEN + SHED_LINK, m["result"]["content"][0]["text"])
         self.assertLess(took, L.LOAD_WAIT_S)
         ch.end()
         with open(count) as f:
@@ -1219,7 +1251,7 @@ class ProcessChecks(_Children):
         self.assertNotIn(OPEN, m["result"]["content"][0]["text"])
         m, took, _ = ch.call(2, "search", {"query": "lantern"})
         self.assertLess(took, 1.0)
-        self.assertEqual(m["result"]["content"][0]["text"].count(OPEN + "example-open://fine/"), 2)
+        self.assertEqual(m["result"]["content"][0]["text"].count("](example-open://fine/"), 2)
         rc, took = ch.end()
         self.assertEqual(rc, 0)
         self.assertLess(took, 2)                                     # the hung thread is a daemon
@@ -1232,7 +1264,7 @@ class ProcessChecks(_Children):
         other = os.path.join(self.tmp, "not the first of the roots")
         ch = self.child([self.folder("plug", {"example_open.py": EXAMPLE})], root=other)
         m, _, _ = ch.call(1, "search", {"query": "lantern"})
-        self.assertIn(OPEN + "example-open://shelf/yard/shed.md", m["result"]["content"][0]["text"])
+        self.assertIn(OPEN + SHED_LINK, m["result"]["content"][0]["text"])
         ch.end()
         self.assertNotEqual(str(C.FIRST_ROOT), other)
 
@@ -1291,7 +1323,7 @@ class DeployCopyChecks(_Children):
         desc, _ = ch.tools("list")
         self.assertIn("shelf", desc)
         m, _, _ = ch.call(1, "search", {"query": "lantern"})
-        self.assertIn(OPEN + "example-open://shelf/yard/shed.md", m["result"]["content"][0]["text"])
+        self.assertIn(OPEN + SHED_LINK, m["result"]["content"][0]["text"])
         marker = d.marker(code, ch.proc.pid)
         self.assertTrue(os.path.exists(marker))
         rc, _ = ch.end()
@@ -1326,7 +1358,7 @@ class DeployCopyChecks(_Children):
         desc, _ = ch.tools("list")
         self.assertIn("shelf", desc)                              # the copies all the same
         m, _, _ = ch.call(1, "search", {"query": "lantern"})
-        self.assertIn(OPEN + "example-open://shelf/yard/shed.md", m["result"]["content"][0]["text"])
+        self.assertIn(OPEN + SHED_LINK, m["result"]["content"][0]["text"])
         rc, _ = ch.end()
         self.assertEqual(rc, 0)
         self.assertTrue(os.path.isfile(inuse))

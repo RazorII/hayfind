@@ -92,6 +92,15 @@ if [ -e "$H/run/manual-run" ]; then
   log "manual run$( [ "$VERIFY" = 1 ] && echo ' (verify: collect --verify-access)')"
 fi
 
+RUN_NOW=0                                      # the pid of the `hayfind run now` that asked for this run
+if [ -e "$H/run/run-now" ]; then
+  RUN_NOW="$(/usr/bin/sed -n 's/^.*"pid": \([1-9][0-9]*\).*$/\1/p' "$H/run/run-now" 2>/dev/null)"
+  /bin/rm -f "$H/run/run-now"
+  case "$RUN_NOW" in ''|*[!0-9]*) RUN_NOW=0 ;; esac
+  if [ "$RUN_NOW" != 0 ] && ! kill -0 "$RUN_NOW" 2>/dev/null; then RUN_NOW=0; fi
+  [ "$RUN_NOW" = 0 ] || log "asked for by \`hayfind run now\` (pid $RUN_NOW)"
+fi
+
 # An evicted deploy.sh (code in a synced folder) would kill bash at exec, silently: download it first.
 DEPLOY="$HERE/deploy.sh"
 TRIES=15; NAP=2
@@ -126,4 +135,5 @@ fi
 
 [ -f "$H/code/hayfind/libexec/job_steps.sh" ] || { log "no deployed code at $H/code: nothing to run"; exit 1; }
 export _HAYFIND_VERIFY="$VERIFY" _HAYFIND_MANUAL="$MANUAL" _HAYFIND_DEPLOYED="$DEPLOYED" _HAYFIND_DEPLOY_RC="$DEPLOY_RC"
+export _HAYFIND_RUN_NOW="$RUN_NOW"
 exec /bin/bash "$H/code/hayfind/libexec/job_steps.sh"

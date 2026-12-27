@@ -1,6 +1,7 @@
 """test_s_mcp_osaurus.py: the keys of the document `hayfind mcp connect osaurus` prints, on /usr/bin/python3: every
-capability one Osaurus 1.0.15 takes, the Apple apps' tools and memory off, no generation settings, and the one
-comment line that says to apply it twice.
+capability one Osaurus 1.0.15 takes, the Apple apps' tools and memory off, the provider, the
+models for all of Osaurus and thinking off only for a model in Ollama, and the one comment line that says to apply it
+twice.
 
     scripts/run-tests.sh test_s_mcp_osaurus
 

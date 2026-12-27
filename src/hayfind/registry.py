@@ -42,7 +42,8 @@ NAME_RE = re.compile(r"[a-z][a-z0-9_]{1,23}\Z")
 
 # The keys every result carries (docs/contracts.md 3.3). A reader's result_field may not reuse one.
 RESERVED_RESULT_KEYS = ("rank", "doc_id", "source", "title", "date", "path", "locations", "snippet",
-                        "chunk_seq", "chunk_date", "score_vec", "score_rr", "state", "flags")
+                        "chunk_seq", "chunk_date", "score_vec", "score_rr", "state", "flags",
+                         "full_path", "where", "link", "folder_link", "called", "mentions")
 PROBE_RESULTS = ("ok", "denied", "evicted", "missing")
 ON_GONE = ("delete", "missing")
 WITHHELD_TITLES = ("id", "path")      # what a withheld document shows after its label

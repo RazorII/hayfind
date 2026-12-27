@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 
 from hayfind import common as C
+from hayfind import statefolder as SF
 from hayfind.cli import EXIT_OK, EXIT_NONE, EXIT_USAGE, EXIT_NO_INDEX, EXIT_SERVER, die, json_text, term_text
 
 DEFAULT_LIMIT = 20                       # searchlog.HISTORY_DEFAULT; read here without importing the log module
@@ -77,8 +78,7 @@ def cmd_history(a):
     if not 1 <= a.limit <= MAX_LIMIT:
         return die(EXIT_USAGE, "--limit takes 1 to %d" % MAX_LIMIT)
     if not C.HOME.is_dir():
-        return die(EXIT_NO_INDEX, "%s doesn't exist: `hayfind setup` creates it, with its Time Machine exclusion"
-                   % C.HOME)
+        return die(EXIT_NO_INDEX, SF.missing_text(C.HOME))
     from hayfind import client
     try:
         resp = client.request("history", limit=a.limit)

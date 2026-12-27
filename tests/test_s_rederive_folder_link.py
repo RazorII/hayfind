@@ -36,7 +36,7 @@ THROUGH = {"docs/alias/readme.md": "proj/node_modules/pkg/readme.md", "docs/alia
 
 
 def root():
-    return Path(files_reader._root())
+    return Path(str(C.FIRST_ROOT))
 
 
 class TestRederiveFolderLink(unittest.TestCase):

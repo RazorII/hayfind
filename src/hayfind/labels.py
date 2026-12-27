@@ -1,10 +1,11 @@
 """labels.py - the launchd labels of hayfind's three jobs.
 
 Each label is ``<prefix>.<kind>``: the prefix is the profile's ``launchd.label_prefix`` (reverse DNS),
-the kind one of KINDS. A second install on the same Mac (a test home, say) takes its own prefix, which keeps its
-labels apart from the first one's but not its state: setup writes no HOME into a job, so launchd runs each job with
-the account's own home, and its jobs read the first install's state folder and profile unless setup runs with
-HAYFIND_HOME and HAYFIND_PROFILE naming places other than their defaults (setup writes only those into a job).
+the kind one of KINDS (or of ONE_SHOT, a job that is there only while it runs). A second install on the same Mac (a
+test home, say) takes its own prefix, which keeps its labels apart from the first one's but not its state: setup
+writes no HOME into a job, so launchd runs each job with the account's own home, and its jobs read the first
+install's state folder and profile unless setup runs with HAYFIND_HOME and HAYFIND_PROFILE naming places other than
+their defaults (setup writes only those into a job).
 
     labels.py label KIND [--prefix P]
     labels.py all [--prefix P]
@@ -24,6 +25,8 @@ import sys
 
 DEFAULT_PREFIX = "io.github.razorii.hayfind"
 KINDS = ("index", "server", "freshness")
+ONE_SHOT = ("count",)                      # jobs that run once and take themselves away (hayfind.estimate): no part of
+#                                            all_labels(), so nothing loads, shows or expects them
 MAX_PREFIX = 200
 _PREFIX_RE = re.compile(r"[A-Za-z][A-Za-z0-9-]*(?:\.[A-Za-z0-9][A-Za-z0-9-]*)+\Z")
 
@@ -41,9 +44,9 @@ def check_prefix(prefix):
 
 
 def label(kind, prefix=None):
-    """``<prefix>.<kind>``; ValueError for a kind outside KINDS or a bad prefix (an empty one included: only
-    None means the default)."""
-    if kind not in KINDS:
+    """``<prefix>.<kind>``; ValueError for a kind outside KINDS and ONE_SHOT or a bad prefix (an empty one included:
+    only None means the default)."""
+    if kind not in KINDS + ONE_SHOT:
         raise ValueError("unknown job kind %r (known: %s)" % (kind, ", ".join(KINDS)))
     return "%s.%s" % (check_prefix(DEFAULT_PREFIX if prefix is None else prefix), kind)
 
@@ -51,6 +54,11 @@ def label(kind, prefix=None):
 def all_labels(prefix=None):
     """The three labels, in KINDS order."""
     return tuple(label(k, prefix) for k in KINDS)
+
+
+def one_shot_labels(prefix=None):
+    """The labels of the ONE_SHOT jobs: for whoever takes hayfind's jobs away."""
+    return tuple(label(k, prefix) for k in ONE_SHOT)
 
 
 def plist_path(kind, prefix=None, home=None):

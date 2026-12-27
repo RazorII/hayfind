@@ -57,7 +57,7 @@ MODES = ("000", "0311", "eperm", "eperm-open")   # the folder's mode, or an EPER
 
 
 def root():
-    return Path(files_reader._root())
+    return Path(str(C.FIRST_ROOT))
 
 
 def plant(base):
@@ -372,14 +372,14 @@ class TestRederive(unittest.TestCase):
             plant(root())
             for mode in MODES:
                 with self.subTest(mode=mode):
-                    n = len(events("rederive-unavailable"))
                     with denied(root() / "locked", mode):
                         for rel in DENIED:
                             with self.assertRaises(D.Unavailable):
                                 files_reader.rederive("file:" + rel, self.staging)
-                            self.assertEqual(self.make(rel), "unavailable")
+                            made = D._make_one(files_reader.rederive, "pdf", "file:" + rel, self.staging)
+                            self.assertEqual(made[:2], ("unavailable", None))
+                            self.assertTrue(made[2])                           # the reason apply() logs
                         self.assertEqual(self.make("docs/l4.pdf"), "made")
-                    self.assertEqual(len(events("rederive-unavailable")) - n, len(DENIED))
             for rel in DENIED:
                 self.assertEqual(self.make(rel), "made")                       # once readable again
 

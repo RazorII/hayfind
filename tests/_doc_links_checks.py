@@ -53,7 +53,8 @@ FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
 HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 MARKS = (re.compile(r"\[(?:to confirm|needs [^\]\n]*?\bok)\b", re.I),)
 NUMBER_WORDS = ("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen "
-                "sixteen seventeen eighteen nineteen twenty").split()
+                "sixteen seventeen eighteen nineteen twenty twenty-one twenty-two twenty-three "
+                "twenty-four twenty-five twenty-six").split()
 MARKDOWN = ("*.md",)
 FORMS = (".github/*.yml", ".github/**/*.yml", ".github/*.yaml", ".github/**/*.yaml")
 OTHER_PAGES = FORMS + ("claude-plugin/*.json", "claude-plugin/**/*.json", "pyproject.toml")
@@ -242,7 +243,7 @@ def mark_problems(rel, text):
 
 
 def amendment_problems(text):
-    head = re.search(r"Version 1 carries (\w+) amendments", text)
+    head = re.search(r"Version 1 carries ([\w-]+) amendments", text)
     if not head:
         return ["the opening doesn't say how many amendments version 1 carries"]
     word = head.group(1).lower()

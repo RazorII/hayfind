@@ -513,7 +513,8 @@ class TestLoading(unittest.TestCase):
         r = w.setup("--no-deploy", "--unload", STUB_LOADED="1")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(os.listdir(la), [])
-        self.assertEqual([c.split()[0] for c in w.lines("launchctl.txt")], ["print", "bootout", "print"] * 3)
+        self.assertEqual([c.split()[0] for c in w.lines("launchctl.txt")],
+                         ["print", "bootout", "print"] * 4)        # the one-shot job too
 
     def test_the_real_tools_are_never_stand_ins(self):
         w = World(self)

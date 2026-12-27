@@ -16,7 +16,13 @@ Exit codes: 0 done, or stopped at the deadline or --max-minutes · 75 yielded to
 
 Shared with the server and replay: open_vec(key) and load_matrix(key, index_db) -> Matrix (below).
 Stdlib code never opens vec.db; it reads coverage.json, which every commit rewrites:
-{key, lock8, index_gen, vec_gen, covered, missing, built} (covered/missing count chunks).
+{key, lock8, index_gen, vec_gen, covered, missing, built} (covered/missing count chunks), completed (when every chunk
+first had its vector), last_chunk (the index's newest chunk_id counted here), once a run is over missing_docs (the
+documents those missing chunks are in), and while chunks are missing `order`, what is ready so far (order.Plan.facts).
+
+Which texts go first is hayfind.order's: what is new or changed since this backlog began, what the profile's order.first
+names, then by kind, the newest first. The day the backlog began is `backlog` in vec.db's state, from the run that finds
+work and no such day to the one that leaves nothing missing. (Until 0.1.6 the shortest text of all went first.)
 """
 from __future__ import annotations
 
@@ -29,13 +35,15 @@ import signal
 import sqlite3
 import sys
 import time
-import traceback
 import urllib.parse
 from datetime import datetime, timedelta
 
 from hayfind import common as C  # noqa: E402
 from hayfind import gpu as gpu_lock  # noqa: E402
 from hayfind import models as M  # noqa: E402
+from hayfind import order  # noqa: E402
+from hayfind import schema  # noqa: E402
+from hayfind import statefolder as SF  # noqa: E402
 
 EXIT_OK, EXIT_OTHER, EXIT_LOCK, EXIT_SANITY, EXIT_BUSY = 0, 1, 3, 4, 5
 GC_VID_DAYS = 30            # a vid no live chunk referenced for this long is deleted
@@ -97,8 +105,7 @@ def open_vec(key, create=False, readonly=False):
     folder = M.vec_folder(key)
     if create and not folder.is_dir():
         if not C.HOME.is_dir():
-            raise FileNotFoundError("%s doesn't exist: `hayfind setup` creates it, with its Time Machine exclusion"
-                                    % C.HOME)
+            raise FileNotFoundError(SF.missing_text(C.HOME))
         C.P.vec_dir.mkdir(mode=0o700, exist_ok=True)
         folder.mkdir(mode=0o700, exist_ok=True)
     if not folder.is_dir():
@@ -166,6 +173,10 @@ def index_gen_now(ix=None):
         if own:
             ix.close()
 
+
+def last_chunk(ix):
+    return ix.execute("SELECT COALESCE(MAX(chunk_id), 0) FROM chunks").fetchone()[0]
+
 # ------------------------------------------------------------------ the work list
 
 
@@ -184,9 +195,27 @@ def have_hashes(vdb):
     return {r[0] for r in vdb.execute("SELECT text_hash FROM vid")}
 
 
-def work_list(ref, have):
-    """Missing text hashes, shortest first (length-sorted batches pad less)."""
-    return [h for ln, h in sorted((ln, h) for h, (n, ln) in ref.items() if h not in have)]
+def work_list(ix, vdb, ref, have):
+    """The order.Plan of the missing texts: its `hashes` in the order they get their vectors."""
+    missing = {h: ln for h, (_n, ln) in ref.items() if h not in have}
+    if not missing:
+        return order.Plan([], [], {}, (order.digest([]), 0), 0)
+    today = order.day(datetime.now(C.ZONE).strftime("%Y-%m-%d"))
+    since = order.day(state_get(vdb, "backlog"))
+    return order.arrange(ix, missing, C.PROFILE.get("order.first"), since if 0 < since <= today else today, today,
+                         C.rules)
+
+
+def _backlog(vdb, waits):
+    """Keeps the day this backlog began in the space's state: written when texts wait and it holds none (or one still to
+    come: the clock was wrong), taken out when none waits."""
+    was, today = state_get(vdb, "backlog"), datetime.now(C.ZONE).strftime("%Y-%m-%d")
+    with vdb:
+        if not waits:
+            if was is not None:
+                vdb.execute("DELETE FROM state WHERE key='backlog'")
+        elif not 0 < order.day(was) <= order.day(today):
+            state_set(vdb, "backlog", today)
 
 
 def fetch_texts(ix, hashes):
@@ -227,15 +256,49 @@ def coverage(ref, have):
     return covered, total - covered
 
 
-def write_coverage(key, ix, vdb, ref, have=None, gen=None):
-    """`gen`: the index gen read before `ref` was counted (a collect may commit while embed runs, and a reader
-    sees it); None reads it now."""
+def _completed(path, covered, missing, now):
+    """{"completed": when this space first held every chunk's vector, None while it never has}. {} for one that
+    hayfind 0.1.6 wrote and that isn't whole now: whether it ever was isn't known (scheduler.waiting judges)."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            old = json.load(f)
+    except (OSError, ValueError):
+        old = {"completed": None}
+    if not isinstance(old, dict):
+        old = {"completed": None}
+    if old.get("completed"):
+        return {"completed": old["completed"]}
+    if covered and not missing:
+        return {"completed": now}
+    return {"completed": None} if "completed" in old else {}
+
+
+def _missing_docs(ix, have):
+    """How many documents hold a chunk without a vector."""
+    return len({d for d, h in ix.execute("SELECT doc_id, text_hash FROM chunks") if h not in have})
+
+
+def write_coverage(key, ix, vdb, ref, have=None, gen=None, last=None, docs=False, plan=None, done=0):
+    """`gen` and `last`: the index gen and the newest chunk_id read before `ref` was counted (a collect may commit
+    while embed runs, and a reader sees it); None reads the gen now. docs: count the documents that wait too, which
+    reads every chunk's row: once at the end of a run. `plan` and `done`: the run's list and how much of it has its
+    vector; with `docs` it's made anew, for what is missing now."""
     have = have_hashes(vdb) if have is None else have
     covered, missing = coverage(ref, have)
     gen = index_gen_now(ix) if gen is None else gen
     data = {"key": key, "lock8": M.lock8(key), "index_gen": gen, "vec_gen": state_get(vdb, "vec_gen", "0"),
             "covered": covered, "missing": missing, "built": C.now_iso()}
-    _write_json(M.vec_folder(key) / "coverage.json", data)
+    path = M.vec_folder(key) / "coverage.json"
+    data.update(_completed(path, covered, missing, data["built"]))
+    if last is not None:
+        data["last_chunk"] = last
+    if docs or not missing:
+        data["missing_docs"] = _missing_docs(ix, have) if missing else 0
+    if missing and docs:
+        plan, done = work_list(ix, vdb, ref, have), 0
+    if missing and plan is not None:
+        data["order"] = plan.facts(done)
+    _write_json(path, data)
     return data
 
 # ------------------------------------------------------------------ run
@@ -246,6 +309,7 @@ class _Run(object):
 
     def __init__(self, key, role, full):
         self.key, self.role = key, role
+        self.on_battery = False       # True: battery power doesn't end it
         self.reason = None            # why encoding stopped: yielded | battery | deadline | max-minutes | terminated
         self.emb = self.vdb = self.ix = None
         self.perf = {"key": key, "lock8": M.lock8(key), "role": role, "started": C.now_iso(), "chunks": 0,
@@ -280,11 +344,11 @@ def _waiting_for(key):
     return say
 
 
-def run(key, full=False, wait_gpu_min=20.0, max_minutes=None, deadline=None):
-    """One embed run. Returns the exit code."""
+def run(key, full=False, wait_gpu_min=20.0, max_minutes=None, deadline=None, on_battery=False):
+    """One embed run. Returns the exit code. on_battery: go on without mains power (the person asked for it now)."""
     key = M.resolve_key(key)
     role = "embed" if key == M.MAIN else "challenger"
-    if C.on_battery():
+    if not on_battery and C.on_battery():
         _say("%s: on battery, not starting (exit 76)" % key)
         return gpu_lock.EXIT_ON_BATTERY
     if C.deadline_passed(deadline):
@@ -302,6 +366,7 @@ def run(key, full=False, wait_gpu_min=20.0, max_minutes=None, deadline=None):
         _say("%s: GPU busy past --wait-gpu (held by %s)" % (key, json.dumps(gpu_lock.owner())))
         return EXIT_BUSY
     r = _Run(key, role, full)
+    r.on_battery = on_battery
     prev_term = None
     try:                                              # SIGTERM: finish the encode call in flight, commit, leave
         prev_term = signal.signal(signal.SIGTERM, lambda signum, frame: setattr(r, "reason", r.reason or "terminated"))
@@ -309,9 +374,9 @@ def run(key, full=False, wait_gpu_min=20.0, max_minutes=None, deadline=None):
         pass
     code = EXIT_OTHER
     try:
-        code = _embed_locked(r, gpu, full, max_minutes, deadline, time.time())
-    except Exception:                                 # noqa: BLE001
-        traceback.print_exc()
+        code = _embed_locked(r, gpu, full, C.step_deadline(max_minutes), deadline)
+    except Exception as e:                            # noqa: BLE001
+        C.print_error(e)
         code = EXIT_OTHER
     finally:
         if prev_term is not None:
@@ -320,9 +385,9 @@ def run(key, full=False, wait_gpu_min=20.0, max_minutes=None, deadline=None):
     return code
 
 
-def _embed_locked(r, gpu, full, max_minutes, deadline, t_start):
+def _embed_locked(r, gpu, full, time_cap, deadline):
     key = r.key
-    if C.on_battery():
+    if not r.on_battery and C.on_battery():
         _say("%s: on battery after the GPU wait (exit 76)" % key)
         return gpu_lock.EXIT_ON_BATTERY
     try:
@@ -331,14 +396,16 @@ def _embed_locked(r, gpu, full, max_minutes, deadline, t_start):
         _say("%s: %s" % (key, e))
         return EXIT_LOCK
     r.ix = C.open_index(readonly=True)
-    gen = index_gen_now(r.ix)                                     # before the count: the gen its counts are at
+    gen, last = index_gen_now(r.ix), last_chunk(r.ix)             # before the count: what its counts are at
     ref = referenced(r.ix)
     with r.vdb:
         touch_refs(r.vdb, ref, C.now_iso())
     have = have_hashes(r.vdb)
-    todo = work_list(ref, have)
+    plan = work_list(r.ix, r.vdb, ref, have)
+    todo = plan.hashes
+    _backlog(r.vdb, bool(todo))
     if not todo:
-        write_coverage(key, r.ix, r.vdb, ref, have, gen=gen)
+        write_coverage(key, r.ix, r.vdb, ref, have, gen=gen, last=last)
         _say("%s: every chunk has a vector; nothing to embed" % key)
         return EXIT_OK
 
@@ -348,11 +415,11 @@ def _embed_locked(r, gpu, full, max_minutes, deadline, t_start):
             return False
         if gpu.should_yield():
             r.reason = "yielded"
-        elif C.on_battery():
+        elif not r.on_battery and C.on_battery():
             r.reason = "battery"
         elif C.deadline_passed(deadline):
             r.reason = "deadline"
-        elif max_minutes and time.time() - t_start >= float(max_minutes) * 60:
+        elif C.deadline_passed(time_cap):
             r.reason = "max-minutes"
         return r.reason is None
 
@@ -387,16 +454,18 @@ def _embed_locked(r, gpu, full, max_minutes, deadline, t_start):
                 with r.vdb:
                     state_set(r.vdb, "vec_gen", int(state_get(r.vdb, "vec_gen", "0")) + 1)
                 last_gen = time.time()
-            write_coverage(key, r.ix, r.vdb, ref, have, gen=gen)
+            write_coverage(key, r.ix, r.vdb, ref, have, gen=gen, last=last, plan=plan,
+                           done=s + (C.SLICE if n == len(hashes) else n))
             _say("%s: %d/%d texts · %.1f min" % (key, min(s + n, len(todo)), len(todo), (time.time() - t0) / 60))
             if r.reason:
                 break
         if r.reason is None and full:                             # --full: cover what collect added meanwhile
             r.ix.close()
             r.ix = C.open_index(readonly=True)
-            gen = index_gen_now(r.ix)
+            gen, last = index_gen_now(r.ix), last_chunk(r.ix)
             ref = referenced(r.ix)
-            todo = work_list(ref, have)
+            plan = work_list(r.ix, r.vdb, ref, have)
+            todo = plan.hashes
         else:
             todo = []
     if committed:
@@ -415,10 +484,11 @@ def _cleanup(r, gpu, code):
                 state_set(r.vdb, "last_run", C.now_iso())
                 state_set(r.vdb, "last_stop", r.reason or "done")
             if r.ix is not None and r.emb is not None:
-                gen = index_gen_now(r.ix)
-                write_coverage(r.key, r.ix, r.vdb, referenced(r.ix), gen=gen)
-    except Exception:                                             # noqa: BLE001
-        traceback.print_exc()
+                gen, last = index_gen_now(r.ix), last_chunk(r.ix)
+                now = write_coverage(r.key, r.ix, r.vdb, referenced(r.ix), gen=gen, last=last, docs=True)
+                _backlog(r.vdb, now["missing"])
+    except Exception as e:                                        # noqa: BLE001
+        C.print_error(e)
     if r.emb is not None:
         cur, peak = M.footprint_mb()
         r.perf.update(stop=r.reason or "done", yields=int(r.reason == "yielded"), ended=C.now_iso(), exit=code,
@@ -462,13 +532,29 @@ def _newest_mtime(folder):
     return t or os.lstat(str(folder)).st_mtime
 
 
+def _forgotten_done(hashes):
+    """Takes the note away that the vectors of these texts are to go (hayfind.removal); None: of all."""
+    if not C.P.index_db.exists():
+        return
+    db = C.open_index()
+    try:
+        if hashes is None:
+            db.execute("DELETE FROM to_clean WHERE what='vector'")
+        else:
+            db.executemany("DELETE FROM to_clean WHERE what='vector' AND value=?", [(h,) for h in hashes])
+        db.commit()
+    finally:
+        db.close()
+
+
 def gc_run(now=None):
-    """Deletes vids no live chunk referenced for 30 days, vector folders that neither a MODELS row nor a space
-    in use (M.spaces_in_use: MAIN, NEXT, the challenger, the recorded one) names and nobody wrote for 7 days,
-    and VACUUMs a folder's vec.db once a month. Returns a summary dict."""
+    """Deletes vids no live chunk referenced for 30 days, those of text the person forgot at once, vector folders that
+    neither a MODELS row nor a space in use (M.spaces_in_use: MAIN, NEXT, the challenger, the recorded one) names and
+    nobody wrote for 7 days, and VACUUMs a folder's vec.db once a month. Returns a summary dict."""
     now = now or datetime.now(C.ZONE)
     out = {"vids_deleted": 0, "folders_deleted": [], "vacuumed": []}
-    if not C.P.vec_dir.is_dir():
+    if not C.P.vec_dir.is_dir():                     # no vectors, so nothing of a forgotten text either
+        _forgotten_done(None)
         return out
     current = {M.vec_folder(k).name: k for k in M.MODELS}
     in_use = M.spaces_in_use()                       # MAIN, NEXT, the challenger and the recorded space: never deleted
@@ -488,14 +574,18 @@ def gc_run(now=None):
         return out
     ix = C.open_index(readonly=True)
     try:
-        gen = index_gen_now(ix)
+        gen, newest = index_gen_now(ix), last_chunk(ix)
         ref = referenced(ix)
+        asked = {h for w, h in schema.extra_rows(ix, "to_clean") if w == "vector"}      # of text the person forgot
+        now_too = asked - set(ref)                    # one that another document has as well stays
+        left = False
         for name, key in current.items():
             if not (C.P.vec_dir / name / "vec.db").exists():
                 continue
             try:
                 vdb = open_vec(key)
             except LockMismatch:
+                left = True
                 continue
             try:
                 stamp = now.isoformat(timespec="seconds")
@@ -503,6 +593,11 @@ def gc_run(now=None):
                 with vdb:
                     touch_refs(vdb, ref, stamp)
                     old = [r[0] for r in vdb.execute("SELECT vid FROM vid WHERE last_ref < ?", (cutoff,))]
+                    first = [vid for h in now_too for (vid,) in vdb.execute("SELECT vid FROM vid WHERE text_hash=?",
+                                                                            (h,))]
+                    old = sorted(set(old) | set(first))
+                    if first:
+                        state_set(vdb, "vacuum_due", "1")
                     for part in C._batched(old, 500):
                         marks = ",".join("?" * len(part))
                         vdb.execute("DELETE FROM v WHERE vid IN (%s)" % marks, part)
@@ -511,17 +606,26 @@ def gc_run(now=None):
                         state_set(vdb, "vec_gen", int(state_get(vdb, "vec_gen", "0")) + 1)
                 out["vids_deleted"] += len(old)
                 last = C.parse_ts(state_get(vdb, "last_vacuum"))
-                if last is None or (now - last).total_seconds() >= VACUUM_DAYS * 86400:
+                wiped = state_get(vdb, "vacuum_due", "0") != "1"
+                if not wiped or last is None or (now - last).total_seconds() >= VACUUM_DAYS * 86400:
                     try:
                         vdb.execute("VACUUM")
                         with vdb:
                             state_set(vdb, "last_vacuum", stamp)
+                            state_set(vdb, "vacuum_due", "0")
                         out["vacuumed"].append(name)
+                        wiped = vdb.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0
+                        if not wiped:                 # a search reads: the old pages are in the file until the next gc
+                            with vdb:
+                                state_set(vdb, "vacuum_due", "1")
                     except sqlite3.OperationalError as e:     # busy: next month
                         out.setdefault("vacuum_skipped", []).append("%s: %s" % (name, e))
-                write_coverage(key, ix, vdb, ref, gen=gen)
+                left = left or not wiped
+                write_coverage(key, ix, vdb, ref, gen=gen, last=newest, docs=True)
             finally:
                 vdb.close()
+        if asked and not left:
+            _forgotten_done(asked)                    # closed before `ix`, so -wal and -shm stay (server._index_keeper)
     finally:
         ix.close()
     return out
@@ -624,6 +728,17 @@ class Matrix(object):
         if cutoff is not None:
             t = cutoff.timestamp() if hasattr(cutoff, "timestamp") else float(cutoff)
             m &= self.chunk_cut <= t
+        return m
+
+    def without(self, m, sources, doc_ids=()):
+        """The mask `m` without the chunks of these sources and of these documents: what an app that's off hides,
+        taken out before the ranking."""
+        import numpy as np
+        codes = [self.source_code[s] for s in sources if s in self.source_code]
+        if codes:
+            m = m & ~np.isin(self.chunk_src, np.array(codes, dtype=np.int8))
+        if doc_ids:
+            m = m & ~np.fromiter((d in doc_ids for d in self.doc_ids), dtype=bool, count=len(self.doc_ids))[self.chunk_doc]
         return m
 
     def top(self, qvec, mask=None, pool=C.POOL):
@@ -818,18 +933,19 @@ _NOTHING = {"main": "exact search only: the profile runs no embedder",
             "challenger": "no challenger: the profile names none"}
 
 
-def _run_all(keys, full, wait_gpu_min, max_minutes, deadline):
+def _run_all(keys, full, wait_gpu_min, max_minutes, deadline, on_battery=False):
     """run() each key in turn, sharing --max-minutes: a later one starts only after the one before ended 0 with
     time left, and gets what is left. After each run that ended 0, M.settle records the space searches use: a
     MAIN not recorded yet as it stands, and NEXT once it covers every chunk (never before). Returns the last
     exit code."""
-    t0 = time.time()
+    cap = C.step_deadline(max_minutes)
     code = EXIT_OK
     for i, key in enumerate(keys):
-        left = None if max_minutes is None else float(max_minutes) - (time.time() - t0) / 60.0
+        left = None if cap is None else C.deadline_left(cap) / 60.0
         if i and (code != EXIT_OK or (left is not None and left <= 0)):
             break
-        code = run(key, full=full, wait_gpu_min=wait_gpu_min, max_minutes=left, deadline=deadline)
+        code = run(key, full=full, wait_gpu_min=wait_gpu_min, max_minutes=left, deadline=deadline,
+                   on_battery=on_battery)
         if code == EXIT_OK:
             folder = M.vec_folder(key).name
             how = M.settle(key)
@@ -850,8 +966,11 @@ def main(argv=None):
     g.add_argument("--incremental", action="store_true", help="one pass over what's missing (the default)")
     p.add_argument("--wait-gpu", type=float, default=20.0, metavar="MIN",
                    help="minutes to wait for the GPU lock (0 = as long as it takes; the deadline still applies)")
-    p.add_argument("--max-minutes", type=float, default=None)
+    p.add_argument("--max-minutes", type=float, default=None, metavar="MIN",
+                   help="stop cleanly after this many minutes, counted from when the GPU lock is held (0 = at once; "
+                        "no limit without it)")
     p.add_argument("--deadline", default=None, metavar="HH:MM", help="the index's zone; stop cleanly once it passes")
+    p.add_argument("--on-battery", action="store_true", help="go on without mains power (`hayfind run now`)")
     sub.add_parser("gc")
     p = sub.add_parser("check")
     p.add_argument("--model", action="append", default=None)
@@ -869,7 +988,7 @@ def main(argv=None):
         if not keys:
             _say("%s: nothing to embed (%s)" % (a.model, _NOTHING.get(a.model, "nothing to build")))
             return EXIT_OK
-        return _run_all(keys, a.full, a.wait_gpu, a.max_minutes, deadline)
+        return _run_all(keys, a.full, a.wait_gpu, a.max_minutes, deadline, a.on_battery)
     if a.cmd == "gc":
         print(json.dumps(gc_run(), ensure_ascii=False))
         return 0

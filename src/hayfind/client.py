@@ -38,6 +38,9 @@ import time
 from pathlib import Path
 
 from hayfind import common as C
+from hayfind import file_links as FL
+from hayfind import found_names, mentions
+from hayfind import statefolder as SF
 
 HERE = Path(__file__).resolve().parent
 PROTOCOL = 1
@@ -68,6 +71,10 @@ class ServerError(RuntimeError):
 
 class ProtocolError(ServerError):
     """The server speaks another protocol version: the deployed code and this client differ."""
+
+
+class AnswerError(ServerError):
+    """What came back isn't an answer of hayfind's: no JSON, or no object."""
 
 
 def venv_python():
@@ -260,7 +267,7 @@ def spawn_direct():
     only `hayfind setup` makes it (0700, with its Time Machine exclusion), so without it this refuses and makes
     nothing; its run/ and logs/ are made 0700 when missing."""
     if not C.HOME.is_dir():
-        raise ServerError("%s doesn't exist: `hayfind setup` creates it, with its Time Machine exclusion" % C.HOME)
+        raise ServerError(SF.missing_text(C.HOME))
     py, stdlib = server_python()
     if not py.exists():
         raise ServerError("no venv at %s and no %s: `hayfind setup --venv` makes the venv" % (venv_python(), py))
@@ -295,7 +302,10 @@ def _alive(pid):
 
 def ensure_server(timeout_s=150, spawn=True):
     """A connected socket to the server. Through launchd when its agent is loaded; else the direct socket,
-    spawning a server if none holds server.lock (unless spawn is False)."""
+    spawning a server if none holds server.lock (unless spawn is False). spawn False keeps this process from starting
+    a server itself, no more: with the agent loaded the connection makes launchd start its server when none runs,
+    which `hayfind mcp` and `status` count on. Who must start none at all looks for a running one right before it
+    asks (doctor._server_running)."""
     global LAST_PATH
     if use_launchd():
         LAST_PATH = "launchd"
@@ -393,8 +403,10 @@ def _request_once(op, timeout_s, spawn, fields):
         s.close()
     try:
         resp = json.loads(line.decode("utf-8"))
-    except ValueError:
-        raise ServerError("the server's answer isn't JSON")
+    except (ValueError, RecursionError):
+        raise AnswerError("the server's answer isn't JSON")
+    if not isinstance(resp, dict):
+        raise AnswerError("the server's answer isn't a JSON object")
     if not resp.get("ok") and resp.get("error") == "protocol":
         raise ProtocolError("the server speaks another protocol version: run `hayfind deploy`")
     resp["via"] = LAST_PATH
@@ -410,7 +422,7 @@ STATE_NOTE = {"evicted": "evicted from iCloud", "missing": "transcript expired; 
 
 
 def _short(path, keep_head=2):
-    parts = [p for p in (path or "").split("/") if p]
+    parts = [p for p in path.split("/") if p]
     if len(parts) <= keep_head + 2:
         return "/".join(parts)
     return "/".join(parts[:keep_head]) + "/…/" + parts[-1]
@@ -446,14 +458,15 @@ def describe(r):
     else its title (else the document id), then the values of its own source object (the one dict a result
     carries beside the keys every result has)."""
     src, title = r.get("source"), _one_line(r.get("title") or "", 90)
+    path = r["path"] if isinstance(r.get("path"), str) else ""
     if src == "convo":
         sess = (r.get("session") or {}).get("id") or r["doc_id"].split(":", 1)[-1]
         return "%s          session %s" % (title or "(untitled)", sess)
     if src == "file":
         n = len(r.get("locations") or [])
         extra = "   (+%d cop%s)" % (n - 1, "y" if n == 2 else "ies") if n > 1 else ""
-        head = _short(r.get("path"))
-        if title and title not in (r.get("path") or "") and title != os.path.basename(r.get("path") or ""):
+        head = FL.plain(_short(path))
+        if title and title not in path and title != os.path.basename(path):
             head += " › " + title
         return head + extra
     if src == "page":
@@ -465,7 +478,7 @@ def describe(r):
             bits.append("snapshot %s" % snap)
         if ns:
             bits.append("from %d session%s" % (ns, "" if ns == 1 else "s"))
-        return '"%s" %s%s' % (title, p.get("url") or r.get("path") or "", " (%s)" % ", ".join(bits) if bits else "")
+        return '"%s" %s%s' % (title, p.get("url") or path, " (%s)" % ", ".join(bits) if bits else "")
     if src == "reminder":
         m = r.get("reminder") or {}
         bits = [title]
@@ -492,7 +505,8 @@ def describe(r):
 
 def format_results(resp, as_json=False):
     """The answer as the command line prints it, already filtered for a terminal, whoever prints it: the text
-    through cli.term_text, the JSON through cli.json_text (every character kept, DEL and C1 as escapes)."""
+    through cli.term_text, the JSON through cli.json_text (every character kept, DEL and C1 as escapes). What a
+    document says is on the title's line or behind `snippet:`, so nothing in it reads as a line of hayfind's own."""
     from hayfind.cli import json_text, term_text
     if as_json:
         return json_text(json.dumps(resp, ensure_ascii=False, indent=1))
@@ -513,13 +527,19 @@ def format_results(resp, as_json=False):
         if state:
             line += "   (%s)" % state
         lines.append(line)
+        where = FL.checked(r)["where"]                   # not the links: nothing on a Mac opens them
+        if where:
+            lines.append("   where: " + where)
         if r.get("source") != "reminder" and r.get("snippet"):
-            lines.append("   " + _one_line(r["snippet"]))
+            lines.append("   snippet: " + _one_line(r["snippet"]))
+        lines += ["   " + x for x in mentions.lines(r, link=False)]
         if r.get("flags"):
             lines.append("   flags: %s" % ", ".join("%s" % f for f in r["flags"]))
-    if not res:
+    names = found_names.lines(resp, link=False)
+    if not res and not names:
         lines.append("no results")
-    if resp.get("search_id") is not None:
+    lines += names
+    if resp.get("search_id") is not None and (res or not names):       # a name can't be marked, only a text
         lines.append("mark: hayfind mark %s used <n>   · or: reworded | kept-prompting | not-it [--found <doc>]"
                      % resp["search_id"])
-    return term_text("\n".join(lines))
+    return term_text("\n".join(" ".join(x.splitlines()) for x in lines))

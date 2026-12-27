@@ -41,7 +41,10 @@ print(json.dumps(cmd_status.gather_status(scan=False, server=False)["runs"]["col
 class TestCollectCounters(unittest.TestCase):
     def test_both_follow_the_old_names(self):
         keys = S.STAT_KEYS["collect"]
-        self.assertEqual(keys[-2:], ("forgotten_skipped", "roots_unreachable"))
+        self.assertEqual(keys[-14:], ("forgotten_skipped", "roots_unreachable", "roots_denied", "roots_refused",
+                                     "cant_tell", "docs_kept_left_out", "docs_removed", "pages_removed",
+                                     "docs_refused", "chats_kept_left_out", "clean_up_due",
+                                     "names_added", "names_removed", "names_withheld"))
         self.assertEqual(len(set(keys)), len(keys))
 
     def test_status_shows_them(self):

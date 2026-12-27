@@ -39,7 +39,7 @@ RUN = str(LIBEXEC / "hayfind-run")
 TIMEOUT = 300
 PLANTED = ("json", "socket", "argparse", "sqlite_vec", "sitecustomize")
 PLANTED_PACKAGES = ("numpy", "hayfind")
-SENTENCE = "%s doesn't exist: `hayfind setup` creates it, with its Time Machine exclusion"
+SENTENCE = "%s doesn't exist: `hayfind setup --no-deploy` creates it, with its Time Machine exclusion"
 
 PROBE = r'''
 import json, os, site, sys

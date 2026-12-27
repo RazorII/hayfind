@@ -908,6 +908,40 @@ class TestCombine(Temp):
         ok = dict(run_result("a"), notes=["the test home was in %sShared" % users])
         self.assertEqual(self.combine([self.put("o1", ok)]), ["a"])
 
+    def test_refuses_a_path_an_address_or_a_time_in_a_typed_label(self):
+        def typed(text):
+            return (run_result(text), dict(run_result("x"), conditions={"sensors": {"source": text}}))
+        users = "/" + "Users"                          # written apart, so this file holds no such path itself
+        for text, kind in (("/Volumes/Jane Backup/bench", "a path"), ("on /Volumes/Jane", "a path"),
+                           ("(/opt/x)", "a path"), ("two lines\n/opt/x", "a path"), ("file:///opt/x", "a path"),
+                           ("//nas/share", "a path"), ("~/Private/taxes", "a path"), ("~jane/taxes", "a path"),
+                           (users + "/Shared/bench", "a path"), ("jane@example.org", "an email address"),
+                           ("run 14:05", "a time of day"), ("9:05 am", "a time of day")):
+            for where, result in zip(("--label", "--sensors-label"), typed(text)):
+                with self.subTest(text=text, where=where):
+                    msg = self.refused(result, says="names " + kind)
+                    self.assertNotIn(text, msg)
+        self.refused(dict(run_result("x"), extra={"~/Private/taxes": 1}), says="names a path")       # a key
+        # a slash that is no path, a ratio, a model's tag and a duration in a note stay; so do the words
+        # bench_conditions.py writes itself
+        for n, text in enumerate(("M1/16 GB", "BeIR/scifact", "count / 4.5", "ratio 3:2", "f2llm-v2-0.6b@8786315a",
+                                  "~16 GB", "https://example.com/x")):
+            for m, result in enumerate(typed(text)):
+                with self.subTest(text=text, typed=m):
+                    self.combine([self.put("ok-%d-%d" % (n, m), result)])
+                    (self.tmp / "set.json").unlink()
+        words = dict(run_result("x"), notes=["the hub's bar read 12/12 in 00:18"], conditions={
+            "not_clean": ["background jobs weren't checked (/bin/ps can't run, as in a sandbox)"]})
+        self.assertEqual(self.combine([self.put("words", words)]), ["x"])
+
+    def test_the_published_runs_pass(self):
+        paths = sorted((ROOT / "docs" / "benchmarks" / "belebele").glob("*.json"))
+        self.assertTrue(paths)
+        for p in paths:
+            with self.subTest(file=p.name):
+                result = json.loads(p.read_text(encoding="utf-8"))["result"]
+                self.assertEqual(B.set_private_strings(result, self.home, []), [])
+
     def test_the_names_of_an_account_and_a_mac(self):
         names = B.names_of("qmoor", "Quill Moorbrook", ["Quills-Mini.local"])
         for n in ("qmoor", "Quill Moorbrook", "Quill", "Moorbrook", "Quills-Mini.local", "Quills-Mini"):

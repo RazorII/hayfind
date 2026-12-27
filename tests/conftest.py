@@ -9,8 +9,9 @@ pytest adds around them.
   them: fake models, a dry notifier, no deploy on use, no launchd, the model hub offline, and a machine that is the
   same everywhere (64 GiB of memory, 40 GiB of it free: ``HAYFIND_FAKE_MEMSIZE_GB``, ``HAYFIND_FAKE_FREE_GB``),
   so a search on a small CI runner takes the same road as on a big Mac. A test of the real memory probes takes
-  those two away itself. Every other ``HAYFIND_*`` or ``_HAYFIND_*`` variable (but ``HAYFIND_TEST_OVERLAY`` and
-  ``HAYFIND_RELEASE_STRICT``, which choose how the run itself goes) and Hugging Face tokens are removed first. The
+  those two away itself. Every other ``HAYFIND_*`` or ``_HAYFIND_*`` variable (but ``HAYFIND_TEST_OVERLAY``,
+  ``HAYFIND_RELEASE_STRICT``, ``HAYFIND_TEST_OLD_WHEEL`` and ``HAYFIND_TEST_KEEP_HOME``, which choose how the run
+  itself goes) and Hugging Face tokens are removed first. The
   values from before are kept in ``REAL_ENV`` and put back at the end.
 * **The test profile.** ``HAYFIND_PROFILE`` names a profile made from ``fixtures/profile-legacy.template.json``
   (the settings the tests were written against: the tier, the models, every reader on) with its two folders filled
@@ -76,7 +77,8 @@ DEAD_PROXY_URL = "http://%s:%d" % DEAD_PROXY
 LOOPBACK_ONLY = "127.0.0.1,localhost,::1"
 REMOVED_VARS = ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "HF_ENDPOINT", "HUGGINGFACE_HUB_CACHE", "HAYFIND_PROFILE")
 REMOVED_PREFIXES = ("HAYFIND_", "_HAYFIND_")
-KEPT_HAYFIND = ("HAYFIND_TEST_OVERLAY", "HAYFIND_RELEASE_STRICT")    # the caller's choices for the run itself
+KEPT_HAYFIND = ("HAYFIND_TEST_OVERLAY", "HAYFIND_RELEASE_STRICT",     # the caller's choices for the run itself
+                "HAYFIND_TEST_OLD_WHEEL", "HAYFIND_TEST_KEEP_HOME")
 SUITES = ("stdlib", "venv")
 SUITE_PREFIXES = ("test_s_", "test_v_")
 MARKERS = (

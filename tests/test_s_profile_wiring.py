@@ -370,8 +370,8 @@ class TestDenyList(unittest.TestCase):
             f.write(text)
         return d
 
-    def test_twelve_lists_and_no_plugin_means_the_core(self):
-        self.assertEqual(len(D.NAMES), 12)
+    def test_sixteen_lists_and_no_plugin_means_the_core(self):
+        self.assertEqual(len(D.NAMES), 16)
         s = D.load([])
         for n in D.NAMES:
             self.assertEqual(getattr(s, n), getattr(D, n), n)
@@ -385,9 +385,14 @@ class TestDenyList(unittest.TestCase):
         tree = ast.parse(sweep.read_text(encoding="utf-8"))
         lists = {t.id: ast.literal_eval(n.value) for n in tree.body if isinstance(n, ast.Assign)
                  for t in n.targets if isinstance(t, ast.Name) and t.id in D.NAMES}
-        self.assertEqual(sorted(lists), sorted(D.NAMES))
-        for n in D.NAMES:
+        own = {"SECRET_NAMES", "SECRET_ENDINGS", "SECRET_FILES", "SECRET_FILE_ENDINGS"}  # hayfind's own
+        self.assertEqual(sorted(lists), sorted(set(D.NAMES) - own))
+        added = {"CREDENTIAL_FILE_PARTS": {"id_dsa", "id_ecdsa"}}   # and the two entries hayfind added
+        for n in lists:
             core, theirs = getattr(D, n), lists[n]
+            if n in added:
+                self.assertTrue(added[n] <= set(core), n)
+                core = set(core) - added[n]
             if n in D.DENY_LISTS:
                 self.assertTrue(set(core) <= set(theirs), n)       # what the core lacks comes from plug-ins
             else:

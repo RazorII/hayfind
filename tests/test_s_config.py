@@ -69,6 +69,86 @@ class _Tmp(unittest.TestCase):
         return str(p)
 
 
+class TestFolders(_Tmp):
+    """The folder keys and the two versions (4.1): 0.1.7 reads both, and a wrong row stops every command."""
+
+    def load(self, **over):
+        return P.load(self.write(dict({"contract": "profile"}, **over)), env=self.env)
+
+    def refused(self, key, text, **over):
+        with self.assertRaises(P.ProfileError) as cm:
+            self.load(**over)
+        self.assertEqual((cm.exception.code, cm.exception.key), ("bad_value", key))
+        self.assertIn(text, str(cm.exception))
+        self.assertNotIn("can't use your profile", str(cm.exception))      # what reads it says that part itself
+
+    def test_both_versions_load(self):
+        rows = [{"path": "~/Papers", "index": True, "skip": ["*.log"]}, {"path": "~/Papers/old", "index": False}]
+        new = self.load(contract_version=2, locations=rows, id_roots=["~/Papers"], exclude={"patterns": ["*.bak"]})
+        self.assertEqual((new.get("locations"), new.get("exclude.patterns"), new.warnings), (rows, ["*.bak"], ()))
+        self.assertEqual(self.load(contract_version=1, roots=["~/Papers"]).get("locations"), None)
+        self.assertEqual(self.load(contract_version=2, locations=[]).get("locations"), [])
+
+    def test_locations_go_with_version_2_only(self):
+        row = [{"path": "/x", "index": True}]
+        self.refused("contract_version", "contract_version", contract_version=1, locations=row, id_roots=["/x"])
+        self.refused("contract_version", "contract_version", locations=row, id_roots=["/x"])
+        self.refused("locations", "locations", contract_version=2, roots=["/x"])
+        self.refused("locations", "locations", contract_version=1, id_roots=["/x"])
+
+    def test_wrong_rows_are_refused(self):
+        for bad in ({"path": "/x", "indexx": False}, {"path": "x"}, {"path": "/x", "index": 1}, {"index": True}, "/x"):
+            self.refused("locations", "", contract_version=2, id_roots=["/x"], locations=[bad])
+        self.refused("locations", "", contract_version=2, locations="/x")
+        self.refused("id_roots", "id_roots", contract_version=2, locations=[{"path": "/x", "index": True}])
+        self.refused("exclude.patterns", "", contract_version=2, locations=[], exclude={"patterns": ["a/b"]})
+
+    def test_patterns_beside_roots_say_so(self):
+        prof = self.load(contract_version=1, exclude={"patterns": ["*.bak"]})
+        self.assertEqual(len([w for w in prof.warnings if "exclude.patterns" in w]), 1)
+
+
+class TestNewKeys(_Tmp):
+    def test_defaults_and_values(self):
+        none = P.load(env=self.env)
+        for key, default, good, bad in (
+                ("schedule.big", "idle", ["idle", "night", "never"], ["now", "off", None]),
+                ("schedule.new", "now", ["now", "idle", "night"], ["never", None]),
+                ("schedule.night", "01:00-06:00", ["22:30-05:00", "00:00-23:59"], ["01:00-01:00", "1-6", "25:00-06:00"]),
+                ("scans.answer", None, [None, "index", "pdf", "none"], ["yes", True]),
+                ("order.first", [], [["notes"], ["~/Work", "/Volumes/x/y", "pages", "~"]], []),
+                ("suggest.share", "counts", ["counts", "names"], ["all", None]),
+                ("names.search", False, [True, False], [1, "yes", None])):
+            self.assertEqual(none.get(key), default, key)
+            self.assertIsNone(none.given(key), key)
+            top, _, leaf = key.partition(".")
+            for v in good:
+                prof = P.load(self.write({"contract": "profile", "contract_version": 1, top: {leaf: v}}), env=self.env)
+                self.assertEqual((prof.get(key), prof.given(key), prof.warnings), (v, v, ()), key)
+            for v in bad:
+                with self.assertRaises(P.ProfileError, msg="%s %r" % (key, v)) as cm:
+                    P.load(self.write({"contract": "profile", top: {leaf: v}}), env=self.env)
+                self.assertEqual(cm.exception.key, key)
+
+    def test_quiet_hours_from_and_to_the_same_time_still_load(self):
+        for hours in ("22:00-22:00", "01:00-06:00"):
+            self.assertEqual(P.load(self.write({"contract": "profile", "schedule": {
+                "quiet_hours": hours, "night": "01:00-06:00"}}), env=self.env).get("schedule.quiet_hours"), hours)
+
+    def test_which_schedule_counts(self):
+        for keys, want in (({}, ("idle", "now", "default")),
+                           ({"policy": "idle"}, ("idle", "now", "old")), ({"policy": "light"}, ("never", "now", "old")),
+                           ({"policy": "off"}, ("off", "off", "old")),
+                           ({"big": "night"}, ("night", "now", "new")), ({"new": "idle"}, ("idle", "idle", "new")),
+                           ({"big": "night", "new": "night", "policy": "idle"}, ("night", "night", "new")),
+                           ({"big": "never", "new": "idle", "policy": "light"}, ("never", "idle", "new")),
+                           ({"big": "night", "new": "idle", "policy": "light"}, ("never", "now", "changed back")),
+                           ({"big": "never", "new": "idle", "policy": "idle"}, ("idle", "now", "changed back")),
+                           ({"big": "idle", "new": "now", "policy": "off"}, ("off", "off", "changed back"))):
+            self.assertEqual(P.schedule_in_force(P.load(self.write({"contract": "profile", "schedule": keys}),
+                                                        env=self.env)), want, keys)
+
+
 class TestDefaults(unittest.TestCase):
     @unittest.skipUnless(CONTRACTS.is_file(), NO_DOCS)
     def test_defaults_equal_the_contract(self):
@@ -87,7 +167,7 @@ class TestDefaults(unittest.TestCase):
 
     def test_constants(self):
         self.assertEqual(P.CONTRACT, "profile")
-        self.assertEqual(P.CONTRACT_VERSION, 1)
+        self.assertEqual((P.CONTRACT_VERSION, P.NEWEST_VERSION), (1, 2))
         self.assertEqual(P.DEFAULT_PATH, "~/.config/hayfind/profile.json")
         self.assertEqual(P.ENV_PROFILE, "HAYFIND_PROFILE")
         self.assertFalse(hasattr(P, "PLACEHOLDERS"))       # the tiers are measured: no default waits on a number
@@ -185,7 +265,7 @@ class TestLoad(_Tmp):
             P.load(self.write({"tier": "small"}), env=self.env)
         self.assertEqual(cm.exception.code, "wrong_contract")
         with self.assertRaises(P.ProfileError) as cm:
-            P.load(self.write({"contract": "profile", "contract_version": 2}), env=self.env)
+            P.load(self.write({"contract": "profile", "contract_version": 3}), env=self.env)
         self.assertEqual(cm.exception.code, "newer_version")
         with self.assertRaises(P.ProfileError) as cm:
             P.load(self.write({"contract": "profile", "contract_version": "1"}), env=self.env)

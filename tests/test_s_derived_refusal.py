@@ -12,7 +12,7 @@ can't be used:
 - it reads nothing: no converter runs (not even for its version), the store, the index, staging and the event log
   stay as they were, and with no store yet none is made;
 - `derived check` and `derived status` behave as before (exit 0, status's answer unchanged), and `decide`, which reads
-  no original, isn't refused; a usage error (a bad --n, or apply's bad --deadline) is still 2 and a missing state
+  no original, isn't refused; a usage error (a bad --n, or apply's bad --minutes) is still 2 and a missing state
   folder still 3;
 - with the deny-lists in order, `sample` reads the queued original (the converter runs), so the check above can see
   a read;
@@ -256,13 +256,13 @@ class TestDerivedRefusal(unittest.TestCase):
         prof = self.w.with_folders(self.gone)
         r = self.w.derived("sample", "--n", "0", HAYFIND_PROFILE=prof)
         self.assertEqual((r.returncode, "Traceback" in r.stderr), (2, False), r.stderr)
-        for bad in ("99:99", "nonsense"):                      # apply's deadline is checked first too, as collect's
-            r = self.w.derived("apply", "--deadline", bad, HAYFIND_PROFILE=prof)
+        for bad in ("-1", "nan", "inf"):                       # apply's minutes are checked first too
+            r = self.w.derived("apply", "--minutes=" + bad, HAYFIND_PROFILE=prof)
             self.assertEqual((r.returncode, "Traceback" in r.stderr), (2, False), r.stderr)
-            self.assertEqual(r.stderr.splitlines(), ["derived: a deadline is HH:MM, got %r" % bad])
+            self.assertEqual(r.stderr.splitlines(), ["derived: --minutes must be 0 or more"])
         r = self.w.derived("apply", HAYFIND_PROFILE=prof, HAYFIND_HOME=os.path.join(self.w.root, "no-state"))
         self.assertEqual(r.returncode, 3, r.stderr)
-        self.assertIn("doesn't exist: `hayfind setup` creates it, with its Time Machine exclusion", r.stderr)
+        self.assertIn("doesn't exist: `hayfind setup --no-deploy` creates it, with its Time Machine exclusion", r.stderr)
         self.assertFalse(os.path.exists(os.path.join(self.w.root, "no-state")))
 
     def test_with_the_lists_in_order_sample_reads(self):

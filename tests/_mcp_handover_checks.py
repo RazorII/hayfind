@@ -488,8 +488,8 @@ class SwitchChecks(_Installs):
         p.send(M.req("ping", "after-b"))
         p.answer("after-b")
         self.assertEqual(p.notes(LIST_CHANGED), [])
-        self.install(self.copy(VERSION_C, edit=("    return [search, read]\n",
-                                                "    return [search, read, dict(read, name=\"read_again\")]\n")))
+        self.install(self.copy(VERSION_C, edit=("    return [search, read, link]\n",
+                                                "    return [search, read, dict(link, title=\"Another\")]\n")))
         p.err_line(SWITCHED % (re.escape(VERSION_C), re.escape(VERSION_B)))
         p.send(M.req("ping", "after-c"))
         t_ping, _ = p.answer("after-c")
@@ -498,7 +498,9 @@ class SwitchChecks(_Installs):
         self.assertLess(notes[0][0], t_ping + 0.001)
         self.assertEqual(notes[0][1], {"jsonrpc": "2.0", "method": LIST_CHANGED})
         p.send(M.req("tools/list", "list"))
-        self.assertEqual([t["name"] for t in p.answer("list")[1]["result"]["tools"]], ["search", "read", "read_again"])
+        tools = p.answer("list")[1]["result"]["tools"]
+        self.assertEqual([t["name"] for t in tools], ["search", "read", "link"])
+        self.assertEqual(tools[2]["title"], "Another")
 
     def test_a_call_cancelled_before_its_turn_doesnt_hold_the_switch(self):
         self.install(self.copy(VERSION_A))
@@ -558,7 +560,8 @@ class SwitchChecks(_Installs):
         inuse = os.path.join(self.state, "run", "code-inuse")
         mine = "code-1.%d" % p.proc.pid
         self.assertEqual(os.listdir(inuse), [mine])
-        self.install(self.copy(VERSION_B, edit=("def preload():\n", "def preload():\n    time.sleep(60)\n")))
+        begins = "def preload(names=PRELOAD):\n"
+        self.install(self.copy(VERSION_B, edit=(begins, begins + "    time.sleep(60)\n")))
         p.wait(lambda: len(os.listdir(inuse)) == 2, "the start test's own marker")
         _, line = p.err_line(FAILED % (re.escape(VERSION_B), re.escape(VERSION_A)))
         self.assertEqual(re.match(FAILED % (re.escape(VERSION_B), re.escape(VERSION_A)), line).group(1),
@@ -1043,6 +1046,15 @@ print(json.dumps(sorted(n for n in sys.modules if n.split(".")[0] == "hayfind"))
 '''
 
 
+# `hayfind mcp connect osaurus --apply` and the extension hayfind setup opens: a command of their own, which ends, and
+# nothing the server runs. The next check holds them to that.
+CONNECT_ONLY = {"open_extension", "_find_osaurus", "_run_osaurus", "_apply_once", "_look_at_export",
+                "_first_look", "needs_provider", "_add_ollama", "_document_file", "_read_export", "_export_list", "agents_model",
+                "_agent_with_model", "settings_with_thinking",
+                "_providers", "on_this_mac", "_choose", "_in_osaurus", "_osaurus_path",
+                "osaurus_started", "_wait_for_osaurus", "_hand_over", "cmd_connect_osaurus_apply"}
+
+
 class ImportChecks(object):
     def setUp(self):
         self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="hf-si-", dir="/tmp"))
@@ -1062,15 +1074,49 @@ class ImportChecks(object):
         self.assertEqual(got["errors"], [False, False, False, False], got)
         self.assertEqual(got["imported"], [], "imported by `hayfind mcp`'s threads during calls")
 
+    def named(self, tree):
+        """[(line, name)] where `tree` names one of CONNECT_ONLY: as a name, an attribute, an import or a string (for
+        getattr), outside those functions themselves."""
+        apart = [fn for fn in tree.body if getattr(fn, "name", None) in CONNECT_ONLY]
+        inside = {id(node) for fn in apart for node in ast.walk(fn)}
+        return sorted({(node.lineno, name) for node in ast.walk(tree) if id(node) not in inside
+                       for name in ([x.name for x in node.names] if isinstance(node, (ast.Import, ast.ImportFrom)) else
+                                    [getattr(node, k, None) for k in ("id", "attr", "value")])
+                       if isinstance(name, str) and name in CONNECT_ONLY})
+
+    def test_nothing_the_server_runs_names_a_connect_function(self):
+        """In every module of the package, but for `hayfind setup`, which opens the extension in its own program;
+        newcommands.py has the command's name in its table."""
+        found = {}
+        for folder, _, files in os.walk(str(PKG)):
+            for name in files:
+                path = os.path.join(folder, name)
+                rel = os.path.relpath(path, str(PKG))
+                if name.endswith(".py") and rel != "newcommands.py":
+                    with open(path, encoding="utf-8") as f:
+                        text = f.read()
+                    found[rel] = self.named(ast.parse(text))
+                    if rel == "cmd_mcp_setup.py":
+                        setup = text
+        self.assertTrue({"cmd_mcp.py", "server.py", "guided.py"} <= set(found), sorted(found))
+        self.assertEqual([name for _line, name in found.pop("guided.py")], ["open_extension"])
+        self.assertEqual({k: v for k, v in found.items() if v}, {}, "used outside the connect commands")
+        for line in ("cmd_mcp.open_extension(1)", "from hayfind.cmd_mcp import open_extension",
+                     "from hayfind.cmd_mcp import open_extension as x", "getattr(cmd_mcp, 'open_extension')"):
+            self.assertEqual([x[1] for x in self.named(ast.parse(setup + "\n" + line + "\n"))], ["open_extension"])
+
     def test_every_module_cmd_mcp_imports_in_a_function_is_loaded_before_it_serves(self):
         """The check above can't see a module the search server's side imported first in its process; this one
         runs where nothing of the server is imported: each hayfind module cmd_mcp imports inside a function, and
-        each in PRELOAD, is loaded once cmd_mcp is imported and preload() has run."""
+        each in PRELOAD, is loaded once cmd_mcp is imported and preload() has run. CONNECT_ONLY's functions are left
+        out, and nothing outside them names one, in cmd_mcp or another module (the next check)."""
         with open(os.path.join(str(PKG), "cmd_mcp.py"), encoding="utf-8") as f:
             tree = ast.parse(f.read())
-        wanted = set(MCP.PRELOAD)
+        wanted, apart = set(MCP.PRELOAD), [fn for fn in tree.body if getattr(fn, "name", None) in CONNECT_ONLY]
+        self.assertEqual({fn.name for fn in apart}, CONNECT_ONLY)
+        inside = {id(node) for fn in apart for node in ast.walk(fn)}
         for fn in ast.walk(tree):
-            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) or id(fn) in inside:
                 continue
             for node in ast.walk(fn):
                 if isinstance(node, ast.Import):

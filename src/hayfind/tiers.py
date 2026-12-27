@@ -6,6 +6,7 @@
                                       the embedder a new profile on that tier gets on a Mac with that much memory
     tier_of(name_or_int) -> dict      one tier by number (0-3) or name (exact, small, medium, large)
     index_peak_gib(key) -> float      a model's measured indexing peak in GiB (None: not measured, or no such model)
+    display_name(key) -> str          a model's name as texts write it (F2LLM-v2-0.6B)
     select(profile, vec_dir) -> dict  the models a profile selects, and the vector space searches use
     current() -> dict                 select() for this process's profile and state home
 
@@ -224,6 +225,14 @@ def index_peak_gib(model_key):
     m = data()["models"].get(model_key) or {}
     v = m.get("index_peak_gib")
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def display_name(model_key):
+    """A model's name as texts write it: its repository's own, without the owner and without the weights' format at
+    its end (Nemotron-3-Embed-8B). The key itself when the tiers don't know the model."""
+    repo = ((data()["models"].get(model_key) or {}).get("download") or {}).get("repo")
+    name = repo.rsplit("/", 1)[-1] if repo else str(model_key)
+    return name[:-len("-BF16")] if name.endswith("-BF16") else name
 
 # ------------------------------------------------------------------ the Mac's memory
 

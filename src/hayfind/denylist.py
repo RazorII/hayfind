@@ -15,7 +15,8 @@ three items). The extras are read with `ast` from each plug-in file as text, nev
 change the guard by running code, and reading them imports nothing. Entries of the lists matched against a
 lower-cased name (LOWER_CASE_LISTS) are lower-cased. A plug-in folder that can't be listed, a file that can't
 be read or parsed, an extras value of the wrong shape, or an entry that could never match (a relative
-CREDENTIAL_PATHS entry, a "/" in a name) raises DenyListError: with no guard there is no collector.
+CREDENTIAL_PATHS entry or one in a spelling of macOS's own, a "/" in a name) raises DenyListError: with no guard
+there is no collector.
 
 stdlib only; runs on /usr/bin/python3 3.9. Importing it does no I/O.
 """
@@ -65,7 +66,18 @@ CREDENTIAL_FILES = {"cookies", "cookies-journal", "login data", "login data-jour
                     "signons.sqlite", "credentials.json", "auth.json", ".env", ".netrc",
                     "cache.db", "cache.db-wal", "cache.db-shm", "httpstorages.sqlite"}
 CREDENTIAL_FILE_PARTS = ["cookie", "credential", "secret", "token.json", "tokens.json", ".keychain",
-                         "storage_state", "id_rsa", "id_ed25519", ".pem", ".p12", ".binarycookies"]
+                         "storage_state", "id_rsa", "id_ed25519", "id_dsa", "id_ecdsa", ".pem", ".p12",
+                         ".binarycookies"]
+# Names that hold logins and keys wherever they sit, in any letter case and Unicode form: these whole names, and every
+# name ending in one of these. The first two lists count for a folder, with all that is in it, and for a file; the other
+# two for a file alone, since a folder of such a name (research.env, server.key as a Keynote package) is one like any
+# other, with documents in it. They count before the document extensions below, so the file server.key is out though
+# .key is Keynote's; any other .key file stays a document, and so does a name with a document's extension after one of
+# these (server.key.pdf, notes.gpg.md). The core's own: a plug-in adds to the six deny lists, not to these.
+SECRET_NAMES = {".ssh", ".aws", ".gnupg"}
+SECRET_ENDINGS = (".opvault",)
+SECRET_FILES = {"id_dsa", "id_ecdsa", "server.key", "private.key", "wallet.dat"}
+SECRET_FILE_ENDINGS = (".kdbx", ".p8", ".pfx", ".ppk", ".jks", ".keystore", ".gpg", ".ovpn", ".mobileconfig", ".env")
 
 # Safari's folder is a browser profile; only these three items in it may be opened.
 SAFARI_DIR = "~/Library/Safari"
@@ -83,10 +95,10 @@ AV_EXT = {"mov", "mp4", "m4v", "mkv", "avi", "m4a", "mp3", "wav", "aac", "flac",
 CODE_EXT = {"py", "pyc", "js", "mjs", "cjs", "ts", "tsx", "map", "go", "rs", "php", "rb", "java", "swift",
             "c", "h", "cc", "cpp", "m", "sh", "zsh", "lua", "kt", "cs", "css", "scss", "vue"}
 
-# The twelve lists guard.py reads, and the ones a plug-in may add to.
+# The sixteen lists guard.py reads, and the ones a plug-in may add to.
 NAMES = ("CREDENTIAL_PATHS", "CREDENTIAL_NAME_PARTS", "BROWSER_STORE_DIRS", "BROWSER_PROFILE_MARKERS",
          "CREDENTIAL_FILES", "CREDENTIAL_FILE_PARTS", "DOC_EXT", "IMAGE_EXT", "AV_EXT", "CODE_EXT",
-         "SAFARI_DIR", "SAFARI_ALLOWED")
+         "SAFARI_DIR", "SAFARI_ALLOWED", "SECRET_NAMES", "SECRET_ENDINGS", "SECRET_FILES", "SECRET_FILE_ENDINGS")
 DENY_LISTS = ("CREDENTIAL_PATHS", "CREDENTIAL_NAME_PARTS", "BROWSER_STORE_DIRS", "BROWSER_PROFILE_MARKERS",
               "CREDENTIAL_FILES", "CREDENTIAL_FILE_PARTS")
 EXTRA_NAME = "DENYLIST_EXTRA"
@@ -152,13 +164,54 @@ def extras_in(path):
 LOWER_CASE_LISTS = ("CREDENTIAL_NAME_PARTS", "CREDENTIAL_FILES", "CREDENTIAL_FILE_PARTS")
 
 
+# macOS's own spellings of a path: /.nofollow/Users/me and /.resolve/<number>/Users/me are /Users/me, and
+# /.vol/<device>/<inode> is the folder with that inode. The system knows them at the very start of a path only, in
+# these letters.
+SYSTEM_PREFIXES = ("/.nofollow", "/.resolve", "/.vol")
+
+
+def folded(name):
+    """The key every case-insensitive name compare in the guard and the readers uses: Unicode's canonical caseless
+    match (NFD, casefold, NFD), written NFC. Two names get one key when they differ only in letter case or Unicode
+    form, as a case-insensitive volume (APFS's default) opens them as one: 'x' with a sharp s and an acute, 'xs' with
+    an s-acute, and either written in NFD. Folding a key again gives the same key, so a name folded once and a name
+    folded twice never part (every code point alone and before each of eight combining marks is swept by the
+    tests). A key holds a "/" where the name does and nowhere else, so a path folds part by part. Python's Unicode
+    tables differ from one interpreter to another, so a key is made and compared in one process and never stored."""
+    if name.isascii():
+        return name.lower()                             # what the four steps give an ASCII name, without them
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFD", unicodedata.normalize("NFD", name).casefold()))
+
+
+def is_normal(p):
+    """True when the path `p` is plainly what os.path.normpath gives for it, and what os.path.abspath does: it starts
+    at "/" and has no empty, "." or ".." part. Nearly every path the guard and the folder rules are handed is, and both
+    of those take a path apart and put it together again."""
+    return (p.startswith("/") and "//" not in p and "/./" not in p and "/../" not in p
+            and not p.endswith(("/", "/.", "/..")))
+
+
+def system_prefix(p):
+    """The one of SYSTEM_PREFIXES the path `p` (normalised) begins with, else None. By such a path a place can't be
+    told from its text: os.path.realpath leaves it as it is, and no compare with a usual path finds it. Of two leading
+    slashes, which os.path.normpath keeps, one doesn't count."""
+    if not p.startswith(("/.", "//.")):
+        return None
+    p = p[1:] if p.startswith("//") else p
+    return next((x for x in SYSTEM_PREFIXES if p.startswith(x + "/")), None)
+
+
 def _entry(path, name, e):
     """One extras entry as the guard matches it, or DenyListError for one that could never match: a
-    CREDENTIAL_PATHS entry is absolute or starts with ~/ (a relative one names no place); the other lists
-    match one folder or file name, so their entries hold no "/"."""
+    CREDENTIAL_PATHS entry is absolute or starts with ~/ (a relative one names no place) and is no spelling of
+    macOS's own (system_prefix: it isn't found under the place's usual path); the other lists match one folder or
+    file name, so their entries hold no "/"."""
     if name == "CREDENTIAL_PATHS":
         if not (e == "~" or e.startswith(("~/", "/"))):
             raise DenyListError("%s: %s[%r] entry %r must start with / or ~/ (a relative path names no place)"
+                                % (path, EXTRA_NAME, name, e))
+        if system_prefix(os.path.normpath(e)):
+            raise DenyListError("%s: %s[%r] entry %r begins with a prefix of macOS's own: write the place's usual path"
                                 % (path, EXTRA_NAME, name, e))
         return e
     if "/" in e:
@@ -168,10 +221,11 @@ def _entry(path, name, e):
 
 
 def load(plugin_paths=()):
-    """The twelve lists: the core's copies, each deny list extended with the extras every plug-in folder in
+    """The sixteen lists: the core's copies, each deny list extended with the extras every plug-in folder in
     `plugin_paths` declares (folders in order, files sorted, each folder once). A namespace with one attribute
-    per name in NAMES, of the core's type (list or set; SAFARI_DIR a string), plus `origins`: {list name:
-    [plug-in file, ...]} for the lists a plug-in extended."""
+    per name in NAMES, of the core's type (list or set; SAFARI_DIR a string, the two lists of endings
+    tuples), plus `origins`:
+    {list name: [plug-in file, ...]} for the lists a plug-in extended."""
     if isinstance(plugin_paths, (str, bytes, os.PathLike)):
         raise TypeError("plugin_paths must be a list of folders, not one %s" % type(plugin_paths).__name__)
     core = globals()

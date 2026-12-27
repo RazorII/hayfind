@@ -300,7 +300,7 @@ def scan(ctx):
             yield C.Seen(doc_id)
             continue
         try:
-            with G.safe_open(p, "rb") as fh:
+            with G.safe_open(p, "rb", out=G.rules_of(ctx)) as fh:
                 s = parse(fh)
         except G.Evicted:
             yield C.EvictedDoc(doc_id, rel)

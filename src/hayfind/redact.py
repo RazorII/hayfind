@@ -50,6 +50,18 @@ the secret itself out of the report) and replaced with `[redacted: <RuleID>]`. T
     heading it was found in. Such a text never changes the title or refuses the document: the meta item's own scan
     and the card rule judge those (redact_docs).
 
+  * Markdown lets a backslash stand before any ASCII punctuation, and shows the character alone: a key written with
+    such escapes matches no rule as it stands. Every text above that holds one is scanned a second time without them
+    (_plain), beside the text itself and in the second pass too, and what is found only there is redacted in the text
+    as it's written, escapes and all. A scan of the text without its escapes that fails withholds as one of the text.
+  * most of gitleaks' rules take a key only where white space, a quotation mark, a backtick, a semicolon or the text's
+    end comes right after it, so in "the key is <key>." they find none. In that second reading closing punctuation
+    right after a word that may be a key (_closings) is blanks, as many as it has characters, and so is a blank gitleaks
+    doesn't know, such as one that doesn't break; a text without escapes that holds such a word is read a second time for
+    it. After a key with a beginning of its own (_inner) one such mark counts whatever follows it, and `<`, `&`, `#`,
+    `@` and every character that isn't ASCII do too, as in a line of a table, a link or a page's source; before an Azure
+    key a mark counts as well. The punctuation stays in the text: the key alone goes.
+
 Fail closed: a missing binary, a crash, a timeout or an unreadable report raises SecretScanError, and the
 collector stores nothing from that batch. The staged files are deleted in a finally block.
 
@@ -76,7 +88,9 @@ stdlib only; runs on /usr/bin/python3 3.9.
 """
 from __future__ import annotations
 
+import bisect
 import collections
+import contextlib
 import dataclasses
 import json
 import os
@@ -115,6 +129,215 @@ class SecretScanError(Exception):
 class _Unmappable(Exception):
     pass
 
+# ------------------------------------------------------------------ Markdown's escapes
+
+# A run of backslashes right before a character Markdown lets one escape (CommonMark: any ASCII punctuation). The whole
+# run: a JSON string that holds Markdown, and a meta line (_esc), have two for each. One before a letter or a digit is
+# text (C:\\Users, \\alpha, \\d, a string's \\n) and stays. The pattern reads a run once however long it is.
+_ESCAPES = re.compile(r"(?<!\\)\\+(?!\\)(?=[!-/:-@\[\]^_`{|}~])")
+# What a regular expression for a link's password or token looks like once its escaped slashes are plain ones: a
+# character class or a dot with its count, a group that starts with (?. It's no password.
+_PATTERN_ONLY = re.compile(r"\[\^?[^\]\s]+\][+*?{]|\(\.[+*]|\(\?[:=!<P]")
+_PATTERN_RULES = ("ls-url-userinfo", "sidekiq-sensitive-url", "ls-url-credential")
+
+
+# Closing punctuation after a key. gitleaks 8.30.1 ends 151 of its 221 default rules with a character it wants to see
+# there: a blank, one of ` ' " ; or a written \n or \r, or the text's end. So those marks need nothing; these do:
+#   . , : ! ?     a sentence goes on or ends
+#   ) ] } >       a bracket closes
+#   * ~ |         Markdown's bold, struck-out text and a table's cell without blanks
+#   \             Markdown's line break, at a line's end (not the \ of a written \n)
+#   ” ’ » “ ‘ « › ‹ …   the quotation marks gitleaks doesn't know (some languages close with “ or «), and the ellipsis
+# Never - _ = + / or %, which a key can end with. What comes after them has to be white space, a written line break or
+# the end; other marks may stand between (_CLOSING's second part: `**".`). Both runs are read once, however long. After
+# a key with a beginning of its own anything may follow the mark (_inner). gitleaks knows ASCII's white space only, so a
+# blank of another kind (_BLANKS: one that doesn't break, narrow, wide or without width, a separator of lines or
+# paragraphs, a byte order mark) counts by itself, like a mark with white space after it.
+_CLOSING_MARKS = r".,:!?)\]}>*~|”’»“‘«›‹…"
+_BLANKS = "\u00a0\u2000-\u200b\u2028\u2029\u202f\u3000\ufeff"
+_CLOSING = re.compile(r"(?=((?:[%s]|\\(?![nrt]))+))\1(?=([%s`'\";]*))\2(?=[\s%s]|\\[nrt]|\Z)|([%s])"
+                      % ((_CLOSING_MARKS,) * 2 + (_BLANKS,) * 2))
+# A run of characters keys are made of, dots and colons inside included.
+_KEY_RUN = re.compile(r"(?<![0-9A-Za-z_.=+/%|~:-])[0-9A-Za-z_.=+/%|~:-]{10,}")
+# What the rules of those 151 that need no other word near begin with, or are recognised by; 18 characters is the shortest
+# such key. test_s_punctuated_keys compares this with the rules of the gitleaks that runs.
+_KEY_HEAD = re.compile(
+    r"(?<![0-9A-Za-z_])(?=[0-9A-Za-z_.=+/%|~-]{18})(?:p8e-|LTAI|sk-ant-|ATATT3|ABSK|v1\.0-[a-f0-9]{24}-|dapi[a-f0-9]{32}|"
+    r"do[op]_v1_|EAA[ACM]|sq0atp-|fo1_|fm1[ar]_|fm2_|AIza|HRKU-AA|hf_|api_org_|ico-|s-s4t2(?:ud|af)-|ntn_[0-9]|"
+    r"API-[A-Z0-9]{26}|sk-(?:proj|svcacct|admin)-|sk-[a-zA-Z0-9]{20}T3BlbkFJ|PMAK-|pnu_|pul-|rdme_|rubygems_|tk-us-|"
+    r"SG\.|xkeysib-|sntryu_|sm_[aps]at_|shippo_(?:live|test)_|[sr]k_(?:test|live|prod)_|hv[bs]\.|s\.[A-Za-z0-9]{24}|"
+    r"(?i:npm_|dor_v1_|glc_|glsa_|sgp_|pscale_(?:tkn|oauth|pw)_|ey[a-z0-9]{17})|"
+    r"(?:sc|ext|scauth|authress)_[A-Za-z0-9]{5,30}\.|[0-9]{15,16}[|%]|[0-9A-Fa-f]{40}(?![0-9A-Za-z_])|"
+    r"[A-Za-z0-9]{6}_[A-Za-z0-9]{29}_mmk)|[0-9]Q~[0-9A-Za-z_~.-]{31}")
+# The other rules need a word such as token or a service's name, then one of these signs, at most five blanks, quotation
+# marks or = signs, and the key. Not the colon of a redaction mark (_MARK).
+_SIGN_BEFORE = re.compile(r"(?:(?<!\[redacted):|[=>,]|\|\|)[`'\"\s=]{0,5}\Z")
+_SIGN_IN = re.compile(r"(?:[=:]|\|\|)(?!//)")
+_HAS_DIGIT, _HAS_LETTER = re.compile(r"[0-9]"), re.compile(r"[A-Za-z]")
+
+
+def _may_be_key(t, a, z):
+    """Whether t[a:z], a _KEY_RUN before closing punctuation, may be a key to one of gitleaks' rules: it has a key's own
+    beginning (_KEY_HEAD), or a sign stands before it or in it and what follows has the 10 characters and the digit the
+    general rule asks for, a letter unless it's as long as the keys of digits alone, and not both a slash and a dot,
+    as a path has and no such rule takes."""
+    word = t[a:z]
+    if _KEY_HEAD.search(word):
+        return True
+    sign = _SIGN_IN.search(word)
+    values = ([word] if _SIGN_BEFORE.search(t, max(0, a - 16), a) else []) + ([word[sign.end():]] if sign else [])
+    return any(len(v) >= 10 and _HAS_DIGIT.search(v) and (len(v) >= 16 or _HAS_LETTER.search(v))
+               and not ("/" in v and "." in v) for v in values)
+
+
+def _closings(t):
+    """Yields (start, end) of the closing punctuation right after each word of t that may be a key, or of the one blank
+    gitleaks doesn't know there, in order."""
+    for m in _KEY_RUN.finditer(t):
+        z = m.start() + len(m.group().rstrip(".:|~"))
+        c = _CLOSING.match(t, z)
+        if c is not None and _may_be_key(t, m.start(), z):
+            yield z, c.end(1 if c.group(3) is None else 3)
+
+
+# A key with a beginning of its own (_KEY_HEAD) is known by that alone, so one mark right after it is enough, whatever comes
+# next: a row of a CSV file, a table's cell without blanks, a link's `?key=...&x=1`, `...</b>`. Those last two add & and <;
+# # and @ count as well, and every character that isn't ASCII, which no key holds: a dash, a letter of a script that has
+# no blanks between its words, a bullet.
+_INNER_MARK = re.compile(r"[<&#@%s]|[^\x00-\x7f]|\\(?![nrt])" % _CLOSING_MARKS)
+# The Azure rule is the one that asks for a sign or a blank before its key too, and doesn't know these there. Its key has
+# three characters before the digit _KEY_HEAD finds it by.
+_FRONT_MARK = re.compile(r"(?:[;\[{<&#@%s]|[^\x00-\x7f])(?=[0-9A-Za-z_~.]{3}[0-9]Q~)" % _CLOSING_MARKS)
+# How far such a key goes: over the characters its kind of rule takes. A dot is one of them only in these first kinds, and
+# ~ | % only in the next two, so a mark in the middle of a key never counts as the one after it.
+_KEY_BODY = re.compile(
+    r"(?=(?:sc|ext|scauth|authress)_[A-Za-z0-9]{5,30}\.|SG\.|hv[bs]\.|s\.|v1\.0-|(?i:pscale_|ey))[0-9A-Za-z_=+/.-]+|"
+    r"[0-9]Q~[0-9A-Za-z_~.-]+|[0-9]{15,16}[|%][0-9A-Za-z_-]+|[0-9A-Za-z_=+/-]+")
+
+
+def _inner(t):
+    """Yields (start, end) of the one mark (_INNER_MARK) right after each key of t that has a beginning of its own, in order.
+    A beginning inside a key that was read already is part of that key. An Azure key's mark in front (_FRONT_MARK) is one
+    as well."""
+    for m in _KEY_RUN.finditer(t):
+        if m.end() - m.start() < 18:
+            continue
+        done = 0
+        for h in _KEY_HEAD.finditer(t, m.start(), m.end()):
+            if h.start() < done:
+                continue
+            done = _KEY_BODY.match(t, h.start()).end()
+            z = h.start() + len(t[h.start():done].rstrip(".~"))
+            if h.start() > 3 and _FRONT_MARK.match(t, h.start() - 4):
+                yield h.start() - 4, h.start() - 3
+            if z - h.start() >= 18 and _INNER_MARK.match(t, z):
+                yield z, z + 1
+
+
+def _marks_after(t):
+    """[(start, end)] of the punctuation _closings and _inner give, in order. Where both give one, it's _closings', which
+    has the marks after it as well; no two overlap otherwise, since _inner's comes before the end of its word."""
+    spans = dict(_inner(t))
+    spans.update(_closings(t))
+    return sorted(spans.items())
+
+
+def _has_mark(t):
+    return next(_closings(t), None) is not None or next(_inner(t), None) is not None
+
+
+class _Plain(object):
+    """A text without its escapes and with blanks for the punctuation after what may be a key (_marks_after), and
+    where each of its characters stands in the text as it's written."""
+
+    def __init__(self, t, runs):
+        parts, at, self._at, self._gone = [], 0, [], []
+        shown = gone = 0
+        for m in runs:
+            parts.append(t[at:m.start()])
+            shown += m.start() - at
+            gone += m.end() - m.start()
+            at = m.end()
+            self._at.append(shown)                       # from this character on, `gone` more are before it
+            self._gone.append(gone)
+        parts.append(t[at:])
+        self.text = "".join(parts)
+        self.blanks = _marks_after(self.text)
+        if self.blanks:
+            parts, at = [], 0
+            for a, z in self.blanks:
+                parts += [self.text[at:a], " " * (z - a)]
+                at = z
+            self.text = "".join(parts + [self.text[at:]])
+
+    def key_end(self, s, e):
+        """The end of the finding [s, e) of the plain text: a rule's match takes the character after the key in, and where
+        that is a blank for closing punctuation, the finding ends before the punctuation."""
+        k = bisect.bisect_left(self.blanks, (e,)) - 1
+        return self.blanks[k][0] if k >= 0 and self.blanks[k][0] > s and e <= self.blanks[k][1] else e
+
+    def key_start(self, s, e):
+        """Its start: a match that takes in the character before the key begins after it, where it's a blank for a mark."""
+        k = bisect.bisect_right(self.blanks, (s, len(self.text))) - 1
+        return self.blanks[k][1] if k >= 0 and s < self.blanks[k][1] < e else s
+
+    def back(self, s, e):
+        """The span [s, e) of the plain text in the text as written: from its first character, the backslashes before
+        that one left where they are, to its last."""
+        def one(i):
+            k = bisect.bisect_right(self._at, i)
+            return i + (self._gone[k - 1] if k else 0)
+        return one(s), one(e - 1) + 1
+
+
+def _plain(t):
+    """_Plain of a text that is read a second time (read_twice), else None."""
+    runs = list(_ESCAPES.finditer(t)) if "\\" in t else []
+    view = _Plain(t, runs)
+    return view if runs or view.blanks else None
+
+
+def _plain_spans(view, plan, units, found, lo=0, near=False):
+    """(what a scan found in a text's second reading (_Plain), [(start, end, rule)] in characters of the text as written; its
+    canary seen everywhere?), read as the text's own findings are (_item_findings, _drop_twins, _drop_far with lo and
+    near), without a link's password that is a regular expression's (_PATTERN_ONLY). Raises _LongAtEdge(rules) and
+    _Unmappable(rules)."""
+    if plan is UNSLICEABLE:
+        raise _LongAtEdge([])
+    fs, seen = _item_findings(view.text, plan, units, found)
+    if not fs or not seen:
+        return [], seen
+    fs = _drop_far(view.text, _drop_twins(view.text, fs), lo, near)
+    try:
+        spans = _char_spans(view.text, fs)
+    except _Unmappable:
+        raise _Unmappable([f["rule"] for f in fs])
+    return [view.back(view.key_start(a, z), view.key_end(a, z)) + (rule,) for a, z, rule in spans
+            if not (rule in _PATTERN_RULES and _PATTERN_ONLY.search(view.text, a, z))], seen
+
+
+READINGS = "2"                          # raise it when the second reading finds more: the stored texts it may find a
+                                        # key in are then read once more (collect._marks_again)
+
+
+def read_twice(text):
+    """Whether a text is read a second time: it holds a Markdown escape, or punctuation right after what may be a key."""
+    return _ESCAPES.search(text) is not None or _has_mark(text)
+
+
+def key_before_mark(text):
+    """Whether punctuation comes right after what may be a key in a text, read without its escapes."""
+    return _has_mark(_ESCAPES.sub("", text) if "\\" in text else text)
+
+
+def _beside(spans, own):
+    """Those of spans, found in the second reading, that none of a text's own findings holds, each once."""
+    out = []
+    for a, z, rule in spans:
+        if not any(x <= a and z <= y for x, y, _r in own) and (a, z, rule) not in out:
+            out.append((a, z, rule))
+    return out
+
 # ------------------------------------------------------------------ the scan
 
 def _clean(text):
@@ -142,7 +365,8 @@ def _canary_toml(canary):
 
 def _gitleaks(work, in_dir, canary=None, timeout=None):
     """Run gitleaks over in_dir, for at most `timeout` seconds (TIMEOUT_S when None); return the findings by item index
-    (the staged file's number), the canary's among them (rule CANARY_RULE) when a canary is given; a finding gitleaks
+    (the staged file's number), the canary's among them (rule CANARY_RULE) when a canary is given; one whose match begins
+    with a line break is placed from the line's first character on; a finding gitleaks
     made in decoded text (a decoded:* tag) carries "decoded": True (_drop_decoded_copies). Raises SecretScanError."""
     if not (os.path.isfile(GITLEAKS) and os.access(GITLEAKS, os.X_OK)):
         raise SecretScanError("gitleaks is missing at %s: refusing to store unscanned text" % GITLEAKS)
@@ -180,6 +404,9 @@ def _gitleaks(work, in_dir, canary=None, timeout=None):
             idx = int(os.path.basename(g["File"]).split(".", 1)[0])
             f = {"rule": str(g["RuleID"]), "sl": int(g["StartLine"]), "sc": int(g["StartColumn"]),
                  "el": int(g["EndLine"]), "ec": int(g["EndColumn"])}
+            if f["sl"] > 1 and f["sc"] == 1 and f["rule"] != CANARY_RULE:
+                # Its match begins with the line break before this line, and gitleaks counts its end without that one.
+                f.update(sc=2, ec=f["ec"] + 1)
             if any(str(x).startswith("decoded:") for x in (g.get("Tags") or [])):
                 f["decoded"] = True
         except (KeyError, TypeError, ValueError):
@@ -705,16 +932,22 @@ def _window_bound(t):
                _otpauth_bound(t), _url_credential_bound(t), _jwt_base64_bound(t), _pem_body_bound(g), _pem_bound(t))
 
 
+def _far_in(t):
+    """The far keywords t holds, as it's written or without its escapes (_plain), lower-cased as gitleaks does."""
+    low = t.translate(_GO_LOWER).lower()
+    bare = _ESCAPES.sub("", low)
+    return [k for k in _far_keywords() if k in low or k in bare]
+
+
 def _far_keywords():
     own = [k.lower() for r in R.RULES if r["id"] in _FAR_OWN_RULES for k in (r.get("keywords") or ())]
     return tuple(sorted(set(_FAR_KEYWORDS) | set(own)))
 
 
 def _slice_prefix(t):
-    """The lines every slice of t starts with: each far keyword t holds anywhere (lower-cased as gitleaks does), then
-    a "#" line, which keeps a keyword's line from running into the slice's text."""
-    low = t.translate(_GO_LOWER).lower()
-    return "".join(k + "\n" for k in _far_keywords() if k in low) + "#\n"
+    """The lines every slice of t starts with: each far keyword t holds anywhere (_far_in), then a "#" line, which
+    keeps a keyword's line from running into the slice's text."""
+    return "".join(k + "\n" for k in _far_in(t)) + "#\n"
 
 
 def _slices(b, overlap):
@@ -910,7 +1143,6 @@ def _drop_twins(t, fs):
     what the twin lets through. The twin's spans sorted by start, with the furthest end any of them reaches so far, so
     one lookup tells whether one holds a span. fs unchanged when a position can't be read (_apply then withholds the
     item)."""
-    import bisect
     drop = set()
     for mine, theirs in TWINS:
         ks = [k for k, f in enumerate(fs) if f["rule"] == mine]
@@ -1069,26 +1301,38 @@ def _pinned(plans):
     return [UNSLICEABLE if isinstance(p, list) else p for p in plans], n
 
 
+@contextlib.contextmanager
+def time_limit(seconds):
+    """Inside, `seconds` count for TIMEOUT_S: for a text that gitleaks couldn't finish with others, tried again."""
+    global TIMEOUT_S
+    was, TIMEOUT_S = TIMEOUT_S, seconds
+    try:
+        yield
+    finally:
+        TIMEOUT_S = was
+
+
 def _timeout(staged, seams):
     """gitleaks' time limit for one run over staged [(number, text)]: TIMEOUT_S for what the items need, and as much
-    again for the seams among them (numbers in `seams`) as their share of the bytes, at most twice TIMEOUT_S; never
-    less than TIMEOUT_S, nothing staged but the probe included. Seams add to what gitleaks reads, about as much again
-    in a batch of long documents; they must not take the time the items had."""
+    again for the seams and the second readings among them (numbers in `seams`) as their share of the
+    bytes, at most four times TIMEOUT_S; never less than TIMEOUT_S, nothing staged but the probe included. Seams add to
+    what gitleaks reads, about as much again in a batch of long documents, and second readings as much again as the texts
+    they are of; they must not take the time the items had."""
     seams = set(seams)
     total = mine = 0
     for i, t in staged:
         size = len(t.encode("utf-8"))
         total += size
         mine += size if i in seams else 0
-    return TIMEOUT_S * min(2.0, max(1.0, total / max(1, total - mine)))
+    return TIMEOUT_S * min(4.0, max(1.0, total / max(1, total - mine)))
 
 
 def _stage_and_scan(work, name, items, canary, probe, spare, seams=()):
     """items = [(number, text, plan)]. Stages a text staged whole as the file of its number (its item's index, as
     always), each slice as one more file numbered from `spare` on, and the probe, when asked, as file `probe`; runs
     gitleaks once over them and checks its positions. Returns (each text's file numbers, findings by number, without
-    the decoded copies _drop_decoded_copies drops). seams: the numbers of the texts that are seams, which gitleaks
-    gets more time for (_timeout)."""
+    the decoded copies _drop_decoded_copies drops). seams: the numbers of the texts that are seams or second
+    readings, which gitleaks gets more time for (_timeout)."""
     d = os.path.join(work, name)
     staged, units = [], []
     for i, t, plan in items:
@@ -1386,7 +1630,7 @@ def _join_reach():
 def _doc_seams(texts, idxs, gaps=None):
     """(seams, unpinned) for one document's chunks in order: a window of its sections' joined text (_doc_text, with
     its gaps) around each join, _join_reach() characters on each side, read only when it holds a far keyword
-    (_far_keywords, as gitleaks lower-cases a fragment), its prefix lines that window's own. Only a rule whose words
+    (_far_in), its prefix lines that window's own. Only a rule whose words
     needn't be in its match, which gitleaks runs on a fragment that holds them anywhere, needs the part beside its
     words, and it never runs on text further from them than the window. A rule whose match holds its keyword finds
     more there only in a match across the join itself; with the built-in readers a part after a join starts with a
@@ -1400,15 +1644,14 @@ def _doc_seams(texts, idxs, gaps=None):
     if got is None:
         return [], 0
     body, members, joins = got
-    n, r, kws = len(body), _join_reach(), _far_keywords()
+    n, r = len(body), _join_reach()
     out, last = [], None
     for j in joins:
         g0, g1 = max(0, j - r), min(n, j + 1 + r)
         if (g0, g1) == last:
             continue
         text = body[g0:g1]
-        low = text.translate(_GO_LOWER).lower()
-        if not any(k in low for k in kws):
+        if not _far_in(text):
             continue
         last = (g0, g1)
         prefix = _slice_prefix(text)
@@ -1658,6 +1901,11 @@ def scan_and_redact(items, staging_dir, runs=(), cards=None):
     when a finding longer than its window bound meets a cut and no other slice's finding covers it (_item_findings),
     or when the gitleaks run isn't BOUNDS_GITLEAKS (_pinned).
 
+    An item that holds a Markdown escape, or punctuation after what may be a key, is scanned a second time without
+    the one and with blanks for the other (_plain), and so is a seam: what is found only there is redacted where it stands
+    in the text as written, one rule id more for each, and a text whose second reading failed, or still has a finding once
+    redacted, is withheld as for the text itself.
+
     runs: lists of item keys, each one document's chunks in order (redact_docs passes them), with a _Gap among them
     for each text its reader read and put in no chunk (Doc.gaps), where it comes: a gap is read in the document's
     sections' joined text alone (_doc_seams), never staged, stored or returned itself. The chunks among them
@@ -1713,19 +1961,32 @@ def scan_and_redact(items, staging_dir, runs=(), cards=None):
         finds = [{} for _r in run_idx]                   # each run's finding texts (_Found.found)
         heads = [{} for _r in run_idx]                   # each run's NEAR_RULES texts in a heading (_Found.heads)
 
-        def note(r, text, rule, head=None):              # a finding's text, for _Found.found; head: the chunk whose
-            rules = finds[r].setdefault(text, [])        # section's first line, its heading, holds it
-            if rule not in rules:
-                rules.append(rule)
-            if head is not None and rule in NEAR_RULES:
-                heads[r].setdefault(text, set()).add(keys[head])
+        def note(r, text, rule, head=None):              # a finding's text, for _Found.found, as it's written and
+            for x in {text, _ESCAPES.sub("", text)}:     # without its escapes; head: the chunk whose section's first
+                rules = finds[r].setdefault(x, [])       # line, its heading, holds it
+                if rule not in rules:
+                    rules.append(rule)
+                if head is not None and rule in NEAR_RULES:
+                    heads[r].setdefault(x, set()).add(keys[head])
         if loose:                                        # seams cut on bounds this gitleaks may not hold to
             C.log_event("scan-bounds-unpinned", seams=loose, gitleaks=_gitleaks_version()[:40],
                         bounds=BOUNDS_GITLEAKS)
         n_items = len(texts)
-        seam_files = range(n_items, n_items + len(seams))
         staged = list(zip(range(n_items), texts, plans)) + [(n_items + j, s.text, None) for j, s in enumerate(seams)]
+        views = {}                                       # number of a text that is read twice -> (its _Plain, its own
+        for n, t, _plan in list(staged):                 # number, its plan)
+            v = _plain(t)
+            if v is not None:
+                views[n] = (v, len(staged), _pinned([_slice_plan(v.text)])[0][0])
+                staged.append((views[n][1], v.text, views[n][2]))
+        seam_files = range(n_items, len(staged))
         units, found = _stage_and_scan(work, "chunks", staged, canary, len(staged), len(staged) + 1, seam_files)
+
+        def without_escapes(n, *near):                   # _plain_spans of the text of number n
+            if n not in views:
+                return [], True
+            v, at, plan = views[n]
+            return _plain_spans(v, plan, units[at], found, *near)
 
         def withhold(seam, rules):
             for i, _a, _n, _h in seam.members:
@@ -1742,11 +2003,16 @@ def scan_and_redact(items, staging_dir, runs=(), cards=None):
                 continue
             try:
                 kept = _seam_findings(s, _char_spans(s.text, fs))
+                got, seen = without_escapes(n_items + j, s.pre, s.near)
+                kept += _beside(_seam_findings(s, got), kept)
             except _LongAtEdge as e:
                 withhold(s, list(e.args[0]) + [UNSLICEABLE])
                 continue
             except _Unmappable:
                 withhold(s, rules)
+                continue
+            if not seen:
+                withhold(s, rules + [UNSCANNED])
                 continue
             for a, z, rule in kept:                      # one wholly in a gap included: no chunk holds it
                 note(owner[j], s.text[s.pre + a - s.g0:s.pre + z - s.g0], rule,
@@ -1756,23 +2022,34 @@ def scan_and_redact(items, staging_dir, runs=(), cards=None):
                     more.setdefault(i, []).extend(spans)
                 marked.append((j, s, kept))
         own = {}                                         # item index -> (its findings, read?), or what it raised
+        bare = {}                                        # item index -> what only its second reading shows
         for i, t in enumerate(texts):
             if i in withheld or plans[i] is UNSLICEABLE:
                 continue
             try:
                 fs, seen = _item_findings(t, plans[i], units[i], found)
+                fs = _drop_far(t, _drop_twins(t, fs))
+                if i in views and seen:
+                    got, seen = without_escapes(i)
+                    if got:
+                        try:
+                            got = _beside(got, _char_spans(t, fs))
+                        except _Unmappable:
+                            pass                         # that chunk is withheld below (_apply)
+                        bare[i] = got
+                        more.setdefault(i, []).extend(got)
             except (_LongAtEdge, _Unmappable) as e:
                 own[i] = e
                 continue
-            own[i] = (_drop_far(t, _drop_twins(t, fs)), seen)
+            own[i] = (fs, seen)
         cuts = [_cut_runs(texts, idxs) for idxs in run_idx]
         for r, idxs in enumerate(run_idx):               # each run's chunks' own findings, for _Found.found
             inside = {i for run, _h in cuts[r] for i in run[1:]}     # a window that starts inside its section
             for i in idxs:
                 got = own.get(i)
-                if isinstance(got, tuple) and got[0] and got[1]:
+                if isinstance(got, tuple) and (got[0] or bare.get(i)) and got[1]:
                     try:
-                        for a, z, rule in _char_spans(texts[i], got[0]):
+                        for a, z, rule in _char_spans(texts[i], got[0]) + bare.get(i, []):
                             note(r, texts[i][a:z], rule, i if rule in NEAR_RULES and i not in inside
                                  and _in_first_line(texts[i], a, z) else None)
                     except _Unmappable:
@@ -1786,7 +2063,7 @@ def scan_and_redact(items, staging_dir, runs=(), cards=None):
                 _body, members = _windows_of(texts, run, h)
                 kept = {}
                 for i, _a, _n, _h in members:
-                    got, spans = own.get(i), list(found_cards.get(i, ()))
+                    got, spans = own.get(i), list(found_cards.get(i, ())) + bare.get(i, [])
                     if isinstance(got, tuple) and got[0] and got[1]:
                         try:
                             spans += _char_spans(texts[i], got[0])
@@ -1848,9 +2125,22 @@ def scan_and_redact(items, staging_dir, runs=(), cards=None):
             plans2, _n = _pinned([None if plans[i] is None else _slice_plan(r) for i, r in zip(redone, reds)])
             checks = [_mark(s.text, [(s.pre + a - s.g0, s.pre + z - s.g0, r) for a, z, r in kept])
                       for _j, s, kept in marked]
-            units2, again = _stage_and_scan(work, "check", list(zip(redone, reds, plans2))
-                                            + [(n_items + j, c[0], None) for (j, _s, _k), c in zip(marked, checks)],
-                                            canary, None, len(staged), seam_files)
+            staged2 = list(zip(redone, reds, plans2)) + [(n_items + j, c[0], None)
+                                                         for (j, _s, _k), c in zip(marked, checks)]
+            views2 = {}                                  # as views, of the redacted texts
+            for n, t, plan in list(staged2):
+                v = _plain(t) if n in views and plan is not UNSLICEABLE else None
+                if v is not None:
+                    plan = None if views[n][2] is None else _pinned([_slice_plan(v.text)])[0][0]
+                    views2[n] = (v, len(staged2), plan)
+                    staged2.append((views[n][1], v.text, plan))
+            units2, again = _stage_and_scan(work, "check", staged2, canary, None, len(staged), seam_files)
+
+            def still(n, *near):                         # what the second reading of number n still has
+                if n not in views2:
+                    return [], True
+                v, at, plan = views2[n]
+                return _plain_spans(v, plan, units2[at], again, *near)
             for j, i in enumerate(redone):
                 k = keys[i]
                 red, n, rules = out[k]
@@ -1860,13 +2150,15 @@ def scan_and_redact(items, staging_dir, runs=(), cards=None):
                     continue
                 try:
                     fs, seen = _item_findings(red, plans2[j], units2[j], again)
+                    fs = _drop_far(red, fs)
+                    if seen:
+                        left, seen = still(i)
+                        fs = fs + [{"rule": r} for _a, _z, r in left]
                 except _LongAtEdge as e:
                     fs, seen = [{"rule": r} for r in e.args[0] + [UNSLICEABLE]], True
                     unsliceable += 1
                 except _Unmappable as e:
                     fs, seen = [{"rule": r} for r in e.args[0]], True
-                else:
-                    fs = _drop_far(red, fs)
                 if fs or not seen:
                     out[k] = (None, n, rules + [f["rule"] for f in fs] + ([] if seen else [UNSCANNED]))
                     skipped += 0 if seen else 1
@@ -1876,7 +2168,10 @@ def scan_and_redact(items, staging_dir, runs=(), cards=None):
                 bad = {}                                 # item index -> the rules that withhold it
                 every = [i for i, _a, _n, _h in s.members]
                 try:
-                    left = _seam_findings(s, [_unmark(places, a, z) + (r,) for a, z, r in _char_spans(text, fs)])
+                    left, read = still(n_items + _j, s.pre, s.near) if seen else ([], False)
+                    seen = seen and read
+                    left = _seam_findings(s, [_unmark(places, a, z) + (r,)
+                                              for a, z, r in _char_spans(text, fs) + left])
                 except _LongAtEdge as e:
                     bad = dict.fromkeys(every, list(e.args[0]) + [UNSLICEABLE])
                 except _Unmappable:

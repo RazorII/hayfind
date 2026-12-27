@@ -12,6 +12,9 @@ from it:
   switch_state()     each installed source "on" or "off" under the profile's `sources` switches (a contract key,
                      a reader's name or alias), and "missing" for a key a switch turns on that no installed reader
                      answers to
+  off_sources()      every source the profile switches off, one whose reader isn't installed included: what every
+                     way in leaves out (visible_sql, link_sql, hidden, hidden_pages); off_apps(db) with the
+                     number of entries the index still holds of each
   code_order(known)  names() and then any source the index holds whose reader is gone, sorted: the in-memory
                      source codes of a vector matrix or a replay table, so those documents stay searchable
   known(db)          the sources an index has recorded (its sources table, else its documents)
@@ -62,13 +65,19 @@ STAT_KEYS = {
                 "chunks_added", "chunks_deleted", "evicted_skipped", "evicted_dirs", "unlisted_dirs", "refused",
                 "refused_secret_path", "redactions", "chunks_withheld", "meta_withheld", "pdf_no_text", "too_big",
                 "stores_copied", "errors", "docs_missing",      # docs_missing: expired transcripts kept
-                "forgotten_skipped", "roots_unreachable"),      # what the owner forgot; roots it couldn't reach
+                "forgotten_skipped", "roots_unreachable",       # what the owner forgot; roots it couldn't reach
+                "roots_denied", "roots_refused",                # of those, the ones macOS denies; ones never read
+                "cant_tell", "docs_kept_left_out",              # files the disk doesn't say it of; left out, kept
+                "docs_removed", "pages_removed", "docs_refused",      # taken out (left out, an app's); of those, refused
+                "chats_kept_left_out", "clean_up_due",          # their transcript is gone; the files still hold text
+                "names_added", "names_removed", "names_withheld"),    # the list of names (readers.names)
     "pages": ("queued", "fetched_ok", "thin", "blocked", "dead", "routed", "skipped", "wayback_ok",
               "wayback_retry", "errors"),
     "job": ("steps_ok", "steps_failed", "embed_exit", "challenger_exit", "replay_exit", "deferred_battery",
             "deferred_gpu", "deployed",        # "deferred_deadline" too until 2026-11-17 (no deadline since)
-            "mode", "reason", "deferred_user"),   # the scheduler's call for the tick (defer, yield, light, heavy),
+            "mode", "reason", "deferred_user",    # the scheduler's call for the tick (defer, yield, light, heavy),
                                                   # why, and the heavy steps the user's return ended (77)
+            "stopped"),                           # why the last step that had to end did (scheduler.stop_cause), or ""
 }
 STAT_PREFIXES = ("access.", "redactions.")
 
@@ -348,14 +357,15 @@ def _switches(profile):
 
 def _switch_target(reg, key):
     """The source a `sources` key switches: a contract key's source (SWITCH_KEYS), else the reader that answers
-    to the key as a name or alias (the one alias map every command uses), else the key itself (a source no
-    installed reader serves)."""
+    to the key as a name or alias (the one alias map every command uses), else the built-in source it is an
+    alias of, else the key itself (a source no installed reader serves)."""
     if key in SWITCH_KEYS:
         return SWITCH_KEYS[key]
     try:
         return reg.resolve(key)
-    except KeyError:
-        return key
+    except KeyError:                                     # a built-in that wouldn't load: its aliases still count
+        from hayfind.cmd_search import SOURCE_ALIASES
+        return SOURCE_ALIASES.get(key, key)
 
 
 def switch_state(profile=None):
@@ -363,7 +373,7 @@ def switch_state(profile=None):
     Every installed reader is listed: "off" when one of its switches is false (its contract key in SWITCH_KEYS,
     its own name or any of its aliases), else "on" (a plug-in reader is on unless its switch says
     false). A switch that turns on a key no installed reader answers to lists that key as "missing". Collect
-    never reads an "off" source and deletes nothing of it; its documents stay searchable."""
+    never reads an "off" source and deletes nothing of it, and no search finds its documents (off_sources)."""
     sw = _switches(profile)
     reg = registry()
     by_source = {}
@@ -376,6 +386,74 @@ def switch_state(profile=None):
         if name not in out and all(vals):
             out[name] = "missing"
     return out
+
+
+def off_sources(profile=None):
+    """The sources no search, show, mark or page fetch may take anything from: every source one of whose switches is
+    false. Unlike switch_state it names a source whose reader isn't installed too, so an app that is off stays
+    hidden when its reader goes. Read from the profile at each call, never from a mark in the index: a running
+    server, and an index nothing has collected since, answer by the profile as it is now. A profile that can't be
+    read raises config.ProfileError, so nothing is shown by mistake."""
+    sw = _switches(profile)
+    if all(sw.values()):
+        return frozenset()
+    reg = registry()
+    return frozenset(_switch_target(reg, k) for k, on in sw.items() if not on)
+
+
+def off_apps(db, profile=None):
+    """{source: how many entries the index still holds of it} for every source that is off (off_sources): kept, and
+    hidden from every search. Every count is None without an index (db None)."""
+    off = off_sources(profile)
+    if db is None or not off:
+        return dict.fromkeys(sorted(off))
+    n = dict(db.execute("SELECT source, COUNT(*) FROM documents WHERE source IN (%s) GROUP BY source"
+                        % ",".join("?" * len(off)), sorted(off)))
+    return {s: n.get(s, 0) for s in sorted(off)}
+
+# What is hidden while an app is off, as SQL, so that it is left out before anything is ranked or counted. A
+# conversation is what puts a page in the index, so while conversations are off a page counts only when a document
+# that is in the index and isn't hidden links to it. links.session_id is a conversation's id, or a document's own.
+
+
+def link_sql(off, link_alias="l"):
+    """(clause, its parameters) that keeps the rows of `links` that don't come from a hidden document; ("1", [])
+    when conversations are on."""
+    if "convo" not in off:
+        return "1", []
+    return ("EXISTS (SELECT 1 FROM documents ld WHERE ld.doc_id IN ('convo:' || {l}.session_id, {l}.session_id) AND "
+            "ld.source NOT IN ({m}))".format(l=link_alias, m=",".join("?" * len(off))), sorted(off))
+
+
+def visible_sql(off, doc_alias="d"):
+    """(clauses, their parameters) that keep a row of `documents` when it isn't hidden: no document of a source in
+    `off`, and no page only hidden documents link to. ([], []) when nothing is off."""
+    if not off:
+        return [], []
+    where, args = ["%s.source NOT IN (%s)" % (doc_alias, ",".join("?" * len(off)))], sorted(off)
+    if "convo" in off and "page" not in off:
+        seen, more = link_sql(off, "pl")
+        where.append("(%s.source != 'page' OR EXISTS (SELECT 1 FROM links pl WHERE pl.url_norm = "
+                     "substr(%s.doc_id, 6) AND %s))" % (doc_alias, doc_alias, seen))
+        args = args + more
+    return where, args
+
+
+def hidden(db, doc_id, off=None):
+    """Whether `doc_id`, a document the index holds, is hidden because an app is off."""
+    where, args = visible_sql(off_sources() if off is None else off)
+    return bool(where) and db.execute("SELECT 1 FROM documents d WHERE d.doc_id=? AND " + " AND ".join(where),
+                                      [doc_id] + args).fetchone() is None
+
+
+def hidden_pages(db, off):
+    """The doc ids of the pages in the index that are hidden though pages are on: those only hidden documents link
+    to."""
+    if "convo" not in off or "page" in off:
+        return set()
+    where, args = visible_sql(off)
+    return {r[0] for r in db.execute("SELECT d.doc_id FROM documents d WHERE d.source='page' AND NOT (%s)"
+                                     % " AND ".join(where), args)}
 
 
 def switch_keys(name):

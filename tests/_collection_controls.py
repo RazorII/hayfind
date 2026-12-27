@@ -155,26 +155,22 @@ class ExcludedChecks(object):
         self.assertTrue(ex(self.tmp / "marked" / "d" / "e.md"))
         self.assertFalse(ex(self.tmp))
 
-    def test_the_exclusions_as_read(self):
-        paths, keys, marker = self.G.exclusions()
-        self.assertIn(str(self.tmp / "Shared"), paths)
-        self.assertEqual(len(keys), 1)
-        self.assertEqual(marker, ".hayfind-ignore")
-
     def walked(self):
         import collections
         from hayfind import common as C
         ctx = C.ScanCtx(full=False, known={}, stats=collections.Counter(), staging=C.P.staging)
         return sorted(os.path.relpath(p, str(self.tmp)) for p, _ in self.G.walk(str(self.tmp), ctx))
 
-    def test_the_walk_by_path_alone_and_by_inode_alone(self):
+    def test_an_exclusion_by_its_path_and_through_a_link(self):
         from unittest import mock
-        paths, keys, marker = self.G.exclusions()
+        from hayfind import common as C
         want = ["Shared-private/b.md", "plain/c.md"]
-        for one in ((paths, frozenset(), marker), ((), keys, marker)):
-            with mock.patch.object(self.G, "exclusions", lambda one=one: one):
-                self.assertEqual(self.walked(), want)
-        with mock.patch.object(self.G, "exclusions", lambda: ((), frozenset(), None)):
+        self.assertEqual(self.walked(), want)
+        link = self.tmp / "other-name"
+        os.symlink(str(self.tmp / "Shared"), str(link))
+        with mock.patch.dict(C.SETTINGS, {"exclude.paths": [str(link)]}):
+            self.assertEqual(self.walked(), want)                # by where the entry leads
+        with mock.patch.dict(C.SETTINGS, {"exclude.paths": [], "exclude.marker_file": None}):
             self.assertEqual(self.walked(), ["Shared-private/b.md", "Shared/a.md", "marked/d/e.md", "plain/c.md"])
 
     def test_the_walk_records_what_the_user_excluded(self):
@@ -347,7 +343,7 @@ class CollectionChecks(object):
         self.assertFalse(st["index"]["needs_migrate"])
         rc, text, err = self.w.status()
         self.assertEqual(rc, 0, err[-2000:])
-        self.assertIn("off (the profile's sources switches; not collected): note, reminder", text)
+        self.assertIn("off (hayfind apps switches them): notes, reminders", text)
 
     def test_a_switched_off_source_named_on_the_command_line_is_not_read(self):
         self.w.profile({"roots": [str(self.w.root("r", {"a.md": TEXT}))]})
@@ -678,20 +674,31 @@ class CollectionChecks(object):
         two = self.w.root("two", {"b.md": TEXT})
         self.w.profile({"roots": [str(one), str(two)]})
         self.assertEqual(self.w.collect()[0], 0)
-        os.chmod(str(one), 0)                                       # the first root denied: the whole source
+        os.chmod(str(one), 0)                                       # the first root denied: the other is still read
+        (two / "c.md").write_text(TEXT, encoding="utf-8")
         try:
             rc, res, err = self.w.collect()
+            self.assertEqual((rc, res["ok"], res["access.file"], res.get("roots_denied")), (0, True, "ok", 1),
+                             err[-2000:])
+            self.assertEqual(self.w.docs(), sorted(["file:a.md", "file:" + str(two / "b.md"),
+                                                    "file:" + str(two / "c.md")]))
+            self.assertEqual(self.w.alerts(), ["folder-denied"])
+            os.chmod(str(two), 0)                                   # every root denied: the source fails
+            rc, res, err = self.w.collect()
+            self.assertEqual((rc, res["ok"], res["access.file"]), (6, False, "denied"), err[-2000:])
         finally:
             os.chmod(str(one), 0o700)
-        self.assertEqual((rc, res["ok"], res["access.file"]), (6, False, "denied"), err[-2000:])
-        self.assertEqual(self.w.alerts(), ["permission"])
+            os.chmod(str(two), 0o700)
+        self.assertEqual(self.w.alerts(), ["folder-denied", "permission"])
+        self.assertEqual(len(self.w.docs()), 3)
+        (two / "c.md").unlink()
         shutil.rmtree(str(one))                                     # the first root missing: the others still read
         (two / "new.md").write_text(TEXT, encoding="utf-8")
         (two / "b.md").unlink()                                     # and a later root's gone file still goes
         rc, res, err = self.w.collect()
         self.assertEqual((rc, res["ok"], res["access.file"], res.get("roots_unreachable")), (0, True, "ok", 1),
                          err[-2000:])
-        self.assertEqual((res.get("docs_deleted"), res.get("docs_kept_unlisted")), (1, 1))
+        self.assertEqual((res.get("docs_deleted"), res.get("docs_kept_unlisted")), (2, 1))
         self.assertEqual(self.w.docs(), sorted(["file:a.md", "file:" + str(two / "new.md")]))
         shutil.rmtree(str(two))                                     # no root left: the source fails, as one root does
         rc, res, err = self.w.collect()

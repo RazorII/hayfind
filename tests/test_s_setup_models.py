@@ -26,6 +26,7 @@ the temp HOME's model cache. stdlib only; runs on /usr/bin/python3 3.9 and the v
 """
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import re
@@ -34,6 +35,7 @@ import sys
 import tempfile
 import shutil
 import unittest
+from unittest import mock
 
 from _harness import ROOT, SRC, require_temp_home   # noqa: E402
 
@@ -42,12 +44,14 @@ require_temp_home("test_s_setup_models")
 from test_s_doctor import Doctor                               # noqa: E402
 from test_s_setup import World, write_exec                     # noqa: E402
 from test_s_freshness_models import Tree, WEIGHTS              # noqa: E402
+from hayfind import estimate as E                               # noqa: E402
 from hayfind import labels                                      # noqa: E402
 from hayfind import models as M                                 # noqa: E402
 from hayfind import setup as S                                  # noqa: E402
 
 HUB = r'''#!/bin/bash
-echo "$1 $2 $3 offline=${HF_HUB_OFFLINE:-} telemetry=${HF_HUB_DISABLE_TELEMETRY:-}" >> "$CALLS_DIR/hub.txt"
+echo "$1 $2 $3 offline=${HF_HUB_OFFLINE:-} telemetry=${HF_HUB_DISABLE_TELEMETRY:-}" \
+  "no-token=${HF_HUB_DISABLE_IMPLICIT_TOKEN:-}" >> "$CALLS_DIR/hub.txt"
 if [ -n "${HF_HUB_CACHE:-}" ]; then cache="$HF_HUB_CACHE"
 elif [ -n "${HF_HOME:-}" ]; then cache="$HF_HOME/hub"
 else cache="${XDG_CACHE_HOME:-$HOME/.cache}/huggingface/hub"; fi
@@ -125,11 +129,27 @@ class TestTheModelsStep(unittest.TestCase):
         out = []
         for k in keys:
             repo, rev = pin(k)
-            out.append(["download", repo, rev, "offline=", "telemetry=1"])
+            out.append(["download", repo, rev, "offline=", "telemetry=1", "no-token=1"])
         for k in keys:
             repo, rev = pin(k)
-            out.append(["resolve", repo, rev, "offline=1", "telemetry=1"])
+            out.append(["resolve", repo, rev, "offline=1", "telemetry=1", "no-token=1"])
         return out
+
+    def test_with_options_nothing_is_counted_or_timed(self):
+        """The terminal's screens count the folders and time the Mac. With options setup only takes away what a killed
+        timing left behind, once the models are there."""
+        w, seen, said = self.w, [], []
+        w.setup("--no-deploy", HAYFIND_FAKE_MEMSIZE_GB="16")          # the profile, with the tier the stand-in Mac gets
+        env = w.env(HAYFIND_FAKE_MEMSIZE_GB="16")
+        p = argparse.ArgumentParser()
+        S.add_arguments(p)
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(
+                E, "sweep_leftovers", lambda: seen.append(len(w.hub_calls()))), mock.patch.object(
+                E, "count", side_effect=AssertionError("counted")), mock.patch.object(
+                E, "take_sample", side_effect=AssertionError("timed")):
+            for args in (["--no-deploy"], ["--plan", "--models"], ["--no-deploy", "--models"]):
+                self.assertEqual(S.run(p.parse_args(args), env, said.append), 0, said)
+        self.assertEqual(seen, [len(self.expect([SMALL]))])
 
     def test_tier_1_downloads_its_embedder_once_and_proves_it_offline(self):
         w = self.w
@@ -280,6 +300,7 @@ class TestOutsideTheTestHooks(unittest.TestCase):
         self.assertEqual((off["HF_HUB_OFFLINE"], off["TRANSFORMERS_OFFLINE"]), ("1", "1"))
         for e in (on, off):
             self.assertEqual((e["HF_HUB_DISABLE_TELEMETRY"], e["DO_NOT_TRACK"]), ("1", "1"))
+            self.assertEqual(e["HF_HUB_DISABLE_IMPLICIT_TOKEN"], "1", "no token of the person's goes to Hugging Face")
         self.assertEqual(base["HF_HUB_OFFLINE"], "1", "the caller's environment is left as it was")
 
     def test_the_hub_runs_on_the_cache_the_models_read(self):

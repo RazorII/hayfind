@@ -2,12 +2,13 @@
 app needs to start it.
 
     hayfind mcp [--asker NAME] [--no-log]
-    hayfind mcp connect claude-desktop
+    hayfind mcp connect claude-desktop [--mcpb] [--setup]
     hayfind mcp connect osaurus --model ID
+    hayfind mcp connect osaurus --apply [--model ID] [--yes]
 
 `hayfind mcp` is the server an app on this Mac starts as a child process (the Model Context Protocol, MCP): one
-JSON-RPC 2.0 message per line on stdin and stdout, protocol versions 2024-11-05 to 2025-11-25. It offers two
-tools, both read-only:
+JSON-RPC 2.0 message per line on stdin and stdout, protocol versions 2024-11-05 to 2025-11-25. It offers three
+tools, all read-only:
 
   search  `query` (1 to 500 characters), `mode` (fast, the default; full; exact), `limit` (1 to 15, 8 by default)
           and `sources`, a list of source names the server checks (the tool's description lists this install's
@@ -15,8 +16,10 @@ tools, both read-only:
   read    `id`, `from_chunk` and `offset`: one document's text, about READ_BUDGET characters a call, ending with
           a line that says how to read on (call read again with from_chunk=K, and offset=N when a part longer
           than READ_BUDGET was cut: N is the character of that part the next call starts from)
+  link    `path`, a file's or folder's full path: the link that opens it and where it is, or that hayfind can't
+          say (the server's op `link`, hayfind.asked_link)
 
-Both ask the search server the way the command line does (client.request, docs/contracts.md 3), as the user
+Each asks the search server the way the command line does (client.request, docs/contracts.md 3), as the user
 whose app started this process, and never start one (spawn=False): when the server job isn't loaded, a tool
 answers an error that names `hayfind setup --load server`, so a model never loads under another app. No other
 op is reachable: not forget, mark, history, shutdown, replay or report, and no tool writes anything. The tools'
@@ -62,17 +65,36 @@ SWITCH_GAP_S seconds. Until it switches, this one answers, with every module its
 never runs two versions at once. When the new version doesn't start, it says so once on stderr and tries again
 SWITCH_GAP_S seconds later.
 
-`hayfind mcp connect claude-desktop` prints the `mcpServers` block for Claude Desktop's configuration file, and
+`hayfind mcp connect claude-desktop` prints the `mcpServers` block for Claude Desktop's configuration file, with
+`--setup` the one for the setup server (`hayfind mcp --setup`) under a name of its own, so both fit in one file. With
+`--mcpb` it writes an extension file to stdout instead: a zip that holds a manifest.json, which Claude Desktop installs
+when somebody opens it and clicks Install, and which it refuses to write into a terminal (exit 2).
 `hayfind mcp connect osaurus --model ID` a document for `osaurus config plan` and `apply` with one stdio MCP
-server and one agent, both named hayfind. Each holds the full path of the `hayfind` command that ran it (an app
-started from the Dock gets neither `~` nor the shell's PATH). Neither reads or writes any file of the app's.
+server and one agent, both named hayfind; for a model in Ollama (`Ollama/…`) it also holds the Ollama provider, the
+model as Osaurus's core and compaction model, and thinking off for the agent; for `foundation` and OSAURUS_OWN, which
+Osaurus runs itself, the same without the provider, and thinking off for OSAURUS_OWN alone. A model that Ollama runs in
+its cloud, by its name (`…-cloud`, `…:cloud`), is refused, with `--apply` too. Each holds the full path of the `hayfind`
+command that ran it (an app started from the Dock gets neither `~` nor the shell's PATH). Neither reads
+or writes any file of the app's.
 
-Exit codes: 0 (the server ended when its input did; a block printed) · 2 usage.
+With `--apply` hayfind hands the document to Osaurus's own command instead: it finds `osaurus`, refuses one that isn't
+part of Osaurus.app and an Osaurus older than OSAURUS_MIN (its version is read from the app's Info.plist), says what
+changes for the whole app, asks in the terminal (unless `--yes` is there), and runs `osaurus config apply FILE --yes`.
+Without `--model` it keeps the model Osaurus's agent hayfind has, and for a new agent takes OSAURUS_OWN. A model that
+Osaurus would run itself but doesn't have is named before the question, with the line that downloads it: hayfind
+downloads none.
+Then it looks at `osaurus config export`: when the agent hasn't got exactly its three tools and the model yet, it waits
+until Osaurus has started `hayfind mcp`, applies once more and looks again. Before the yes it only reads
+(`osaurus config export`, `osaurus list`), and it only ever starts the file it checked first.
+Osaurus's words go to stderr, `osaurus: ` before each line.
+
+Exit codes: 0 (the server ended when its input did; settings printed, or applied and checked) · 1 (`--apply`: a no, or
+it didn't work, and why) · 2 usage.
 stdlib only; runs on /usr/bin/python3 3.9.
 """
 from __future__ import annotations
 
-import copy
+import contextlib
 import dataclasses
 import hashlib
 import importlib
@@ -86,12 +108,18 @@ import shutil
 import sys
 import threading
 import time
+import types
 
 from hayfind import cmd_tier
 from hayfind import common as C
 from hayfind import config
+from hayfind import file_links as FL
+from hayfind import found_names
+from hayfind import mentions
 from hayfind import links as L
-from hayfind.cli import EXIT_OK, EXIT_USAGE, die
+from hayfind import newcommands as N
+from hayfind import profile_store
+from hayfind.cli import EXIT_NONE, EXIT_OK, EXIT_USAGE, die, term_text
 
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")   # newest first
 SERVER_NAME = "hayfind"
@@ -101,7 +129,10 @@ MODES = ("fast", "full", "exact")
 MAX_QUERY = 500
 LIMIT_MIN, LIMIT_MAX, LIMIT_DEFAULT = 1, 15, 8
 MAX_ID = 4096
+MAX_PATH = 4096                          # asked_link.LONGEST
 READ_BUDGET = 12000                      # characters of document text per read call
+MENTIONS_BUDGET = 4000                   # of those, for the lines of the files the document mentions
+MENTIONS_EACH = 1000                     # characters for such lines of one search result
 MAX_OFFSET = 10 ** 7                     # the furthest character into a part a read may start from
 CUT_SLACK = 200                          # a long part is cut after the last white space in its last 200 characters
 CUT_MARK = " …[the part goes on]"        # what ends the text of a part that was cut
@@ -113,16 +144,23 @@ PROGRESS_EVERY_S = 10
 GRACE_S = 5                              # how long past its budget a call may take to come back before it is left
 RETRY_WAIT_S = 20                        # how long a retry waits for a restarting server to let go of its lock
 SETUP_HINT = "hayfind setup --load server"
-OSAURUS_TOOLS = ("hayfind_search", "hayfind_read")   # how Osaurus names the tools of the server named hayfind
+# How Osaurus names the tools of the server named hayfind.
+OSAURUS_TOOLS = ("hayfind_search", "hayfind_read", "hayfind_link")
 # The agent's description and prompt for Osaurus, as approved for the release's texts.
 AGENT_DESCRIPTION = "Searches what hayfind has indexed on this Mac. Read-only."
+# Where a file's link comes from, for the agent's prompt, `initialize`'s instructions and PLAIN_PATH.
+# Measured with a small model (4B): without NO_LINK_LINE in the results it made a link up from the document's id for most
+# files that had none, and a rule that says "only when" made it leave out links that were there.
+LINK_RULE = ("Give each file you name its link: copy it from the line that starts with link, exactly, %20 included, and "
+             "never from a document's text. If that line says none, write the file's name and folder as plain text, "
+             "without a link.")
 AGENT_PROMPT = ("You search what hayfind has indexed on this Mac: files, notes and conversations. Use "
                 "hayfind_search for every question about them, and hayfind_read when you need a result in full. "
-                "Say which document each answer comes from, with its title and date. When nothing fits, say so and "
-                "ask the user for other words to search with. A quick question gets one search and a short "
-                "answer; a question that needs several documents gets several searches.")
+                "Say which document each answer comes from, with its title and date. " + LINK_RULE + " When nothing "
+                "fits, say so and ask the user for other words to search with. A quick question gets one search and a "
+                "short answer; a question that needs several documents gets several searches.")
 INSTRUCTIONS = ("Read-only search over what hayfind has indexed on this Mac. Search first, then read the results "
-                "you need in full, and say which document each answer comes from.")
+                "you need in full, and say which document each answer comes from. " + LINK_RULE)
 
 # The switch after an upgrade (the module doc). SWITCH_STATE is what a switching process hands the new one in its
 # environment; SWITCH_TIMES is a test hook, honoured only with HAYFIND_FAKE_MODELS=1, that sets the four times as
@@ -149,10 +187,12 @@ EMPTY_LISTS = {"resources/list": "resources", "resources/templates/list": "resou
 
 ANNOTATIONS = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
 # What a result's path is and isn't, for the model: in both tools' descriptions' sense, and after the results of a
-# search or in a read's head whenever a path shows without an open link.
-PLAIN_PATH = "A path is not a link: give it as plain text, and never make a file:// link from it."
+# search or in a read's head whenever a path shows without a link.
+PLAIN_PATH = LINK_RULE
 WHERE_LABEL = "where: "
-LINK_LABEL = "open link (pass it on as a markdown link): "
+MAC_ONLY = "[Mac only]"                  # asked_link.MAC_ONLY
+LINK_LABEL = "link (opens in %s" + FL.PASS_ON + "): "
+NO_LINK_LINE = "link: none"              # for a path that has neither a link nor one to its folder
 
 # ------------------------------------------------------------------ the tools
 
@@ -176,7 +216,7 @@ def source_names():
 
 
 def tool_list(names=None):
-    """The two tools, with this install's sources in the search tool's description (`names`, else the loader's),
+    """The three tools, with this install's sources in the search tool's description (`names`, else the loader's),
     or the words saying they can't be listed right now when there are none (the loader had no names in time; a
     client keeps this list until a switch says the list changed)."""
     names = source_names() if names is None else names
@@ -187,8 +227,11 @@ def tool_list(names=None):
         "description": (
             "Search what hayfind has indexed on this Mac, by meaning or by exact words. Returns ranked results, "
             "each with an id, a title, its source, a date, a path where it has one, and a short snippet; give an "
-            "id to read for the whole text. A result can also say where its document is and give an open link: "
-            "pass that link on as a markdown link, exactly as given. " + PLAIN_PATH + " Mode fast (the default) "
+            "id to read for the whole text. A result also says where its file is and can give a link, with where "
+            "that link opens: pass the link on exactly as it stands, with the place beside it. "
+            "A result can name other files its document mentions. \"Files by name\" at the end are files hayfind "
+            "can't read: only their name fits the search. "
+            + PLAIN_PATH + " Mode fast (the default) "
             "answers quickest; full ranks more carefully and takes longer; exact finds the exact words, for a "
             "name, a number or a phrase. A search by meaning that can't run is answered by exact words, with a "
             "note saying so. Secrets are redacted from the text. Give folders to search only files in them. "
@@ -222,9 +265,12 @@ def tool_list(names=None):
         "description": (
             "Read the text of one document hayfind has indexed, by the id search gave it, about %d characters "
             "at a time. When more is left, the answer ends with a line saying so: call read again with "
-            "from_chunk, and offset when the line names one, set to the numbers it gives. Its path and open link "
-            "follow search's rule: pass an open link on as given, and give a path as plain text, never as a "
-            "file:// link. Secrets are redacted from the text." % READ_BUDGET),
+            "from_chunk, and offset when the line names one, set to the numbers it gives. Its link and place "
+            "follow search's rule: pass a link on as given, with the place beside it, and never make a link from a "
+            "path. "
+            "It also gives the link to the document's folder, when there is one. "
+            "When the document names other files hayfind has, the first page lists them before "
+            "the text, with their place and link. Secrets are redacted from the text." % READ_BUDGET),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -242,10 +288,29 @@ def tool_list(names=None):
         },
         "annotations": dict(ANNOTATIONS, title="Read a hayfind result"),
     }
-    return [search, read]
+    link = {
+        "name": "link",
+        "title": "Get a file's link",
+        "description": (
+            "Get the link to a file, or to a folder, whose full path you already know, and where it is in words. Use "
+            "it for a file you name that didn't come with a link. Give the full path, starting with / or ~: a name "
+            "alone isn't enough, so search for that. It knows only files hayfind has seen and doesn't look at the "
+            "disk. Not every file has a link: then say in words where it is."),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "minLength": 1, "maxLength": MAX_PATH,
+                         "description": "The file's or folder's full path, starting with / or ~."},
+            },
+            "required": ["path"],
+            "additionalProperties": False,
+        },
+        "annotations": dict(ANNOTATIONS, title="Get a file's link"),
+    }
+    return [search, read, link]
 
 
-TOOL_NAMES = ("search", "read")
+TOOL_NAMES = ("search", "read", "link")
 
 _STRAY_TAIL = re.compile(r"(?:\s|\\[ntr])+\Z")
 # Quotes a model may leave at either end of an id it copies: backticks, the ASCII quotes, the typographic ones
@@ -317,28 +382,51 @@ def _whole(value, what, low, high, default):
     return value
 
 
+def _broken_profile():
+    """The tool error while the profile can't be read, when the server answers nothing and none can start; else None."""
+    try:
+        config.load()
+    except config.ProfileError as e:
+        return ToolError("profile", "hayfind answers nothing while its settings file can't be read (%s). Run "
+                                    "`hayfind doctor` in Terminal." % _one_line(e, NOTE_WIDTH).rstrip("."))
+    return None
+
+
+OLD_SERVER = ("hayfind's search server runs other code than this command: run `hayfind deploy` in Terminal, then ask "
+              "again.")
+# The link tool's one refusal: the same whatever the reason, so that no app learns which files are there.
+NO_LINK = ("hayfind can't give a link for this path. It knows only files it has seen, by their full path. Search for "
+           "the file by name instead.")
+NO_FULL_PATH = ("path must be a full path, starting with / or ~, such as ~/Documents/plan.pdf. A name alone isn't "
+                "enough: search for that.")
+
+
 def _no_server(e):
     """The tool error for a server that can't be reached (client.ServerError), in words a model can pass on."""
     msg = str(e)
     if "no answer from the server within" in msg:
         return ToolError("busy", "hayfind is busy: the search server didn't answer in time. Ask again with mode "
                                  "fast, or with mode exact for exact words.")
+    broken = _broken_profile()
+    if broken:
+        return broken
     if "another protocol version" in msg:
-        return ToolError("server", "hayfind's search server runs other code than this command: run "
-                                   "`hayfind deploy` in Terminal, then ask again.")
+        return ToolError("server", OLD_SERVER)
     return ToolError("no-server", "hayfind's search server isn't running, and `hayfind mcp` never starts it. "
                                   "Run `%s` in Terminal, then ask again." % SETUP_HINT)
 
 
 # A search by meaning the server answered in exact mode because there are no vectors yet (before the first embed);
 # when those exact words find nothing, the tool names the next step, as `hayfind search` does (cmd_search
-# first_embed_next): the index job only under schedule.policy "idle".
+# first_embed_next): the index job only where it builds them itself.
 NO_VECTORS_NOTE = re.compile(r"(no-vectors|no vectors for \S+ yet); answered in exact mode")
 NO_VECTORS_NONE = ("hayfind has no vectors yet, so it searched by exact words, and nothing matched. Its first "
                    "vectors are built by `hayfind embed run --full`, run in Terminal with the Mac on power%s. "
                    "Until then, ask with other exact words: a name, a number or a phrase.")
 NO_VECTORS_JOB = (", or, once `hayfind setup --load all` has loaded the jobs, by its index job while the Mac is "
                   "idle and on power")
+NO_VECTORS_NIGHT = (", or, once `hayfind setup --load all` has loaded the jobs, by its index job at night, %s to %s, "
+                    "on power")
 
 
 MAX_FOLDERS = 8
@@ -349,14 +437,26 @@ def _refused(resp, what):
     """The tool error for an answer with ok false (docs/contracts.md 3.5)."""
     why = resp.get("error") or "internal"
     detail = _one_line(resp.get("detail") or "", NOTE_WIDTH)
+    if detail.endswith(".") and not detail.endswith(".."):
+        detail = detail[:-1]                             # each sentence below ends with its own
     tail = (": %s" % detail) if detail and detail != why else ""
+    if why == "unknown-op":                              # a server from before this tool, until the next deploy
+        return ToolError("server", OLD_SERVER)
+    if what == "link" and why == "bad-request":
+        return ToolError("bad-request", NO_FULL_PATH)
+    if what == "link" and why == "refused":
+        return ToolError("refused", NO_LINK)
     if why in ("bad-request", "empty-query"):
         return ToolError("bad-request", "hayfind refused the %s%s." % (what, tail))
     if why == "no-vectors":
         return ToolError("no-vectors", "hayfind can't answer that yet%s. If it has no index yet, its index job "
                                        "builds one once `hayfind setup --load all` has loaded the jobs." % tail)
     if why == "busy":
-        return ToolError("busy", "hayfind is busy%s. Ask again in a minute, or with mode exact." % tail)
+        else_ = ", or with mode exact" if what == "search" else ""
+        return ToolError("busy", "hayfind is busy%s. Ask again in a minute%s." % (tail, else_))
+    broken = _broken_profile() if why == "restarting" or "ProfileError" in detail else None
+    if broken:
+        return broken
     if why == "restarting":
         return ToolError("restarting", "hayfind's search server is restarting with new settings. Ask again in a "
                                        "moment.")
@@ -404,28 +504,53 @@ def _state_note(r):
             "missing": "the original is gone; its indexed text is kept"}.get(st, "state: %s" % _one_line(st, 40))
 
 
-def _link_lines(link, path, indent):
-    """The lines a result's OpenLink (links.check's) adds after its path: where, unless it is the path, and the
-    open link."""
+def _link_lines(link, d, indent, folder=True):
+    """The lines after the path of result or document `d`: where it is and its link. A plug-in's answer (`link`, an
+    OpenLink of links.check's) counts before hayfind's own (file_links.lines), which fills in the place or the link the
+    plug-in doesn't give. `folder` is lines': a search leaves out the folder's link beside a file's, a read gives both."""
     if link is None:
-        return []
+        return [indent + x for x in FL.lines(d, folder=folder)]
     out = []
-    if link.where and link.where != path:
-        out.append(indent + WHERE_LABEL + link.where)
+    where = link.where or FL.checked(d)["where"]
+    if where and where != d.get("path"):
+        out.append(indent + WHERE_LABEL + where)
     if link.url:
-        out.append(indent + LINK_LABEL + link.url)
-    return out
+        return out + [indent + LINK_LABEL % _app_of(link.url) + FL.markdown(link.url, _called(d))]
+    return out + [indent + x for x in FL.lines(dict(d, where=None), folder=folder)]
+
+
+def _called(d):
+    """What a plug-in's link to result or document `d` is called: the name in its path, else its title."""
+    path = d.get("path")
+    return (os.path.basename(path.rstrip("/")) if isinstance(path, str) else "") or _one_line(d.get("title") or "", 160)
+
+
+def _app_of(url):
+    """What opens a plug-in's link, as far as the link itself says."""
+    scheme = url.split(":", 1)[0].lower()
+    return {"shareddocuments": "the Files app on an iPhone or iPad", "http": "a browser",
+            "https": "a browser"}.get(scheme, "the app for %s: links" % scheme)
 
 
 def _plain(d, link):
-    """Whether the result shows a path without an open link, so the model needs PLAIN_PATH."""
-    return bool(d.get("path")) and not (link is not None and link.url)
+    """Whether the result shows a path without a link of its own, so the model needs PLAIN_PATH."""
+    return bool(d.get("path")) and not ((link is not None and link.url) or FL.checked(d)["link"])
+
+
+def _linkless(d, link):
+    """Whether a line has to say that there is no link: a path without one, and without one to its folder."""
+    return _plain(d, link) and not FL.checked(d)["folder_link"]
+
+
+def _path_line(d):
+    return "path: " + FL.plain(str(d["path"]))           # whole: the link tool takes it as it stands
 
 
 def format_results(resp, mode, links=None):
     """The search tool's text: a head line, then per result its rank and title, id, source and date, path, where
-    and open link (`links`: {result index: OpenLink}), state and snippet, then the server's notes, and PLAIN_PATH
-    when a result shows a path without an open link."""
+    and link (`links`: {result index: a plug-in's OpenLink}; its folder's only without one), state and snippet, then the server's notes, and
+    PLAIN_PATH when a result shows a path without a link. Last the files found by their name, without a number or an
+    id: there's nothing to read of them."""
     res = resp.get("results") or []
     used = resp.get("mode_used") or mode
     how = "%s search" % used if used == mode else "%s search, asked as %s" % (used, mode)
@@ -437,9 +562,10 @@ def format_results(resp, mode, links=None):
         lines.append("   id: %s" % r.get("doc_id"))
         lines.append("   source: %s · date: %s" % (r.get("source") or "?", r.get("date") or "unknown"))
         if r.get("path"):
-            lines.append("   path: %s" % _one_line(r["path"], 400))
+            lines.append("   " + _path_line(r))
         link = (links or {}).get(i)
-        lines.extend(_link_lines(link, r.get("path"), "   "))
+        lines.extend(_link_lines(link, r, "   ", folder=False) + ["   " + NO_LINK_LINE] * _linkless(r, link))
+        lines.extend("   " + x for x in mentions.lines(r, room=MENTIONS_EACH))
         plain = plain or _plain(r, link)
         note = _state_note(r)
         if note:
@@ -455,6 +581,9 @@ def format_results(resp, mode, links=None):
             lines.append(PLAIN_PATH)
         lines.append("")
         lines.append("Read one in full with read and its id.")
+    names = found_names.lines(resp)
+    if names:
+        lines += [""] + names
     return "\n".join(lines)
 
 
@@ -522,7 +651,8 @@ def _keep_links(call, found, problem):
 def tool_search(srv, args, deadline, call=None):
     """(text, items, mode). The arguments are checked here, the sources by the server. The source words resolve
     through the plug-in loader (links.Plugins): when it has no answer in time, they go to the server as given, which
-    checks them. The results' links come from links.for_answer, within its own budget."""
+    checks them. The plug-ins' links come from links.for_answer, within its own budget, and hayfind's own with the
+    results."""
     q = args.get("query")
     if not isinstance(q, str):
         raise ToolError("bad-input", "query must be text, 1 to %d characters." % MAX_QUERY)
@@ -565,12 +695,13 @@ def tool_search(srv, args, deadline, call=None):
         raise ToolError("server", "hayfind's search server is on older code that ignores folders. Run `hayfind "
                                   "deploy` in Terminal, then ask again.")
     res = resp.get("results") or []
-    if not res:
+    if not res and not found_names.checked(resp):
         from hayfind import infolder                      # a root that wasn't searched is said with "nothing" too
         missing = "".join("\nnote: %s" % _one_line(n, NOTE_WIDTH) for n in resp.get("notes") or []
-                          if str(n).startswith(infolder.ROOT_NOTE.split("%s")[0]))
+                          if str(n).startswith(infolder.ROOT_NOTE_OTHERS))
         if mode != "exact" and any(NO_VECTORS_NOTE.fullmatch(str(n)) for n in resp.get("notes") or []):
-            job = NO_VECTORS_JOB if C.SETTINGS.get("schedule.policy", "idle") == "idle" else ""
+            from hayfind.cmd_search import builds_itself
+            job = builds_itself(NO_VECTORS_JOB, NO_VECTORS_NIGHT)
             raise ToolError("no-vectors", NO_VECTORS_NONE % job + missing)
         raise ToolError("none", "No results for that search. Try other words, or mode exact for a name, a number "
                                 "or a phrase." + missing)
@@ -583,8 +714,8 @@ def _doc_head(d, link=None):
     lines = [_one_line(d.get("title") or "(untitled)", 300), "id: %s" % d.get("doc_id")]
     lines.append("source: %s · date: %s" % (d.get("source") or "?", d.get("date") or "unknown"))
     if d.get("path"):
-        lines.append("path: %s" % _one_line(d["path"], 400))
-    lines.extend(_link_lines(link, d.get("path"), ""))
+        lines.append(_path_line(d))
+    lines.extend(_link_lines(link, d, "") + [NO_LINK_LINE] * _linkless(d, link))
     note = _state_note(d)
     if note:
         lines.append("note: %s" % note)
@@ -613,10 +744,12 @@ def _plural(n, word):
 
 def format_document(d, start, offset=0, link=None):
     """(text, parts given) for document `d` (a show answer's doc) from character `offset` of part `start` on:
-    whole parts while they fit READ_BUDGET characters, then the line saying how to read on. A part longer than
-    READ_BUDGET on its own is cut (_cut), and the line names the from_chunk and offset its next character has, so
-    every character of every part can be read. The head shows the document's where and open link (`link`, an
-    OpenLink) after its path, and ends with PLAIN_PATH when the path shows without an open link."""
+    whole parts while they fit READ_BUDGET characters, then the line saying how to read on. A part longer than that
+    on its own is cut (_cut), and the line names the from_chunk and offset its next character has, so every character
+    of every part can be read. The head shows the document's where and links (`link`: a plug-in's OpenLink) after its
+    path, and ends with PLAIN_PATH when the path shows without a link. The files the document mentions stand in the
+    head of the first answer alone, and their lines count as text. They come before the text, which could hold such
+    lines of its own."""
     chunks = sorted(d.get("chunks") or [], key=lambda c: (c.get("seq") is None, c.get("seq") or 0))
     total = len(chunks)
     if total and start >= total:
@@ -629,14 +762,16 @@ def format_document(d, start, offset=0, link=None):
                 raise ToolError("bad-input", "This document has no text, so offset %d is past its end." % offset)
             raise ToolError("bad-input", "part %d has %s, so offset %d is past its end."
                                          % (start, _plural(len(first), "character"), offset))
+    others = mentions.lines(d, room=MENTIONS_BUDGET) if not start and not offset else []
+    room = READ_BUDGET - sum(len(x) + 1 for x in others)
     body, used, resume = [], 0, None          # resume: (part, offset) where a part that was cut goes on
     for i in range(start, total):
         skip = offset if i == start else 0
         text = (chunks[i].get("text") or "")[skip:]
-        if body and used + len(text) > READ_BUDGET:
+        if body and used + len(text) > room:
             break
-        if len(text) > READ_BUDGET:                       # only ever the first part of this answer
-            cut = _cut(text, READ_BUDGET)
+        if len(text) > room:                              # only ever the first part of this answer
+            cut = _cut(text, room)
             body.append(text[:cut] + CUT_MARK)
             resume = (i, skip + cut)
             break
@@ -653,6 +788,7 @@ def format_document(d, start, offset=0, link=None):
         if total > 1:
             line += ", numbered from 0 as from_chunk is"
         head.append(line)
+    head += others
     if _plain(d, link):
         head.append(PLAIN_PATH)
     out = "\n".join(head) + "\n\n" + ("\n\n".join(body) if body else "(no text)")
@@ -700,7 +836,41 @@ def tool_read(srv, args, deadline, call=None):
     return text, n, "-"
 
 
-HANDLERS = {"search": tool_search, "read": tool_read}
+def format_link(resp, link=None):
+    """The link tool's text: the link as a result has it, and the place, or that there is no link and the place. A
+    plug-in's answer (`link`, an OpenLink) counts before hayfind's own, as in a search's results (_link_lines)."""
+    own = FL.checked(resp)
+    url, where = (own["link"], own["where"]) if link is None else (link.url, link.where or own["where"])
+    if url:
+        lines = [LINK_LABEL % _app_of(url) + FL.markdown(url, _called(resp.get("file") or {})) if link is not None else
+                 "link (%s%s): %s" % (FL.opens(url), FL.PASS_ON, FL.markdown(url))]
+    else:
+        lines = ["%sNo link opens this %s." % (resp["note"] + " " if resp.get("note") == MAC_ONLY else "",
+                                               "file" if resp.get("file") else "folder")]
+    return "\n".join(lines + ([WHERE_LABEL + where] if where else []))
+
+
+def tool_link(srv, args, deadline, call=None):
+    """(text, 1, "-"): the link and the place of the file or folder at a full path, as the server knows it. The path is
+    sent as it came, without the quotes or backticks a model puts around one. No search and no read, so nothing is
+    logged."""
+    path = args.get("path")
+    if isinstance(path, str):
+        path = path.strip("\r\n\t")
+        path = path if path.startswith(("/", "~")) else clean_id(path)
+    if not isinstance(path, str) or len(path) > MAX_PATH or _SURROGATE.search(path) or not (
+            path == "~" or path.startswith(("/", "~/"))):
+        raise ToolError("bad-input", NO_FULL_PATH)
+    resp = ask("link", deadline, path=path, asker=srv.asker)
+    if not resp.get("ok"):
+        raise _refused(resp, "link")
+    f = resp.get("file")
+    found, n, problem = L.for_answer([f] if isinstance(f, dict) else [], deadline)
+    _keep_links(call, n, problem)
+    return format_link(resp, found.get(0)), 1, "-"
+
+
+HANDLERS = types.MappingProxyType({"search": tool_search, "read": tool_read, "link": tool_link})   # nobody changes it
 FULL_TEXT = ("hayfind is busy: %d calls from this app are waiting already. Ask again once they are answered."
              % MAX_CALLS)
 
@@ -745,9 +915,33 @@ class Server(object):
     `holder`, the call that has the slot. A call's worker asks the server only once its place's turn has come and
     the slot is free, and the slot is free again only when the worker's request has come back and the call's
     answer is out, whether the call was still waiting for it or not: so this process never has two requests at
-    the server, and the answers of the calls that ran come out in the order the calls came."""
+    the server, and the answers of the calls that ran come out in the order the calls came.
+
+    What it offers are the class's attributes, the search server's here; a second server is a subclass with its own:
+    its name and title at initialize, its instructions, its tools (tools()), what answers each (`handlers`: name ->
+    f(server, arguments, deadline, call) -> (text, items, mode)), the words for a tool it doesn't have, what a progress
+    notification says while a tool works, the mode a log line names, and the modules loaded before it serves. One whose
+    tools aren't exactly those it answers doesn't start."""
+
+    name = SERVER_NAME
+    title = "hayfind"
+    instructions = INSTRUCTIONS
+    handlers = HANDLERS
+    unknown_tool = "Unknown tool: hayfind mcp has only search, read and link"
+    working = {"search": "still searching", "read": "still reading", "link": "still looking"}
+    modules = PRELOAD
+
+    def tools(self, names=None):
+        """The tools as tools/list gives them. `names`: the sources to describe them with (tool_list)."""
+        return tool_list(names)
+
+    def logged_mode(self, tool, args):
+        return _logged_mode(tool, args)
 
     def __init__(self, asker=DEFAULT_ASKER, log=True, err=None):
+        offered = [t["name"] for t in self.tools(names=())]
+        if sorted(offered) != sorted(self.handlers):
+            raise ValueError("%s offers the tools %s and answers %s" % (self.name, sorted(offered), sorted(self.handlers)))
         self.asker = asker
         self.log = log
         self.err = err                     # where the call log goes (sys.stderr when None)
@@ -819,6 +1013,18 @@ class Server(object):
             if not call.started and call.ticket >= self.serving:
                 self.gave_up.add(call.ticket)
             self.turn.notify_all()
+
+    def response(self, msg):
+        """Takes in a message that answers a request of this server's own, and says whether it did. This server asks
+        nothing, so to it such a message is one like any other."""
+        return False
+
+    def busy_here(self):
+        """Whether something goes on that no pending call says of: no new version takes over meanwhile."""
+        return False
+
+    def input_over(self):
+        """Nothing more comes from the app: called once, by the reader, before the last calls are answered."""
 
     def let_go(self, call, worker=False, answered=False):
         """The call's worker came back (worker) or its answer is out (answered); the slot it holds is free once
@@ -892,7 +1098,7 @@ class Server(object):
         if method == "ping":
             return _result(mid, {})
         if method == "tools/list":
-            return _result(mid, {"tools": tool_list()})
+            return _result(mid, {"tools": self.tools()})
         if method == "tools/call":
             return self.tools_call(mid, params, admitted, answer_later)
         if method in EMPTY_LISTS:
@@ -903,13 +1109,13 @@ class Server(object):
         want = params.get("protocolVersion")
         self.protocol = want if want in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0]
         from hayfind import __version__
-        info = {"name": SERVER_NAME, "version": __version__}
+        info = {"name": self.name, "version": __version__}
         if self.protocol >= "2025-06-18":
-            info["title"] = "hayfind"
+            info["title"] = self.title
         out = {"protocolVersion": self.protocol, "capabilities": {"tools": {"listChanged": TOOLS_LIST_CHANGED}},
                "serverInfo": info}
         if self.protocol >= "2025-03-26":
-            out["instructions"] = INSTRUCTIONS
+            out["instructions"] = self.instructions
         return out
 
     def tools_call(self, mid, params, admitted=None, answer_later=False):
@@ -918,12 +1124,12 @@ class Server(object):
             if why == "in-use":
                 return _error(mid, INVALID_REQUEST, "Invalid Request")
             name = params.get("name")
-            if not isinstance(name, str) or name not in HANDLERS:
-                return _error(mid, INVALID_PARAMS, "Unknown tool: hayfind mcp has only search and read")
+            if not isinstance(name, str) or name not in self.handlers:
+                return _error(mid, INVALID_PARAMS, self.unknown_tool)
             args = params.get("arguments")
             args = args if isinstance(args, dict) else {}
             if why == "full":
-                self.log_call(tool=name, mode=_logged_mode(name, args), ok=False, items=0, ms=0, why="busy")
+                self.log_call(tool=name, mode=self.logged_mode(name, args), ok=False, items=0, ms=0, why="busy")
                 return _result(mid, {"content": [{"type": "text", "text": FULL_TEXT}], "isError": True})
             result, fields = self.run_tool(name, args, call)
             self.log_call(**fields)
@@ -950,7 +1156,7 @@ class Server(object):
                 try:
                     if call.cancel.is_set():
                         raise ToolError("cancelled", BUSY_TEXT)
-                    box["out"] = HANDLERS[name](self, args, call.deadline, call)
+                    box["out"] = self.handlers[name](self, args, call.deadline, call)
                 finally:
                     self.let_go(call, worker=True)
             except ToolError as e:
@@ -982,7 +1188,7 @@ class Server(object):
                 sent += 1
                 note = {"progressToken": call.token, "progress": sent}
                 if self.protocol is not None and self.protocol >= "2025-03-26":
-                    note["message"] = (("still searching" if name == "search" else "still reading") if call.started
+                    note["message"] = (self.working.get(name, "still working") if call.started
                                        else "waiting for the call before it to end")
                 self.write({"jsonrpc": "2.0", "method": "notifications/progress", "params": note})
                 tick = now + PROGRESS_EVERY_S
@@ -992,7 +1198,7 @@ class Server(object):
             call.wake.wait(max(0.0, until - time.monotonic()))
             call.wake.clear()
         ms = int((time.monotonic() - call.came) * 1000)
-        mode = _logged_mode(name, args)
+        mode = self.logged_mode(name, args)
         if "out" in got:
             text, items, mode = got["out"]
             fields = {"tool": name, "mode": mode, "ok": True, "items": items, "ms": ms}
@@ -1034,8 +1240,14 @@ class Server(object):
                 return
             try:
                 msg = json.loads(line.decode("utf-8"))
-            except (ValueError, UnicodeDecodeError):
+            except (ValueError, UnicodeDecodeError, RecursionError):
                 self.write(_error(None, PARSE_ERROR, "Parse error"))
+                return
+            if isinstance(msg, list) and msg:            # before the calls: an answer waits for none, and is none itself
+                msg = [m for m in msg if not self.response(m)]
+                if not msg:
+                    return
+            elif self.response(msg):
                 return
             if isinstance(msg, dict) and msg.get("method") in ("ping", "notifications/cancelled"):
                 resp = self.safe_handle(msg)
@@ -1044,10 +1256,20 @@ class Server(object):
                 return
             with self.turn:
                 taken[0] += 1
-            if isinstance(msg, list):
-                todo.put((msg, [admitted(m) for m in msg]))
-            else:
-                todo.put((msg, admitted(msg)))
+            try:
+                todo.put((msg, [admitted(m) for m in msg] if isinstance(msg, list) else admitted(msg)))
+            except Exception:
+                answered()                               # else this process never counts as idle again (the switch)
+                raise
+
+        def take_safely(raw):
+            """take(raw), whose failure ends that line alone. An exception that left the reader's thread would end the
+            session without a word, and its traceback could still be printing while Python ends."""
+            try:
+                take(raw)
+            except Exception:                            # noqa: BLE001
+                with contextlib.suppress(Exception):
+                    self.write(_error(None, INTERNAL_ERROR, "Internal error"))
 
         def answered():
             with self.turn:
@@ -1061,7 +1283,7 @@ class Server(object):
                     self.gave_up.discard(self.serving)
                     self.serving += 1
                 return (not self.closed and taken[0] == 0 and not self.calls and self.holder is None
-                        and not self.gave_up)
+                        and not self.gave_up and not self.busy_here())
 
         fd = _descriptor(inp)
 
@@ -1069,7 +1291,7 @@ class Server(object):
             try:
                 if fd is None:
                     for raw in iter(inp.readline, b""):
-                        take(raw)
+                        take_safely(raw)
                     return
                 buf = bytearray()
                 wait = switch.poll if switch is not None else None
@@ -1095,12 +1317,14 @@ class Server(object):
                     lines = buf.split(b"\n")
                     buf = bytearray(lines.pop())
                     for raw in lines:
-                        take(raw)
+                        take_safely(raw)
                 if buf:
-                    take(buf)                                # the last line, without its line end
+                    take_safely(buf)                         # the last line, without its line end
             except (OSError, ValueError):
                 pass
             finally:
+                with contextlib.suppress(Exception):
+                    self.input_over()
                 todo.put(end)
 
         def answer_call(msg, adm):
@@ -1116,6 +1340,7 @@ class Server(object):
         while not self.closed:
             item = todo.get()
             if item is end:
+                th.join(1.0)                             # nothing of the reader's may still print while Python ends
                 break
             msg, adm = item
             if adm is not None and not isinstance(msg, list):
@@ -1256,35 +1481,200 @@ def _flow(items):
     return "[" + ", ".join(_q(x) for x in items) + "]"
 
 
-def claude_desktop_block(command, lead=()):
+def _yaml(x):
+    """What json.loads() gave, on one line of YAML: as JSON, but without an exponent, which YAML can read as text, and
+    with the characters escaped that YAML takes for a line's end or refuses."""
+    if isinstance(x, dict):
+        return "{" + ", ".join("%s: %s" % (_yaml(str(k)), _yaml(v)) for k, v in x.items()) + "}"
+    if isinstance(x, list):
+        return "[" + ", ".join(_yaml(v) for v in x) + "]"
+    if isinstance(x, float):
+        import decimal
+        return format(decimal.Decimal(repr(x)), "f")
+    return "".join("\\u%04x" % ord(c) if 0x7f <= ord(c) <= 0x9f or ord(c) in (0x2028, 0x2029, 0xfeff) else c
+                   for c in _q(x))
+
+
+SETUP_SERVER_NAME = "hayfind-setup"      # cmd_mcp_setup.NAME
+
+
+def _desktop_server(setup=False):
+    """(name, arguments) of the server Claude Desktop starts: search, or with `setup` the setup server, whose name is
+    its own, so that both can stand in one settings file."""
+    if setup:
+        return SETUP_SERVER_NAME, ["mcp", "--setup", "--asker", "claude-desktop"]
+    return SERVER_NAME, ["mcp", "--asker", "claude-desktop"]
+
+
+def claude_desktop_block(command, lead=(), setup=False):
     """Claude Desktop's mcpServers block for this command, laid out as its configuration file shows one."""
+    name, args = _desktop_server(setup)
     return "\n".join([
         "{",
         '  "mcpServers": {',
-        '    "hayfind": {',
+        '    %s: {' % _q(name),
         '      "command": %s,' % _q(command),
-        '      "args": %s' % _flow(list(lead) + ["mcp", "--asker", "claude-desktop"]),
+        '      "args": %s' % _flow(list(lead) + args),
         "    }",
         "  }",
         "}",
     ]) + "\n"
 
 
-def osaurus_document(command, model, lead=()):
+# How the extension names the command: "A", the manifest holds hayfind's full path; "B", the zip also holds a small
+# /bin/sh program that starts it, for a Claude Desktop that only starts what lies in the extension.
+MCPB_VARIANT = "A"
+MCPB_LAUNCHER = "server/hayfind-mcp"
+MCPB_SETUP_DESCRIPTION = "Shows hayfind's settings on this Mac and prepares changes, which you apply."
+TEXT_MCPB_TERMINAL = ("--mcpb writes a zip file: send it to a file, as in `hayfind mcp connect claude-desktop --mcpb > "
+                      "hayfind.mcpb`")
+TEXT_MCPB_TERMINAL_SETUP = ("--mcpb writes a zip file: send it to a file, as in `hayfind mcp connect claude-desktop "
+                            "--setup --mcpb > hayfind-setup.mcpb`")
+
+
+TEXT_PLACEHOLDER = ("hayfind's path holds \"${\", which Claude Desktop reads as a placeholder, so there can't be an "
+                    "extension for it")
+
+
+def mcpb_manifest(command, lead=(), setup=False, variant=None):
+    """The extension's manifest.json: what Claude Desktop shows before Install (names, description, the path) and the
+    command and arguments claude_desktop_block gives. ConnectError for a path Claude Desktop would change: it fills in
+    ${…} in a manifest. Variant B's holds no path."""
+    from hayfind import __version__
+    name, args = _desktop_server(setup)
+    start, args, shown = command, list(lead) + args, (list(lead) or [command])[-1]
+    if (variant or MCPB_VARIANT) == "B":
+        start, args, shown = "${__dirname}/" + MCPB_LAUNCHER, args[len(lead):], MCPB_LAUNCHER
+    elif any("${" in x for x in [command] + list(lead)):
+        raise ConnectError(TEXT_PLACEHOLDER)
+    return json.dumps({
+        "manifest_version": "0.3",
+        "name": name,
+        "display_name": name.replace("-", " "),
+        "version": re.match(r"\d+\.\d+\.\d+", __version__).group(0),       # a candidate's: its three numbers
+        "description": MCPB_SETUP_DESCRIPTION if setup else AGENT_DESCRIPTION,
+        "author": {"name": "RazorII", "url": "https://github.com/RazorII"},
+        "homepage": "https://github.com/RazorII/hayfind",
+        "license": "MIT",
+        "server": {"type": "binary", "entry_point": shown, "mcp_config": {"command": start, "args": args}},
+        "compatibility": {"platforms": ["darwin"]},
+    }, ensure_ascii=False, indent=2) + "\n"
+
+
+def mcpb(command, lead=(), setup=False, variant=None):
+    """The extension file: a zip of manifest.json and, in variant B, the launcher. Stored, with fixed times: the same
+    bytes for the same settings."""
+    import shlex
+    import zipfile
+    files = [("manifest.json", 0o644, mcpb_manifest(command, lead, setup, variant))]
+    if (variant or MCPB_VARIANT) == "B":
+        files.append((MCPB_LAUNCHER, 0o755, "#!/bin/sh\n# Starts the hayfind on this Mac.\nexec %s \"$@\"\n" % " ".join(
+            shlex.quote(x) for x in [command] + list(lead))))
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED) as z:
+        for name, mode, text in files:
+            info = zipfile.ZipInfo(name, (1980, 1, 1, 0, 0, 0))
+            info.create_system = 3                               # Unix: the mode below counts
+            info.external_attr = (0o100000 | mode) << 16
+            z.writestr(info, text.encode("utf-8"))
+    return out.getvalue()
+
+
+OSAURUS_OLLAMA_NOTE = (
+    "# With a model in Ollama it also adds Ollama as a provider and makes the model Osaurus's Core Model and Compaction "
+    "Model, which read the chats of all your agents. It needs Osaurus 1.0.19 or later.")
+OLLAMA = "ollama/"                # what a model's name begins with, in any case: Osaurus shows it in small letters
+# What the document holds besides for a model in Ollama, line by line, in Osaurus's own names (`osaurus config schema`):
+# the only place that spells them. "provider" and "models" go before mcp_servers and count for all of Osaurus, "agent"
+# into the agent.
+OSAURUS_OLLAMA = {
+    "provider": (
+        "providers:",
+        "  - name: Ollama",
+        "    provider: ollama",
+        "    host: localhost",
+        "    port: 11434",
+        "    base_path: /v1",
+        "    timeout_seconds: 300",
+    ),
+    "models": (
+        "model_defaults:",
+        "  core_model: {model}",
+        "  compaction_model: {model}",
+    ),
+    "agent": (
+        "    generation_settings:",
+        "      enable_thinking: false",
+    ),
+}
+
+
+OSAURUS_OWN_NOTE = (
+    "# It also makes the model Osaurus's {ROLES} the chats of all your agents.")
+OSAURUS_ROLES = ("core_model", "compaction_model")
+OSAURUS_OWN = "mlx-community/Qwen3.5-4B-nvfp4"    # the model --apply takes without --model, by its id on Hugging Face
+FOUNDATION = "foundation"                         # Apple's own model, which Osaurus runs too
+
+
+def in_ollama(model):
+    return model.strip().lower().startswith(OLLAMA)
+
+
+def same_model(a, b):
+    """Do two of Osaurus's names mean one model? In any letter case; a model Osaurus runs itself has its id on Hugging
+    Face as its full name and the part after the slash as its short one, which `osaurus list` shows."""
+    a, b = a.strip().lower(), b.strip().lower()
+    if a == b or in_ollama(a) or in_ollama(b):
+        return a == b
+    return ("/" in a) != ("/" in b) and a.rsplit("/", 1)[-1] == b.rsplit("/", 1)[-1]
+
+
+def roles_text(roles):
+    """The places of OSAURUS_ROLES in Osaurus's own words, as TEXT_CHANGES_ROLES and OSAURUS_OWN_NOTE name them."""
+    if len(roles) > 1:
+        return "Core Model and Compaction Model, which read"
+    return ("Core Model" if "core_model" in roles else "Compaction Model") + ", which reads"
+
+
+def osaurus_document(command, model, lead=(), roles=None, settings=None):
     """The document for `osaurus config plan` and `apply`: one stdio MCP server and one custom agent, both named
-    hayfind, and nothing else (no top-level settings, which apply would merge into every agent's, no relay key,
-    no provider). Its first line, a YAML comment, says to apply it twice: the first apply creates the agent before
-    Osaurus has started the server, so it skips the two tools as not installed, and the second, once the server
-    shows as connected, sets them. The agent runs `model`, has exactly the two tools, and has web search,
-    knowledge, browser use, computer use, the Apple apps' tools (apple_apps: [], the key Osaurus 1.0.15 knows; it
-    refuses the whole document over applescript_enabled), Osaurus's memory, its sandbox and subagents off;
-    orchestrator_spawnable false keeps an agent Osaurus creates out of the Orchestrator's allowed subagents. It
-    writes no generation_settings: in Osaurus 1.0.15 enable_thinking on an Ollama model, which has no thinking
-    switch there, makes the agent's chats fail."""
+    hayfind, and for a model that isn't in Ollama nothing else (no top-level settings, which apply would merge into
+    every agent's, no relay key, no provider). For one in Ollama also OSAURUS_OLLAMA: the provider, with 300 s for an
+    answer, the model as the Core Model and Compaction Model of the whole app, so that no model in a cloud reads the
+    agent's chats, and the agent's thinking off. Osaurus before 1.0.19 can't have the last: there enable_thinking on an
+    Ollama model makes the agent's chats fail, which is why --apply asks for that version. A second comment line
+    (OSAURUS_OLLAMA_NOTE) says so to somebody who applies the document by hand.
+
+    A model Osaurus runs itself becomes its Core Model and Compaction Model too, for the same reason: `roles` are
+    the places of OSAURUS_ROLES it gets, and None goes by the name, which only tells for `foundation` and OSAURUS_OWN and
+    means both. Osaurus leaves a place alone that the document doesn't name. Thinking is off for OSAURUS_OWN; other
+    models of Osaurus's own keep theirs, as larger ones answer worse without it. `settings`, a dictionary, are the
+    agent's generation settings instead of what it has: Osaurus replaces them as a whole, keeps them when the document
+    has none, and clears them for an empty one (`null`).
+
+    Its first line, a YAML comment, says to apply it twice: the first apply creates the agent before Osaurus has started
+    the server, so it skips the three tools as not installed, and the second, once the server shows as connected, sets
+    them. The agent runs `model`, has exactly the three tools, and has web search, knowledge, browser use, computer use,
+    the Apple apps' tools (apple_apps: [], the key Osaurus 1.0.15 knows; it refuses the whole document over
+    applescript_enabled), Osaurus's memory, its sandbox and subagents off; orchestrator_spawnable false keeps an agent
+    Osaurus creates out of the Orchestrator's allowed subagents."""
+    ollama, own = in_ollama(model), same_model(model, OSAURUS_OWN)
+    if ollama or roles is None and (own or same_model(model, FOUNDATION)):
+        roles = OSAURUS_ROLES
+    provider, models, agent = ([x.replace("{model}", _q(model)) for x in OSAURUS_OLLAMA[part]] if there else []
+                               for part, there in (("provider", ollama), ("models", roles), ("agent", ollama or own)))
+    models = [x for x in models if x.split(":")[0].strip() not in set(OSAURUS_ROLES).difference(roles)]
+    if settings is not None:
+        agent = ["    generation_settings:" + (" null" if not settings else "")] + [
+            "      %s: %s" % (_yaml(k), _yaml(v)) for k, v in settings.items()]
+    app = provider + models
     return "\n".join([
         ("# Apply this file twice: the second time once the hayfind server shows as connected, so the agent gets "
-         "its two tools."),
+         "its three tools (hayfind mcp connect osaurus --apply does both)."),
+    ] + ([OSAURUS_OLLAMA_NOTE if ollama else OSAURUS_OWN_NOTE.replace("{ROLES}", roles_text(roles))]
+         if app else []) + [
         "version: 1",
+    ] + app + [
         "mcp_servers:",
         "  - name: hayfind",
         "    transport: stdio",
@@ -1298,6 +1688,7 @@ def osaurus_document(command, model, lead=()):
         "    model: %s" % _q(model),
         "    system_prompt: %s" % _q(AGENT_PROMPT),
         "    orchestrator_spawnable: false",
+    ] + agent + [
         "    capabilities:",
         "      tools_enabled: true",
         "      web_search_enabled: false",
@@ -1316,16 +1707,44 @@ def osaurus_document(command, model, lead=()):
     ]) + "\n"
 
 
+def osaurus_provider():
+    """The document with the provider Ollama alone, for an Osaurus that has none (needs_provider)."""
+    return "\n".join(("version: 1",) + OSAURUS_OLLAMA["provider"]) + "\n"
+
+
 def _bad_text(s, most):
     return not isinstance(s, str) or not s.strip() or len(s) > most or any(ord(c) < 32 or ord(c) == 127 for c in s)
 
 
+TEXT_MODEL = ("connect osaurus needs --model ID: the model the hayfind agent runs, as Osaurus names it (a provider's "
+              "name, a slash and the model's name, or a local model's id); it never leaves the model unset, since an "
+              "agent without one takes the Orchestrator's")
+
+
+def _bad_model(model):
+    """No model's name: nothing, a control character in it, too long, or the provider alone."""
+    return model is None or _bad_text(model, 300) or model.strip().lower() == OLLAMA
+
+
+TEXT_CLOUD = ("{MODEL} runs on Ollama's servers, so what the agent reads would leave this Mac. Choose a model that runs "
+              "here.")
+
+
+def _model_refused(model):
+    """Why `connect osaurus` doesn't take `model`, or None: no model's name, or one whose name says that Ollama runs it
+    in its cloud (…-cloud, …:cloud). Only the name is read: Ollama isn't asked."""
+    if _bad_model(model):
+        return TEXT_MODEL
+    name = model.strip()
+    if name.lower().endswith(("-cloud", ":cloud")):
+        return TEXT_CLOUD.replace("{MODEL}", name[len(OLLAMA):] if in_ollama(name) else name)
+    return None
+
+
 def cmd_connect(a):
-    if a.mcp_app == "osaurus" and (a.model is None or _bad_text(a.model, 300)):
-        return die(EXIT_USAGE, "connect osaurus needs --model ID: the model the hayfind agent runs, as Osaurus "
-                               "names it (a provider's name, a slash and the model's name, or a local model's id); "
-                               "it never leaves the model unset, since an agent without one takes the "
-                               "Orchestrator's")
+    refused = _model_refused(a.model) if a.mcp_app == "osaurus" else None
+    if refused:
+        return die(EXIT_USAGE, refused)
     try:
         command, lead = command_line()
     except ConnectError as e:
@@ -1334,10 +1753,675 @@ def cmd_connect(a):
         text = claude_desktop_block(command, lead)
     else:
         text = osaurus_document(command, a.model.strip(), lead)
-    sys.stdout.write(text)
-    sys.stdout.flush()
-    add_asker(a.mcp_app)                    # each app's settings start hayfind mcp with --asker <the app's name>
+    return _printed(text, a.mcp_app)
+
+
+def _printed(text, app=None):
+    """Prints it, and adds `app`'s name to the profile's askers, so that its searches count as the owner's. Without
+    `app` it doesn't: the setup server runs no searches."""
+    if isinstance(text, bytes):
+        sys.stdout.flush()
+        sys.stdout.buffer.write(text)
+        sys.stdout.buffer.flush()
+    else:
+        sys.stdout.write(text)
+        sys.stdout.flush()
+    if app:
+        add_asker(app)                      # each app's settings start hayfind mcp with --asker <the app's name>
     return EXIT_OK
+
+
+def cmd_connect_setup(a):
+    """`connect claude-desktop --setup`: the block for the setup server."""
+    try:
+        command, lead = command_line()
+    except ConnectError as e:
+        return die(EXIT_USAGE, str(e))
+    return _printed(claude_desktop_block(command, lead, setup=True))
+
+
+def cmd_connect_mcpb(a):
+    """`connect claude-desktop --mcpb`, with --setup too: the extension file on stdout, every word on stderr."""
+    if sys.stdout.isatty():
+        return die(EXIT_USAGE, TEXT_MCPB_TERMINAL_SETUP if a.for_setup else TEXT_MCPB_TERMINAL)
+    try:
+        command, lead = command_line()
+        data = mcpb(command, lead, setup=a.for_setup)
+    except ConnectError as e:
+        return die(EXIT_USAGE, str(e))
+    return _printed(data, None if a.for_setup else a.mcp_app)
+
+
+CLAUDE_DESKTOP_ID = "com.anthropic.claudefordesktop"         # CFBundleIdentifier in Claude.app's Info.plist
+TEXT_FOLDER = ("the folder {PATH} is a link, belongs to another account or can be written by others, so hayfind doesn't "
+               "put the extension there")
+
+
+def _write_extension(path, data):
+    """Writes `data` to `path` (absolute), 0600, in a folder only this account can write to: made 0700 when it's missing,
+    ConnectError for any other. The file gets a random name first, always a new one, and then its own, so nothing that
+    lay there under either name is written into or followed."""
+    import secrets
+    folder, name = os.path.split(path)
+    refused = ConnectError(TEXT_FOLDER.replace("{PATH}", folder))
+    try:
+        os.makedirs(folder, 0o700, exist_ok=True)
+        d = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except (FileExistsError, NotADirectoryError):
+        raise refused
+    except OSError as e:
+        raise refused if os.path.islink(folder) else e
+    try:                                                 # from here on in the folder that was looked at, by `d`
+        st = os.fstat(d)
+        if st.st_uid != os.getuid() or st.st_mode & 0o022:
+            raise refused
+        new = ".%s.%s" % (name, secrets.token_hex(16))
+        fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=d)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            os.replace(new, name, src_dir_fd=d, dst_dir_fd=d)
+        except BaseException:
+            try:
+                os.unlink(new, dir_fd=d)
+            except OSError:
+                pass
+            raise
+    finally:
+        os.close(d)
+
+
+def open_extension(folder, setup=False, env=None):
+    """Writes the extension file into `folder` and opens it with Claude Desktop, by the app's bundle id, whatever app
+    .mcpb files belong to, so that it shows its Install window. True when macOS took it. For `hayfind setup`, which
+    passes a folder of hayfind's own, never a shared one such as Downloads: any folder that is a link, or that somebody
+    else owns or can write to, is refused. The file stays, because Claude Desktop reads it when Install is clicked. Under
+    fake models only the stand-in _HAYFIND_OPEN is run. Raises ConnectError or OSError when there is no file to open."""
+    from hayfind import setup as S
+    env = os.environ if env is None else env
+    command, lead = command_line()
+    path = os.path.join(os.path.abspath(str(folder)), _desktop_server(setup)[0] + ".mcpb")
+    _write_extension(path, mcpb(command, lead, setup=setup))
+    opener = env.get("_HAYFIND_OPEN", "/usr/bin/false") if S.is_fake(env) else "/usr/bin/open"
+    return S._run([opener, "-b", CLAUDE_DESKTOP_ID, path], timeout=60, env=dict(env))[0] == 0
+
+
+# ------------------------------------------------------------------ connect osaurus --apply
+
+OSAURUS_MIN = (1, 0, 19)                 # the first whose agents answer with thinking off (osaurus_document)
+OSAURUS_APP = "Osaurus.app"
+OSAURUS_IN_APP = ("Contents/Helpers/osaurus", "Contents/MacOS/osaurus")
+OSAURUS_EXPORT = {k: k for k in ("agents", "name", "model", "tools", "enabled", "mcp_servers", "providers", "models",
+                                  "provider", "host", "model_defaults", "core_model", "compaction_model",
+                                  "generation_settings", "enable_thinking")}
+APPLY_TIMEOUT_S = 120                    # for one `osaurus config` command
+APPLY_SAID, APPLY_EXPORT = 64 << 10, 8 << 20       # bytes read at most: of its words for the screen, and of the export
+APPLY_WAIT_S = 60                        # for Osaurus to start `hayfind mcp` after the first apply
+APPLY_LOOK_S = 1.0                       # between two looks for it
+APPLY_SETTLE_S = 5                       # from its start to the second apply: Osaurus asks it for its tools first
+APPLY_CLICK_S = 300                      # for the person to finish Osaurus's window about Ollama
+APPLY_QUIET_S = 3                        # adding Ollama takes less, so after it Osaurus waits for the person
+APPLY_ALLOW_S = 180                      # for the first command: Osaurus's window for allowing it closes after 150 s
+OSAURUS_ASKS = "needs to approve this command-line tool"        # on stderr, when its command isn't allowed yet
+
+TEXT_CHANGES_ALSO = (                    # the end of either of the next two
+    "\nIf Osaurus already has one of these under the same name, its settings are replaced."
+    "\nThe server runs outside Osaurus's sandbox. Osaurus warns about that, and your yes here counts for its warning, "
+    "too.")
+TEXT_CHANGES_APP = (
+    "This changes Osaurus itself, not only hayfind's agent:\n"
+    "  - adds Ollama as a provider that waits up to 300 s for an answer\n"
+    "  - makes {MODEL} Osaurus's Core Model and Compaction Model, which read the chats of all your agents\n"
+    "And it adds an MCP server and an agent, both named hayfind. The agent gets hayfind's three tools and no others.")
+TEXT_CHANGES = ("This adds an MCP server and an agent to Osaurus, both named hayfind. The agent gets hayfind's three "
+                "tools and no others.")
+# The next six: for a model Osaurus runs itself
+TEXT_CHANGES_ROLES = (
+    "This changes Osaurus itself, not only hayfind's agent:\n"
+    "  - makes {MODEL} Osaurus's {ROLES} the chats of all your agents\n"
+    "And it adds an MCP server and an agent, both named hayfind. The agent runs {MODEL} in Osaurus itself, and gets "
+    "hayfind's three tools and no others.")
+TEXT_CHANGES_OWN = ("This adds an MCP server and an agent to Osaurus, both named hayfind. The agent runs {MODEL} in "
+                    "Osaurus itself, and gets hayfind's three tools and no others.")
+TEXT_KEPT = "hayfind: the agent hayfind in Osaurus already runs {MODEL}, and keeps it. --model chooses another."
+TEXT_MISSING = ("Osaurus doesn't have the model {MODEL} yet, and hayfind doesn't download it. Run this, then the same "
+                "line again:\n  {OSAURUS} pull {ID}")
+TEXT_MISSING_OWN = ("Osaurus doesn't have the model {MODEL} yet, and hayfind doesn't download it. It takes 3.0 GB, and "
+                    "a Mac with 16 GB of memory or more. Run this, then the same line again:\n  {OSAURUS} pull {ID}")
+TEXT_WHICH_MODEL = ("couldn't read Osaurus's settings, so hayfind can't tell which model its agent has. Name one with "
+                    "--model")
+TEXT_HAND_OVER = "Hand this to Osaurus? [y/N] "
+TEXT_NOT_CHANGED = "Nothing was changed."                                  # plan.py's
+TEXT_APPLY_WAIT = ("hayfind: Osaurus applied hayfind's settings; waiting for it to start hayfind mcp, then applying "
+                   "them once more so the agent gets its three tools")
+TEXT_CONNECTED = "connected: in Osaurus, the agent hayfind runs {MODEL} with hayfind's three tools"
+TEXT_PRIVACY = ("One step is left, in Osaurus: open Settings, Privacy & Security, Privacy Filter, Per-Provider, and "
+                "switch the filter off for Ollama (docs/other-apps.md, step 13).")
+TEXT_NO_OSAURUS = ("can't find the osaurus command: install Osaurus (brew install --cask osaurus), open it once, then "
+                   "run this again")
+TEXT_OLD_OSAURUS = "Osaurus {VERSION} is too old for --apply: it needs 1.0.19 or later (brew upgrade --cask osaurus)"
+TEXT_APPLY_FAILED = "osaurus config apply ended with exit {N}; its own words are above, and nothing more was applied"
+TEXT_NO_SERVER = ("Osaurus didn't start hayfind mcp within 60 s: Settings, Tools & MCP, Services in Osaurus says why; "
+                  "then run this again")
+TEXT_NO_TOOLS = ("after the second apply, the agent hayfind doesn't have exactly hayfind's three tools and the model you "
+                 "named: see docs/other-apps.md, step 8")
+TEXT_NO_TERMINAL = "without a terminal, --apply needs --yes"
+TEXT_ALLOW = ("hayfind: Osaurus asks in a window of its own whether to allow the osaurus command. Click Allow there, and "
+              "hayfind goes on.")
+TEXT_ALLOW_TERMINAL = ("Osaurus hasn't allowed the osaurus command yet, and it asks only in Terminal: run the same line "
+                       "there and click Allow in Osaurus")
+TEXT_NOT_ALLOWED = ("Osaurus didn't allow the osaurus command; its own words are above. Run the same line again and "
+                    "click Allow in Osaurus")
+TEXT_PROVIDER = ("hayfind: Osaurus now opens its window Connect Ollama. Leave the key empty, click Test Connection, then "
+                 "Save, and hayfind goes on.")
+TEXT_PROVIDER_KEY = ("hayfind: Osaurus has opened its window Update Ollama credentials, because its key for Ollama is "
+                     "gone. Type any word as the key, such as ollama: Osaurus doesn't go on without one. Then click Test "
+                     "Connection and Save, and hayfind goes on.")
+TEXT_PROVIDER_FAILED = ("Osaurus didn't add Ollama as a provider (exit {N}); its own words are above, and nothing more "
+                        "was applied")
+TEXT_PROVIDER_SLOW = ("Osaurus's window about Ollama wasn't finished within 5 minutes, so hayfind stopped waiting, "
+                      "and nothing more was applied")
+TEXT_ALLOW_SLOW = ("the osaurus command didn't answer within 180 s. If Osaurus asks whether to allow it, click Allow, "
+                   "then run this again")
+TEXT_NO_VERSION = ("can't read which version of Osaurus this is ({WHY}), and --apply needs 1.0.19 or later. Nothing "
+                   "was changed.")
+TEXT_APPLY_SLOW = "osaurus config apply didn't end within 120 s, so hayfind stopped waiting for it"
+TEXT_APPLY_SIGNAL = ("osaurus config apply was ended by signal {N}; its own words are above, and nothing more was "
+                     "applied")
+TEXT_NOT_STARTED = "the osaurus command couldn't be started ({WHY})"
+TEXT_NO_EXPORT = ("Osaurus applied hayfind's settings twice, but hayfind couldn't read back whether the agent has its "
+                  "three tools: see docs/other-apps.md, step 8")
+TEXT_OUTSIDE = "the osaurus command ({PATH}) isn't part of Osaurus.app, so hayfind doesn't run it. Nothing was changed."
+TEXT_EXCHANGED = "the osaurus command was exchanged meanwhile, so hayfind didn't run it"
+TEXT_NO_FILE = "couldn't write the file for Osaurus ({WHY}), and nothing more was applied"
+TEXT_STOPPED = "stopped"
+TEXT_AGAIN = "hayfind: Osaurus may have part of hayfind's settings by now. You can run the same line again."
+
+
+class _NotApplied(Exception):
+    """Why `--apply` didn't do it, in one line (exit 1). `begun` says what follows it: True, that Osaurus may have part
+    of the document (TEXT_AGAIN); False, that nothing was changed; None, nothing, as `line` says enough."""
+
+    def __init__(self, line, begun=None):
+        super(_NotApplied, self).__init__(line)
+        self.begun = begun
+
+
+class _Run:
+    """One `--apply`: the command that was checked (_find_osaurus), whether an apply has been started yet, and what holds
+    the signals back while a command starts (_stoppable)."""
+
+    def __init__(self, osaurus, env):
+        self.osaurus, self.env, self.folder, self.begun = osaurus, env, None, False
+        self.starting = contextlib.nullcontext
+
+
+class _Stopped(BaseException):
+    """Ctrl-C, SIGTERM or SIGHUP while Osaurus applies."""
+
+    def __init__(self, signum):
+        super(_Stopped, self).__init__(signum)
+        self.signum = signum
+
+
+def _osaurus_path(env):
+    from hayfind import setup as S
+    return env.get("_HAYFIND_OSAURUS_PATH", "") if S.is_fake(env) else env.get("PATH") or ""
+
+
+def _find_osaurus(env):
+    """(path, device, inode) of the `osaurus` command, links followed: the one on PATH (absolute folders only, as in
+    common.tool), else the one inside the app. _NotApplied when there is none, or when it isn't inside a folder named
+    Osaurus.app, as another program of that name would be. Under fake models the stand-ins _HAYFIND_OSAURUS_PATH (for
+    PATH) and _HAYFIND_APPS_DIR (for the Applications folders), and nothing without them."""
+    from hayfind import setup as S
+    path = _osaurus_path(env)
+    if S.is_fake(env):
+        folders = [x for x in [env.get("_HAYFIND_APPS_DIR")] if x]
+    else:
+        folders = ["/Applications", config.expand("~/Applications", env)]
+    found = shutil.which("osaurus", path=os.pathsep.join(d for d in path.split(os.pathsep) if d.startswith("/")))
+    for p in [found] if found else [os.path.join(d, OSAURUS_APP, x) for d in folders if d.startswith("/")
+                                    for x in OSAURUS_IN_APP]:
+        if os.access(p, os.X_OK) and os.path.isfile(p):
+            real = os.path.realpath(p)
+            if OSAURUS_APP not in real.split(os.sep)[:-1]:
+                raise _NotApplied(TEXT_OUTSIDE.replace("{PATH}", p))
+            got = _identity(real)
+            if got:
+                return (real,) + got[:2]
+    raise _NotApplied(TEXT_NO_OSAURUS)
+
+
+def _old_enough(command):
+    """Refuses (_NotApplied) an Osaurus before OSAURUS_MIN: the version of the Osaurus.app that holds `command`
+    (_find_osaurus's path), so an old command beside a new app counts as what it is. The sentence shows the version in
+    one line, at most 40 characters of it."""
+    import plistlib
+    app = command[:command.rindex("/%s/" % OSAURUS_APP) + 1] + OSAURUS_APP
+    try:
+        with open(os.path.join(app, "Contents", "Info.plist"), "rb") as f:
+            version = plistlib.load(f)["CFBundleShortVersionString"]
+        numbers = tuple(int(x) for x in re.match(r"\d+(?:\.\d+)*", version).group(0).split("."))
+    except Exception as e:                       # noqa: BLE001  (a broken plist raises what its parser likes)
+        raise _NotApplied(TEXT_NO_VERSION.replace("{WHY}", getattr(e, "strerror", None) or type(e).__name__))
+    if numbers + (0,) * (len(OSAURUS_MIN) - len(numbers)) < OSAURUS_MIN:
+        raise _NotApplied(TEXT_OLD_OSAURUS.replace("{VERSION}", " ".join(version.split())[:40]))
+
+
+def _run_osaurus(run, args, most, together=False, timeout=None, errors=None):
+    """Runs `osaurus ARGS`, by the path that was checked, once that is looked up and checked again and is still the same
+    file: one that was exchanged since the question isn't what the yes was for. `timeout`: APPLY_TIMEOUT_S unless given;
+    `errors`: setup.run_through_files."""
+    from hayfind import setup as S
+    try:
+        now = _find_osaurus(run.env)
+        _old_enough(now[0])
+    except _NotApplied:
+        now = None
+    if now != run.osaurus:
+        raise _NotApplied(TEXT_EXCHANGED, begun=run.begun)
+    begun, run.begun = run.begun, run.begun or args[1:2] == ["apply"]
+    try:
+        return S.run_through_files([now[0]] + args, run.folder, timeout or APPLY_TIMEOUT_S, together, most, run.starting,
+                                   errors)
+    except S.NotStarted as e:
+        raise _NotApplied(TEXT_NOT_STARTED.replace("{WHY}", str(e)), begun=begun)
+
+
+def _apply_once(run, path, timeout=None, slow=TEXT_APPLY_SLOW, failed=TEXT_APPLY_FAILED, quiet=False):
+    """`quiet`: Osaurus's words only when it fails."""
+    code, said, _ = _run_osaurus(run, ["config", "apply", path, "--yes"], APPLY_SAID, together=True, timeout=timeout)
+    for line in term_text(said).rstrip("\n").splitlines() if code != 0 or not quiet else ():
+        _say("osaurus: " + line)
+    if code is None:
+        raise _NotApplied(slow, begun=True)
+    if code != 0:
+        text, n = (failed, code) if code > 0 else (TEXT_APPLY_SIGNAL, -code)
+        raise _NotApplied(text.replace("{N}", str(n)), begun=True)
+
+
+def agent_is_set(export, model):
+    """Is there one agent named hayfind, with exactly hayfind's three tools and `model`, by the text of `osaurus config
+    export --format json`? Osaurus writes the tools in one of two ways: their three names, or, from about a second
+    after they were set, no name and hayfind as the agent's one MCP server. With another server besides, the agent isn't
+    set. The model in any letter case, as Osaurus shows Ollama/… as ollama/…; an export that names no model doesn't count
+    against it (same_model). None when the text can't be read as a configuration with agents."""
+    k = OSAURUS_EXPORT
+    try:
+        ours = [x for x in json.loads(export)[k["agents"]] if x[k["name"]] == SERVER_NAME]
+        if len(ours) != 1:
+            return False
+        tools, servers = ((ours[0].get(k[x]) or {}).get(k["enabled"]) for x in ("tools", "mcp_servers"))
+        runs = ours[0].get(k["model"])
+        named = (isinstance(tools, list) and len(tools) == len(OSAURUS_TOOLS) and all(x in tools for x in OSAURUS_TOOLS)
+                 and servers in (None, [], [SERVER_NAME]))
+        return ((named or tools == [] and servers == [SERVER_NAME])
+                and (runs in (None, "") or isinstance(runs, str) and same_model(runs, model)))
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return None
+
+
+def needs_provider(export, model):
+    """Does Osaurus lack the provider of `model`, by the text of `osaurus config export --format json`? Osaurus refuses a
+    document whose model names no provider it has already, even one the same document adds. It goes by the provider's
+    name, in any letter case, whether it is connected or not. False for a model that isn't in Ollama, and when the text
+    can't be read (or is None)."""
+    if not in_ollama(model):
+        return False
+    k = OSAURUS_EXPORT
+    try:
+        return all(x[k["name"]].strip().lower() + "/" != OLLAMA for x in json.loads(export)[k["providers"]])
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return False
+
+
+def _read_export(export):
+    """The text of `osaurus config export --format json` as a dictionary, None when it can't be read as one."""
+    try:
+        got = json.loads(export)
+    except (ValueError, TypeError, RecursionError):
+        return None
+    return got if isinstance(got, dict) else None
+
+
+def _export_list(got, key):
+    """What the export `got` lists under `key`; [] when it has no list there."""
+    x = got.get(OSAURUS_EXPORT[key])
+    return x if isinstance(x, list) else []
+
+
+def _agent_with_model(got):
+    """Osaurus's agent hayfind by the export `got` (_read_export), {} when there is none that has a model."""
+    k = OSAURUS_EXPORT
+    for x in _export_list(got, "agents"):
+        if isinstance(x, dict) and str(x.get(k["name"])).lower() == SERVER_NAME:
+            if isinstance(x.get(k["model"]), str) and x[k["model"]].strip():
+                return x
+    return {}
+
+
+def agents_model(got):
+    """The model Osaurus's agent hayfind has by the export `got`, None when it has none."""
+    return _agent_with_model(got).get(OSAURUS_EXPORT["model"], "").strip() or None
+
+
+def settings_with_thinking(got, model):
+    """The generation settings for Osaurus's agent hayfind when it changes to `model`, another one that Osaurus runs
+    itself: without the thinking that is off for the model it had by the export `got`, and with every other one that is
+    set. None when they stay as they are: the agent keeps its model, or thinking isn't off, or it is off for `model` too
+    (OSAURUS_OWN)."""
+    k = OSAURUS_EXPORT
+    now = _agent_with_model(got).get(k["generation_settings"])
+    if (not isinstance(now, dict) or now.get(k["enable_thinking"]) is not False
+            or same_model(agents_model(got), model) or same_model(model, OSAURUS_OWN)):
+        return None
+    return {x: v for x, v in now.items() if x != k["enable_thinking"] and v not in (None, [], {})}
+
+
+def _providers(got):
+    """{what the names of its models begin with: the provider} by the export `got`, as Osaurus makes it of the name."""
+    k = OSAURUS_EXPORT
+    return {x[k["name"]].strip().lower().replace(" ", "-") + "/": x for x in _export_list(got, "providers")
+            if isinstance(x, dict) and isinstance(x.get(k["name"]), str)}
+
+
+def on_this_mac(got, model):
+    """Does `model` run on this Mac, by the export `got`? Yes for `foundation`, for a model it lists as installed, and
+    for one in an Ollama at this Mac's own address that isn't in Ollama's cloud by its name. Everything else counts as a
+    cloud's, also what can't be told."""
+    k = OSAURUS_EXPORT
+    if not isinstance(model, str) or not model.strip():
+        return False
+    if any(same_model(model, x) for x in [FOUNDATION] + _export_list(got, "models") if isinstance(x, str)):
+        return True
+    provider = _providers(got).get(OLLAMA, {}) if in_ollama(model) else {}
+    return (provider.get(k["provider"]) == "ollama" and provider.get(k["host"]) in ("localhost", "127.0.0.1", "::1")
+            and _model_refused(model) is None)
+
+
+def _choose(run, export, asked):
+    """(the model for the agent as Osaurus names it, does Osaurus run it itself, which places of OSAURUS_ROLES it
+    gets) after the first look `export`. A place keeps a model on this Mac, and stays empty when it is: then Osaurus
+    takes the model of the chat. `asked`: --model, None without it. _NotApplied when it can't tell which model the agent
+    has, and for a model Osaurus would run itself but doesn't have."""
+    got = _read_export(export)
+    model = asked
+    if asked is None:
+        if got is None or not isinstance(got.get(OSAURUS_EXPORT["agents"]), list):
+            raise _NotApplied(TEXT_WHICH_MODEL, begun=False)
+        model = agents_model(got) or OSAURUS_OWN
+        if agents_model(got):
+            if _model_refused(model):
+                raise _NotApplied(term_text(_model_refused(model)), begun=False)
+            _say(TEXT_KEPT.replace("{MODEL}", term_text(model)))
+    if in_ollama(model):
+        return model, False, ()
+    if same_model(model, OSAURUS_OWN):
+        model = OSAURUS_OWN
+    own = same_model(model, OSAURUS_OWN) or same_model(model, FOUNDATION)
+    if got is not None and not same_model(model, FOUNDATION):
+        model, own = _in_osaurus(run, got, model)
+    now = (got or {}).get(OSAURUS_EXPORT["model_defaults"])
+    if not own or not isinstance(now, dict):
+        return model, own, OSAURUS_ROLES if own else ()
+    now = {x: now.get(OSAURUS_EXPORT[x]) for x in OSAURUS_ROLES}
+    return model, own, tuple(x for x, runs in now.items() if not (
+        runs is None or isinstance(runs, str) and not runs.strip() or on_this_mac(got, runs)))
+
+
+def _in_osaurus(run, got, model):
+    """(`model` as Osaurus names it, does Osaurus run it itself): by the installed models the export `got` lists, by its
+    providers, and last by `osaurus list`, which waits for Osaurus's look at the disk, as the export doesn't right after
+    the app has started. A name nothing knows is left to Osaurus, which refuses it, unless it reads as an id on Hugging
+    Face: then _NotApplied says how to download it. An export without a list of providers can't tell that, as the part
+    before the slash could be one's."""
+    for x in _export_list(got, "models"):
+        if isinstance(x, str) and same_model(x, model):
+            return x, True
+    if "/" in model and model[:model.index("/") + 1].lower() in _providers(got):
+        return model, False
+    import shlex
+    import tempfile
+    try:
+        with tempfile.TemporaryDirectory(prefix="hayfind-osaurus-") as run.folder:
+            code, out, _ = _run_osaurus(run, ["list"], APPLY_EXPORT)
+    except OSError as e:
+        raise _NotApplied(TEXT_NO_FILE.replace("{WHY}", _why(e)))
+    if code != 0 and not isinstance(got.get(OSAURUS_EXPORT["models"]), list):
+        return model, model == OSAURUS_OWN                       # neither says what is there: Osaurus does
+    names = [x.strip() for x in out.splitlines()] if code == 0 else []
+    if any(same_model(x, model) for x in names):
+        return model, True
+    if ("/" not in model or any(x.lower().endswith("/" + model.lower()) for x in names)
+            or model != OSAURUS_OWN and not isinstance(got.get(OSAURUS_EXPORT["providers"]), list)):
+        return model, False
+    command = "osaurus" if shutil.which("osaurus", path=_osaurus_path(run.env)) else shlex.quote(run.osaurus[0])
+    raise _NotApplied((TEXT_MISSING_OWN if model == OSAURUS_OWN else TEXT_MISSING).replace("{OSAURUS}", command)
+                      .replace("{MODEL}", term_text(model)).replace("{ID}", shlex.quote(term_text(model))), begun=False)
+
+
+OSAURUS_LOOK = ["config", "export", "--format", "json"]
+
+
+def _look_at_export(run, model):
+    code, out, _ = _run_osaurus(run, OSAURUS_LOOK, APPLY_EXPORT)
+    return agent_is_set(out, model) if code == 0 else None
+
+
+def _first_look(run):
+    """Osaurus's configuration (`osaurus config export`) before the question, None when it can't be exported. It only
+    reads. The first time its command is used on a Mac, Osaurus asks in a window of its own whether to allow it. The
+    command waits for that click only when its stderr is a terminal, and otherwise ends at once with OSAURUS_ASKS. So
+    hayfind runs it the usual way first, and after that answer once more with its own stderr, if that is a terminal.
+    _NotApplied when it isn't, or when Osaurus doesn't allow it."""
+    import tempfile
+    try:
+        with tempfile.TemporaryDirectory(prefix="hayfind-osaurus-") as run.folder:
+            code, out, err = _run_osaurus(run, OSAURUS_LOOK, APPLY_EXPORT, timeout=APPLY_ALLOW_S)
+            if code and OSAURUS_ASKS in err:
+                if not sys.stderr.isatty():
+                    raise _NotApplied(TEXT_ALLOW_TERMINAL, begun=False)
+                _say(TEXT_ALLOW)
+                code, out, _ = _run_osaurus(run, OSAURUS_LOOK, APPLY_EXPORT, timeout=APPLY_ALLOW_S,
+                                            errors=sys.stderr.fileno())
+                if code:
+                    raise _NotApplied(TEXT_NOT_ALLOWED, begun=False)
+    except OSError as e:
+        raise _NotApplied(TEXT_NO_FILE.replace("{WHY}", _why(e)))
+    if code is None:
+        raise _NotApplied(TEXT_ALLOW_SLOW, begun=False)
+    return out if code == 0 else None
+
+
+def osaurus_started(command, lead, processes, arguments):
+    """True when Osaurus has started this hayfind: among `processes` ([(pid, name)], this account's) is one whose
+    arguments (`arguments(pid)`: (uid, argv)) are a hayfind command's and then `mcp --asker osaurus`. None when there is
+    nothing to look through: the list can't be read. Only Python, shells and hayfind have their arguments read."""
+    from hayfind import setup as S
+    if not processes:
+        return None
+    own = (list(lead) or [command])[-1]
+    for pid, name in processes:
+        name = name.lower()
+        if not (name.startswith("python") or name in S.SHELLS or name == "hayfind"):
+            continue
+        got = arguments(pid)
+        if got and got[0] == os.getuid() and len(got[1]) > 3 and got[1][-3:] == ["mcp", "--asker", "osaurus"] and (
+                got[1][-4] == own or os.path.basename(got[1][-4]) == "hayfind"):
+            return True
+    return False
+
+
+def _wait_for_osaurus(command, lead, env):
+    """osaurus_started, asked until it's True or APPLY_WAIT_S have passed. Under fake models it looks through the file
+    _HAYFIND_PROCESSES names, {pid: [name, uid, argv]}, and never at this Mac's processes."""
+    from hayfind import setup as S
+    end = time.monotonic() + APPLY_WAIT_S
+    while True:
+        if S.is_fake(env):
+            table = {}
+            if env.get("_HAYFIND_PROCESSES"):
+                with open(env["_HAYFIND_PROCESSES"], encoding="utf-8") as f:
+                    table = json.load(f)
+            got = osaurus_started(command, lead, [(pid, table[pid][0]) for pid in table], lambda pid: table[pid][1:])
+        else:
+            got = osaurus_started(command, lead, S._user_processes(), S.process_args)
+        if got:
+            time.sleep(APPLY_SETTLE_S)
+        if got or time.monotonic() >= end:
+            return got
+        time.sleep(APPLY_LOOK_S)
+
+
+def _document_file(run, name, text):
+    """The path of a new file `name` in run.folder with `text`, for this account only."""
+    path = os.path.join(run.folder, name)
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
+        f.write(text)
+    return path
+
+
+def _add_ollama(run, new):
+    """Applies the provider Ollama in a document of its own. For a `new` one Osaurus opens a window for its key, and the
+    command waits for the person there. It does so, too, for one it has whose key is gone: the key is in the login
+    keychain, which doesn't come along with Osaurus's files to another Mac, and no export tells. That window has another
+    title and refuses an empty key (exit 3, seen with Osaurus 1.0.25). So for one it has, TEXT_PROVIDER_KEY comes once
+    the command takes longer than APPLY_QUIET_S, and else nothing."""
+    path, done = _document_file(run, "ollama.yaml", osaurus_provider()), threading.Event()
+
+    def tell():
+        if not done.wait(APPLY_QUIET_S):
+            _say(TEXT_PROVIDER_KEY)
+    if new:
+        _say(TEXT_PROVIDER)
+    else:
+        threading.Thread(target=tell, daemon=True).start()
+    try:
+        _apply_once(run, path, APPLY_CLICK_S, TEXT_PROVIDER_SLOW, TEXT_PROVIDER_FAILED, quiet=not new)
+    finally:
+        done.set()
+
+
+def _hand_over(run, command, lead, model, before, document):
+    """Applies `document` (osaurus_document), once more if the agent needs it, and checks. For a model in Ollama the
+    provider goes first (_add_ollama): Osaurus refuses a model whose provider it doesn't have yet, even one the same
+    document adds. `before`: _first_look's. _NotApplied says why it didn't work. The files are this account's only, and
+    they're gone however this ends."""
+    import tempfile
+    try:
+        with tempfile.TemporaryDirectory(prefix="hayfind-osaurus-") as run.folder:
+            path = _document_file(run, "hayfind.yaml", document)
+            if in_ollama(model):
+                _add_ollama(run, needs_provider(before, model))
+            _apply_once(run, path)
+            if _look_at_export(run, model):
+                return
+            _say(TEXT_APPLY_WAIT)
+            if _wait_for_osaurus(command, lead, run.env) is False:     # None: can't tell; another apply does no harm
+                raise _NotApplied(TEXT_NO_SERVER)
+            _apply_once(run, path)
+            got = _look_at_export(run, model)
+            if not got:
+                raise _NotApplied(TEXT_NO_EXPORT if got is None else TEXT_NO_TOOLS, begun=True)
+    except (OSError, ValueError) as e:           # ValueError: a name that can't be written as UTF-8
+        raise _NotApplied(TEXT_NO_FILE.replace("{WHY}", _why(e)), begun=run.begun or None)
+
+
+def _say(line):
+    try:
+        sys.stderr.write(line + "\n")
+        sys.stderr.flush()
+    except (OSError, ValueError):
+        pass
+
+
+@contextlib.contextmanager
+def _stoppable():
+    """Ctrl-C, SIGTERM and SIGHUP raise _Stopped in here, once: what tidies up after it isn't interrupted again. Yields
+    `starting`: in `with starting():` such a signal is only noted, and raised at the end of it. The signals aren't
+    blocked meanwhile, because a program started there would keep them blocked and never see its own SIGTERM."""
+    import signal
+    was, noted, held = {}, [], []
+
+    def stop(signum, _frame):
+        if held:
+            noted.append(signum)
+            return
+        for s in was:
+            signal.signal(s, signal.SIG_IGN)
+        raise _Stopped(signum)
+
+    @contextlib.contextmanager
+    def starting():
+        held.append(True)
+        try:
+            yield
+        finally:
+            held.clear()
+            if noted:
+                stop(noted[0], None)
+    try:
+        for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            if signal.getsignal(s) != signal.SIG_IGN:            # nohup, or a job in the background
+                was[s] = signal.getsignal(s)
+                signal.signal(s, stop)
+    except ValueError:                                           # not the main thread: no handler can be set
+        was.clear()
+    try:
+        yield starting
+    finally:
+        for s, h in was.items():
+            signal.signal(s, h)
+
+
+def cmd_connect_osaurus_apply(a):
+    """`connect osaurus --apply [--model ID] [--yes]`."""
+    from hayfind import plan
+    if not a.apply:
+        return die(EXIT_USAGE, N.TEXT_YES_ALONE)
+    refused = None if a.model is None else _model_refused(a.model)
+    if refused:
+        return die(EXIT_USAGE, refused)
+    try:
+        command, lead = command_line()
+    except ConnectError as e:
+        return die(EXIT_USAGE, str(e))
+    env = os.environ
+    try:
+        run = _Run(_find_osaurus(env), env)
+        _old_enough(run.osaurus[0])
+        with contextlib.nullcontext() if a.yes else plan.Terminal(TEXT_NO_TERMINAL) as tty:
+            with _stoppable() as run.starting:
+                before = _first_look(run)
+                model, own, roles = _choose(run, before, a.model and a.model.strip())
+            changes = (TEXT_CHANGES_APP if in_ollama(model) else TEXT_CHANGES_ROLES if roles
+                       else TEXT_CHANGES_OWN if own else TEXT_CHANGES).replace("{ROLES}", roles_text(roles)).replace(
+                           "{MODEL}", term_text(model)) + TEXT_CHANGES_ALSO
+            if a.yes:
+                print(changes, flush=True)
+            elif not tty.ask(changes + "\n\n" + TEXT_HAND_OVER):
+                print(TEXT_NOT_CHANGED)
+                return EXIT_NONE
+        with _stoppable() as run.starting:
+            settings = settings_with_thinking(_read_export(before) or {}, model) if own else None
+            _hand_over(run, command, lead, model, before, osaurus_document(command, model, lead, roles, settings))
+    except (plan.Sorry, _NotApplied) as e:
+        code = die(EXIT_NONE, str(e))
+        begun = getattr(e, "begun", None)
+        if begun is not None:
+            _say(TEXT_AGAIN if begun else TEXT_NOT_CHANGED)
+        return code
+    except _Stopped as e:
+        _say("hayfind: " + TEXT_STOPPED)
+        _say(TEXT_AGAIN if run.begun else TEXT_NOT_CHANGED)
+        return 128 + e.signum
+    add_asker(a.mcp_app)
+    print(TEXT_CONNECTED.replace("{MODEL}", term_text(model)))
+    if in_ollama(model):
+        print(TEXT_PRIVACY)
+    return EXIT_OK
+
 
 # ------------------------------------------------------------------ the app's asker in the profile
 
@@ -1356,31 +2440,25 @@ def _why(e):
 
 def add_asker(asker, env=None):
     """Adds `asker` to the profile's log.owner_askers when it isn't there yet, keeping every other key and the
-    names already in the list (cli, the default, when the key is absent), through cmd_tier's profile_path,
-    _read_raw and _write (one rename, the file's mode kept), and says so on stderr. No profile at the default
-    path (setup writes the first one, with the Mac's tier), a profile it can't read, one hayfind wouldn't load
-    (config.load: a key given twice, a link to a file that is gone, HAYFIND_PROFILE set but empty), one whose text
-    can't be written as UTF-8, or one it can't write is left as it is, with the other line. True when it was
-    added, False when it was there already, None when it couldn't be added; never raises."""
+    names already in the list (cli, the default, when the key is absent), through profile_store's one write, and says
+    so on stderr. No profile at the default path (setup writes the first one, with the Mac's tier), a profile it can't
+    read, one hayfind wouldn't load (config.load: a key given twice, a link to a file that is gone, HAYFIND_PROFILE set
+    but empty), one whose text can't be written as UTF-8, or one it can't write is left as it is, with the other line.
+    True when it was added, False when it was there already, None when it couldn't be added; never raises."""
     path, named = cmd_tier.profile_path(env)
+
+    def change(raw):
+        have = config.loads(json.dumps(raw), source=str(path), env=env).get("log.owner_askers")
+        if asker not in have:
+            raw["log"] = dict(raw.get("log") or {}, owner_askers=list(have) + [asker])
+        return raw
     try:
         config.load(env=env)                        # what hayfind refuses to load is left alone, in its own words
         if not named and not os.path.lexists(str(path)):    # setup writes the first profile, with the Mac's tier
             raise config.ProfileError("unreadable", NO_PROFILE_YET, path=str(path))
-        raw = cmd_tier._read_raw(path, named)
-        new = copy.deepcopy(raw)
-        new.setdefault("contract", config.CONTRACT)              # as cmd_tier's writers do, for a new file
-        new.setdefault("contract_version", config.CONTRACT_VERSION)
-        have = config.loads(json.dumps(new), source=str(path), env=env).get("log.owner_askers")
-        if asker in have:
+        if not profile_store.mutate(change, "hayfind mcp", env=env).changed:
             return False
-        log = dict(new.get("log") or {})
-        log["owner_askers"] = list(have) + [asker]
-        new["log"] = log
-        config.loads(json.dumps(new), source=str(path), env=env)   # refuses what wouldn't load, before writing
-        json.dumps(new, ensure_ascii=False).encode("utf-8")       # a lone surrogate: refused before _write's temp file
-        cmd_tier._write(path, new)
-    except (ValueError, OSError, RecursionError) as e:                  # config.ProfileError is a ValueError
+    except (ValueError, OSError, RecursionError, profile_store.Changed) as e:     # config.ProfileError is a ValueError
         line, added = ASKER_NOT_ADDED % (asker, path, _why(e)), None
     else:
         line, added = ASKER_ADDED % (asker, path), True
@@ -1431,10 +2509,11 @@ def _version_at(path):
     return m.group(1) if m else None
 
 
-def tools_hash():
-    """A hash of this version's tool list without this Mac's sources (the loader may not have them yet), so two
-    versions with the same tools give the same hash."""
-    blob = json.dumps(tool_list(names=()), sort_keys=True, ensure_ascii=False).encode("utf-8")
+def tools_hash(srv=None):
+    """A hash of this version's tool list (`srv`'s, else the search server's) without this Mac's sources (the loader
+    may not have them yet), so two versions with the same tools give the same hash."""
+    tools = (srv.tools if srv is not None else tool_list)(names=())
+    blob = json.dumps(tools, sort_keys=True, ensure_ascii=False).encode("utf-8")
     return hashlib.sha256(blob).hexdigest()[:16]
 
 
@@ -1452,10 +2531,10 @@ def switch_times():
     return got if len(got) == 4 and all(0 < x < 3600 for x in got) else times
 
 
-def preload():
-    """Imports PRELOAD now. A module that can't be imported is left: the call that needs it fails as it would
-    have without this."""
-    for name in PRELOAD:
+def preload(names=PRELOAD):
+    """Imports the modules `names` now. A module that can't be imported is left: the call that needs it fails as it
+    would have without this."""
+    for name in names:
         try:
             importlib.import_module(name)
         except Exception:                                # noqa: BLE001
@@ -1511,7 +2590,7 @@ def take_over(srv, out, gap):
         sys.stderr.flush()
     except (OSError, ValueError):
         pass
-    if TOOLS_LIST_CHANGED and tools != tools_hash():
+    if TOOLS_LIST_CHANGED and tools != tools_hash(srv):
         srv.out = out
         srv.write({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
     return min(float(at), time.time()) + gap
@@ -1590,7 +2669,7 @@ class _Switch(object):
         exception's class name when the execv fails, with the marker and the environment as they were."""
         from hayfind import __version__
         srv = self.srv
-        state = json.dumps({"protocol": srv.protocol, "from": __version__, "tools": tools_hash(), "at": time.time(),
+        state = json.dumps({"protocol": srv.protocol, "from": __version__, "tools": tools_hash(srv), "at": time.time(),
                             "pid": os.getpid()})
         with srv.write_lock:
             for f in (srv.out, sys.stderr):
@@ -1613,6 +2692,12 @@ class _Switch(object):
 
 
 def cmd_mcp(a):
+    if getattr(a, "setup_tools", False) and getattr(a, "mcp_cmd", None):
+        return die(EXIT_USAGE, N.TEXT_SETUP_PLACE)
+    if getattr(a, "yes", False) and not getattr(a, "apply", False):
+        return die(EXIT_USAGE, N.TEXT_YES_ALONE)
+    if N.line(a):
+        return N.run(a)
     if getattr(a, "mcp_cmd", None) == "connect":
         return cmd_connect(a)
     if not ASKER.match(a.asker or ""):
@@ -1629,7 +2714,7 @@ def cmd_mcp(a):
     saved = sys.stdout
     sys.stdout = io.TextIOWrapper(open(os.devnull, "wb"), encoding="utf-8")   # stdout carries only the protocol
     marker = L.use_deploy()                    # the deploy's copies of the plug-ins when it made them, kept in use
-    preload()                                  # every module a call imports, before any call (the switch)
+    preload(srv.modules)                       # every module a call imports, before any call (the switch)
     times = switch_times()
     switch = _Switch(srv, marker, take_over(srv, out, times[3]), times)
     L.shared().start()                         # the plug-ins load on their own thread while initialize is answered
@@ -1645,21 +2730,46 @@ def cmd_mcp(a):
             sys.stdout = saved
 
 
-def register(sub):
-    s = sub.add_parser("mcp", description="Serve hayfind's search to an app on this Mac over MCP (stdio): two "
-                                          "read-only tools, search and read. The app starts it; it never starts "
-                                          "the search server.")
+def register(sub, every=False):
+    s = sub.add_parser("mcp", description="Serve hayfind's search to an app on this Mac over MCP (stdio): three "
+                                          "read-only tools, search, read and link. The app starts it; it never "
+                                          "starts the search server.")
     s.add_argument("--asker", default=DEFAULT_ASKER, help="the name searches are logged under (default: mcp)")
     s.add_argument("--no-log", action="store_true", help="log no search")
+    if N.offered("mcp --setup", every):
+        s.add_argument("--setup", dest="setup_tools", action="store_true",
+                       help="serve the setup tools instead: they show hayfind's settings and prepare changes, which "
+                            "you apply")
     apps = s.add_subparsers(dest="mcp_cmd")
-    c = apps.add_parser("connect", description="Print the settings an app needs to start `hayfind mcp`, with this "
-                                               "Mac's full path of the hayfind command. hayfind never edits "
-                                               "another app's files.")
+    # Each text names an option only where the option is there.
+    extension = N.offered("mcp connect claude-desktop --mcpb", every)
+    apply = N.offered("mcp connect osaurus --apply", every)
+    c = apps.add_parser("connect", description=(
+        "Print the settings an app needs to start `hayfind mcp`, with this Mac's full path of the hayfind command. "
+        "hayfind never edits another app's files" + (
+            ": Claude Desktop installs the extension itself, and Osaurus applies its document with its own command."
+            if extension and apply else ".")))
     which = c.add_subparsers(dest="mcp_app")
     which.required = True
-    which.add_parser("claude-desktop", description="Print the mcpServers block for Claude Desktop's configuration "
-                                                   "file.")
-    o = which.add_parser("osaurus", description="Print a document for `osaurus config plan` and `apply`: the "
-                                                "hayfind MCP server and a hayfind agent with only its two tools.")
-    o.add_argument("--model", help="the model the agent runs, as Osaurus names it (required)")
+    d = which.add_parser("claude-desktop", description=(
+        "Print the mcpServers block for Claude Desktop's configuration file" + (
+            ", or with --mcpb an extension file Claude Desktop installs." if extension else ".")))
+    o = which.add_parser("osaurus", description=(
+        "Print a document for `osaurus config plan` and `apply`: the hayfind MCP server and a hayfind agent with only "
+        "its three tools; for a model in Ollama, also the Ollama provider, the model defaults and thinking off." + (
+            " With --apply, Osaurus applies it." if apply else "")))
+    o.add_argument("--model", help="the model the agent runs, as Osaurus names it (required)" if not apply else
+                   "the model the agent runs, as Osaurus names it (with --apply: the one the agent has, or a small one "
+                   "that Osaurus runs itself)")
+    if extension:
+        d.add_argument("--mcpb", action="store_true",
+                       help="write an extension file for Claude Desktop (.mcpb) to stdout instead; open it to install "
+                            "it")
+    if N.offered("mcp connect claude-desktop --setup", every):
+        d.add_argument("--setup", dest="for_setup", action="store_true", help="for the setup server instead of search")
+    if apply:
+        o.add_argument("--apply", action="store_true",
+                       help="show what changes in Osaurus, ask, then hand the document to osaurus config apply and "
+                            "check that the agent got its three tools")
+        o.add_argument("--yes", action="store_true", help="with --apply: don't ask")
     return {"mcp": cmd_mcp}

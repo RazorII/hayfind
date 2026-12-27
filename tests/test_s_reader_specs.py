@@ -45,6 +45,7 @@ from hayfind import sources as S           # noqa: E402
 from hayfind import records                # noqa: E402
 from hayfind import results                # noqa: E402
 from hayfind import exact      # noqa: E402
+from hayfind.file_links import FIELDS      # noqa: E402
 from hayfind import cmd_search             # noqa: E402
 from hayfind import cmd_status             # noqa: E402
 from hayfind import client                 # noqa: E402
@@ -240,7 +241,7 @@ class TestBuiltinSpecs(unittest.TestCase):
         own = _owner.HAVE                                 # the purchase reader's fields, only with the owner's folder
         self.assertEqual({n: s.on_gone for n, s in sp.items() if s.on_gone != "delete"}, {"convo": "missing"})
         self.assertEqual({n: s.meta_prefix for n, s in sp.items() if s.meta_prefix},
-                         {"purchase": "rows_key:"} if own else {})
+                         dict({"file": "file:"}, **({"purchase": "rows_key:"} if own else {})))
         self.assertEqual([n for n, s in sp.items() if s.claims], ["purchase"] if own else [])
         self.assertEqual(sp["page"].after, ("convo",))
         self.assertEqual(sorted(n for n, s in sp.items() if s.permissions == ("full_disk_access",)),
@@ -392,6 +393,9 @@ class TestResultForUnchanged(unittest.TestCase):
                     keys = list(new)                     # the result's flags (docs/contracts.md 3.3) follow state
                     self.assertEqual(keys[keys.index("state") + 1], "flags", d.doc_id)
                     self.assertEqual(new.pop("flags"), [], d.doc_id)
+                    for k in FIELDS:                     # 0.1.7's place and links: a file's only (test_s_file_links)
+                        self.assertEqual(new.pop(k) is None, d.source != "file" or "link" in k, (d.doc_id, k))
+                    self.assertEqual(new.pop("mentions"), [], d.doc_id)          # (test_s_mentions)
                     for ensure_ascii in (True, False):
                         self.assertEqual(json.dumps(new, ensure_ascii=ensure_ascii),
                                          json.dumps(old, ensure_ascii=ensure_ascii), d.doc_id)
@@ -550,11 +554,12 @@ class TestPluginReaders(unittest.TestCase):
         for rel in ("keep/claimed.md", "keep/other.md"):
             (tree / rel).write_text("# A note\n\nsome words\n")
         ctx = C.ScanCtx(full=True, known={}, stats=collections.Counter(), staging=self.base / "staging")
-        with Profile([clip]), mock.patch.object(files, "_root", lambda: str(tree)):
+        with Profile([clip]), mock.patch.object(C, "FIRST_ROOT", tree), mock.patch.object(C, "ROOT_PATHS", (tree,)):
             self.assertTrue(files.claimed("keep/claimed.md"))
-            self.assertEqual(sorted(rel for rel, _, _ in files._candidates(ctx)), ["keep/other.md"])
-        with mock.patch.object(files, "_root", lambda: str(tree)):
-            self.assertEqual(sorted(rel for rel, _, _ in files._candidates(ctx)), ["keep/claimed.md", "keep/other.md"])
+            self.assertEqual(sorted(rel for rel, _, _, _ in files._candidates(ctx)), ["keep/other.md"])
+        with mock.patch.object(C, "FIRST_ROOT", tree), mock.patch.object(C, "ROOT_PATHS", (tree,)):
+            self.assertEqual(sorted(rel for rel, _, _, _ in files._candidates(ctx)),
+                             ["keep/claimed.md", "keep/other.md"])
 
     def test_g_keyonly_and_unknown_items(self):
         keyed = PL.write_plugin(self.base / "keyed", "keyed.py", KEYED)

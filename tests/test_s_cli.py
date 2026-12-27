@@ -1068,6 +1068,21 @@ if a[:1] == ["collect"] and "--source" in a:
 sys.exit(int(os.environ.get("STUB_%s_RC" % name, "0")))
 '''
 
+# hayfind.removal as the job calls it: no vector waits for a gc, and every store may be copied.
+STUB_REMOVAL = '''import sys
+
+
+def main(argv=None):
+    a = sys.argv[1:] if argv is None else argv
+    if a[0] == "may-copy":
+        print("\\n".join("yes" for _p in a[1:]))
+    return 1 if a[0] == "vectors-due" else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+'''
+
 STUB_VENV = r'''#!/bin/bash
 echo "$*" >> "$HAYFIND_HOME/venv-calls.txt"
 while [ "${1#-}" != "${1:-}" ]; do shift; done      # the interpreter's own flags (-I -B) before the module
@@ -1114,6 +1129,7 @@ class World(object):
         for f in PKG_FILES:
             shutil.copy2(str(PKG / f), str(self.pkg / f))
         (self.libexec / "hayfind").write_text(STUB_LS)
+        (self.pkg / "removal.py").write_text(STUB_REMOVAL)
         (self.pkg / "dummy.py").write_text("# v1\n")
         self.files_root.mkdir(parents=True)
         self.ls.mkdir(mode=0o700, parents=True)
@@ -1206,7 +1222,8 @@ class TestRunJob(unittest.TestCase):
     def test_runs_around_the_clock_with_no_deadline(self):
         """Hourly around the clock since 2026-11-17: no 02–17 gate in run_job.sh and no --deadline 17:55 on
         any step, so a scheduled run at 00:33, 17:56 or 20:33 does every hourly step. The daily steps still wait
-        for the first run after 03:00, so 00:33 runs none of them and 17:56 (today's first) runs them."""
+        for the first run after 03:00, so 00:33 runs none of them and 17:56 (today's first) runs them. `gc` doesn't
+        wait."""
         for now in ("00:33", "17:56", "20:33"):
             self.w.reset_calls()
             r = self.w.run("run_job.sh", HAYFIND_FAKE_NOW=now)
@@ -1223,10 +1240,10 @@ class TestRunJob(unittest.TestCase):
             self.assertEqual((s["ok"], s["stats"]["steps_failed"]), (1, 0), now)
             self.assertNotIn("deferred_deadline", s["stats"])
             if now == "00:33":
-                self.assertNotIn(["gc"], calls)
+                self.assertIn(["gc"], calls)             # once a day at any hour, on the day's first run
                 self.assertFalse(any("hayfind-run replay" in l for l in v), v)
             if now == "17:56":
-                self.assertIn(["gc"], calls)
+                self.assertNotIn(["gc"], calls)          # today's ran at 00:33
                 self.assertTrue(any(l.endswith("hayfind-run replay run") for l in v), v)
 
     def test_first_run_deploys_and_runs_every_step(self):

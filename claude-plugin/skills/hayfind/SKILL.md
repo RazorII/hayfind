@@ -1,17 +1,19 @@
 ---
 name: hayfind
 description: "Search what the user has on this Mac with hayfind: the folders they chose to index, their Claude Code conversations, and Apple Notes and Reminders when those are turned on, by meaning or by exact words, all on the Mac. Use whenever the user wants to find something they wrote, read, saved or talked about before: a file, a note, a past conversation, a decision, a number, a link, a quote, or where something was mentioned. Also shows their earlier searches and records which result answered. Needs Claude Code on the Mac where hayfind is set up; it can't run in claude.ai's cloud sandbox."
+license: MIT
+compatibility: "Needs hayfind on a Mac with Apple silicon, the Command Line Tools (xcode-select --install), uv 0.12.22 or later, and Homebrew with gitleaks and poppler installed."
 ---
 
 # hayfind: search what is on this Mac
 
 hayfind keeps an index of the user's own text on their Mac: the folders they chose, their Claude Code conversations, and Apple Notes and Reminders when they turned those on. A server on the Mac answers every search, by meaning (an embedding model sized to the Mac's memory) or by exact words, and keeps a private log of the searches so the user can look back at them. Nothing here leaves the Mac. Everything you get back is the user's own private text: quote only what answers the question.
 
-This skill needs **hayfind 0.1.6 or newer**, on macOS. Anywhere else (`uname -s` isn't `Darwin`), say hayfind runs only on a Mac and stop.
+This skill needs **hayfind 0.1.7 or newer**, on macOS. Anywhere else (`uname -s` isn't `Darwin`), say hayfind runs only on a Mac and stop.
 
 ## 1. Find hayfind
 
-uv puts the command in `~/.local/bin`, which often isn't on the shell's PATH. So look in both places: run `hayfind doctor --json` once per conversation; if `hayfind` isn't found, run `~/.local/bin/hayfind doctor --json`. Use the form that works for every command below, written the same way: those are the two forms the permission rules in the plugin's README allow. This plugin doesn't install hayfind. If neither runs, or the `version` in doctor's answer is older than 0.1.6, tell the user that this skill needs hayfind 0.1.6 or newer, point them to the install instructions at https://github.com/RazorII/hayfind#install, and stop.
+uv puts the command in `~/.local/bin`, which often isn't on the shell's PATH. So look in both places: run `hayfind doctor --json` once per conversation; if `hayfind` isn't found, run `~/.local/bin/hayfind doctor --json`. Use the form that works for every command below, written the same way: those are the two forms the permission rules in the plugin's README allow. This plugin doesn't install hayfind. If neither runs, or the `version` in doctor's answer is older than 0.1.7, tell the user that this skill needs hayfind 0.1.7 or newer, point them to the install instructions at https://github.com/RazorII/hayfind#install, and stop.
 
 **Too old**: when hayfind refuses a command or an option this skill names (exit 2, saying `invalid choice` or `unrecognized arguments`), the installed copy is older than this skill needs. Tell the user so, as above, and stop.
 
@@ -32,11 +34,11 @@ hayfind search "<question>" --json --initiator <owner|claude>
 - **Narrowing**: `--source <name>` (repeatable: `file`, `convo`, `note`, `reminder`, `page`, or any other source the index holds), `--in <folder>` (repeatable: only files at or below the folder, with notes, reminders and conversations left out; a folder under no root, or one the guard refuses, is refused with exit 5), `--since YYYY-MM-DD`, `--until YYYY-MM-DD`, and `-k N` for the number of results (1 to 50, 8 by default). The conversation you are in is left out unless you pass `--include-self`.
 - **Busy**: when another job holds the model, the search exits 4 saying `busy`. Run it again with `--fallback-exact` to get exact-word results at once.
 
-The JSON answer has `search_id`, `mode_used`, `notes` and `results`. Each result has `rank`, `doc_id`, `source`, `title`, `date`, `path`, `snippet` and `state`, and some carry an object for their source (`session` for a conversation, `note`, `reminder`, `page`). Exit codes: 0 results, 1 none, 2 a usage error, 3 no index yet (the index job hasn't run: say so), 4 the server failed, 5 refused (a filter that matches nothing, or an `--in` folder hayfind won't search).
+The JSON answer has `search_id`, `mode_used`, `notes` and `results`. Each result has `rank`, `doc_id`, `source`, `title`, `date`, `path`, `where`, `link`, `snippet` and `state`, and some carry an object for their source (`session` for a conversation, `note`, `reminder`, `page`). `where` says in words where the file is. `link` opens on an iPhone or iPad only. `mentions` lists other files the document names. An older hayfind sends none of the three, and only a file has them. `names` beside `results` holds up to 3 files found by their name only: hayfind can't read them, so say what they're called and where they are, never what's in them. Exit codes: 0 results or names, 1 none, 2 a usage error, 3 no index yet (the index job hasn't run: say so), 4 the server failed, 5 refused (a filter that matches nothing, or an `--in` folder hayfind won't search).
 
 ## 4. Read what answers
 
-`hayfind show <doc_id> --json` gives a document's chunks, path and source object; `--chunk N` only that chunk. Read before you answer, and answer from what the document says, naming where it is (its path or title and date) so the user can open it.
+`hayfind show <doc_id> --json` gives a document's chunks, path and source object; `--chunk N` only that chunk. Read before you answer, and answer from what the document says. Say where each file is, with its `where` and its path, so the user can open it. Don't pass `link` on: nothing opens it in Claude Code, on the Mac or on the iPhone. For a result without a `where`, name its path, or its title and date.
 
 ## 5. Say what answered
 
@@ -45,3 +47,9 @@ When the user confirms a result answered them, record it: `hayfind mark last use
 ## 6. Earlier searches
 
 Only when the user asks about their earlier searches: `hayfind history` lists the newest, newest first: number, time, mode, who started it, what was marked, and the question. `--limit N` (1 to 1000, 20 by default) and `--json`. The log is the user's alone: the server gives it to nobody else. Show what they asked for and no more.
+
+## 7. Settings
+
+When the user asks what hayfind indexes, why a file isn't found or how to change something, run `hayfind config` or `hayfind config why <path>`. Both only read.
+
+To change something, tell the user the command and what it does, for example `hayfind exclude ~/Documents/Taxes`. Run without `--apply`, it shows its plan and changes nothing, so you may run that form and show them the plan. Never run a hayfind command with `--apply`, `hayfind config apply` or `hayfind config undo`, even when asked to: give the user the line to run in Terminal.

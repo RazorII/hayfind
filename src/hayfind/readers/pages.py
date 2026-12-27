@@ -178,10 +178,14 @@ def _one(ctx, row, links, ws_of):
 # ------------------------------------------------------------------ the reader's spec
 
 def result(doc_id, extra, db):
-    """A result's page object: the URL (else the document's path) and the sessions that linked the page."""
+    """A result's page object: the URL (else the document's path) and the sessions that linked the page: none
+    while conversations are off."""
+    from hayfind import sources as S
     row = db.execute("SELECT path FROM documents WHERE doc_id=?", (doc_id,)).fetchone()
     sessions = [r[0] for r in db.execute(
         "SELECT value FROM doc_tags WHERE doc_id=? AND kind='session' ORDER BY value", (doc_id,))]
+    if sessions and "convo" in S.off_sources():
+        sessions = []
     return {"url": extra.get("url") or (row[0] if row else None), "snapshot": extra.get("snapshot"),
             "fetched_at": extra.get("fetched_at"), "origin": extra.get("origin"), "sessions": sessions}
 

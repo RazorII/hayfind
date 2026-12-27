@@ -10,6 +10,7 @@ The search server is never reached (client.request answers from the test); inven
 """
 from __future__ import annotations
 
+import json
 import unittest
 from unittest import mock
 
@@ -17,6 +18,7 @@ from _harness import SRC as _SRC            # noqa: E402,F401  (puts the package
 import _mcp_checks as K                     # noqa: E402
 
 from hayfind import common as C             # noqa: E402
+from hayfind import config                  # noqa: E402
 
 NOTHING_YET = ("hayfind has no vectors yet, so it searched by exact words, and nothing matched. Its first vectors "
                "are built by `hayfind embed run --full`, run in Terminal with the Mac on power, or, once "
@@ -26,6 +28,12 @@ NOTHING_YET_BY_HAND = ("hayfind has no vectors yet, so it searched by exact word
                        "vectors are built by `hayfind embed run --full`, run in Terminal with the Mac on power. "
                        "Until then, ask with other exact words: a name, a number or a phrase.")
 NONE = "No results for that search. Try other words, or mode exact for a name, a number or a phrase."
+
+
+def scheduled(**schedule):
+    """The profile in force with that schedule object."""
+    data = {"contract": "profile", "contract_version": 1, "schedule": schedule}
+    return mock.patch.object(C, "PROFILE", config.loads(json.dumps(data).encode()))
 
 
 class TestMcpBeforeTheFirstEmbed(unittest.TestCase):
@@ -38,18 +46,24 @@ class TestMcpBeforeTheFirstEmbed(unittest.TestCase):
     def test_no_hits_by_exact_words_names_the_next_step(self):
         for note in ("no-vectors; answered in exact mode", "no vectors for m-key yet; answered in exact mode"):
             for mode in ("fast", "full"):
-                with mock.patch.dict(C.SETTINGS, {"schedule.policy": "idle"}):
+                with scheduled(policy="idle"):
                     res, text, calls = self.search(K.found(mode_used="exact", notes=[note]), mode=mode)
                 self.assertTrue(res.get("isError"), text)
                 self.assertEqual(text, NOTHING_YET, (note, mode))
                 self.assertTrue(calls[0].get("fallback_exact"))
 
     def test_a_policy_that_never_builds_the_first_vectors_leaves_the_index_job_out(self):
-        for policy in ("light", "off"):
-            with mock.patch.dict(C.SETTINGS, {"schedule.policy": policy}):
+        for policy in ({"policy": "light"}, {"policy": "off"}, {"big": "never", "new": "now"}):
+            with scheduled(**policy):
                 res, text, _ = self.search(K.found(mode_used="exact", notes=["no-vectors; answered in exact mode"]))
             self.assertTrue(res.get("isError"))
             self.assertEqual(text, NOTHING_YET_BY_HAND, policy)
+
+    def test_at_night_it_names_the_hours(self):
+        with scheduled(big="night", new="now", night="23:00-07:00"):
+            _, text, _ = self.search(K.found(mode_used="exact", notes=["no-vectors; answered in exact mode"]))
+        self.assertEqual(text, NOTHING_YET.replace("while the Mac is idle and on power",
+                                                   "at night, 23:00 to 07:00, on power"))
 
     def test_with_hits_the_note_is_shown_as_before(self):
         res, text, _ = self.search(K.found(K.hit(1, K.SHED, title="Plan for the shed"), mode_used="exact",

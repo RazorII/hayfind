@@ -398,11 +398,89 @@ def _migrate(db):
     raise SchemaError("newer", "index.db schema %s is newer than this code (%s): run deploy" % (v, SCHEMA_VERSION))
 
 
+# Tables version 2 has gained since: made on open by a writer when they are missing, so the version stays and 0.1.6 can
+# still open the index. A reader of an index no writer has opened yet takes a missing one as empty (extra_rows).
+# link_targets: where the link a file's document was read through leads, as the disk stores the path. name_skips: how
+# many folders each name rule stopped in the last whole collect (`name` as the rule has it, never a folder's own).
+# folder_states: each folder the profile asks for as that collect found it (readers/files.py rows_found).
+# synced: where in iCloud Drive each of those folders lies, null for one that isn't there (hayfind.syncs).
+# to_clean: what a removal still has to take out of files other than the index (hayfind.removal), `what` it is and its
+# name there. A row goes once that is done.
+# mentions: the files a document's text names, as it writes them; `whole` 1 for a link's target, 0 for the end of
+# running text (hayfind.mentions). mention_marks: from which text of the document they were taken.
+# scan_again: the documents whose stored text is still to go through today's secret scan (collect._marks_again), `tried`
+# when that failed last (seconds since 1970), `reader` 1 when it was the reader's own try. A row goes once that is done.
+EXTRA = {
+    "link_targets": """CREATE TABLE IF NOT EXISTS link_targets(
+  doc_id TEXT PRIMARY KEY REFERENCES documents(doc_id) ON DELETE CASCADE,
+  target TEXT NOT NULL)""",
+    "name_skips": """CREATE TABLE IF NOT EXISTS name_skips(
+  rule TEXT NOT NULL,
+  name TEXT NOT NULL,
+  n    INTEGER NOT NULL,
+  PRIMARY KEY(rule, name))""",
+    "folder_states": """CREATE TABLE IF NOT EXISTS folder_states(
+  path   TEXT PRIMARY KEY,
+  state  TEXT NOT NULL,
+  reason TEXT,
+  seen   TEXT NOT NULL)""",
+    "synced": """CREATE TABLE IF NOT EXISTS synced(
+  path  TEXT PRIMARY KEY,
+  place TEXT)""",
+    "to_clean": """CREATE TABLE IF NOT EXISTS to_clean(
+  what  TEXT NOT NULL,
+  value TEXT NOT NULL,
+  PRIMARY KEY(what, value))""",
+    "mentions": """CREATE TABLE IF NOT EXISTS mentions(
+  doc_id TEXT NOT NULL REFERENCES documents(doc_id) ON DELETE CASCADE,
+  name   TEXT NOT NULL,
+  whole  INTEGER NOT NULL,
+  PRIMARY KEY(doc_id, name, whole))""",
+    "mention_marks": """CREATE TABLE IF NOT EXISTS mention_marks(
+  doc_id TEXT PRIMARY KEY REFERENCES documents(doc_id) ON DELETE CASCADE,
+  mark   TEXT NOT NULL)""",
+    "scan_again": """CREATE TABLE IF NOT EXISTS scan_again(
+  doc_id TEXT PRIMARY KEY REFERENCES documents(doc_id) ON DELETE CASCADE,
+  tried  REAL,
+  reader INTEGER NOT NULL DEFAULT 0)""",
+    "names": """CREATE TABLE IF NOT EXISTS names(
+  name_id  INTEGER PRIMARY KEY,
+  key      TEXT NOT NULL UNIQUE,
+  folder   TEXT NOT NULL,
+  name     TEXT NOT NULL,
+  kind     TEXT NOT NULL,
+  type     TEXT,
+  size     INTEGER,
+  date     TEXT,
+  evicted  INTEGER NOT NULL,
+  withheld INTEGER NOT NULL)""",
+    "names_fts": """CREATE VIRTUAL TABLE IF NOT EXISTS names_fts USING fts5(name, folder, type,
+  tokenize='unicode61 remove_diacritics 2')""",
+}
+
+
+def _extra(db):
+    have = {n for (n,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    for name, sql in EXTRA.items():
+        if name not in have:
+            db.execute(sql)
+
+
+def extra_rows(db, name):
+    """Every row of one EXTRA table, in its key's order; [] when the table isn't there yet."""
+    if name not in EXTRA:
+        raise KeyError(name)
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone():
+        return []
+    return db.execute("SELECT * FROM %s ORDER BY 1, 2" % name).fetchall()
+
+
 def on_open(db, readonly):
-    """Called by common.open_index on every connection it opens: a writer creates a new index, and is refused
-    an older or a newer one (SchemaError). A reader is never refused here."""
+    """Called by common.open_index on every connection it opens: a writer creates a new index, gives it the EXTRA
+    tables it misses, and is refused an older or a newer one (SchemaError). A reader is never refused here."""
     if not readonly:
         _migrate(db)
+        _extra(db)
 
 # ------------------------------------------------------------------ version 1 to 2
 

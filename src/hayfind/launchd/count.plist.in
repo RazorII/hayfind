@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  hayfind's one-shot count: it runs once, when it is loaded, counts the files in the folders the profile names, writes
+  the numbers to <state>/run/folder-counts.json and takes itself away (libexec/count_job.sh). hayfind.estimate
+  (start_count) renders and loads this template; `hayfind setup` doesn't. Each string that is a whole @NAME@ is
+  replaced, as in the other jobs' templates.
+
+  ProgramArguments[0] is /bin/bash, as in the index job, so that it has the same Full Disk Access; the folders are
+  listed on /usr/bin/python3. The last argument says who asked for the count: app or person.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>@LABEL@</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>@SCRIPT@</string>
+    <string>@LABEL@</string>
+    <string>@BY@</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>WorkingDirectory</key>
+  <string>@HOME@</string>
+  <key>StandardOutPath</key>
+  <string>@LOG_OUT@</string>
+  <key>StandardErrorPath</key>
+  <string>@LOG_ERR@</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>@PATH@</string>
+    <key>LANG</key>
+    <string>en_US.UTF-8</string>
+    <key>HF_HUB_OFFLINE</key>
+    <string>1</string>
+    <key>TRANSFORMERS_OFFLINE</key>
+    <string>1</string>
+    <key>HF_HUB_DISABLE_TELEMETRY</key>
+    <string>1</string>
+    <key>DO_NOT_TRACK</key>
+    <string>1</string>
+    <key>TOKENIZERS_PARALLELISM</key>
+    <string>false</string>
+    <key>ORT_DISABLE_TELEMETRY</key>
+    <string>1</string>
+  </dict>
+</dict>
+</plist>

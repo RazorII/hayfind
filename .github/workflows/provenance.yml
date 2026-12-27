@@ -1,0 +1,119 @@
+name: provenance
+
+# Build provenance for a release's wheel. When a release is published, this rebuilds the wheel at the release's tag
+# the way the release's own wheel is built (`uv build --wheel`, with the build backend pyproject.toml pins exactly),
+# checks that its SHA-256 is the SHA-256 of the wheel the release carries, and attests it: GitHub signs a SLSA build
+# provenance statement that ties the wheel's SHA-256 to this workflow, the ref it ran on (the tag, for a published
+# release) and that ref's commit. Anyone can then check a downloaded wheel with
+# `gh attestation verify hayfind-X.Y.Z-py3-none-any.whl --repo RazorII/hayfind`.
+#
+# The release's wheel is still built and checked before scripts/release.sh publishes it; this shows that the
+# published file is what the tag builds. hatchling gives every file in a wheel a fixed time stamp and mode, but the
+# bytes it compresses them to are zlib's, and zlib's output can change between its versions. The release's wheel is
+# built on a Mac, where Python links Apple's zlib, so the rebuild runs on a Mac too, and prints the Python and zlib
+# it ran on. A rebuild that differs fails, and nothing is attested.
+#
+# A published release starts it. By hand, for a release whose run failed or that has no attestation yet: `gh workflow
+# run provenance.yml -f tag=vX.Y.Z`. That checks out the same tag, builds it with this file's build line and checks
+# it the same way, but GitHub's statement then names the branch the run was started on and its commit, not the tag:
+# the run's log shows the tag. A tag the repository doesn't have fails at the checkout, one with no published release
+# at the download. A release that is attested already gets a second statement about the same SHA-256 beside the
+# first, which takes nothing from it: the run writes to neither the release nor the repository.
+#
+# rebuild  macos-15, with a read-only token: the tag checked against vX.Y.Z first (it reaches the shell only through
+#          env:), that tag checked out, the wheel rebuilt at it, the release's wheel fetched from its public
+#          download URL, and the two compared; it hands on the wheel's name and SHA-256 only when they are the same
+# attest   ubuntu-24.04: the attest action alone, on that name and SHA-256, with the token asking for exactly what
+#          an attestation needs besides: id-token (Sigstore's short-lived signing certificate) and attestations
+#          (where GitHub keeps it). It checks nothing out and runs nothing of the repository.
+#
+# Actions are pinned to commit SHAs (tests/test_workflows.py checks all of it).
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The release whose wheel is rebuilt and attested, as its tag (for example v0.1.6)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
+  BUILD_PYTHON_VERSION: "3.14.8" # uv's own CPython at the version test.yml's venv jobs and `hayfind setup` use
+
+jobs:
+  rebuild:
+    runs-on: macos-15
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    outputs:
+      wheel: ${{ steps.same.outputs.wheel }}
+      digest: ${{ steps.same.outputs.digest }}
+    steps:
+      - name: The tag
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "the release's tag isn't vX.Y.Z" >&2; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          version: "0.13.9"
+          enable-cache: false
+      - name: Rebuild the wheel at the tag
+        env:
+          REBUILT: ${{ runner.temp }}/rebuilt
+        run: |
+          [ "$(git rev-parse HEAD)" = "$(git rev-parse "$TAG^{commit}")" ] || { echo "the checkout isn't the release's tag" >&2; exit 1; }
+          env -u SOURCE_DATE_EPOCH uv build --wheel --managed-python --python "$BUILD_PYTHON_VERSION" --out-dir "$REBUILT"
+      - name: The release's wheel
+        env:
+          RELEASE: ${{ runner.temp }}/release
+        run: |
+          wheel="hayfind-${TAG#v}-py3-none-any.whl"
+          mkdir -p "$RELEASE"
+          curl -fsSL --retry 3 -o "$RELEASE/$wheel" "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$wheel"
+      - name: The Python and zlib the rebuild ran on
+        run: |
+          py="$(uv python find --managed-python "$BUILD_PYTHON_VERSION")"
+          "$py" -I -c 'import platform, zlib; print("Python", platform.python_version(), "zlib", zlib.ZLIB_RUNTIME_VERSION)'
+      - name: The rebuilt wheel is the release's
+        id: same
+        env:
+          REBUILT: ${{ runner.temp }}/rebuilt
+          RELEASE: ${{ runner.temp }}/release
+        run: |
+          wheel="hayfind-${TAG#v}-py3-none-any.whl"
+          [ "$(ls "$REBUILT")" = "$wheel" ] || { echo "the rebuild didn't make $wheel alone" >&2; exit 1; }
+          rebuilt="$(shasum -a 256 "$REBUILT/$wheel" | cut -d ' ' -f 1)"
+          release="$(shasum -a 256 "$RELEASE/$wheel" | cut -d ' ' -f 1)"
+          echo "rebuilt at $TAG: $rebuilt"
+          echo "the release's: $release"
+          [ "$rebuilt" = "$release" ] || { echo "the wheel rebuilt at $TAG isn't the release's wheel" >&2; exit 1; }
+          [[ "$rebuilt" =~ ^[0-9a-f]{64}$ ]] || { echo "no SHA-256 to attest" >&2; exit 1; }
+          echo "wheel=$wheel" >> "$GITHUB_OUTPUT"
+          echo "digest=sha256:$rebuilt" >> "$GITHUB_OUTPUT"
+
+  attest:
+    needs: rebuild
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ needs.rebuild.outputs.wheel }}
+          subject-digest: ${{ needs.rebuild.outputs.digest }}

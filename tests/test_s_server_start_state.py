@@ -66,7 +66,7 @@ class TestServerStartState(unittest.TestCase):
 
     def assert_refused(self, home, text):
         self.assertIn(home, text)
-        self.assertIn("`hayfind setup`", text)
+        self.assertIn("`hayfind setup --no-deploy`", text)
         self.assertFalse(os.path.lexists(home), "the state folder was made: %s" % home)
 
     def test_server_start_refuses_without_the_state_folder(self):

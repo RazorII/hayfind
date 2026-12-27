@@ -5,7 +5,7 @@ system Python (3.9).
 
 - No string the package's modules print, raise or return (any string but a docstring) names install.sh, and no
   line of a libexec script but install.sh's own and comments does.
-- With no state folder, collect, the page fetcher and mark say `hayfind setup` creates it; with no venv, a
+- With no state folder, collect, the page fetcher and mark say `hayfind setup --no-deploy` creates it; with no venv, a
   command that runs on the venv says `hayfind setup --venv` makes it, and a missing model snapshot says
   `hayfind setup --models` downloads it.
 

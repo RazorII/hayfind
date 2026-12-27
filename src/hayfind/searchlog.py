@@ -27,6 +27,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from hayfind import common as C
+from hayfind import statefolder as SF
 
 SCHEMA_VERSION = "2"
 
@@ -150,8 +151,7 @@ def open_log(readonly=False, busy_ms=30000):
             db = sqlite3.connect(str(path), timeout=busy_ms / 1000.0)
     else:
         if not C.HOME.is_dir():
-            raise FileNotFoundError("%s doesn't exist: `hayfind setup` creates it, with its Time Machine exclusion"
-                                    % C.HOME)
+            raise FileNotFoundError(SF.missing_text(C.HOME))
         if not path.exists():
             os.close(os.open(str(path), os.O_CREAT | os.O_WRONLY, 0o600))
         db = sqlite3.connect(str(path), timeout=busy_ms / 1000.0)
@@ -505,24 +505,33 @@ def _index_db():
 
 def _resolve(idx, ref):
     """A document reference → doc_id, through common.resolve_doc; a bare doc id passes even without an
-    index (the log may outlive a rebuild)."""
+    index (the log may outlive a rebuild). A document that is hidden because its app is off resolves to nothing.
+    MarkError when a drive that doesn't answer would have to tell."""
+    from hayfind import sources as S
     ref = C.nfc(str(ref).strip())
     if idx is not None:
-        d = C.resolve_doc(idx, ref)
+        try:
+            d = C.resolve_doc(idx, ref)
+        except C.NoAnswer:
+            raise MarkError(NO_ANSWER % repr(ref)) from None
         if d:
-            return d
+            return None if S.hidden(idx, d) else d
     if idx is None and re.match(r"(convo|file|page|note|rem|row):.", ref):
         return ref
     return None
 
 
+NO_ANSWER = "%s can't be looked up now, because a drive isn't answering: give the document's id"
 TRIED = "a doc id, a files-root path (absolute, ~ or relative), a transcript path, a URL, a session uuid or its 8-character prefix"
 
 
 def mark(ref, outcome, docs_or_ranks=(), found=None, by=None, note=None, db=None, session_id=None, asker=None):
     """Record an explicit outcome. `ref` is a search_id or "last". `used` takes positions in what
     was shown (1-based) or document references; `--found` takes anything resolve_doc understands. An
-    unresolvable reference is refused with what was tried. Returns {search_id, outcome, doc_ids, ranks}."""
+    unresolvable reference is refused with what was tried, and so is a place whose document is hidden because its app
+    is off (while one is, also one the index no longer holds: whose it was can't be told). Returns {search_id, outcome,
+    doc_ids, ranks}."""
+    from hayfind import sources as S
     out = OUTCOMES.get(str(outcome).strip().lower())
     if out is None:
         raise MarkError("unknown outcome %r: used, reworded, kept-prompting or not-it" % (outcome,))
@@ -556,6 +565,11 @@ def mark(ref, outcome, docs_or_ranks=(), found=None, by=None, note=None, db=None
                     if not 1 <= n <= len(shown):
                         raise MarkError("search %d showed %d result(s); there is no #%d" % (s["search_id"], len(shown), n))
                     d = shown[n - 1]
+                    if idx is None:
+                        idx = _index_db()
+                    if idx is not None and S.hidden(idx, d):
+                        raise MarkError("result %d of search %d isn't shown any more"
+                                        % (n, s["search_id"]))
                 else:
                     if idx is None:
                         idx = _index_db()

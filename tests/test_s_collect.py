@@ -1168,7 +1168,7 @@ class TestCollector(unittest.TestCase):
             run_id, kind, ok, stats = t.q("SELECT run_id, kind, ok, stats FROM runs")[0]
             self.assertEqual((kind, ok), ("collect", 1))
             stats = json.loads(stats)
-            allowed = set(C.STAT_KEYS["collect"]) | {"incomplete", "docs_missing"}
+            allowed = set(C.STAT_KEYS["collect"]) | {"incomplete", "docs_missing", "scan_readings"}
             for k in stats:
                 self.assertTrue(k in allowed or k.startswith(C.STAT_PREFIXES), k)
             self.assertEqual(t.q("SELECT value FROM meta WHERE key='index_gen'")[0][0], "1")
