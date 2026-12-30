@@ -685,6 +685,25 @@ Each row is one search mode of one run. Index time is the first build's collect 
 | [2026-12-18](benchmarks/scifact/2026-12-18-macbookair10-1-1.json) | Apple M1, 16 GB, MacBookAir10,1 | 27.3 | 0.1.6rc0 | `f2llm-v2-0.6b` | fast | 0.699 | 0.833 | 0.665 | 43.0 min | 4.70 s | 0.22 s | ours |
 | [2026-12-18](benchmarks/scifact/2026-12-18-macbookair10-1-1.json) | Apple M1, 16 GB, MacBookAir10,1 | 27.3 | 0.1.6rc0 | `f2llm-v2-0.6b` | exact | 0.620 | 0.727 | 0.590 | - | - | - | ours |
 | [2026-12-18](benchmarks/scifact/2026-12-18-macbookair10-1-1.json) | Apple M1, 16 GB, MacBookAir10,1 | 27.3 | 0.1.6rc0 | `f2llm-v2-0.6b` | fused | 0.705 | 0.841 | 0.670 | - | - | - | ours |
+| [2026-12-28](benchmarks/scifact/2026-12-28-macbookair10-1-1.json) | Apple M1, 16 GB, MacBookAir10,1 | 27.3 | 0.1.7 | `voyage-4-nano` | fast | 0.661 | 0.769 | 0.635 | 17.8 min | 6.56 s | 0.22 s | ours |
+| [2026-12-28](benchmarks/scifact/2026-12-28-macbookair10-1-1.json) | Apple M1, 16 GB, MacBookAir10,1 | 27.3 | 0.1.7 | `voyage-4-nano` | exact | 0.620 | 0.727 | 0.590 | - | - | - | ours |
+| [2026-12-28](benchmarks/scifact/2026-12-28-macbookair10-1-1.json) | Apple M1, 16 GB, MacBookAir10,1 | 27.3 | 0.1.7 | `voyage-4-nano` | fused | 0.641 | 0.757 | 0.610 | - | - | - | ours |
+| [2026-12-29](benchmarks/scifact/2026-12-29-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 27.3 | 0.1.7 | `f2llm-v2-0.6b` | fast | 0.699 | 0.833 | 0.665 | 4.9 min | 2.75 s | 0.11 s | ours |
+| [2026-12-29](benchmarks/scifact/2026-12-29-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 27.3 | 0.1.7 | `f2llm-v2-0.6b` | exact | 0.620 | 0.727 | 0.590 | - | - | - | ours |
+| [2026-12-29](benchmarks/scifact/2026-12-29-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 27.3 | 0.1.7 | `f2llm-v2-0.6b` | fused | 0.706 | 0.841 | 0.670 | - | - | - | ours |
+| [2026-12-29](benchmarks/scifact/2026-12-29-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 27.3 | 0.1.7 | `voyage-4-nano` | fast | 0.661 | 0.769 | 0.635 | 2.5 min | 2.64 s | 0.11 s | ours |
+| [2026-12-29](benchmarks/scifact/2026-12-29-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 27.3 | 0.1.7 | `voyage-4-nano` | exact | 0.620 | 0.727 | 0.590 | - | - | - | ours |
+| [2026-12-29](benchmarks/scifact/2026-12-29-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 27.3 | 0.1.7 | `voyage-4-nano` | fused | 0.641 | 0.757 | 0.610 | - | - | - | ours |
+| [2026-12-29](benchmarks/scifact/2026-12-29-mac17-8-3.json) | Apple M5 Pro, 64 GB, Mac17,8 | 27.3 | 0.1.7 | `f2llm-v2-4b` | fast | 0.779 | 0.923 | 0.737 | 17.7 min | 4.29 s | 0.22 s | ours |
+| [2026-12-29](benchmarks/scifact/2026-12-29-mac17-8-3.json) | Apple M5 Pro, 64 GB, Mac17,8 | 27.3 | 0.1.7 | `f2llm-v2-4b` | exact | 0.620 | 0.727 | 0.590 | - | - | - | ours |
+| [2026-12-29](benchmarks/scifact/2026-12-29-mac17-8-3.json) | Apple M5 Pro, 64 GB, Mac17,8 | 27.3 | 0.1.7 | `f2llm-v2-4b` | fused | 0.734 | 0.874 | 0.694 | - | - | - | ours |
+| [2026-12-29](benchmarks/scifact/2026-12-29-mac17-8-4.json) | Apple M5 Pro, 64 GB, Mac17,8 | 27.3 | 0.1.7 | `nemotron3-8b` and `nemotron35-rerank-8b` | full | 0.835 | 0.944 | 0.802 | 26.6 min | 16.70 s | 6.36 s | ours |
+| [2026-12-29](benchmarks/scifact/2026-12-29-mac17-8-4.json) | Apple M5 Pro, 64 GB, Mac17,8 | 27.3 | 0.1.7 | `nemotron3-8b` | fast | 0.826 | 0.940 | 0.793 | 26.6 min | 7.33 s | 0.22 s | ours |
+| [2026-12-29](benchmarks/scifact/2026-12-29-mac17-8-4.json) | Apple M5 Pro, 64 GB, Mac17,8 | 27.3 | 0.1.7 | `nemotron3-8b` | exact | 0.620 | 0.727 | 0.590 | - | - | - | ours |
+| [2026-12-29](benchmarks/scifact/2026-12-29-mac17-8-4.json) | Apple M5 Pro, 64 GB, Mac17,8 | 27.3 | 0.1.7 | `nemotron3-8b` | fused | 0.750 | 0.897 | 0.711 | - | - | - | ours |
+| [2026-12-29](benchmarks/scifact/2026-12-29-macbookair10-1-1.json) | Apple M1, 16 GB, MacBookAir10,1 | 27.3 | 0.1.7 | `f2llm-v2-0.6b` | fast | 0.699 | 0.833 | 0.665 | 41.5 min | 6.27 s | 0.22 s | ours |
+| [2026-12-29](benchmarks/scifact/2026-12-29-macbookair10-1-1.json) | Apple M1, 16 GB, MacBookAir10,1 | 27.3 | 0.1.7 | `f2llm-v2-0.6b` | exact | 0.620 | 0.727 | 0.590 | - | - | - | ours |
+| [2026-12-29](benchmarks/scifact/2026-12-29-macbookair10-1-1.json) | Apple M1, 16 GB, MacBookAir10,1 | 27.3 | 0.1.7 | `f2llm-v2-0.6b` | fused | 0.705 | 0.841 | 0.670 | - | - | - | ours |
 
 Test conditions of the run of [2026-12-17](benchmarks/scifact/2026-12-17-macbookair10-1-1.json) on Apple M1, 16 GB, MacBookAir10,1 with `voyage-4-nano`:
 
@@ -749,6 +768,84 @@ Test conditions of the run of [2026-12-18](benchmarks/scifact/2026-12-18-macbook
 | Fans | not recorded |
 | System power | 10.8 W on average, 17.7 at most; 1.62 Wh per 1,000 documents indexed and searched |
 | hayfind's peak memory | 1.25 GiB resident (RSS, which also counts the files it mapped) |
+| Sensors | the Mac's own sensors, read through IOKit and the SMC, without root |
+
+Test conditions of the run of [2026-12-28](benchmarks/scifact/2026-12-28-macbookair10-1-1.json) on Apple M1, 16 GB, MacBookAir10,1 with `voyage-4-nano`:
+
+| Condition | |
+|---|---|
+| The Mac | MacBook Air, Apple M1, 8 CPU cores (4 Efficiency, 4 Performance), 7 GPU cores, 16 GB, macOS 27.3 (26C62) |
+| Setup | on mains power, lid open, nice 0, scheduling priority 31 |
+| Started cool and idle | yes, after waiting 729 s |
+| Chip temperature | 69.6 °C on average, 80.7 at most |
+| Fans | not recorded |
+| System power | 11.3 W on average, 17.4 at most; 0.8 Wh per 1,000 documents indexed and searched |
+| hayfind's peak memory | 3.61 GiB (memory footprint, as Activity Monitor counts it) |
+| Sensors | the Mac's own sensors, read through IOKit and the SMC, without root |
+
+Test conditions of the run of [2026-12-29](benchmarks/scifact/2026-12-29-mac17-8-1.json) on Apple M5 Pro, 64 GB, Mac17,8 with `f2llm-v2-0.6b`:
+
+| Condition | |
+|---|---|
+| The Mac | MacBook Pro, Apple M5 Pro, 18 CPU cores (12 Performance, 6 Super), 20 GPU cores, 64 GB, macOS 27.3 (26C62) |
+| Setup | on mains power, Energy Mode high power, lid open, nice 0, scheduling priority 31 |
+| Started cool and idle | yes, after waiting 182 s |
+| Chip temperature | 55.5 °C on average, 69.1 at most |
+| Fans | 1527 rpm on average, 2583 at most |
+| System power | 37.5 W on average, 66.2 at most; 0.979 Wh per 1,000 documents indexed and searched |
+| hayfind's peak memory | 3.26 GiB (memory footprint, as Activity Monitor counts it) |
+| Sensors | the Mac's own sensors, read through IOKit and the SMC, without root |
+
+Test conditions of the run of [2026-12-29](benchmarks/scifact/2026-12-29-mac17-8-2.json) on Apple M5 Pro, 64 GB, Mac17,8 with `voyage-4-nano`:
+
+| Condition | |
+|---|---|
+| The Mac | MacBook Pro, Apple M5 Pro, 18 CPU cores (12 Performance, 6 Super), 20 GPU cores, 64 GB, macOS 27.3 (26C62) |
+| Setup | on mains power, Energy Mode high power, lid open, nice 0, scheduling priority 31 |
+| Started cool and idle | yes, after waiting 1451 s |
+| Chip temperature | 50.1 °C on average, 65.5 at most |
+| Fans | 1067 rpm on average, 1534 at most |
+| System power | 26.3 W on average, 64.5 at most; 0.483 Wh per 1,000 documents indexed and searched |
+| hayfind's peak memory | 3.66 GiB (memory footprint, as Activity Monitor counts it) |
+| Sensors | the Mac's own sensors, read through IOKit and the SMC, without root |
+
+Test conditions of the run of [2026-12-29](benchmarks/scifact/2026-12-29-mac17-8-3.json) on Apple M5 Pro, 64 GB, Mac17,8 with `f2llm-v2-4b`:
+
+| Condition | |
+|---|---|
+| The Mac | MacBook Pro, Apple M5 Pro, 18 CPU cores (12 Performance, 6 Super), 20 GPU cores, 64 GB, macOS 27.3 (26C62) |
+| Setup | on mains power, Energy Mode high power, lid open, nice 0, scheduling priority 31 |
+| Started cool and idle | yes, after waiting 545 s |
+| Chip temperature | 59.8 °C on average, 71.2 at most |
+| Fans | 3036 rpm on average, 3820 at most |
+| System power | 67.5 W on average, 93 at most; 4.68 Wh per 1,000 documents indexed and searched |
+| hayfind's peak memory | 11.44 GiB (memory footprint, as Activity Monitor counts it) |
+| Sensors | the Mac's own sensors, read through IOKit and the SMC, without root |
+
+Test conditions of the run of [2026-12-29](benchmarks/scifact/2026-12-29-mac17-8-4.json) on Apple M5 Pro, 64 GB, Mac17,8 with `nemotron3-8b`:
+
+| Condition | |
+|---|---|
+| The Mac | MacBook Pro, Apple M5 Pro, 18 CPU cores (12 Performance, 6 Super), 20 GPU cores, 64 GB, macOS 27.3 (26C62) |
+| Setup | on mains power, Energy Mode high power, lid open, nice 0, scheduling priority 31 |
+| Started cool and idle | yes, after waiting 363 s |
+| Chip temperature | 61.8 °C on average, 70.4 at most |
+| Fans | 3978 rpm on average, 4602 at most |
+| System power | 84.1 W on average, 106.3 at most; 17.7 Wh per 1,000 documents indexed and searched |
+| hayfind's peak memory | 39.01 GiB (memory footprint, as Activity Monitor counts it) |
+| Sensors | the Mac's own sensors, read through IOKit and the SMC, without root |
+
+Test conditions of the run of [2026-12-29](benchmarks/scifact/2026-12-29-macbookair10-1-1.json) on Apple M1, 16 GB, MacBookAir10,1 with `f2llm-v2-0.6b`:
+
+| Condition | |
+|---|---|
+| The Mac | MacBook Air, Apple M1, 8 CPU cores (4 Efficiency, 4 Performance), 7 GPU cores, 16 GB, macOS 27.3 (26C62) |
+| Setup | on mains power, lid open, nice 0, scheduling priority 31 |
+| Started cool and idle | yes, after waiting 1642 s |
+| Chip temperature | 77.1 °C on average, 88.5 at most |
+| Fans | not recorded |
+| System power | 11.9 W on average, 18.3 at most; 1.77 Wh per 1,000 documents indexed and searched |
+| hayfind's peak memory | 3.22 GiB (memory footprint, as Activity Monitor counts it) |
 | Sensors | the Mac's own sensors, read through IOKit and the SMC, without root |
 
 #### Version 1

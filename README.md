@@ -169,7 +169,7 @@ The disk column is the model's Python environment, about 1.1 GB on every tier th
 
 Every model is pinned to an exact revision, and the model libraries to exact versions, so an update can't quietly change your index. Only one model runs at a time. `hayfind models show` prints what your profile runs.
 
-A search by meaning is a full search unless you ask for `--fast`. On tier 3 a full search has the reranker reorder its top 20 results; tiers 1 and 2 have no reranker, so there both are the same search. The reranker costs about 25 GB more memory, and a warm full search takes about 8 to 12 seconds where a fast one takes about 0.2 seconds ([Benchmarks](#benchmarks)), for a small gain in ranking: 0.009 nDCG@10 on SciFact, and a small gain on the maintainer's own searches so far. `hayfind profile set-reranker off` turns it off, so a full search answers as a fast one does; `hayfind profile set-reranker on` turns it back on.
+A search by meaning is a full search unless you ask for `--fast`. On tier 3 a full search has the reranker reorder its top 20 results; tiers 1 and 2 have no reranker, so there both are the same search. The reranker costs about 25 GB more memory, and a warm full search takes about 6 to 12 seconds where a fast one takes about 0.2 seconds ([Benchmarks](#benchmarks)), for a small gain in ranking: 0.009 nDCG@10 on SciFact, and a small gain on the maintainer's own searches so far. `hayfind profile set-reranker off` turns it off, so a full search answers as a fast one does; `hayfind profile set-reranker on` turns it back on.
 
 The index job starts every 15 minutes and decides what to do. On battery, in Low Power Mode, when the Mac is hot or short of memory, or in your quiet hours, it waits. Otherwise it collects new text, and `hayfind schedule` says when the rest happens:
 
@@ -182,15 +182,19 @@ A search always comes first: a running batch gives the GPU back to it. While a j
 
 ## Benchmarks
 
-On SciFact, a public retrieval benchmark of 5,183 scientific abstracts and 300 test claims, on a fanless MacBook Air and a MacBook Pro:
+On SciFact, a public retrieval benchmark of 5,183 scientific abstracts and 300 test claims, with hayfind 0.1.7 on a fanless MacBook Air and a MacBook Pro:
 
 | Run | Mac | Tier | nDCG@10 | Recall@10 | Index time (collect and embed) | First search (loads the model) | Later searches (median) |
 |---|---|---|---|---|---|---|---|
-| `air-t1` | MacBook Air, M1, 16 GB | 1, F2LLM-v2-0.6B | 0.699 | 0.833 | 43.0 min | 4.70 s | 0.22 s |
-| `air-t1-voyage` | the same | 1, voyage-4-nano | 0.661 | 0.769 | 17.7 min | 6.69 s | 0.22 s |
-| `pro-full` | MacBook Pro, M5 Pro, 64 GB | 3, with the reranker | 0.835 | 0.944 | 29.5 min | 22.93 s | 7.92 s |
-| `pro-full` | the same | 3, fast (no reranker) | 0.826 | 0.940 | the same index | 7.42 s | 0.22 s |
-| `pro-t1` | the same | 1, F2LLM-v2-0.6B | 0.699 | 0.833 | 5.0 min | 2.69 s | 0.11 s |
+| `air-t1-voyage` | MacBook Air, M1, 16 GB | 1, voyage-4-nano | 0.661 | 0.769 | 17.8 min | 6.56 s | 0.22 s |
+| `air-t1` | the same | 1, F2LLM-v2-0.6B | 0.699 | 0.833 | 41.5 min | 6.27 s | 0.22 s |
+| `pro-t1-voyage` | MacBook Pro, M5 Pro, 64 GB | 1, voyage-4-nano | 0.661 | 0.769 | 2.5 min | 2.64 s | 0.11 s |
+| `pro-t1` | the same | 1, F2LLM-v2-0.6B | 0.699 | 0.833 | 4.9 min | 2.75 s | 0.11 s |
+| `pro-t2` | the same | 2, F2LLM-v2-4B | 0.779 | 0.923 | 17.7 min | 4.29 s | 0.22 s |
+| `pro-t3` | the same | 3, with the reranker | 0.835 | 0.944 | 26.6 min | 16.70 s | 6.36 s |
+| `pro-t3` | the same | 3, fast (no reranker) | 0.826 | 0.940 | the same index | 7.33 s | 0.22 s |
+
+Each figure comes from one run. The first search varies from run to run: `air-t1` took 4.70 s with 0.1.6 and 6.27 s with 0.1.7, `pro-t2` 5.48 s and 4.29 s. The scores are the same as with 0.1.6 (tier 3: as with the pre-release of 0.1.0, the last time we ran it).
 
 [docs/benchmarks.md](docs/benchmarks.md) says how the runs went and how to rerun them, with the install, memory, disk and heat figures and what the numbers don't show, and the raw results are in [docs/benchmarks/scifact/](docs/benchmarks/scifact/), a file per run.
 
