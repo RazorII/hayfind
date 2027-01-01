@@ -12,9 +12,9 @@ widened and its allowlist regexes anchored to the whole value (a user part of at
 any); redact._drop_twins drops an ls-curl-user finding inside a curl-auth-user one, so what curl-auth-user catches is
 stored and counted as before.
 
-TestTheRuleFromThePinnedConfig reads the default config from the gitleaks binary the package runs: ls-curl-user's
-entropy is curl-auth-user's and its flags are curl-auth-user's, each on its own, its keyword in every match; wherever
-curl-auth-user's regex takes a value, ls-curl-user's takes the same one; its allowlist is curl-auth-user's, each
+TestTheRuleFromThePinnedConfig reads the default config from the gitleaks binary, whichever of the two the package runs:
+ls-curl-user's entropy is curl-auth-user's and its flags are curl-auth-user's, each on its own, its keyword in every
+match; wherever curl-auth-user's regex takes a value, ls-curl-user's takes the same one; its allowlist is curl-auth-user's, each
 regex anchored, allowing no value the original doesn't; the original allows every password with an allowlisted start
 and the anchored one none; curl-auth-header has no allowlist of its own (only the global one every rule has, which
 the module's notes name), so it stays gitleaks' rule as it is; and the window bound holds a long ls-curl-user match.
@@ -22,7 +22,7 @@ TestTheFlagBound: _user_flag_bound answers as a plain search per flag does, is n
 regex makes at a flag, and takes time that grows with the item. TestRender: the allowlist is rendered after the
 rule's keywords, and an allowlist regex not anchored to the whole value is refused. TestCurlPasswords, with
 gitleaks: invented passwords starting with x, test, pwd, token or pass (and gitleaks' other allowlisted words) come
-back redacted in every form, in a short item, a multi-line command and a 260 KB item staged as slices (inside a
+back redacted in every form, in a short item, a multi-line command and a big item staged as slices (inside a
 slice, across a slice's start and end, across byte 125,000 and in an overlap), each counted once; so do a password
 before a later placeholder or plain -u value, a token in the user part, the forms curl-auth-user's regex never takes
 and a password in an angle bracket's place; without ls-curl-user they come back as they were (the gap the rule
@@ -58,7 +58,9 @@ require_temp_home("test_s_curl_rule")
 from hayfind import redact as X            # noqa: E402
 from hayfind import redact_rules as R      # noqa: E402
 
-REAL = X.GITLEAKS                          # what the package runs, resolved before any test patches it
+import _scanners as SC                     # noqa: E402
+
+REAL = SC.SCANNER.path                     # what the package runs, resolved before any test patches it
 HAVE_GITLEAKS = os.path.isabs(REAL) and os.path.isfile(REAL) and os.access(REAL, os.X_OK)
 # Random passwords leave out l and L, so none can hold "false" or "null", which gitleaks' global allowlist lets
 # through in any rule's secret: a test's password is then always reported.
@@ -112,8 +114,8 @@ def mkdtemp(prefix):
 
 
 def default_config():
-    """The default config embedded in the gitleaks the package runs, as text, or None."""
-    with open(REAL, "rb") as f:
+    """The default config embedded in gitleaks, as text, or None."""
+    with open(SC.GITLEAKS.path, "rb") as f:
         data = f.read()
     i = data.find(CONFIG_HEADER)
     if i < 0:
@@ -164,7 +166,7 @@ def whole_file_findings(test, text):
     canary = "lscanary" + os.urandom(16).hex()
     try:
         X._stage(os.path.join(work, "i"), [(0, text)], canary)
-        found = X._gitleaks(work, os.path.join(work, "i"), canary)
+        found = X._run_scanner(work, os.path.join(work, "i"), canary)
     finally:
         shutil.rmtree(work)
     own, _seen = X._own_findings(text, found.get(0, []))
@@ -198,10 +200,13 @@ def curl_lines(rng, n):
 # ------------------------------------------------------------------ the rule and gitleaks' own
 
 
-@unittest.skipUnless(HAVE_GITLEAKS, "the secret scan needs gitleaks")
+@unittest.skipUnless(SC.have(SC.GITLEAKS), "the original rule is gitleaks' own")
 class TestTheRuleFromThePinnedConfig(Staging, unittest.TestCase):
     def setUp(self):
         super(TestTheRuleFromThePinnedConfig, self).setUp()
+        with_gitleaks = SC.use(SC.GITLEAKS)
+        with_gitleaks.start()
+        self.addCleanup(with_gitleaks.stop)
         self.user = default_block("curl-auth-user")
         self.header = default_block("curl-auth-header")
         if self.user is None or self.header is None:
@@ -295,7 +300,8 @@ class TestTheRuleFromThePinnedConfig(Staging, unittest.TestCase):
         self.assertIn("curl", self.header)
         self.assertNotIn("allowlist", self.header)
         self.assertNotIn("stopwords", self.header)
-        self.assertEqual([r["id"] for r in R.RULES if "allowlist" in r], [RULE, "ls-url-userinfo"])
+        self.assertEqual([r["id"] for r in R.RULES if "allowlist" in r],
+                         [RULE, "ls-url-userinfo", "ls-url-user-token"])
 
     def test_the_global_allowlist_is_the_one_the_module_names(self):
         """The global allowlist every rule has, ls-curl-user included, holds (?i)^true|false|null$, which is
@@ -424,7 +430,7 @@ class TestRender(unittest.TestCase):
         self.assertEqual(lines[3:5], ["keywords = ['''-u''']", "[[rules.allowlists]]"])
         self.assertEqual(lines[5], "regexes = [%s]" % ", ".join("'''%s'''" % r for r in own_rule()["allowlist"]))
         self.assertEqual(lines[6:], [])
-        self.assertEqual(toml.count("[[rules.allowlists]]"), 2)
+        self.assertEqual(toml.count("[[rules.allowlists]]"), 3)
 
     def test_an_allowlist_not_anchored_whole_is_refused(self):
         for rx in ("admin:x", "^admin:x", "admin:x$", "^true|false|null$", "(?i)^true$", "^admin:x\\$", "(?m)^a$",
@@ -657,17 +663,18 @@ class TestCurlPasswords(Staging, unittest.TestCase):
         self.assert_nothing_staged()
 
     def test_in_a_sliced_item_each_password_is_redacted_once(self):
-        """A 260 KB item of word lines staged as three slices: a header's credentials first, then passwords with
+        """A 240 KB item of word lines staged as three slices: a header's credentials first, then passwords with
         allowlisted starts inside the first slice, in a multi-line command across the second slice's start (whose
         curl word only the first slice holds), wholly in the first two slices' overlap, across the first slice's end,
         across byte 125,000 (where gitleaks would cut the item staged whole), across the second slice's end and inside
         the last slice. Each comes back redacted, counted once; without ls-curl-user every password survives. Every
         -u value is unquoted and the only quotes come first: _curl_bound runs a -u flag's possible quoted value on to
         the next quote after it, so a quote further on would make the overlap too long for any slice."""
-        base = word_lines(260000)
-        self.assertEqual(max(X.SLICE_OVERLAP_MIN, 2 * X._window_bound(base) + 2), X.SLICE_OVERLAP_MIN)
+        base = word_lines(240000)
+        overlap = 6 * X.LONGEST_BOUNDED_MATCH + 2
+        self.assertEqual(max(X.SLICE_OVERLAP_MIN, 2 * X._window_bound(base) + 2), overlap)
         e0 = X.SLICE_BYTES                                      # the first slice's end (ASCII: bytes are characters)
-        a1 = e0 - X.SLICE_OVERLAP_MIN                           # where the second slice is made to start
+        a1 = e0 - overlap                           # where the second slice is made to start
         e1 = a1 + X.SLICE_BYTES
         starts = iter(STARTS * 2)
         pws, places = [], []
@@ -691,12 +698,12 @@ class TestCurlPasswords(Staging, unittest.TestCase):
         t = line_at(t, e0 - 10, "-u admin:")
         t = line_at(t, 125000 - 10, "--user=admin:")
         t = line_at(t, e1 - 10, "-u admin:")
-        t = line_at(t, 240000, "--user admin:")
-        self.assertEqual(len(t), 260000)
+        t = line_at(t, 230000, "--user admin:")
+        self.assertEqual(len(t), 240000)
         plan = X._slice_plan(t)
         self.assertIsInstance(plan, list)
-        self.assertEqual([(a, e) for a, e, _s, _p in plan], [(0, e0), (a1, e1), (plan[2][0], 260000)])
-        self.assertTrue(e1 - X.SLICE_OVERLAP_MIN - X.SLICE_CUT_SEARCH <= plan[2][0] < 240000)
+        self.assertEqual([(a, e) for a, e, _s, _p in plan], [(0, e0), (a1, e1), (plan[2][0], 240000)])
+        self.assertTrue(e1 - overlap - X.SLICE_CUT_SEARCH <= plan[2][0] < 230000)
         for pw, at in zip(pws, places):
             self.assertEqual(t[at:at + len(pw)], pw)
         self.assertTrue(places[0] + 30 < a1)                    # the first slice's alone
@@ -724,11 +731,11 @@ class TestCurlPasswords(Staging, unittest.TestCase):
         self.assert_nothing_staged()
 
     def test_in_a_sliced_item_a_later_value_hides_no_password(self):
-        """A 260 KB item staged as three slices, with a password before a later placeholder or plain value across the
+        """A 240 KB item staged as three slices, with a password before a later placeholder or plain value across the
         first slice's end, across byte 125,000 and across the second slice's end, and a -u value given to another tool
         with no curl word within 2,000 bytes: each password comes back redacted, counted once, the later values kept;
         gitleaks' defaults alone store every one of them."""
-        base = word_lines(260000)
+        base = word_lines(240000)
         (_a0, e0, _s, _p), (a1, e1, _s, _p), _last = X._slice_plan(base)
         pws = []
         t = base
@@ -739,10 +746,10 @@ class TestCurlPasswords(Staging, unittest.TestCase):
             t = put(t, at - len(pre), pre + pw + tail + "\n")
             pws.append(pw)
         pw = "Q" + rnd(20)
-        t = put(t, 250000, "\ndocker run -u svc:%s image\n" % pw)
+        t = put(t, 235000, "\ndocker run -u svc:%s image\n" % pw)
         pws.append(pw)
-        self.assertEqual(len(t), 260000)
-        self.assertNotIn("curl", t[250000 - 2000:250100])
+        self.assertEqual(len(t), 240000)
+        self.assertNotIn("curl", t[235000 - 2000:235100])
         plan = X._slice_plan(t)
         self.assertEqual([(a, e) for a, e, _s, _p in plan][:2], [(0, e0), (a1, e1)])
         self.assertEqual(len(plan), 3)

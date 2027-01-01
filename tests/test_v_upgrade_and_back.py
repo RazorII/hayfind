@@ -78,7 +78,8 @@ class TestTheHarness(unittest.TestCase):
         sys.stderr.write("\n" + out.getvalue())
         self.assertEqual(rc, 1 if H.waiting() or H.going_back_lines() is None else 0)
         if os.environ.get(H.STRICT_VAR) == "1":
-            self.assertEqual(rc, 0, "steps still wait, or README.md doesn't say how to go back:\n" + out.getvalue())
+            self.assertEqual(rc, 0, "steps still wait, or docs/upgrading.md doesn't say how to go back:\n"
+                             + out.getvalue())
 
     def test_the_removal_counts_as_built_wherever_its_clean_up_stands(self):
         d = self.tree()
@@ -93,14 +94,14 @@ class TestTheHarness(unittest.TestCase):
         part = "# hayfind\n\n%s\n\nText.\n\n```\n%s\n```\n\n## Next\n"
         self.assertIsNone(H.going_back_lines(d, readme))                             # the harness's own commands
         (d / "profile_store.py").write_text("")
-        good = part % (H.GOING_BACK, "\n".join((cp, H.UV_LINE, H.SETUP_LINE)))
+        good = part % (H.GOING_BACK, "\n".join((cp, H.UV_LINE, H.SETUP_LINE, H.DELETES_LINE)))
         for text in ("# hayfind\n", good.replace("Going back", "Return"), part % (H.GOING_BACK, cp),
-                     good.replace("```", "")):
+                     good.replace("```", ""), good.replace("\n" + H.DELETES_LINE, "")):
             readme.write_text(text)
             with self.assertRaises(H.StepFailed):
                 H.going_back_lines(d, readme)
         readme.write_text(good)
-        self.assertEqual(H.going_back_lines(d, readme), [cp, H.UV_LINE, H.SETUP_LINE])
+        self.assertEqual(H.going_back_lines(d, readme), [cp, H.UV_LINE, H.SETUP_LINE, H.DELETES_LINE])
 
     def test_an_answer_of_the_other_version_fails_whoever_gave_it(self):
         """Two versions made of this tree, one of them with a line more: an answer of the wrong server, job or program

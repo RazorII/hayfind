@@ -24,7 +24,7 @@ finished run. An unchanged list isn't written to.
 
 What goes is overwritten in the index's file at once (_overwrite, _drop), and the next clean-up only has to empty the
 log file. The list is an extra: when it can't be read, it's made anew and filled again from the disk, and no run, no
-removal and no search ends for it (_broken, _anew). The stdlib only."""
+removal and no search ends for it (_broken, _anew, _taken_out). The stdlib only."""
 from __future__ import annotations
 
 import errno
@@ -64,16 +64,37 @@ TYPES = {
     "presentation": ("presentation slides", "pptx ppt key odp"),
     "document": ("document", "pdf doc docx rtf rtfd odt pages txt md markdown html htm epub"),
     "email": ("email mail", "eml emlx msg mbox")}
+# The words that ask for a type in Norwegian (Bokmal and Nynorsk) and German. search() looks them up as the type, so the
+# list needs no word of them. Words that often mean something else aren't here: opptak and film, for two.
+_ASKED_AS = {
+    "image": "bilde bildet bilder bildene bilda bilete biletet bileta foto fotoet fotoer fotoene fotoa fotografi "
+             "fotografiet fotografier fotografiene fotografia skjermbilde skjermbildet skjermbilder skjermbildene "
+             "skjermbilete skjermdump skjermdumper skjermskudd bild bildern fotos fotografie fotografien "
+             "bildschirmfoto bildschirmfotos",
+    "video": "videoen videoer videoene videoar videoane videoklipp videosnutt filmklipp filmsnutt skjermopptak skjermopptaket "
+             "videoopptak videoopptaket innspilling innspillingen innspillinger innspeling innspelinga innspelingar "
+             "videos videoaufnahme videoaufnahmen bildschirmaufnahme bildschirmaufnahmen",
+    "audio": "innspilling innspillingen innspillinger innspeling innspelinga innspelingar lydopptak lydopptaket lydfil "
+             "lydfilen lydfila lydfiler lydfilar lydklipp taleopptak talememo talemelding lydmelding lydnotat diktat "
+             "tonaufnahme tonaufnahmen sprachaufnahme sprachaufnahmen sprachmemo sprachmemos sprachnachricht "
+             "sprachnachrichten"}
+_ASKED = {}                                # {word: its types}
+for _t, _w in _ASKED_AS.items():
+    for _word in _w.split():
+        _ASKED[_word] = _ASKED.get(_word, ()) + (_t,)
+# ... and those that a longer word may end with, "video" too: feriebilder, Urlaubsbild, bryllupsvideo
+_ENDS = re.compile(r"(\w{4,}?)s?(bild|bilder|bildern|bilde|bildet|bildene|bileta?|fotos?|fotoer|videos?|videoer|videoar)\Z")
 _TYPE_OF = {"." + e: t for t, (_words, ends) in TYPES.items() for e in ends.split()}
 
 CLEAN, WITHHELD, KEY_ONLY = 0, 1, 2        # names.withheld
 ASKED = "names_asked"                      # meta: the rules every entry was asked about under (_step)
 SETTLED = "names_settled"                  # meta: all that says which files documents mention, as it was (_Settled)
 JUDGED = "names_judged"                    # meta: what the entries without a path were listed under (_judged)
+SCAN_AGAIN = "names_scan_again"            # meta: the id up to which today's scanner has read the entries (scan_again)
 MOST_ASKED = 2000                          # entries one search asks about
 MOST_RANKED = 5000                         # entries one search ranks, of those that fit in any way and by the name
 MOST_WORDS = 64                            # different words of a search; one with more is a text, not a name
-WRITE_BATCH = 20000                        # names scanned in one gitleaks start and written in one transaction
+WRITE_BATCH = 20000                        # names scanned in one start of the scanner and written in one transaction
 MOST_NAME = 255                            # characters in a file's name, on any volume a Mac writes
 SCAN_BYTES = 50000                         # names read together as one item of the scan, well under a slice
 _APART = "\n" * 9                          # between them, more than a rule spans from a keyword to its value
@@ -219,14 +240,14 @@ class Gather(object):
                 self.spelled[path] = forms
 
     def evicted(self, path, p, st):
-        """A file a reader takes, only in iCloud, of which the index has no document. `p` is where it lies: in a package
-        it's a part of that entry."""
+        """A file or a package a reader takes, only in iCloud or not read for now, of which the index has no document.
+        `p` is where it lies: in a package it's a part of that entry."""
         up = os.path.dirname(p)
         whole = self._whole.get(up)
         if whole is None:
             whole = self._whole[up] = self.within(C.nfc(os.path.realpath(up)))
         if not whole:
-            self(lambda: (path,), st, False)
+            self(lambda: (path,), st, stat.S_ISDIR(st.st_mode))
 
     def _day(self, ts):
         hour = int(ts // 900)                            # no zone's day begins off a quarter of an hour
@@ -240,7 +261,54 @@ class Gather(object):
 
 def _there(db):
     return db.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('names', 'names_fts')"
-                      ).fetchone()[0] == 2
+                      ).fetchone()[0] == 2 and not given_up(db)
+
+
+def given_up(db):
+    """Whether this connection goes on as if there were no list (_give_up)."""
+    return bool(db.execute("SELECT 1 FROM sqlite_temp_master WHERE name='names_given_up'").fetchone())
+
+
+def _give_up(db):
+    """For a list that can't even be emptied. After an error of a damaged page, met while reading or writing, SQLite
+    keeps nothing of a transaction, also not with a savepoint: from here on this connection doesn't ask the list."""
+    db.execute("CREATE TEMP TABLE IF NOT EXISTS names_given_up(x)")
+    db.commit()
+
+
+def mended(db, why):
+    """After the error `why` ended a transaction that also uses the list: whether the list was at fault, and the caller
+    can do all of it again. The list was made anew then, or this connection goes on without it (given_up). Commits."""
+    if db.in_transaction:
+        db.rollback()
+    return _broken(why) and _there(db) and not _sound(db)
+
+
+def _sound(db):
+    """Whether the list can be read all through. One that can't is made anew, or given up. Commits."""
+    try:
+        _check(db, True)
+        return True
+    except sqlite3.Error as e:
+        if not _broken(e):
+            raise
+        _anew(db, e)
+        return False
+
+
+def usable(db):
+    """False when the list is damaged and can't be made anew. Commits."""
+    if _there(db):
+        _sound(db)
+    return not given_up(db)
+
+
+def any_listed(db):
+    """Whether the list holds a file. A list that can't be read, or that this connection gave up, may."""
+    try:
+        return given_up(db) or _there(db) and db.execute("SELECT 1 FROM names LIMIT 1").fetchone() is not None
+    except sqlite3.DatabaseError:
+        return True
 
 
 _BROKEN = re.compile(r"no such (table|column)|constructor failed|logic error|invalid fts5|malformed|corrupt", re.I)
@@ -283,18 +351,52 @@ def _empty(db):
         db.execute(schema.EXTRA[t])
 
 
+SQLITE3 = "/usr/bin/sqlite3"
+
+
+def _taken_out(db):
+    """Takes out a word index that SQLite can't even open, which it then doesn't drop either (macOS 15's with lost words,
+    a newer one with spoiled settings). The five tables it keeps its words in get what those of an empty one hold, and
+    then it opens and goes. macOS's SQLite lets nobody write to them unless a connection asks for it: Python's can't,
+    its `sqlite3` program can. Outside a transaction."""
+    from hayfind import schema
+    path = db.execute("PRAGMA database_list").fetchone()[2]
+    parts = ("data", "idx", "content", "docsize", "config")
+    work = [schema.EXTRA["names_fts"].replace(" names_fts ", " names_fts_new ", 1)]
+    work += ["CREATE TABLE IF NOT EXISTS names_fts_%s AS SELECT * FROM names_fts_new_%s WHERE 0" % (t, t) for t in parts]
+    work += ["DELETE FROM names_fts_%s; INSERT INTO names_fts_%s SELECT * FROM names_fts_new_%s" % (t, t, t) for t in parts]
+    work += ["DROP TABLE names_fts_new", "DROP TABLE names_fts"]
+    argv = [SQLITE3, "-init", "/dev/null", "-batch", "-bail", path, ".timeout 30000", ".dbconfig defensive off",
+            "PRAGMA secure_delete=ON", "BEGIN IMMEDIATE; %s; COMMIT;" % "; ".join(work)]
+    why = C.start_test(argv, {}, 300)
+    if why is not None:
+        C.log_event("names-unreadable", error="sqlite3: " + why)
+
+
 def _anew(db, why):
     """The list can't be read (the error `why`): it's emptied, and the next run of the files reader fills it from the
-    disk. False when even that can't be done, and then the list counts as empty. Commits."""
+    disk. False when even that can't be done, and then the list counts as empty, for this connection as gone. Commits."""
     from hayfind import removal
     if db.in_transaction:
         db.rollback()
     _overwrite(db)
     db.execute("BEGIN IMMEDIATE")
     done = _emptied(db, why)
+    if not done:
+        db.rollback()
+        _taken_out(db)
+        db.execute("BEGIN IMMEDIATE")
+        done = _emptied(db, why)
     if done:
         C.meta_set(db, removal.DUE, "full")              # what it held may lie in pages nothing leads to any more
-    db.commit()
+    try:
+        db.commit()
+    except sqlite3.Error as e:
+        if done or not _broken(e):
+            raise
+        db.rollback()                                    # a page of it is damaged: nothing of it could be changed
+    if not done:
+        _give_up(db)
     return done
 
 
@@ -434,6 +536,46 @@ def _cleaned(paths, staging):
                 continue
         out[p] = ("", "", KEY_ONLY)
     return out
+
+
+def scan_again(db, staging, stop):
+    """After another scanner came (collect._other_scanner): every entry with a path goes through it, WRITE_BATCH at a
+    time in the order of their ids. The meta row keeps the last id, so a run that ends (`stop()`) goes on there in the
+    next. One with a finding is kept as _step keeps a new one. Where the scan can't finish, the rest waits for the next
+    run."""
+    from hayfind import redact as X
+    try:
+        while C.meta_get(db, SCAN_AGAIN) is not None and _there(db) and not stop():
+            at = C.meta_get(db, SCAN_AGAIN)
+            rows = [Row._make(r) for r in db.execute(
+                "SELECT %s FROM names n WHERE n.withheld=? AND n.name_id>? ORDER BY n.name_id LIMIT ?" % _COLS,
+                (CLEAN, int(at) if at.isdigit() else 0, WRITE_BATCH))]
+            clean = _cleaned([_told(r) for r in rows], staging) if rows else {}
+            _overwrite(db)
+            db.execute("BEGIN IMMEDIATE")
+            # those not forgotten since
+            found = [r for r in rows if clean[_told(r)][2] and db.execute(
+                "SELECT 1 FROM names WHERE name_id=? AND key=?", (r.name_id, r.key)).fetchone()]
+            _drop(db, [r.name_id for r in found])
+            new = {}
+            for r in found:
+                folder, name, withheld = clean[_told(r)]
+                size, date = (r.size, r.date) if withheld != KEY_ONLY else (None, None)
+                key = key_of(_told(r), True)
+                if not db.execute("SELECT 1 FROM names WHERE key=?", (key,)).fetchone():
+                    new[key] = (key, folder, name, Entry(r.kind, size, date, r.evicted), withheld)
+            _add(db, list(new.values()))
+            if rows:
+                C.meta_set(db, SCAN_AGAIN, str(rows[-1].name_id))
+            else:
+                db.execute("DELETE FROM meta WHERE key=?", (SCAN_AGAIN,))
+            db.commit()
+    except X.SecretScanError:
+        C.log_event("secret-scan-left", names=True)
+    except sqlite3.Error as e:
+        if not _broken(e):
+            raise
+        _anew(db, e)
 
 # ---------------------------------------------------------------- what may not be listed
 
@@ -744,8 +886,9 @@ def forget(db, path=None, key=None):
         if not _broken(e):
             raise
         from hayfind import removal
-        if _emptied(db, e):
-            C.meta_set(db, removal.DUE, "full")
+        if not _emptied(db, e):
+            raise                                        # the caller asks mended()
+        C.meta_set(db, removal.DUE, "full")
         return 0
 
 
@@ -908,6 +1051,17 @@ def by_id(db, ref):
     return Row._make(r) if r is not None else None
 
 
+def _wanted(term, begins=False):
+    """What one word of a search asks the list for, in FTS5's language: the word itself, or its beginning (`begins`);
+    for a word that asks for a type (_ASKED), also the files of that type; and for a longer one that ends with such a
+    word, those of them that hold a word beginning as it does."""
+    ors, word = ['"%s"%s' % (term, "*" if begins else "")], term.lower()
+    m = None if word in _ASKED else _ENDS.match(word)
+    for t in _ASKED.get(word, ()) if m is None else _ASKED.get(m.group(2), ("video",)):
+        ors.append("{type}: %s" % t if m is None else '("%s"* AND {type}: %s)' % (m.group(1), t))
+    return ors[0] if len(ors) == 1 else "(%s)" % " OR ".join(ors)
+
+
 def _like(name):
     """A LIKE pattern (ESCAPE '\\') for `name` in any letter case. LIKE folds the ASCII letters only, so any other
     character stands for whatever single one is there: the caller compares again."""
@@ -953,7 +1107,7 @@ def search(db, words, paths=(), after=None, before=None, limit=3, profile=None, 
     terms = list({t.lower(): t for t in reversed(terms)}.values())[::-1]
     if not terms or len(terms) > MOST_WORDS or not listed.on or not _there(db):
         return []
-    match = " ".join('"%s"' % t for t in terms) + ("*" if len(terms[-1]) > 2 else "")
+    match = " AND ".join(_wanted(t, t is terms[-1] and len(t) > 2) for t in terms)
     sql, args = [], []
     if paths:
         ors = []

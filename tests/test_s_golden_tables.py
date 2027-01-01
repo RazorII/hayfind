@@ -68,7 +68,8 @@ SCHEDULER_JOB_KEYS = ("mode", "reason", "deferred_user", "stopped")
 # names gained, lost and couldn't store.
 COLLECT_KEYS_ADDED = ("forgotten_skipped", "roots_unreachable", "roots_denied", "roots_refused", "cant_tell",
                       "docs_kept_left_out", "docs_removed", "pages_removed", "docs_refused", "chats_kept_left_out",
-                      "clean_up_due", "names_added", "names_removed", "names_withheld")
+                      "clean_up_due", "names_added", "names_removed", "names_withheld",
+                      "truncated", "put_aside", "left", "not_looked")
 TAILS = {"job": SCHEDULER_JOB_KEYS, "collect": COLLECT_KEYS_ADDED}
 
 

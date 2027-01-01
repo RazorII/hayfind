@@ -280,6 +280,7 @@ SCHEMA = {
                                    "whose target lies under one is not read"),
     "exclude.patterns": Field("list", default=[], doc="file name patterns left out in every folder (beside "
                                                       "locations only)"),
+    "archives": Field("bool", default=True, doc="whether hayfind looks into archives (locations.archives_on)"),
     "tags": Field("object", default=_d("tags")),
     "tags.marker_file": Field("str|null", check=_v_nonempty, default=None),
     "tags.depth": Field("int", check=_v_range(0, 8), default=1),

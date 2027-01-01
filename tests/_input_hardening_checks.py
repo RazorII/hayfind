@@ -24,7 +24,6 @@ import atexit
 import collections
 import contextlib
 import io
-import itertools
 import json
 import os
 import shutil
@@ -60,7 +59,9 @@ from hayfind import client                 # noqa: E402
 from hayfind import common as C            # noqa: E402
 from hayfind import fetch as L             # noqa: E402
 from hayfind import guard as G             # noqa: E402
+from hayfind.readers import child, fetched, markup, page as page_reader  # noqa: E402
 from hayfind.readers import files as F     # noqa: E402
+import _reader_process as RP               # noqa: E402
 
 ESC, BEL, CSI8, OSC8 = chr(27), chr(7), chr(0x9b), chr(0x9d)
 TAB = chr(9)
@@ -87,12 +88,6 @@ def case_insensitive(folder):
         os.unlink(probe)
 
 
-def counting_clock():
-    """A clock that moves one second each time it is read."""
-    c = itertools.count()
-    return lambda: float(next(c))
-
-
 def no_controls(test, text):
     bad = sorted({"%02x" % ord(ch) for ch in text if ch in CONTROLS})
     test.assertEqual(bad, [], "control characters reached the text output")
@@ -114,48 +109,50 @@ class HtmlTimeLimitChecks(object):
         return "<html><head><title>Plain page</title></head><body>%s</body></html>" % "".join(
             "<p>paragraph %d</p>" % i for i in range(n))
 
+    def converted(self, page, limit):
+        path = os.path.join(self.dir, "a.html")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(page)
+        with mock.patch.object(markup, "HTML_SECONDS", limit):
+            t = time.process_time()
+            got = page_reader.text(path)
+        return got, time.process_time() - t
+
     def test_the_files_converter_stops_at_its_limit(self):
-        with mock.patch.object(F, "_mono", counting_clock(), create=True), \
-                mock.patch.object(F, "HTML_SECONDS", 5, create=True):
-            with self.assertRaises(TimeoutError):
-                F.html_text(self.page(20))
-        with mock.patch.object(F, "_mono", counting_clock(), create=True), \
-                mock.patch.object(F, "HTML_SECONDS", 50, create=True):
-            text, title = F.html_text(self.page(3))
-        self.assertEqual((text.split(), title), (["paragraph", "0", "paragraph", "1", "paragraph", "2"], "Plain page"))
+        got, took = self.converted(self.page(200_000), 0.05)
+        self.assertEqual(got, child.Text(late=True))
+        self.assertLess(took, 2)
+        got, _ = self.converted(self.page(3), 10)
+        self.assertEqual((got.text.split(), got.title, got.late),
+                         (["paragraph", "0", "paragraph", "1", "paragraph", "2"], "Plain page", False))
 
     def test_crafted_html_is_cut_in_time_by_the_files_converter(self):
-        with mock.patch.object(F, "HTML_SECONDS", 2, create=True):
-            t = time.monotonic()
-            with contextlib.suppress(TimeoutError):
-                F.html_text(CRAFTED)
-            took = time.monotonic() - t
+        _, took = self.converted(CRAFTED, 2)
         self.assertLess(took, 8, "the HTML conversion ran %.1f s past a 2 s limit" % took)
 
-    def read(self, name, data, limit=5):
+    def read(self, name, data, limit=0.05):
+        """The Doc of a file, whose reader's process has `limit` seconds for HTML."""
         path = os.path.join(self.dir, name)
         with open(path, "wb") as fh:
             fh.write(data)
         ctx = C.ScanCtx(full=True, known={}, stats=collections.Counter(), staging=Path(self.dir) / "staging")
-        with mock.patch.object(F, "_mono", counting_clock(), create=True), \
-                mock.patch.object(F, "HTML_SECONDS", limit, create=True):
-            doc = F.read_doc(path, name, os.stat(path), ctx)
-        return doc, ctx
+        RP.short_html(self, limit)
+        return F.read_doc(path, name, os.stat(path), ctx), ctx
 
     def test_an_html_file_past_the_limit_is_stored_header_only(self):
-        doc, ctx = self.read("long page.html", self.page(30).encode())
+        doc, ctx = self.read("long page.html", self.page(60_000).encode())
         self.assertEqual([c.text for c in doc.chunks], ["File: long page.html"])
         self.assertEqual(doc.title, "long page.html")
         self.assertEqual(ctx.stats["errors"], 1)
         self.assertEqual([(e["kind"], e["path"]) for e in self.events], [("convert-failed", "long page.html")])
-        doc, ctx = self.read("short page.html", self.page(1).encode(), limit=50)
+        doc, ctx = self.read("short page.html", self.page(1).encode(), limit=10)
         self.assertIn("paragraph 0", doc.chunks[0].text)
         self.assertEqual((ctx.stats["errors"], self.events[1:]), (0, []))
 
     def test_an_email_whose_html_body_is_past_the_limit_keeps_its_headers(self):
         mail = ("From: Alex <alex@example.org>\r\nTo: Sam <sam@example.org>\r\nSubject: Long letter\r\n"
                 "Date: Mon, 02 Nov 2026 09:00:00 +0000\r\nMIME-Version: 1.0\r\n"
-                "Content-Type: text/html; charset=utf-8\r\n\r\n" + self.page(30) + "\r\n").encode()
+                "Content-Type: text/html; charset=utf-8\r\n\r\n" + self.page(60_000) + "\r\n").encode()
         doc, ctx = self.read("letter.eml", mail)
         self.assertEqual([c.text for c in doc.chunks],
                          ["File: letter.eml › Long letter\nFrom: Alex <alex@example.org>\nTo: Sam <sam@example.org>\n"
@@ -166,40 +163,46 @@ class HtmlTimeLimitChecks(object):
                           "eml_subject": "Long letter"})
         self.assertEqual(ctx.stats["errors"], 1)
         self.assertEqual([(e["kind"], e["path"]) for e in self.events], [("convert-failed", "letter.eml")])
-        doc, ctx = self.read("short letter.eml", mail.replace(self.page(30).encode(), self.page(1).encode()),
-                             limit=50)
+        doc, ctx = self.read("short letter.eml", mail.replace(self.page(60_000).encode(), self.page(1).encode()),
+                             limit=10)
         self.assertIn("paragraph 0", doc.chunks[0].text)
         self.assertEqual((ctx.stats["errors"], self.events[1:]), (0, []))
 
+    def fetched(self, page, limit):
+        path = os.path.join(self.dir, "a.page")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(page)
+        with mock.patch.object(fetched, "HTML_SECONDS", limit):
+            t = time.process_time()
+            got = fetched.text(path, "text/html; charset=utf-8")
+        return got, time.process_time() - t
+
     def test_the_fetcher_converter_stops_at_its_limit(self):
-        with mock.patch.object(L, "_mono", counting_clock()), mock.patch.object(L, "HTML_SECONDS", 5, create=True):
-            with self.assertRaises(TimeoutError):
-                L.html_to_text(self.page(20))
-        with mock.patch.object(L, "_mono", counting_clock()), mock.patch.object(L, "HTML_SECONDS", 50, create=True):
-            title, body = L.html_to_text(self.page(3))
-        self.assertEqual((title, body), ("Plain page", "paragraph 0\n\nparagraph 1\n\nparagraph 2"))
+        got, took = self.fetched(self.page(200_000), 0.05)
+        self.assertEqual(got, child.Text(late=True))
+        self.assertLess(took, 2)
+        got, _ = self.fetched(self.page(3), 10)
+        self.assertEqual((got.title, got.text, got.late),
+                         ("Plain page", "paragraph 0\n\nparagraph 1\n\nparagraph 2", False))
 
     def test_crafted_html_is_cut_in_time_by_the_fetcher_converter(self):
-        with mock.patch.object(L, "HTML_SECONDS", 2, create=True):
-            t = time.monotonic()
-            with contextlib.suppress(TimeoutError):
-                L.html_to_text(CRAFTED)
-            took = time.monotonic() - t
+        _, took = self.fetched(CRAFTED, 2)
         self.assertLess(took, 8, "the page's HTML conversion ran %.1f s past a 2 s limit" % took)
 
     def test_a_page_the_parser_gives_up_on_keeps_what_was_read(self):
         page = "<p>kept words</p><![foo[ bar ]]>"     # 3.9.6's parser raises on this marked section
-        self.assertEqual(L.html_to_text(page)[1], "kept words")
-        self.assertEqual(F.html_text(page)[0], "kept words")
+        self.assertEqual(fetched.html_to_text(page)[1], "kept words")
+        self.assertEqual(self.converted(page, 10)[0].text, "kept words")
 
     def test_a_page_past_the_limit_is_an_error_that_timed_out(self):
         net = RecordingCurl(200, b"<html><body><p>words</p></body></html>")
-
-        def too_slow(html):
-            raise TimeoutError("timed out after 10 seconds")
+        pages = Path(self.dir) / "pages"
+        run = SimpleNamespace(budget=RUN.budget, cut_by_deadline=RUN.cut_by_deadline, run_id="1",
+                              incoming=pages / ".incoming" / "1")
         with mock.patch.object(L, "RUNNER", net), mock.patch.object(L, "_resolve", public), \
-                mock.patch.object(L, "html_to_text", too_slow):
-            res = L.plain_get(RUN, "https://example.org/a")
+                mock.patch.object(C, "P", SimpleNamespace(pages=pages)), \
+                mock.patch.object(L.RUN, "text", lambda *a: child.Text(late=True)):
+            res = L.plain_get(run, "https://example.org/a")
         self.assertEqual((res["status"], res["message"]), ("ERROR", "timed out"))
 
 # ====================================================================== curl's argv

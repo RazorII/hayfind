@@ -989,6 +989,14 @@ for _m, _n in ((F, "overview_data"), (F, "facts_data"), (F, "why_data"), (plan, 
             with self.subTest(start=line[:9]):
                 self.assertEqual(self.serve(line), [V.NOT_READ, V.PONG])
 
+    def test_a_long_line_takes_little_memory_and_ends_alone(self):
+        import _mcp_checks as V
+        from hayfind import cmd_mcp_setup as M
+        got, most = V.piped(V.long_line(20), M.SetupServer(log=False, err=io.StringIO()),
+                            lambda inp, srv: M._Lines(inp, srv, None))
+        self.assertEqual(got, [V.NOT_READ, V.PONG])
+        self.assertLess(most, 6000000)
+
     def test_no_depth_lets_a_name_through_that_stands_twice(self):
         """Where strict() stood deeper than serve()'s own reading, only the second could read a line of some depth."""
         import _mcp_checks as V

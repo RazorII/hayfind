@@ -112,8 +112,10 @@ DEGREE = chr(0xB0)       # the one character beyond ASCII a file or the page may
 @needs_script
 class TestTheRepositorysFiles(unittest.TestCase):
     def files(self):
+        """The run files: all but the releases' history and its chart, which tests/test_s_bench_history.py checks."""
         top = ROOT / "docs" / "benchmarks"
-        return sorted(p for p in top.rglob("*") if p.is_file()) if top.is_dir() else []
+        return sorted(p for p in top.rglob("*") if p.is_file() and not (p.parent == top and p.name in BR.HISTORY)) \
+            if top.is_dir() else []
 
     def test_the_page_shows_what_the_files_hold(self):
         old, new = BR.page_text(str(ROOT))
@@ -133,6 +135,9 @@ class TestTheRepositorysFiles(unittest.TestCase):
         top = ROOT / "docs" / "benchmarks"
         self.assertTrue(top.is_dir())
         for p in sorted(top.iterdir()):
+            if p.name in BR.HISTORY:
+                self.assertTrue(p.is_file() and not p.is_symlink(), p.name)
+                continue
             self.assertTrue(p.is_dir() and not p.is_symlink() and p.name in BR.BENCHMARKS, p.name)
         self.assertFalse((top / "scifact-2026-11.json").exists())
         got = BR.accepted(str(ROOT))
@@ -168,6 +173,9 @@ class TestTheRepositorysFiles(unittest.TestCase):
     def test_the_files_and_the_page_are_ascii(self):
         for p in self.files() + [ROOT / "docs" / "benchmarks.md"]:
             text = p.read_bytes().decode("utf-8")
+            if p.name == "benchmarks.md":                # but for the table scripts/bench_history.py writes: its arrows
+                before, table = text.split("<!-- bench-history:start -->")
+                text = before + table.split("<!-- bench-history:end -->")[1]
             self.assertEqual([c for c in text if (ord(c) > 126 and c != DEGREE) or (ord(c) < 32 and c != "\n")], [],
                              p.name)
 
@@ -1059,7 +1067,8 @@ class TestPage(Repo):
         part = text[text.index(BR.BEGIN):text.index(BR.END) + len(BR.END)]
         self.assertEqual(part, "\n".join([
             BR.BEGIN, "", "### SciFact", "",
-            "Each row is one search mode of one run. Index time is the first build's collect and embed."]
+            "Each row is one search mode of one run. Index time is the first build's collect and embed. Search "
+            "times up to hayfind 0.1.7 are rounded up, as Across releases says."]
             + block("scifact", ["f2llm-v2-0.6b (tier 1)"], "1", ["0.700"]) + ["",
             BR.SCIFACT_HEAD[0], BR.SCIFACT_HEAD[1],
             "| [2026-12-10](benchmarks/scifact/2026-12-10-mac14-2-1.json) | Apple M2, 16 GB, Mac14,2 | 26.6 | 0.1.4 | "
@@ -1143,6 +1152,15 @@ class TestPage(Repo):
         got = self.run_br("page")
         self.assertEqual((got[0], got[2]), (1, "failed: docs/benchmarks/notes.txt isn't a benchmark's file\n"))
         (top / "notes.txt").unlink()
+        # The releases' history and its chart (scripts/bench_history.py) lie there too, as files and nothing else.
+        for name in ("history.json", "history.svg"):
+            (top / name).write_text("x\n", encoding="utf-8")
+            self.assertEqual(self.run_br("page")[0], 0, name)
+            (top / name).unlink()
+            (top / name).mkdir()
+            got = self.run_br("page")
+            self.assertEqual((got[0], got[2]), (1, "failed: docs/benchmarks/%s isn't a benchmark's file\n" % name))
+            (top / name).rmdir()
         env = json.loads(path.read_text(encoding="utf-8"))
         for change in ({"credit": "[a](https://example.com)"}, {"source": "issue"}, {"benchmark": "scifact"},
                        {"result_version": 9}):
@@ -1202,7 +1220,8 @@ class TestVersionTwo(Repo):
         self.assertEqual(part, "\n".join([
             BR.BEGIN, "", "### SciFact"] + block("scifact", ["f2llm-v2-0.6b (tier 1)"], "1", ["0.700"]) + [
             "", "#### Version 2", "",
-            "Each row is one search mode of one run. Index time is the first build's collect and embed. The fused rows "
+            "Each row is one search mode of one run. Index time is the first build's collect and embed. Search "
+            "times up to hayfind 0.1.7 are rounded up, as Across releases says. The fused rows "
             "fuse the fast and exact lists, as Fused with exact search says; hayfind's searches don't fuse.", "",
             "| Date | Mac | macOS | hayfind | Models | Mode | nDCG@10 | Recall@10 | MRR@10 | Index time | First search "
             "(loads the model) | Later searches (median) | From |",
@@ -2208,7 +2227,8 @@ class TestTheReaders(unittest.TestCase):
         self.assertEqual(BR.BELEBELE_HEAD_2[0], BR.BELEBELE_HEAD[0].replace(
             "| From |", "| Fused MRR | Fused Recall@1 | Fused Recall@5 | From |"))
         self.assertEqual(BR.BENCHMARKS["scifact"]["tables"][2], (
-            ["Each row is one search mode of one run. Index time is the first build's collect and embed. The fused "
+            ["Each row is one search mode of one run. Index time is the first build's collect and embed. Search "
+             "times up to hayfind 0.1.7 are rounded up, as Across releases says. The fused "
              "rows fuse the fast and exact lists, as Fused with exact search says; hayfind's searches don't fuse."],
             BR.SCIFACT_HEAD_2))
         self.assertEqual(BR.BENCHMARKS["belebele"]["tables"][2], (
@@ -2216,7 +2236,8 @@ class TestTheReaders(unittest.TestCase):
              "first, the passages in the second. The fused columns are measured, not shipped (Fused with exact "
              "search)."], BR.BELEBELE_HEAD_2))
         self.assertEqual(BR.BENCHMARKS["scifact"]["tables"][1][0], [
-            "Each row is one search mode of one run. Index time is the first build's collect and embed."])
+            "Each row is one search mode of one run. Index time is the first build's collect and embed. Search "
+            "times up to hayfind 0.1.7 are rounded up, as Across releases says."])
         self.assertEqual(BR.BENCHMARKS["belebele"]["tables"][1][0], [
             "Each row is one model, or a model and its reranker, on one pair of languages: the questions in the "
             "first, the passages in the second."])

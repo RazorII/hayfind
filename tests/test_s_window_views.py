@@ -58,7 +58,9 @@ from hayfind.readers import convo as V     # noqa: E402
 from hayfind.readers import files as F     # noqa: E402
 from hayfind.readers import pages as P     # noqa: E402
 
-REAL = X.GITLEAKS                          # what the package runs, resolved before any test patches it
+import _scanners as SC                     # noqa: E402
+
+REAL = SC.SCANNER.path                     # what the package runs, resolved before any test patches it
 HAVE_GITLEAKS = os.path.isabs(REAL) and os.path.isfile(REAL) and os.access(REAL, os.X_OK)
 DATE = "2026-10-01"
 WORDS = ("garden", "compost", "river", "lamp", "window", "orange", "table", "kettle", "bridge", "pencil", "cloud",
@@ -312,7 +314,8 @@ class TestCardNumbersAcrossCuts(Staging, unittest.TestCase):
         and has no word near it."""
         number = card_number()
         header = base64.urlsafe_b64encode(b'{"alg":"RS256","typ":"JWT"}').decode("ascii").rstrip("=")
-        token = header + ".ey" + rnd(24, string.ascii_letters) + "." + rnd(24, string.ascii_letters)
+        letters = re.sub("[aeAE]", "", string.ascii_letters)     # so no card word comes up by chance
+        token = header + ".ey" + rnd(24, letters) + "." + rnd(24, letters)
         doc = placed(note_doc, "token-then-number", "paid by card " + token + " ", number, STEP + 85)
         body = window_body(doc)
         self.assertEqual(X.redact_cards(body, ())[1], 0)

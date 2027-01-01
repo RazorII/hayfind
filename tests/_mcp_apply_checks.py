@@ -389,7 +389,7 @@ class ApplyChecks(Base):
             for x in ("Helpers/osaurus", "MacOS/osaurus")])
 
     def test_usage(self):
-        for args, words in (((), "--model ID"), (("--model", "", "--apply", "--yes"), "--model ID"),
+        for args, words in ((("--model", "", "--apply", "--yes"), "--model ID"),
                             (("--model", "Ollama/", "--apply", "--yes"), "--model ID"),
                             (("--model", "Local/m", "--yes"), "--yes")):
             with self.subTest(args=args):
@@ -397,6 +397,44 @@ class ApplyChecks(Base):
                 self.assertEqual((rc, out), (2, b""))
                 self.assertIn(words, err)
         self.assertEqual(self.calls(), [])
+
+    def test_the_preview(self):
+        """Without --model and --apply: exactly the document --apply hands over, and nothing changes."""
+        said = ("hayfind: `hayfind mcp connect osaurus --apply` would hand this to Osaurus, for an agent that runs %s. "
+                "Nothing was changed.\n")
+        for how, model, kept in (({}, OWN, False), ({"model": OLLAMA}, OLLAMA, True), ({"model": LARGER}, LARGER, True),
+                                 ({"model": LARGER, "settings": {"enable_thinking": False, "temperature": 0.5},
+                                   "roles": ["Cloud/x", None]}, LARGER, True)):
+            with self.subTest(**how):
+                self.how(**how)
+                with mock.patch.object(MCP, "add_asker") as asker:
+                    rc, out, err = self.connect("osaurus")
+                self.assertEqual((rc, err), (0, (KEPT % model if kept else "") + said % model))
+                self.assertEqual([x for x in self.did() if x not in ("export", "list")], [])
+                asker.assert_not_called()                            # nothing in hayfind's own settings either
+                self.how(**how)
+                self.assertEqual(self.apply(model=None)[0], 0)
+                handed = [c["document"] for c in self.calls() if "document" in c]
+                self.assertEqual(out.decode("utf-8"), handed[-1])        # Ollama alone may go first
+        self.assertEqual(os.listdir(str(self.tmp)), [])
+
+    def test_no_preview_where_it_cant_be_told(self):
+        for how, words in (({"export": "", "export_exit": 1}, "can't tell which model its agent has"),
+                           ({"models": []}, "Osaurus doesn't have the model"),
+                           ({"allowed": "yes"}, "it asks only in Terminal")):
+            with self.subTest(**how):
+                self.how(**how)
+                rc, out, err = self.connect("osaurus")
+                self.assertEqual((rc, out), (1, b""))
+                self.assertIn(words, err)
+                self.assertNotIn("apply", self.did())
+        self.version("1.0.18")
+        self.assertEqual(self.connect("osaurus")[:2], (1, b""))
+        shutil.rmtree(str(self.app))
+        rc, out, err = self.connect("osaurus")
+        self.assertEqual((rc, err), (0, "hayfind: can't find the osaurus command, so this is what a new hayfind agent "
+                                        "would get, with the model %s. Nothing was changed.\n" % OWN))
+        self.assertEqual(out.decode("utf-8"), MCP.osaurus_document(str(self.cmd), OWN))
 
     def test_a_model_in_ollamas_cloud(self):
         """Refused by its name, with --apply and without, before anything else is looked at."""

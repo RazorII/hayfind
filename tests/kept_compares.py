@@ -234,19 +234,14 @@ ACCOUNTED = {
         "self._before = frozenset(before)": "skip-entry-*, skip-name, skip-name-ascii",
         "low = name.lower()": "skip-name-ascii (and the fold itself)",
         "return any(_under_either(q, _without_data_volume(s)) for s in _stores_spellings())": "store-copies",
+        "if _under_either(q, r):": "store-copies",
     },
     FILES_READER: {
         "ext = os.path.splitext(rel)[1].lower()": EXTENSIONS,
-        "if os.path.splitext(d)[1].lower() in exts]": EXTENSIONS,
-        "if _too_big(KIND[os.path.splitext(rel)[1].lower()], st.st_size):": EXTENSIONS,
+        "kind = KIND.get(os.path.splitext(rel)[1].lower())    # asked of every file in every run; no ending is in both":
+            EXTENSIONS,
         'return os.path.splitext(name)[1].lower() in EXTS and not name.startswith("~$")   # no Office lock files':
             EXTENSIONS,
-        "k = KIND[os.path.splitext(it[0])[1].lower()]": EXTENSIONS,
-        "kind = KIND[os.path.splitext(rel)[1].lower()]": EXTENSIONS,
-        "return KIND.get(os.path.splitext(rel)[1].lower())": EXTENSIONS,
-        "copy, now = stage_copy(p, ctx, os.path.splitext(rel)[1].lower(), rules)": EXTENSIONS,
-        'raw = next((v for k, v in msg.raw_items() if k.lower() == name.lower()), "")':
-            "none: a mail header's name, not a file's",
     },
 }
 # How many times an accounted line is there, where that is more than once.

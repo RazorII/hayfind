@@ -25,7 +25,12 @@ the store copies' folder. When the path to the home folder runs through a link (
 _resolve() follows every link, so a path reaches the rules spelled from the real path (_home_spellings). A home
 or a deny-list path that is itself spelled through the data volume is compared without it, as the path asked for is
 (_deny_key). The store copies' folder is found under its real path too when the home, the state folder or stores/
-itself is reached through a link (_stores_spellings), and its owners are found under either spelling alike.
+itself is reached through a link (_stores_spellings), and its owners are found under either spelling alike. What a link
+inside that folder leads to, and a copy under another name of its own (a hard link), count as in it too
+(_stores_inside): the walk leaves them out, and safe_open asks once more about the file it opened. Such a copy is known
+by its inode while the one in the folder has it: once hayfind writes that one anew, as a new file, the other name is a
+file like any other. With more than _FOLDERS_ASKED folders in there, what they hold is looked up once a second, and a
+link or a name made since counts from the next look on.
 A deny-list path that is itself a link, or is reached through one (~/.ssh linked to ~/dotfiles/ssh, or ~/.claude to
 ~/dotfiles/claude), is refused under its real path as well, and so is everything below that (_linked_paths). Its own
 spelling always counts, whatever the lookup finds. What this doesn't find:
@@ -153,6 +158,9 @@ _ELSEWHERE = frozenset(("library", "volumes", "network", "net", "home"))  # fold
 _LINKS_KEPT = 1.0                                       # seconds what _linked_paths found is kept
 _LINKS_SLOW = 5.0                                       # seconds: a look that took longer isn't kept
 _LINKED = None                                          # (kept until, CRED_PATHS, _home_spellings(), paths)
+_INSIDE = None                                          # (stores, kept until, HOME_DIR, its folders, what they hold)
+_FOLDERS_ASKED = 64                                     # folders in stores/ that are asked every time (_stores_inside)
+STORE_COPY = "a store copy of hayfind's (the apple reader only)"
 _SETTLED = 3.0                                          # seconds: a folder changed more recently is listed every time
 
 
@@ -580,6 +588,16 @@ def _meets(name, is_dir):
     return _file_name(name) or (not _safe_ext(name) and _file_part(name))
 
 
+def inside(name, is_dir):
+    """refuse() for one name in an archive's file, a folder's (is_dir) or a file's: the reason, or None. An archive says
+    how each name is written, so it is compared as the names in a listing are; the deny list's paths aren't in one."""
+    if _secret_name(name, is_dir):
+        return SECRET_FOLDER if is_dir else "credential-like file name"
+    if not _meets(name, is_dir):
+        return None
+    return "credential store or browser storage (%s)" % name if is_dir else "credential-like file name"
+
+
 def _clear(p, parts, seen):
     """True when no spelling of any parent folder's name in `p` meets a name rule, so there is none to look up or
     refuse: a fact about the text alone, found once for each folder in `seen` (a walk asks for every file in it)."""
@@ -882,6 +900,93 @@ def _stores_spellings():
     return (spelled,) if real == spelled else (spelled, real)
 
 
+def _stores_inside():
+    """What lies in the store copies' folder now: (links, copies, blind). `links` gives, for each real path a link in
+    there leads to (and each path on the way, _spelled_real), the link's own place; `copies` gives a file's place by its
+    device and inode, which every other name of the file shares; `blind` is the error when a folder in there couldn't
+    be listed, else None. A link is read, never followed here, so nothing outside the folder is looked at. A link that
+    leads into the folder itself is left out (what it reaches is judged where it is), and so is one to the home, to the
+    stores or to a folder that holds one of them: refusing that would refuse everything. Kept while every folder in
+    there is unchanged; with more than _FOLDERS_ASKED of them, for a second."""
+    global _INSIDE
+    top, kept = str(C.P.stores), _INSIDE
+    if kept is not None and kept[0] == top and kept[2] == HOME_DIR:
+        if time.monotonic() < kept[1] if len(kept[3]) > _FOLDERS_ASKED else all(_mark(d) == m for d, m in kept[3]):
+            return kept[4]
+    homes = tuple(folded(_without_data_volume(C.nfc(h))) for h in _home_spellings())
+    spellings = _stores_spellings()
+    stores = tuple(folded(_without_data_volume(s)) for s in spellings)
+    links, copies, blind, looked = {}, {}, None, {}
+    marks, todo = [(top, _mark(top))], [spellings[-1]]   # its real path: the disk's word for one spelled with a ".."
+    while todo:
+        d = todo.pop()
+        marks.append((d, _mark(d)))                      # before the listing: a change during it is seen next time
+        try:
+            with os.scandir(d) as it:
+                entries = sorted(it, key=lambda e: e.name)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as e:
+            blind = e.errno
+            continue
+        for e in entries:
+            p = os.path.join(d, e.name)
+            try:
+                if e.is_symlink():
+                    for real in _spelled_real(p, homes, looked):
+                        k = folded(_without_data_volume(real))
+                        if not (any(_under(h, k) for h in homes + stores) or any(_under(k, s) for s in stores)):
+                            links.setdefault(real, p)
+                elif e.is_dir(follow_symlinks=False):
+                    todo.append(p)
+                else:
+                    st = e.stat(follow_symlinks=False)
+                    copies.setdefault((st.st_dev, st.st_ino), p)
+            except FileNotFoundError:
+                continue
+            except OSError as x:
+                blind = x.errno
+    _INSIDE = (top, time.monotonic() + _LINKS_KEPT, HOME_DIR, marks, (links, copies, blind))
+    return _INSIDE[4]
+
+
+def _mark(d):
+    """What changes when an entry of the folder `d` does (made, removed, renamed); None when it isn't there."""
+    try:
+        st = os.stat(d)
+    except OSError:
+        return None
+    return st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns
+
+
+def _linked_place(p, links):
+    """`p` as a place in the store copies' folder, when it is at or under a real path a link in there leads to
+    (_stores_inside), in any letter case and Unicode form; else None."""
+    if not links:
+        return None
+    q = _without_data_volume(p)
+    for real, place in links.items():
+        r = _without_data_volume(real)
+        if _under(q, r):
+            return os.path.normpath(place + q[len(r.rstrip("/")):])
+        if _under_either(q, r):
+            return place
+    return None
+
+
+def _another_name(p, st, inside):
+    """Why the walk leaves out `p`, a folder (`st` None) or a file with its own stat: it's in the store copies' folder
+    by a link in there, or it's another name of a file in there (_stores_inside, as `inside` had it), and the caller
+    isn't the copy's owner; else None. safe_open asks the same again of the file it opened."""
+    links, copies, _ = inside
+    place = _linked_place(C.nfc(p), links)
+    if place is None and st is not None and st.st_nlink > 1:
+        place = copies.get((st.st_dev, st.st_ino))
+        if place is not None and _in_stores(C.nfc(p)):   # judged by its path
+            return None
+    return STORE_COPY if place is not None and not _called_by(_store_owners(place)) else None
+
+
 def _as_spelled(p, spellings):
     """`p`, or, when it is at or under one of `spellings` (one folder's, _stores_spellings), the same place under the
     first of them."""
@@ -896,11 +1001,11 @@ def _store_owners(p):
     that holds p; and, for a copy in a plug-in reader's own folder (stores/readers/<name>/, its ctx.stores),
     that reader. Only they open a copy there. None found, or a registry that can't answer: no owner. p and each root
     are compared as the stores folder is spelled, whichever of its spellings they come in (_stores_spellings), so a
-    copy has the same owners under each."""
+    copy has the same owners under each; and p, where a link in stores/ leads, as the link's place (_linked_place)."""
     try:
         spellings = _stores_spellings()
         stores = spellings[0]
-        p = _as_spelled(p, spellings)
+        p = _as_spelled(_linked_place(p, _stores_inside()[0]) or p, spellings)
         names = []
         for name, roots in C.ROOTS.items():
             for r in roots:
@@ -944,15 +1049,17 @@ def refuse_deep(path, _owner_check=True, on_disk=False, _seen=None, _root=False)
         return why
     above = _profile_above(os.path.dirname(p))
     if above: return "inside a browser profile (%s has %s)" % above  # RULE profile-marker
-    if _owner_check and _in_stores(p) and not _called_by(_store_owners(p)): return "a store copy of hayfind's (the apple reader only)"  # RULE stores-owner
+    if _owner_check and _in_stores(p) and not _called_by(_store_owners(p)): return STORE_COPY  # RULE stores-owner
     return None
 
 
 def _in_stores(p):
     """True when `p` is in the store copies' folder however it spells it: in any letter case and Unicode form, or
     through the data volume, as refuse() finds the deny-list's paths; and under the folder's real path as well as
-    its own spelling when the way to it runs through a link (_stores_spellings)."""
+    its own spelling when the way to it runs through a link (_stores_spellings); and where a link in there leads."""
     q = _without_data_volume(p)
+    if _linked_place(p, _stores_inside()[0]) is not None:
+        return True
     return any(_under_either(q, _without_data_volume(s)) for s in _stores_spellings())
 
 
@@ -1133,10 +1240,24 @@ def _judged(p, rules):
 _NOFOLLOW = 0x20000000 if sys.platform == "darwin" and int(os.uname().release.split(".")[0]) >= 20 else os.O_NOFOLLOW
 
 
+def _judge_names(path, real, st):
+    """Raises Refused when the file at `real` (`st`: its stat) has more than one name and is one of the store copies,
+    unless its owner opens it; Changed when that folder can't be looked into, so that nobody can say. Asked before the
+    file is opened and of the open file."""
+    if st.st_nlink < 2:
+        return
+    inside = _stores_inside()
+    why = _another_name(real, st, inside)
+    if why: raise Refused(path, why)  # RULE open-copy
+    if inside[2] is not None and not _in_stores(C.nfc(real)):
+        raise Changed(path, "can't tell now whether it's a copy hayfind keeps: %s" % os.strerror(inside[2]))
+
+
 def safe_open(path, mode="rb", rules=None, out=None):
     """Open a file for reading after every refusal: NFC → refuse_deep → inside a named root → resolved
     (a symlink's target must stay inside the same root and pass refuse_deep) → lstat (dataless → Evicted)
-    → open with _NOFOLLOW on the resolved path (EDEADLK → Evicted). Text mode is UTF-8 with errors replaced.
+    → no store copy under another name (_judge_names), asked again of the open file → open with _NOFOLLOW on the
+    resolved path (EDEADLK → Evicted). Text mode is UTF-8 with errors replaced.
     With `rules` (locations.Rules; _checked) the path has to be one they read, and once the file is open they are
     asked again and the open file has to be the one at that path, before they are asked and after: a folder on the way
     that was swapped for a link or for another folder, put back meanwhile or not, or a file left out meanwhile, raises
@@ -1163,6 +1284,7 @@ def safe_open(path, mode="rb", rules=None, out=None):
         raise Evicted(path)
     if not stat.S_ISREG(st.st_mode):
         raise Refused(path, "not a regular file")
+    _judge_names(path, real, st)
     try:
         fd = os.open(real, os.O_RDONLY | _NOFOLLOW)
     except OSError as e:
@@ -1170,6 +1292,11 @@ def safe_open(path, mode="rb", rules=None, out=None):
             raise Evicted(path)
         if e.errno == errno.ELOOP:
             raise Changed(path, "it, or a folder above it, became a link while it was opened")
+        raise
+    try:
+        _judge_names(path, real, os.fstat(fd))
+    except BaseException:
+        os.close(fd)
         raise
     if rules is not None or out is not None:
         try:
@@ -1426,7 +1553,7 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
         elif why in ("other-volume", "unlisted"):
             ctx.unlisted.add(rel(p))                     # not crossed or not read, and nothing deleted
             _note_unlisted_link(ctx, rel(p))             # a link, not a folder: the folder that stops it is the walk's
-            C.log_event(why, path=rel(p))
+            C.log_event(why, path=rel(p), one=True)
         return why is not None
 
     try:
@@ -1440,6 +1567,10 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
     stack = [(root, 0, here_out, each)]
     while stack:
         d, depth, here_out, each = stack.pop()
+        inside = _stores_inside()
+        why = _another_name(d, None, inside)
+        if why:
+            refused(d, why); continue  # RULE walk-copies
         try:
             with os.scandir(d) as it:
                 entries = sorted(it, key=lambda e: e.name)
@@ -1499,6 +1630,9 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
                     st = None                            # evicted, or in a folder it may not search (link_stopped)
                 if st is not None and stat.S_ISDIR(st.st_mode):
                     refused(p, "symlinked folder (never followed)"); continue  # RULE walk-symlink-dir
+                why = None if st is None else _another_name(real, st, inside)
+                if why:
+                    refused(p, why); continue  # RULE walk-symlink-copy
                 a = rules.left_out(p)
                 if a.known and out(a, p):                # its target is in a place that is left out
                     continue
@@ -1562,6 +1696,9 @@ def walk(root, ctx, *, skip_dirs=(), max_depth=None, hidden=False, want=None, on
             if out(judge.file(p, st, here_out, each), p):
                 continue
             if stat.S_ISREG(st.st_mode):
+                why = _another_name(p, st, inside)
+                if why:
+                    refused(p, why); continue  # RULE walk-copy
                 yield p, st
         for f in here:
             seen.pop((_WALKED, f), None)
@@ -1604,7 +1741,7 @@ def link_read(rules, a, pl, bases, rdev=None):
     return (st, None) if why is None else (None, why)
 
 
-def walk_files(rules, start, ctx, *, want=None, on_refuse=None, on_skip=None, begin=None, other=None):
+def walk_files(rules, start, ctx, *, want=None, on_refuse=None, on_skip=None, begin=None, other=None, package=None):
     """The files reader's walk below one of `rules`' starts() (locations.Rules, Start), which decide about every
     folder and file: yields (names, path, stat, target), `names` a function that gives the documents.path values the
     file has under the rules (one; two when an older profile lists a folder in two spellings). Files come as walk()
@@ -1630,7 +1767,12 @@ def walk_files(rules, start, ctx, *, want=None, on_refuse=None, on_skip=None, be
     for each regular file the rules read, with a stat of None when the disk doesn't say, and for each folder that
     other.package(name) says is one document, which is walked all the same; nothing inside one is handed on, nor inside
     a folder that other.shut(name) names (other.within(path): is the start in such a place?). No link is, and what the
-    rules don't read is neither logged nor counted."""
+    rules don't read is neither logged nor counted.
+
+    A folder that `package(name, path)` says yes to is one document: it is handed over like a file, with its own stat
+    (S_ISDIR), after all that is asked of a folder before it's entered, and nothing in it is walked. With a path of None
+    only the name is asked about; with the path it may look into the folder, and raise OSError. One of such a name
+    that is only in iCloud is handed over as well, and counted as an evicted folder."""
     old, root = rules.old, start.path if rules.old else start.real
     first = old and bool(rules.s.roots) and root == rules.s.roots[0]
     seen, nroot = rules._seen, C.nfc(start.real)
@@ -1696,7 +1838,7 @@ def walk_files(rules, start, ctx, *, want=None, on_refuse=None, on_skip=None, be
         if why == "evicted":
             keep(p, pl, ctx.evicted_dirs, True)
         elif why in ("other-volume", "unlisted"):
-            C.log_event(why, path=keep(p, pl, ctx.unlisted, True))
+            C.log_event(why, path=keep(p, pl, ctx.unlisted, True), one=True)
         return st
 
     def unread(e, d, folder, now=False):
@@ -1720,8 +1862,7 @@ def walk_files(rules, start, ctx, *, want=None, on_refuse=None, on_skip=None, be
     top = rules.place(d if begin is not None else start.real)
     try:
         rdev = os.lstat(start.real).st_dev               # as walk()'s: the folder's own volume, not its link's
-        if begin is not None:
-            os.lstat(d)
+        own = None if begin is None else os.lstat(d)
     except OSError as e:
         return failed(d, top, e)
     a = rules.read(top, is_dir=True)
@@ -1733,10 +1874,22 @@ def walk_files(rules, start, ctx, *, want=None, on_refuse=None, on_skip=None, be
         return
     if start.reason or not a.known:
         return unsure(d, top, start.reason or a.reason)
+    if package is not None and begin is not None and package(os.path.basename(top.stored), None):
+        try:
+            one = C.is_dataless(own) or package(os.path.basename(top.stored), d)
+        except OSError as e:
+            return failed(d, top, e)
+        if one:
+            yield (lambda: names(d, top)), d, own, None
+            return
     inside = other is None or other.within(top.stored)
     stack = [(d, top, inside)]
     while stack:
         d, folder, inside = stack.pop()                  # `inside`: nothing below is a file of its own for `other`
+        kept = _stores_inside()
+        why = _another_name(d, None, kept)
+        if why:
+            refused(d, folder, why); continue
         try:
             with os.scandir(d) as it:
                 entries = sorted(it, key=lambda e: e.name)
@@ -1784,7 +1937,7 @@ def walk_files(rules, start, ctx, *, want=None, on_refuse=None, on_skip=None, be
                         keep(p, pl, ctx.evicted_dirs, True)
                     else:
                         ctx.stats["cant_tell"] += 1
-                        C.log_event("unlisted", path=keep(p, pl, ctx.unlisted, True), error=x.strerror)
+                        C.log_event("unlisted", path=keep(p, pl, ctx.unlisted, True), one=True, error=x.strerror)
                     continue
                 if why:                                  # before the rules look at where it leads
                     a = by_name.read(pl.stored)
@@ -1799,7 +1952,11 @@ def walk_files(rules, start, ctx, *, want=None, on_refuse=None, on_skip=None, be
                     continue
                 st = link_stopped(p, pl, a)
                 if st is not None and stat.S_ISREG(st.st_mode):
-                    yield told, p, st, rules.follow(pl.real).stored
+                    to = rules.follow(pl.real)
+                    why = _another_name(to.stored, st, kept)
+                    if why:
+                        refused(p, pl, why); continue
+                    yield told, p, st, to.stored
                 continue
             try:
                 st = e.stat(follow_symlinks=False)
@@ -1823,8 +1980,11 @@ def walk_files(rules, start, ctx, *, want=None, on_refuse=None, on_skip=None, be
                 if not a.known:
                     r = keep(p, pl, ctx.unlisted, True)
                     ctx.stats["cant_tell"] += 1
-                    C.log_event("unlisted", path=r, error=a.reason)
+                    C.log_event("unlisted", path=r, one=True, error=a.reason)
                 elif a.yes:
+                    why = _another_name(p, st, kept)
+                    if why:
+                        refused(p, pl, why); continue
                     yield told, p, st, None
                 else:
                     said_no(a, p, pl, False)
@@ -1833,11 +1993,14 @@ def walk_files(rules, start, ctx, *, want=None, on_refuse=None, on_skip=None, be
             if a.known and not a.yes and a.rule != "marker":
                 said_no(a, p, pl, True)
                 continue
+            mine = package is not None and package(name, None)
             whole = not inside and other.package(name)
             if C.is_dataless(st):
                 keep(p, pl, ctx.evicted_dirs)
                 ctx.stats["evicted_dirs"] += 1
-                if whole and a.known and a.yes:
+                if mine and a.known and a.yes:
+                    yield told, p, st, None
+                elif whole and not mine and a.known and a.yes:
                     other(told, st, True)
                 continue
             if st.st_dev != rdev:                        # another volume: not crossed, and nothing deleted
@@ -1856,6 +2019,14 @@ def walk_files(rules, start, ctx, *, want=None, on_refuse=None, on_skip=None, be
                 continue
             if m:
                 refused(p, pl, "browser profile (contains %s)" % m); continue
+            try:
+                mine = mine and package(name, p)
+            except OSError as x:
+                failed(p, pl, x)
+                continue
+            if mine:
+                yield told, p, st, None
+                continue
             if whole:
                 other(told, st, True)
             subdirs.append((p, pl, inside or whole or other.shut(name)))
@@ -1894,7 +2065,7 @@ def _unsure(ctx, r, why, folder=False):
     ctx.stats["unlisted_dirs" if folder else "cant_tell"] += 1
     if not folder:
         _note_unlisted_link(ctx, r)
-    C.log_event("unlisted", path=r, error=why)
+    C.log_event("unlisted", path=r, one=not folder, error=why)
 
 
 def _unsure_folder(ctx, r, p, why):

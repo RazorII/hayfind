@@ -22,6 +22,7 @@ import time
 import unittest
 
 import test_s_escaped_keys as E          # its temp home first
+import _scanners          # noqa: E402
 import test_s_fragment_cuts as F         # noqa: E402
 
 from hayfind import common as C          # noqa: E402
@@ -220,8 +221,8 @@ class TestRules(unittest.TestCase):
 
 
     def test_the_rules_that_begin_with_a_line_break(self):
-        """gitleaks places such a finding from that break on, and its end one too early (redact._gitleaks). One begins with
-        a group of its own that takes one break, and none with more."""
+        """gitleaks places such a finding from that break on, and its end one too early (scanner.Scanner). One begins
+        with a group of its own that takes one break, and none with more."""
         def first(p):
             """(whether a match of it may begin with a line break, whether it may be empty)"""
             for op, av in p:
@@ -274,7 +275,11 @@ class TestKeys(E.Scans):
                         rest = how(m + r) if m.strip(".") else r.strip()     # and then the blank goes as well, as ever
                         self.assertTrue(red.endswith(rest), (red, rest))
                         continue
-                    self.assertEqual((red, n, rules), (how(before) + "[redacted: %s]" % rule + how(m + r), 1, [rule]))
+                    ends = {how(m + r)}
+                    if m[0] == ")" and not escapes and _scanners.SCANNER.name == "betterleaks":
+                        ends.add(m[1:] + r)              # some of its rules take the bracket in, as a quotation mark
+                    start = how(before) + "[redacted: %s]" % rule
+                    self.assertIn((red, n, rules), [(start + e, 1, [rule]) for e in ends])
 
     def test_every_mark_everywhere(self):
         self.check(MARKS, PLACES, False)

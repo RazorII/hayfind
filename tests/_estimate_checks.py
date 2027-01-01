@@ -302,6 +302,32 @@ class CountChecks(object):
         self.assertIsNone(E.said(f))
         self.assertEqual((got["total"]["documents"], got["total"]["counted"], got["total"]["not_counted"]), (4, 1, 0))
 
+    def test_the_kinds_with_a_reader_of_their_own(self):
+        """A package is one file, and nothing in it is another; a folder that only has such a name is a folder. No file
+        is opened for it."""
+        w = self.w
+        w.put("Docs/a.csv", "Docs/b.xlsx", "Docs/c.pptx", "Docs/d.zip", "Docs/e.xyz", "Docs/~$b.xlsx")
+        w.put("Docs/f.rtfd/TXT.rtf", "Docs/f.rtfd/more.md", "Docs/g.rtfd/plain.md")
+        with opens() as got:
+            f = w.count(w.at("Docs"))["folders"][0]
+        self.assertEqual([p for p in got if str(p).startswith(w.at("Docs"))
+                          and not os.path.isdir(str(p))], [])
+        self.assertEqual({k: v[0] for k, v in f["kinds"].items()},
+                         {"csv": 1, "sheet": 1, "slides": 1, "office": 1, "md": 1, "archive": 1})
+        self.assertEqual(f["documents"], 6)
+
+    def test_a_package_is_told_by_its_names_alone(self):
+        from hayfind.readers import files
+        self.w.put("Docs/a.pages/index.xml")
+        with mock.patch.object(files, "_says_iwork", side_effect=AssertionError("it looked into the file")):
+            self.assertTrue(files.holds_text(self.w.at("Docs/a.pages"), None, look=False))
+
+    def test_every_kind_has_a_name_for_an_app(self):
+        from hayfind import facts
+        self.assertEqual({k for k, _name in facts._KINDS}, set(E.KINDS))
+        self.assertEqual(facts._kinds_said({"txt": 3, "old_sheet": 1, "sheet": 2, "eml": 0, "archive": 1}),
+                         "3 text, 3 spreadsheets, 1 archive")
+
     def test_what_the_suggestions_go_by(self):
         """Installers and photos by their names, and the git repositories a folder is or holds."""
         w = self.w
@@ -315,7 +341,7 @@ class CountChecks(object):
         got = w.count(w.at("Docs"), w.at("Docs/one"), w.at("Docs/one/src"))["folders"]
         self.assertEqual([[f[k] for k in plain] for f in got], [[2, 1, 2, 2, False, 2, 4], [0, 0, 0, 0, True, 0, 3],
                                                                 [0, 0, 0, 0, False, 0, 0]])
-        self.assertEqual([f["documents"] for f in got], [7, 3, 1])
+        self.assertEqual([f["documents"] for f in got], [9, 3, 1])         # f.zip and l.csv too
         os.symlink(w.at("Docs/one"), w.at("Linked"))
         os.mkdir(w.at("Shut"), 0)
         got = w.count(w.at("Linked"), w.at("Shut"))["folders"]
@@ -631,6 +657,30 @@ class SampleChecks(object):
         self.assertEqual([n for n in os.listdir(w.state + "/run") if "gpu" not in n], [])
         guess = E.estimate(counts, got)
         self.assertGreater(guess["seconds"], 0)
+
+    def test_a_kind_with_a_reader_of_its_own_is_read_too(self):
+        """In the suite's sandbox the wall can't be put up: it's tried then, and counts as failed."""
+        w = self.w
+        w.put("Docs/a.csv", "Docs/b.csv", text="Bed;Plant\nNorth;quincewort\n")
+        w.put("Docs/c.md")
+        got = w.sample(w.count(w.at("Docs")))["kinds"]
+        self.assertEqual(got["csv"]["files"] + got["csv"]["failed"], 2, got)
+        if got["csv"]["files"]:
+            self.assertGreaterEqual(got["csv"]["pieces"], got["csv"]["files"])
+
+    def test_no_archive_is_opened_and_none_is_in_the_time(self):
+        """How much is in one isn't counted, so the time is that of the other documents."""
+        w = self.w
+        w.put("Docs/a.md", "Docs/b.md")
+        alone = w.count(w.at("Docs"))
+        w.put(*["Docs/x%d.zip" % i for i in range(9)])
+        counts = w.count(w.at("Docs"))
+        got = w.sample(counts)
+        self.assertEqual((sorted(got["kinds"]), [p for p in w.opened() if p.endswith(".zip")]), (["md"], []))
+        self.assertEqual((E.archives(counts["folders"][0]), E.archives(alone["folders"][0])), (9, 0))
+        with_them, without = E.estimate(counts, got), E.estimate(alone, got)
+        self.assertIsNotNone(without["seconds"])                        # 0.0 where two files take no time
+        self.assertEqual(with_them, dict(without, documents=11))
 
     def test_only_ticked_folders_are_opened(self):
         w = self.w
@@ -1442,8 +1492,11 @@ class CompareChecks(object):
             db.execute("CREATE TABLE documents(doc_id, source)")
             db.execute("CREATE TABLE chunks(doc_id)")
             db.execute("CREATE TABLE runs(kind, started, ended, ok, stats)")
-            db.executemany("INSERT INTO documents VALUES(?,?)", [("a", "file"), ("b", "file"), ("c", "convo")])
-            db.executemany("INSERT INTO chunks VALUES(?)", [("a",), ("a",), ("b",), ("c",)])
+            db.executemany("INSERT INTO documents VALUES(?,?)", [
+                ("file:a", "file"), ("file:b.zip", "file"), ("file:b.zip//x.md", "file"),
+                ("file:b.zip//in.zip//x.md", "file"), ("convo:c//d", "convo")])
+            db.executemany("INSERT INTO chunks VALUES(?)", [
+                ("file:a",), ("file:a",), ("file:b.zip//x.md",), ("convo:c//d",)])
             day = "2026-01-02T10:00:%02d+00:00"
             db.executemany("INSERT INTO runs VALUES(?,?,?,?,?)", [
                 ("collect", day % 0, day % 10, 1, '{"docs_changed": 4}'), ("collect", day % 0, day % 50, 1, "{}"),
@@ -1452,7 +1505,7 @@ class CompareChecks(object):
         with mock.patch.object(C, "P", types.SimpleNamespace(index_db=Path(w.at("index.db")))), \
                 mock.patch.multiple(M, vec_folder=lambda key: folder, exact_only=lambda: False,
                                     resolve_key=lambda key: key):
-            self.assertEqual(E.real_work(), {"documents": 2, "pieces": 3, "read_s": 5.0, "embed_s": 11.0,
+            self.assertEqual(E.real_work(), {"documents": 2, "pieces": 3, "read_s": 10.0, "embed_s": 11.0,
                                              "chunks_timed": 6})
         with mock.patch.object(C, "P", types.SimpleNamespace(index_db=Path(w.at("none.db")))), \
                 mock.patch.object(M, "exact_only", lambda: True):

@@ -9,6 +9,82 @@ and charts every run of each benchmark, ours and those sent in reports. [Languag
 in six languages on a second benchmark, Belebele. [Files and PDFs](#files-and-pdfs) measures them on a third: files
 and PDFs in Norwegian and English that a script of ours makes, the set tier 1's default models were chosen on.
 
+## Across releases
+
+What hayfind scored on SciFact and how long a search took, release by release, one line per model and Mac.
+
+![hayfind on SciFact by release: nDCG@10, recall@10 and the median search time, per model and Mac](benchmarks/history.svg)
+
+- `nemotron3-8b-reranked` is a full search on tier 3, where the reranker reorders the top 20. Every other line is a
+  search without a reranker, `nemotron3-8b` being tier 3's fast search.
+- The search time is the median of the searches after the first one, which loads the model.
+- Up to 0.1.7, these times are rounded up to the next step of about 0.11 seconds, because the script checked only
+  every 0.1 seconds whether a search was over. From 0.2.0 on they are exact to about a hundredth of a second, so
+  don't compare the two.
+- In a separate test that timed both versions exactly, on the same MacBook Pro with `f2llm-v2-0.6b` and 44 of the
+  questions, the median search took 0.103 s with 0.1.7 and 0.117 s with 0.2.0.
+- 0.1.0 and 0.1.6 were measured with a pre-release of each, which their raw runs name as 0.0.0 and 0.1.6rc0.
+- [All runs](#all-runs) has the other measures, and the runs on Belebele and on files and PDFs, which aren't in this
+  chart.
+
+<!-- bench-history:start -->
+| Version | Date | Mac | Dataset | nDCG@10 ↑ | Recall@10 ↑ | Median search time (s) ↓ | Median search time with the reranker (s) ↓ | Raw run |
+|---|---|---|---|---|---|---|---|---|
+| 0.1.0 | 2026-11-25 | MacBook Pro, Apple M5 Pro, 64 GB (f2llm-v2-0.6b) | `BeIR/scifact` @`b3b5335604bf` | 0.6988 | 0.8328 | 0.112 |  | [`2026-11-25-mac17-8-2.json`](benchmarks/scifact/2026-11-25-mac17-8-2.json) |
+| 0.1.0 | 2026-11-25 | MacBook Pro, Apple M5 Pro, 64 GB (nemotron3-8b) | `BeIR/scifact` @`b3b5335604bf` | 0.8264 | 0.94 | 0.222 |  | [`2026-11-25-mac17-8-1.json`](benchmarks/scifact/2026-11-25-mac17-8-1.json) |
+| 0.1.0 | 2026-11-25 | MacBook Pro, Apple M5 Pro, 64 GB (nemotron3-8b-reranked) | `BeIR/scifact` @`b3b5335604bf` | 0.8347 | 0.9439 |  | 7.92 | [`2026-11-25-mac17-8-1.json`](benchmarks/scifact/2026-11-25-mac17-8-1.json) |
+| 0.1.0 | 2026-11-26 | MacBook Air, Apple M1, 16 GB (f2llm-v2-0.6b) | `BeIR/scifact` @`b3b5335604bf` | 0.6987 | 0.8328 | 0.222 |  | [`2026-11-26-macbookair10-1-1.json`](benchmarks/scifact/2026-11-26-macbookair10-1-1.json) |
+| 0.1.1 | 2026-12-01 | no run: SciFact wasn't run with this release; its models, and the code that embeds, searches and ranks, are those of 0.1.0 |  |  |  |  |  |  |
+| 0.1.2 | 2026-12-01 | no run: SciFact wasn't run with this release; its models, and the code that embeds, searches and ranks, are those of 0.1.0 |  |  |  |  |  |  |
+| 0.1.3 | 2026-12-02 | no run: SciFact wasn't run with this release, whose models are those of 0.1.0; it was measured on Belebele instead |  |  |  |  |  |  |
+| 0.1.4 | 2026-12-06 | no run: SciFact wasn't run with this release, whose models are those of 0.1.0 |  |  |  |  |  |  |
+| 0.1.5 | 2026-12-15 | no run: SciFact wasn't run with this release, whose models are those of 0.1.0; voyage-4-nano now loads through hayfind's own copy of its model class |  |  |  |  |  |  |
+| 0.1.6 | 2026-12-18 | MacBook Pro, Apple M5 Pro, 64 GB (f2llm-v2-0.6b) | `BeIR/scifact` @`b3b5335604bf` | 0.6988 | 0.8328 | 0.112 |  | [`2026-12-18-mac17-8-1.json`](benchmarks/scifact/2026-12-18-mac17-8-1.json) |
+| 0.1.6 | 2026-12-18 | MacBook Pro, Apple M5 Pro, 64 GB (f2llm-v2-4b) | `BeIR/scifact` @`b3b5335604bf` | 0.7786 | 0.9233 | 0.224 |  | [`2026-12-18-mac17-8-3.json`](benchmarks/scifact/2026-12-18-mac17-8-3.json) |
+| 0.1.6 | 2026-12-18 | MacBook Pro, Apple M5 Pro, 64 GB (voyage-4-nano) | `BeIR/scifact` @`b3b5335604bf` | 0.6613 | 0.7689 | 0.113 |  | [`2026-12-18-mac17-8-2.json`](benchmarks/scifact/2026-12-18-mac17-8-2.json) |
+| 0.1.6 | 2026-12-18 | MacBook Air, Apple M1, 16 GB (f2llm-v2-0.6b) | `BeIR/scifact` @`b3b5335604bf` | 0.6987 | 0.8328 | 0.223 |  | [`2026-12-18-macbookair10-1-1.json`](benchmarks/scifact/2026-12-18-macbookair10-1-1.json) |
+| 0.1.6 | 2026-12-17 | MacBook Air, Apple M1, 16 GB (voyage-4-nano) | `BeIR/scifact` @`b3b5335604bf` | 0.6613 | 0.7689 | 0.224 |  | [`2026-12-17-macbookair10-1-1.json`](benchmarks/scifact/2026-12-17-macbookair10-1-1.json) |
+| 0.1.7 | 2026-12-29 | MacBook Pro, Apple M5 Pro, 64 GB (f2llm-v2-0.6b) | `BeIR/scifact` @`b3b5335604bf` | 0.6988 | 0.8328 | 0.113 |  | [`2026-12-29-mac17-8-1.json`](benchmarks/scifact/2026-12-29-mac17-8-1.json) |
+| 0.1.7 | 2026-12-29 | MacBook Pro, Apple M5 Pro, 64 GB (f2llm-v2-4b) | `BeIR/scifact` @`b3b5335604bf` | 0.7786 | 0.9233 | 0.224 |  | [`2026-12-29-mac17-8-3.json`](benchmarks/scifact/2026-12-29-mac17-8-3.json) |
+| 0.1.7 | 2026-12-29 | MacBook Pro, Apple M5 Pro, 64 GB (nemotron3-8b) | `BeIR/scifact` @`b3b5335604bf` | 0.8264 | 0.94 | 0.223 |  | [`2026-12-29-mac17-8-4.json`](benchmarks/scifact/2026-12-29-mac17-8-4.json) |
+| 0.1.7 | 2026-12-29 | MacBook Pro, Apple M5 Pro, 64 GB (nemotron3-8b-reranked) | `BeIR/scifact` @`b3b5335604bf` | 0.8345 | 0.9439 |  | 6.362 | [`2026-12-29-mac17-8-4.json`](benchmarks/scifact/2026-12-29-mac17-8-4.json) |
+| 0.1.7 | 2026-12-29 | MacBook Pro, Apple M5 Pro, 64 GB (voyage-4-nano) | `BeIR/scifact` @`b3b5335604bf` | 0.6613 | 0.7689 | 0.112 |  | [`2026-12-29-mac17-8-2.json`](benchmarks/scifact/2026-12-29-mac17-8-2.json) |
+| 0.1.7 | 2026-12-29 | MacBook Air, Apple M1, 16 GB (f2llm-v2-0.6b) | `BeIR/scifact` @`b3b5335604bf` | 0.6987 | 0.8328 | 0.224 |  | [`2026-12-29-macbookair10-1-1.json`](benchmarks/scifact/2026-12-29-macbookair10-1-1.json) |
+| 0.1.7 | 2026-12-28 | MacBook Air, Apple M1, 16 GB (voyage-4-nano) | `BeIR/scifact` @`b3b5335604bf` | 0.6613 | 0.7689 | 0.223 |  | [`2026-12-28-macbookair10-1-1.json`](benchmarks/scifact/2026-12-28-macbookair10-1-1.json) |
+| 0.2.0 | 2027-01-01 | MacBook Pro, Apple M5 Pro, 64 GB (f2llm-v2-0.6b) | `BeIR/scifact` @`b3b5335604bf` | 0.6988 | 0.8328 | 0.123 |  | [`2027-01-01-mac17-8-1.json`](benchmarks/scifact/2027-01-01-mac17-8-1.json) |
+| 0.2.0 | 2027-01-01 | MacBook Pro, Apple M5 Pro, 64 GB (f2llm-v2-4b) | `BeIR/scifact` @`b3b5335604bf` | 0.7786 | 0.9233 | 0.156 |  | [`2027-01-01-mac17-8-3.json`](benchmarks/scifact/2027-01-01-mac17-8-3.json) |
+| 0.2.0 | 2027-01-01 | MacBook Pro, Apple M5 Pro, 64 GB (nemotron3-8b) | `BeIR/scifact` @`b3b5335604bf` | 0.8264 | 0.94 | 0.189 |  | [`2027-01-01-mac17-8-4.json`](benchmarks/scifact/2027-01-01-mac17-8-4.json) |
+| 0.2.0 | 2027-01-01 | MacBook Pro, Apple M5 Pro, 64 GB (nemotron3-8b-reranked) | `BeIR/scifact` @`b3b5335604bf` | 0.8345 | 0.9439 |  | 6.279 | [`2027-01-01-mac17-8-4.json`](benchmarks/scifact/2027-01-01-mac17-8-4.json) |
+| 0.2.0 | 2027-01-01 | MacBook Pro, Apple M5 Pro, 64 GB (voyage-4-nano) | `BeIR/scifact` @`b3b5335604bf` | 0.6613 | 0.7689 | 0.117 |  | [`2027-01-01-mac17-8-2.json`](benchmarks/scifact/2027-01-01-mac17-8-2.json) |
+
+The chart joins a line only between runs on the same Mac and the same dataset revision (and variant, where one is named), so a changed machine or dataset starts a new line.
+<!-- bench-history:end -->
+
+## Why these engines, in 0.2.0
+
+**Secrets: Betterleaks in place of gitleaks.** The author of gitleaks has [declared it feature
+complete](https://github.com/gitleaks/gitleaks#readme): it gets security fixes only, and the work goes on in
+Betterleaks. Before moving, we ran both on 1,686 invented texts, made from the rules of gitleaks and hayfind and from
+plain prose, each scanner with hayfind's own rules added. gitleaks 8.30.1 made 1,390 finds in them. Betterleaks 2.0.3
+with its own rules missed 152 of those. So hayfind brings along the 132 gitleaks rules that Betterleaks has no equal
+of. With them it misses none and finds one only in part. The texts come mostly from gitleaks' own rules, so they
+favour gitleaks, and they don't show which scanner does better on real files. Run on 31 December 2026.
+
+**Old character sets: a rule of our own.** A CSV file doesn't say which character set it uses. We compared our rule
+with [charset_normalizer](https://github.com/jawah/charset_normalizer) 3.5.1 on 376 invented files in 14 languages,
+written after the rule was finished. Ours read 362 of them correctly, letter for letter. The library read 173, and 234
+when it was told which character sets to choose from. Our rule is wrong most often on a single short sentence in
+Polish, Czech, Slovak or Croatian. The rule and the test files have the same author, so expect less on your own files.
+
+**Office files and archives: our own readers, and two libraries.** hayfind reads `.xlsx`, `.pptx`, OpenDocument,
+Pages, Numbers, Keynote, zip and tar with code of its own, on the Python that comes with Apple's Command Line Tools,
+so there is nothing more to install for them. The old formats `.xls` and `.ppt` are read with
+[xlrd](https://github.com/python-excel/xlrd) and [olefile](https://github.com/decalage2/olefile), which hayfind
+includes. We chose these by reading, not by a comparison. This product includes software developed by David Giffin
+<david@giffin.org>.
+
+The search models are the same as in 0.1.7.
+
 ## The runs
 
 | Run | Mac | Memory | macOS | Tier | Models |
@@ -159,7 +235,8 @@ every run.
 Times are what the command line waited for, end to end, starting a process per search. The cold search includes
 starting the server and loading its model (and, in full mode, the reranker); the result files also hold the
 server's own timings for every search. The server's own median for a warm search is 102 ms in `air-t1`, 33 ms in
-`pro-t1` and 100 ms in `pro-full` (7.80 s with the reranker); the rest is the command line's own process.
+`pro-t1` and 100 ms in `pro-full` (7.80 s with the reranker); the rest is the command line's own process and the
+rounding described under [Across releases](#across-releases).
 
 ## Quality
 
@@ -317,7 +394,7 @@ cache, and a clone of this repository. The run reads the weights where setup put
 on the same volume, and downloads nothing.
 
 ```bash
-python3 scripts/bench_belebele.py fetch --data ~/bench/belebele            # about 8 MB, checked by hash
+python3 scripts/bench_belebele.py fetch --data ~/bench/belebele
 python3 scripts/bench_belebele.py run --data ~/bench/belebele --test-home ~/bench/th-belebele \
   --tier small --label my-small --out ~/bench/out-belebele \
   --hayfind-src ~/.hayfind/code --venv-python ~/.hayfind/venv/bin/python \
@@ -506,13 +583,13 @@ needed, such as a year of bills from one sender, are private by nature.
 
 ### How to run it
 
-You need what *How to rerun*, below, lists for SciFact (hayfind's wheel, uv, gitleaks, and `hayfind setup` run
+You need what *How to rerun*, below, lists for SciFact (hayfind's wheel, uv, Betterleaks, and `hayfind setup` run
 once on the Mac, so the packages and the models are in its caches), and poppler's pdftotext, which hayfind reads
 PDFs with. The run writes the set into its test home, indexes it there and downloads nothing.
 
 ```bash
 python3 scripts/bench_files.py run --test-home ~/bench/th-files --tier small --label my-small \
-  --out ~/bench/out-files --wheel ~/bench/hayfind-0.1.6-py3-none-any.whl
+  --out ~/bench/out-files --wheel ~/bench/hayfind-0.2.0-py3-none-any.whl
 python3 scripts/bench_files.py combine --out ~/bench/my-files.json ~/bench/out-files*/result.json
 python3 scripts/bench_files.py table ~/bench/my-files.json
 ```
@@ -574,6 +651,8 @@ behind the choice:
 | Energy for the whole run, SciFact | MacBook Pro | 5.1 Wh | 2.5 Wh |
 | Index and vectors on disk, per 10,000 SciFact documents | any | 103 MiB | 149 MiB |
 | Model download | any | 1.2 GB | 0.7 GB |
+
+All search times here are rounded up to steps of about 0.11 seconds.
 
 `voyage-4-nano` had the higher MRR in every group of Files and PDFs questions and in every language pair of Belebele.
 In Files and PDFs the difference was measurable on all questions, on PDF answers and on file answers, on questions in
@@ -666,7 +745,7 @@ xychart-beta horizontal
 
 #### Version 2
 
-Each row is one search mode of one run. Index time is the first build's collect and embed. The fused rows fuse the fast and exact lists, as Fused with exact search says; hayfind's searches don't fuse.
+Each row is one search mode of one run. Index time is the first build's collect and embed. Search times up to hayfind 0.1.7 are rounded up, as Across releases says. The fused rows fuse the fast and exact lists, as Fused with exact search says; hayfind's searches don't fuse.
 
 | Date | Mac | macOS | hayfind | Models | Mode | nDCG@10 | Recall@10 | MRR@10 | Index time | First search (loads the model) | Later searches (median) | From |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -704,6 +783,19 @@ Each row is one search mode of one run. Index time is the first build's collect 
 | [2026-12-29](benchmarks/scifact/2026-12-29-macbookair10-1-1.json) | Apple M1, 16 GB, MacBookAir10,1 | 27.3 | 0.1.7 | `f2llm-v2-0.6b` | fast | 0.699 | 0.833 | 0.665 | 41.5 min | 6.27 s | 0.22 s | ours |
 | [2026-12-29](benchmarks/scifact/2026-12-29-macbookair10-1-1.json) | Apple M1, 16 GB, MacBookAir10,1 | 27.3 | 0.1.7 | `f2llm-v2-0.6b` | exact | 0.620 | 0.727 | 0.590 | - | - | - | ours |
 | [2026-12-29](benchmarks/scifact/2026-12-29-macbookair10-1-1.json) | Apple M1, 16 GB, MacBookAir10,1 | 27.3 | 0.1.7 | `f2llm-v2-0.6b` | fused | 0.705 | 0.841 | 0.670 | - | - | - | ours |
+| [2027-01-01](benchmarks/scifact/2027-01-01-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 27.3 | 0.2.0 | `f2llm-v2-0.6b` | fast | 0.699 | 0.833 | 0.665 | 5.0 min | 2.72 s | 0.12 s | ours |
+| [2027-01-01](benchmarks/scifact/2027-01-01-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 27.3 | 0.2.0 | `f2llm-v2-0.6b` | exact | 0.620 | 0.727 | 0.590 | - | - | - | ours |
+| [2027-01-01](benchmarks/scifact/2027-01-01-mac17-8-1.json) | Apple M5 Pro, 64 GB, Mac17,8 | 27.3 | 0.2.0 | `f2llm-v2-0.6b` | fused | 0.706 | 0.841 | 0.670 | - | - | - | ours |
+| [2027-01-01](benchmarks/scifact/2027-01-01-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 27.3 | 0.2.0 | `voyage-4-nano` | fast | 0.661 | 0.769 | 0.635 | 2.6 min | 2.66 s | 0.12 s | ours |
+| [2027-01-01](benchmarks/scifact/2027-01-01-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 27.3 | 0.2.0 | `voyage-4-nano` | exact | 0.620 | 0.727 | 0.590 | - | - | - | ours |
+| [2027-01-01](benchmarks/scifact/2027-01-01-mac17-8-2.json) | Apple M5 Pro, 64 GB, Mac17,8 | 27.3 | 0.2.0 | `voyage-4-nano` | fused | 0.641 | 0.757 | 0.610 | - | - | - | ours |
+| [2027-01-01](benchmarks/scifact/2027-01-01-mac17-8-3.json) | Apple M5 Pro, 64 GB, Mac17,8 | 27.3 | 0.2.0 | `f2llm-v2-4b` | fast | 0.779 | 0.923 | 0.737 | 17.8 min | 3.63 s | 0.16 s | ours |
+| [2027-01-01](benchmarks/scifact/2027-01-01-mac17-8-3.json) | Apple M5 Pro, 64 GB, Mac17,8 | 27.3 | 0.2.0 | `f2llm-v2-4b` | exact | 0.620 | 0.727 | 0.590 | - | - | - | ours |
+| [2027-01-01](benchmarks/scifact/2027-01-01-mac17-8-3.json) | Apple M5 Pro, 64 GB, Mac17,8 | 27.3 | 0.2.0 | `f2llm-v2-4b` | fused | 0.734 | 0.874 | 0.694 | - | - | - | ours |
+| [2027-01-01](benchmarks/scifact/2027-01-01-mac17-8-4.json) | Apple M5 Pro, 64 GB, Mac17,8 | 27.3 | 0.2.0 | `nemotron3-8b` and `nemotron35-rerank-8b` | full | 0.835 | 0.944 | 0.802 | 26.7 min | 17.52 s | 6.28 s | ours |
+| [2027-01-01](benchmarks/scifact/2027-01-01-mac17-8-4.json) | Apple M5 Pro, 64 GB, Mac17,8 | 27.3 | 0.2.0 | `nemotron3-8b` | fast | 0.826 | 0.940 | 0.793 | 26.7 min | 7.33 s | 0.19 s | ours |
+| [2027-01-01](benchmarks/scifact/2027-01-01-mac17-8-4.json) | Apple M5 Pro, 64 GB, Mac17,8 | 27.3 | 0.2.0 | `nemotron3-8b` | exact | 0.620 | 0.727 | 0.590 | - | - | - | ours |
+| [2027-01-01](benchmarks/scifact/2027-01-01-mac17-8-4.json) | Apple M5 Pro, 64 GB, Mac17,8 | 27.3 | 0.2.0 | `nemotron3-8b` | fused | 0.750 | 0.897 | 0.711 | - | - | - | ours |
 
 Test conditions of the run of [2026-12-17](benchmarks/scifact/2026-12-17-macbookair10-1-1.json) on Apple M1, 16 GB, MacBookAir10,1 with `voyage-4-nano`:
 
@@ -848,9 +940,61 @@ Test conditions of the run of [2026-12-29](benchmarks/scifact/2026-12-29-macbook
 | hayfind's peak memory | 3.22 GiB (memory footprint, as Activity Monitor counts it) |
 | Sensors | the Mac's own sensors, read through IOKit and the SMC, without root |
 
+Test conditions of the run of [2027-01-01](benchmarks/scifact/2027-01-01-mac17-8-1.json) on Apple M5 Pro, 64 GB, Mac17,8 with `f2llm-v2-0.6b`:
+
+| Condition | |
+|---|---|
+| The Mac | MacBook Pro, Apple M5 Pro, 18 CPU cores (12 Performance, 6 Super), 20 GPU cores, 64 GB, macOS 27.3 (26C62) |
+| Setup | on mains power, Energy Mode high power, lid open, nice 0, scheduling priority 31 |
+| Started cool and idle | yes, after waiting 364 s |
+| Chip temperature | 56.3 °C on average, 74 at most |
+| Fans | 1507 rpm on average, 2563 at most |
+| System power | 40.3 W on average, 71.4 at most; 1.05 Wh per 1,000 documents indexed and searched |
+| hayfind's peak memory | 3.26 GiB (memory footprint, as Activity Monitor counts it) |
+| Sensors | the Mac's own sensors, read through IOKit and the SMC, without root |
+
+Test conditions of the run of [2027-01-01](benchmarks/scifact/2027-01-01-mac17-8-2.json) on Apple M5 Pro, 64 GB, Mac17,8 with `voyage-4-nano`:
+
+| Condition | |
+|---|---|
+| The Mac | MacBook Pro, Apple M5 Pro, 18 CPU cores (12 Performance, 6 Super), 20 GPU cores, 64 GB, macOS 27.3 (26C62) |
+| Setup | on mains power, Energy Mode high power, lid open, nice 0, scheduling priority 31 |
+| Started cool and idle | yes, after waiting 6908 s |
+| Chip temperature | 52.5 °C on average, 68.8 at most |
+| Fans | 1083 rpm on average, 1547 at most |
+| System power | 29 W on average, 66.5 at most; 0.532 Wh per 1,000 documents indexed and searched |
+| hayfind's peak memory | 3.66 GiB (memory footprint, as Activity Monitor counts it) |
+| Sensors | the Mac's own sensors, read through IOKit and the SMC, without root |
+
+Test conditions of the run of [2027-01-01](benchmarks/scifact/2027-01-01-mac17-8-3.json) on Apple M5 Pro, 64 GB, Mac17,8 with `f2llm-v2-4b`:
+
+| Condition | |
+|---|---|
+| The Mac | MacBook Pro, Apple M5 Pro, 18 CPU cores (12 Performance, 6 Super), 20 GPU cores, 64 GB, macOS 27.3 (26C62) |
+| Setup | on mains power, Energy Mode high power, lid open, nice 0, scheduling priority 31 |
+| Started cool and idle | yes, after waiting 548 s |
+| Chip temperature | 60.2 °C on average, 69.8 at most |
+| Fans | 3113 rpm on average, 3859 at most |
+| System power | 70.7 W on average, 88.6 at most; 4.8 Wh per 1,000 documents indexed and searched |
+| hayfind's peak memory | 11.45 GiB (memory footprint, as Activity Monitor counts it) |
+| Sensors | the Mac's own sensors, read through IOKit and the SMC, without root |
+
+Test conditions of the run of [2027-01-01](benchmarks/scifact/2027-01-01-mac17-8-4.json) on Apple M5 Pro, 64 GB, Mac17,8 with `nemotron3-8b`:
+
+| Condition | |
+|---|---|
+| The Mac | MacBook Pro, Apple M5 Pro, 18 CPU cores (12 Performance, 6 Super), 20 GPU cores, 64 GB, macOS 27.3 (26C62) |
+| Setup | on mains power, Energy Mode high power, lid open, nice 0, scheduling priority 31 |
+| Started cool and idle | yes, after waiting 365 s |
+| Chip temperature | 62.8 °C on average, 73.5 at most |
+| Fans | 3916 rpm on average, 4653 at most |
+| System power | 87.1 W on average, 105.8 at most; 18.2 Wh per 1,000 documents indexed and searched |
+| hayfind's peak memory | 39 GiB (memory footprint, as Activity Monitor counts it) |
+| Sensors | the Mac's own sensors, read through IOKit and the SMC, without root |
+
 #### Version 1
 
-Each row is one search mode of one run. Index time is the first build's collect and embed.
+Each row is one search mode of one run. Index time is the first build's collect and embed. Search times up to hayfind 0.1.7 are rounded up, as Across releases says.
 
 hayfind 0.0.0 is the pre-release of 0.1.0 that our runs of November installed, as [The runs](#the-runs) says.
 
@@ -1119,13 +1263,15 @@ xychart-beta horizontal
 
 ## How to rerun
 
-You need hayfind's wheel, uv, gitleaks and a few GB free on the APFS volume that holds your home folder, where the
-test home goes too (the tier-3 run reads about 33 GB of model files, which the clones don't copy).
+You need hayfind's wheel, uv, Betterleaks and a few GB free on the APFS volume that holds your home folder, where the
+test home goes too (the tier-3 run reads about 33 GB of model files, which the clones don't copy). The runs on this
+page looked for secrets with gitleaks, which works in Betterleaks' place; a new run's `result.json` says which of the
+two it used (`tools.scanner`), and `collect`'s time compares only between runs with the same one.
 
 ```bash
-python3 scripts/bench_scifact.py fetch --data ~/bench/scifact            # about 8 MB, checked by hash
+python3 scripts/bench_scifact.py fetch --data ~/bench/scifact
 python3 scripts/bench_scifact.py run --data ~/bench/scifact --test-home ~/bench/th-t1 \
-  --tier small --label my-t1 --out ~/bench/out-t1 --wheel ~/bench/hayfind-0.1.6-py3-none-any.whl
+  --tier small --label my-t1 --out ~/bench/out-t1 --wheel ~/bench/hayfind-0.2.0-py3-none-any.whl
 python3 scripts/bench_scifact.py combine --data ~/bench/scifact --out ~/bench/my-runs.json ~/bench/out-*/result.json
 python3 scripts/bench_scifact.py table ~/bench/my-runs.json
 ```

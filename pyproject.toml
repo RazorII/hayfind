@@ -2,10 +2,12 @@
 # exact, like every other pin: a wheel or tag archive is built with the backend it was tested with, and with
 # every package the backend pulls in (pathspec decides which files the wheel holds). The install builds on 3.14,
 # with hatchling 1.33.0; it and pluggy 1.7.0 need Python 3.10, so a source build on 3.9 takes hatchling 1.27.0,
-# the last that runs there, with pluggy 1.6.0. Below 3.11 hatchling also pulls tomli.
+# the last that runs there, with pluggy 1.6.0. Below 3.11 hatchling also pulls tomli. hatch-fancy-pypi-readme makes
+# PyPI's project page from the README.
 requires = [
   "hatchling==1.33.0; python_version >= '3.10'",
   "hatchling==1.27.0; python_version < '3.10'",
+  "hatch-fancy-pypi-readme==25.1.0",
   "packaging==26.3",
   "pathspec==1.1.1",
   "pluggy==1.7.0; python_version >= '3.10'",
@@ -18,19 +20,13 @@ build-backend = "hatchling.build"
 
 [project]
 name = "hayfind"
-dynamic = ["version"]
+dynamic = ["version", "readme"]
 description = "Private search over what is on your Mac, indexed and searched on the Mac. Ask through a local model and nothing leaves it; Claude is an option and sends what it reads to Anthropic."
 requires-python = ">=3.9,<3.15"
-readme = { content-type = "text/markdown", text = """
-hayfind searches what is on your Mac by meaning: your files, your Claude conversations and, if you want, Apple Notes
-and Reminders. It builds an index on your own Mac and answers searches from the command line, from apps on your Mac
-such as Osaurus, and from Claude.
-
-It needs a Mac with Apple silicon, and setting it up takes steps that installing the package doesn't do. Follow the
-install instructions at https://github.com/RazorII/hayfind#install.
-""" }
-license = "MIT AND Apache-2.0"
-license-files = ["LICENSE", "THIRD-PARTY.md"]
+# The two after Apache-2.0 and the last are xlrd's and olefile's; MIT-CMU is the Python Imaging Library's, which part
+# of olefile comes from. xlrd's second licence (David Giffin's) has no identifier of its own in the SPDX list.
+license = "MIT AND Apache-2.0 AND BSD-3-Clause AND BSD-2-Clause AND MIT-CMU AND LicenseRef-xlrd-Giffin"
+license-files = ["LICENSE", "THIRD-PARTY.md", "src/hayfind/_vendor/xlrd/LICENSE", "src/hayfind/_vendor/olefile/LICENSE.txt"]
 authors = [{ name = "RazorII" }]
 keywords = ["search", "semantic-search", "full-text-search", "embeddings", "local-first", "privacy", "macos"]
 classifiers = [
@@ -43,8 +39,8 @@ classifiers = [
   "Topic :: Utilities",
 ]
 # The collector, the scheduler and the readers run on the system /usr/bin/python3 with the standard
-# library only, so the core has no dependencies. The vector store and the models are extras, pinned
-# exactly: they decide what the index contains.
+# library and the two libraries copied into src/hayfind/_vendor, so the core has no dependencies. The
+# vector store and the models are extras, pinned exactly: they decide what the index contains.
 dependencies = []
 
 [project.optional-dependencies]
@@ -71,8 +67,72 @@ hayfind = "hayfind.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/RazorII/hayfind"
+Documentation = "https://github.com/RazorII/hayfind#readme"
+Source = "https://github.com/RazorII/hayfind"
 Issues = "https://github.com/RazorII/hayfind/issues"
-Releases = "https://github.com/RazorII/hayfind/releases"
+"Release notes" = "https://github.com/RazorII/hayfind/releases"
+Security = "https://github.com/RazorII/hayfind/blob/main/SECURITY.md"
+
+# PyPI's project page: the parts of the README between the pypi:N markers. Links to other files here would break
+# there, so they become addresses at this release's tag.
+[tool.hatch.metadata.hooks.fancy-pypi-readme]
+content-type = "text/markdown"
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.fragments]]
+path = "README.md"
+start-after = "<!-- pypi:1 -->\n"
+end-before = "<!-- /pypi:1 -->"
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.fragments]]
+text = "\n"
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.fragments]]
+path = "README.md"
+start-after = "<!-- pypi:2 -->\n"
+end-before = "<!-- /pypi:2 -->"
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.fragments]]
+text = "\n"
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.fragments]]
+path = "README.md"
+start-after = "<!-- pypi:3 -->\n"
+end-before = "<!-- /pypi:3 -->"
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.fragments]]
+text = "\n"
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.fragments]]
+path = "README.md"
+start-after = "<!-- pypi:4 -->\n"
+end-before = "<!-- /pypi:4 -->"
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.fragments]]
+text = "\n"
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.fragments]]
+path = "README.md"
+start-after = "<!-- pypi:5 -->\n"
+end-before = "<!-- /pypi:5 -->"
+
+# The last line is how the MCP registry knows that this package is hayfind's: it has to be in what PyPI shows, once.
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.fragments]]
+text = """
+
+Exit codes, Full Disk Access, the Claude plugin, upgrading, uninstalling and what's planned: [the full README on GitHub](https://github.com/RazorII/hayfind/blob/v$HFPR_VERSION/README.md).
+
+This product includes software developed by David Giffin <david@giffin.org>.
+
+<!-- mcp-name: io.github.RazorII/hayfind -->
+"""
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = '\]\((#[^)\s]+)\)'
+replacement = '](https://github.com/RazorII/hayfind/blob/v$HFPR_VERSION/README.md\g<1>)'
+
+[[tool.hatch.metadata.hooks.fancy-pypi-readme.substitutions]]
+pattern = '(?<!!)\]\((?!https?://|mailto:|#)([^)\s]+)\)'
+replacement = '](https://github.com/RazorII/hayfind/blob/v$HFPR_VERSION/\g<1>)'
 
 [tool.hatch.version]
 path = "src/hayfind/__init__.py"

@@ -1,0 +1,279 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="1072" viewBox="0 0 720 1072" role="img" aria-labelledby="t d">
+<title id="t">hayfind benchmarks across releases</title>
+<desc id="d">Releases in version order: 0.1.0, 0.1.1, 0.1.2, 0.1.3, 0.1.4, 0.1.5, 0.1.6, 0.1.7, 0.2.0.
+0.1.1 has no run: SciFact wasn't run with this release; its models, and the code that embeds, searches and ranks, are those of 0.1.0.
+0.1.2 has no run: SciFact wasn't run with this release; its models, and the code that embeds, searches and ranks, are those of 0.1.0.
+0.1.3 has no run: SciFact wasn't run with this release, whose models are those of 0.1.0; it was measured on Belebele instead.
+0.1.4 has no run: SciFact wasn't run with this release, whose models are those of 0.1.0.
+0.1.5 has no run: SciFact wasn't run with this release, whose models are those of 0.1.0; voyage-4-nano now loads through hayfind's own copy of its model class.
+Panel nDCG@10 (higher is better).
+  MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · f2llm-v2-0.6b: 0.1.0 0.6988, 0.1.6 0.6988, 0.1.7 0.6988, 0.2.0 0.6988.
+  MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · nemotron3-8b: 0.1.0 0.8264, 0.1.7 0.8264, 0.2.0 0.8264.
+  MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · nemotron3-8b-reranked: 0.1.0 0.8347, 0.1.7 0.8345, 0.2.0 0.8345.
+  MacBook Air, Apple M1, 16 GB · BeIR/scifact @b3b5335 · f2llm-v2-0.6b: 0.1.0 0.6987, 0.1.6 0.6987, 0.1.7 0.6987.
+  MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · f2llm-v2-4b: 0.1.6 0.7786, 0.1.7 0.7786, 0.2.0 0.7786.
+  MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · voyage-4-nano: 0.1.6 0.6613, 0.1.7 0.6613, 0.2.0 0.6613.
+  MacBook Air, Apple M1, 16 GB · BeIR/scifact @b3b5335 · voyage-4-nano: 0.1.6 0.6613, 0.1.7 0.6613.
+Panel Recall@10 (higher is better).
+  MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · f2llm-v2-0.6b: 0.1.0 0.8328, 0.1.6 0.8328, 0.1.7 0.8328, 0.2.0 0.8328.
+  MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · nemotron3-8b: 0.1.0 0.94, 0.1.7 0.94, 0.2.0 0.94.
+  MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · nemotron3-8b-reranked: 0.1.0 0.9439, 0.1.7 0.9439, 0.2.0 0.9439.
+  MacBook Air, Apple M1, 16 GB · BeIR/scifact @b3b5335 · f2llm-v2-0.6b: 0.1.0 0.8328, 0.1.6 0.8328, 0.1.7 0.8328.
+  MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · f2llm-v2-4b: 0.1.6 0.9233, 0.1.7 0.9233, 0.2.0 0.9233.
+  MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · voyage-4-nano: 0.1.6 0.7689, 0.1.7 0.7689, 0.2.0 0.7689.
+  MacBook Air, Apple M1, 16 GB · BeIR/scifact @b3b5335 · voyage-4-nano: 0.1.6 0.7689, 0.1.7 0.7689.
+Panel Median search time (lower is better, in s).
+  MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · f2llm-v2-0.6b: 0.1.0 0.112, 0.1.6 0.112, 0.1.7 0.113, 0.2.0 0.123.
+  MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · nemotron3-8b: 0.1.0 0.222, 0.1.7 0.223, 0.2.0 0.189.
+  MacBook Air, Apple M1, 16 GB · BeIR/scifact @b3b5335 · f2llm-v2-0.6b: 0.1.0 0.222, 0.1.6 0.223, 0.1.7 0.224.
+  MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · f2llm-v2-4b: 0.1.6 0.224, 0.1.7 0.224, 0.2.0 0.156.
+  MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · voyage-4-nano: 0.1.6 0.113, 0.1.7 0.112, 0.2.0 0.117.
+  MacBook Air, Apple M1, 16 GB · BeIR/scifact @b3b5335 · voyage-4-nano: 0.1.6 0.224, 0.1.7 0.223.
+Panel Median search time with the reranker (lower is better, in s).
+  MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · nemotron3-8b-reranked: 0.1.0 7.92, 0.1.7 6.362, 0.2.0 6.279.</desc>
+<style>svg{font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
+.bg{fill:#fcfcfb}.t1{fill:#0b0b0b}.t2{fill:#52514e}.t3{fill:#898781}.grid{stroke:#e1e0d9}.axis{stroke:#c3c2b7}.ring{stroke:#fcfcfb}.lead{stroke:#898781}.halo{stroke:#fcfcfb;stroke-width:3px;stroke-linejoin:round;paint-order:stroke}.s1{stroke:#2a78d6}.f1{fill:#2a78d6}.s2{stroke:#eb6834}.f2{fill:#eb6834}.s3{stroke:#1baf7a}.f3{fill:#1baf7a}.s4{stroke:#eda100}.f4{fill:#eda100}.s5{stroke:#e87ba4}.f5{fill:#e87ba4}.s6{stroke:#008300}.f6{fill:#008300}.s7{stroke:#6250d6}.f7{fill:#6250d6}.s8{stroke:#e34948}.f8{fill:#e34948}
+@media (prefers-color-scheme:dark){.bg{fill:#1a1a19}.t1{fill:#f0efec}.t2{fill:#c3c2b7}.t3{fill:#898781}.grid{stroke:#2c2c2a}.axis{stroke:#383835}.ring{stroke:#1a1a19}.lead{stroke:#898781}.halo{stroke:#1a1a19;stroke-width:3px;stroke-linejoin:round;paint-order:stroke}.s1{stroke:#3987e5}.f1{fill:#3987e5}.s2{stroke:#d95926}.f2{fill:#d95926}.s3{stroke:#199e70}.f3{fill:#199e70}.s4{stroke:#c98500}.f4{fill:#c98500}.s5{stroke:#d55181}.f5{fill:#d55181}.s6{stroke:#0ca30c}.f6{fill:#0ca30c}.s7{stroke:#9085e9}.f7{fill:#9085e9}.s8{stroke:#e66767}.f8{fill:#e66767}}</style>
+<rect class="bg" width="720" height="1072" rx="6"/>
+<text class="t1" x="16" y="28" font-size="15" font-weight="600">hayfind benchmarks across releases</text>
+<line class="s1" x1="16" y1="44" x2="34" y2="44" stroke-width="2" stroke-linecap="round"/>
+<circle class="f1" cx="25" cy="44" r="4"/>
+<text class="t2" x="42" y="48" font-size="12">MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · f2llm-v2-0.6b</text>
+<line class="s2" x1="16" y1="62" x2="34" y2="62" stroke-width="2" stroke-linecap="round"/>
+<rect class="f2" x="21.5" y="58.5" width="7" height="7" rx="1"/>
+<text class="t2" x="42" y="66" font-size="12">MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · nemotron3-8b</text>
+<line class="s3" x1="16" y1="80" x2="34" y2="80" stroke-width="2" stroke-linecap="round"/>
+<path class="f3" d="M25,75 L29.5,83.5 L20.5,83.5 Z"/>
+<text class="t2" x="42" y="84" font-size="12">MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · nemotron3-8b-reranked</text>
+<line class="s4" x1="16" y1="98" x2="34" y2="98" stroke-width="2" stroke-linecap="round"/>
+<path class="f4" d="M25,93 L30,98 L25,103 L20,98 Z"/>
+<text class="t2" x="42" y="102" font-size="12">MacBook Air, Apple M1, 16 GB · BeIR/scifact @b3b5335 · f2llm-v2-0.6b</text>
+<line class="s5" x1="16" y1="116" x2="34" y2="116" stroke-width="2" stroke-linecap="round"/>
+<circle class="f5" cx="25" cy="116" r="4"/>
+<text class="t2" x="42" y="120" font-size="12">MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · f2llm-v2-4b</text>
+<line class="s6" x1="16" y1="134" x2="34" y2="134" stroke-width="2" stroke-linecap="round"/>
+<rect class="f6" x="21.5" y="130.5" width="7" height="7" rx="1"/>
+<text class="t2" x="42" y="138" font-size="12">MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · voyage-4-nano</text>
+<line class="s7" x1="16" y1="152" x2="34" y2="152" stroke-width="2" stroke-linecap="round"/>
+<path class="f7" d="M25,147 L29.5,155.5 L20.5,155.5 Z"/>
+<text class="t2" x="42" y="156" font-size="12">MacBook Air, Apple M1, 16 GB · BeIR/scifact @b3b5335 · voyage-4-nano</text>
+<g role="img" aria-label="nDCG@10, ↑ higher is better">
+<text class="t1" x="16" y="190" font-size="13" font-weight="600">nDCG@10</text>
+<text class="t3" x="704" y="190" font-size="12" text-anchor="end">↑ higher is better</text>
+<line class="axis" x1="56" y1="356" x2="608" y2="356" stroke-width="1"/>
+<text class="t3" x="48" y="360" font-size="11" text-anchor="end" style="font-variant-numeric:tabular-nums">0.65</text>
+<line class="grid" x1="56" y1="318.5" x2="608" y2="318.5" stroke-width="1"/>
+<text class="t3" x="48" y="322.5" font-size="11" text-anchor="end" style="font-variant-numeric:tabular-nums">0.70</text>
+<line class="grid" x1="56" y1="281" x2="608" y2="281" stroke-width="1"/>
+<text class="t3" x="48" y="285" font-size="11" text-anchor="end" style="font-variant-numeric:tabular-nums">0.75</text>
+<line class="grid" x1="56" y1="243.5" x2="608" y2="243.5" stroke-width="1"/>
+<text class="t3" x="48" y="247.5" font-size="11" text-anchor="end" style="font-variant-numeric:tabular-nums">0.80</text>
+<line class="grid" x1="56" y1="206" x2="608" y2="206" stroke-width="1"/>
+<text class="t3" x="48" y="210" font-size="11" text-anchor="end" style="font-variant-numeric:tabular-nums">0.85</text>
+<text class="t3" x="68" y="372" font-size="11" text-anchor="middle">0.1.0</text>
+<text class="t3" x="134" y="372" font-size="11" text-anchor="middle">0.1.1</text>
+<text class="t3" x="134" y="385" font-size="10" text-anchor="middle">no run</text>
+<text class="t3" x="200" y="372" font-size="11" text-anchor="middle">0.1.2</text>
+<text class="t3" x="200" y="385" font-size="10" text-anchor="middle">no run</text>
+<text class="t3" x="266" y="372" font-size="11" text-anchor="middle">0.1.3</text>
+<text class="t3" x="266" y="385" font-size="10" text-anchor="middle">no run</text>
+<text class="t3" x="332" y="372" font-size="11" text-anchor="middle">0.1.4</text>
+<text class="t3" x="332" y="385" font-size="10" text-anchor="middle">no run</text>
+<text class="t3" x="398" y="372" font-size="11" text-anchor="middle">0.1.5</text>
+<text class="t3" x="398" y="385" font-size="10" text-anchor="middle">no run</text>
+<text class="t3" x="464" y="372" font-size="11" text-anchor="middle">0.1.6</text>
+<text class="t3" x="530" y="372" font-size="11" text-anchor="middle">0.1.7</text>
+<text class="t3" x="596" y="372" font-size="11" text-anchor="middle">0.2.0</text>
+<path class="s1" d="M64.5,319.4 L460.5,319.4 L526.5,319.4 L596,319.4" fill="none" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path class="s2" d="M64.5,223.7 L526.5,223.7 L592.5,223.7" fill="none" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path class="s3" d="M71.5,217.5 L533.5,217.6 L599.5,217.6" fill="none" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path class="s4" d="M71.5,319.5 L467.5,319.5 L533.5,319.5" fill="none" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path class="s5" d="M464,259.6 L530,259.6 L596,259.6" fill="none" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path class="s6" d="M460.5,347.5 L526.5,347.5 L596,347.5" fill="none" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path class="s7" d="M467.5,347.5 L533.5,347.5" fill="none" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle class="f1 ring" cx="64.5" cy="319.4" r="4" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · f2llm-v2-0.6b, 0.1.0: 0.6988</title></circle>
+<circle class="f1 ring" cx="460.5" cy="319.4" r="4" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · f2llm-v2-0.6b, 0.1.6: 0.6988</title></circle>
+<circle class="f1 ring" cx="526.5" cy="319.4" r="4" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · f2llm-v2-0.6b, 0.1.7: 0.6988</title></circle>
+<circle class="f1 ring" cx="596" cy="319.4" r="4" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · f2llm-v2-0.6b, 0.2.0: 0.6988</title></circle>
+<rect class="f2 ring" x="61" y="220.2" width="7" height="7" rx="1" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · nemotron3-8b, 0.1.0: 0.8264</title></rect>
+<rect class="f2 ring" x="523" y="220.2" width="7" height="7" rx="1" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · nemotron3-8b, 0.1.7: 0.8264</title></rect>
+<rect class="f2 ring" x="589" y="220.2" width="7" height="7" rx="1" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · nemotron3-8b, 0.2.0: 0.8264</title></rect>
+<path class="f3 ring" d="M71.5,212.5 L76,221 L67,221 Z" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · nemotron3-8b-reranked, 0.1.0: 0.8347</title></path>
+<path class="f3 ring" d="M533.5,212.6 L538,221.1 L529,221.1 Z" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · nemotron3-8b-reranked, 0.1.7: 0.8345</title></path>
+<path class="f3 ring" d="M599.5,212.6 L604,221.1 L595,221.1 Z" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · nemotron3-8b-reranked, 0.2.0: 0.8345</title></path>
+<path class="f4 ring" d="M71.5,314.5 L76.5,319.5 L71.5,324.5 L66.5,319.5 Z" stroke-width="2"><title>MacBook Air, Apple M1, 16 GB · BeIR/scifact @b3b5335 · f2llm-v2-0.6b, 0.1.0: 0.6987</title></path>
+<path class="f4 ring" d="M467.5,314.5 L472.5,319.5 L467.5,324.5 L462.5,319.5 Z" stroke-width="2"><title>MacBook Air, Apple M1, 16 GB · BeIR/scifact @b3b5335 · f2llm-v2-0.6b, 0.1.6: 0.6987</title></path>
+<path class="f4 ring" d="M533.5,314.5 L538.5,319.5 L533.5,324.5 L528.5,319.5 Z" stroke-width="2"><title>MacBook Air, Apple M1, 16 GB · BeIR/scifact @b3b5335 · f2llm-v2-0.6b, 0.1.7: 0.6987</title></path>
+<circle class="f5 ring" cx="464" cy="259.6" r="4" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · f2llm-v2-4b, 0.1.6: 0.7786</title></circle>
+<circle class="f5 ring" cx="530" cy="259.6" r="4" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · f2llm-v2-4b, 0.1.7: 0.7786</title></circle>
+<circle class="f5 ring" cx="596" cy="259.6" r="4" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · f2llm-v2-4b, 0.2.0: 0.7786</title></circle>
+<rect class="f6 ring" x="457" y="344" width="7" height="7" rx="1" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · voyage-4-nano, 0.1.6: 0.6613</title></rect>
+<rect class="f6 ring" x="523" y="344" width="7" height="7" rx="1" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · voyage-4-nano, 0.1.7: 0.6613</title></rect>
+<rect class="f6 ring" x="592.5" y="344" width="7" height="7" rx="1" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · voyage-4-nano, 0.2.0: 0.6613</title></rect>
+<path class="f7 ring" d="M467.5,342.5 L472,351 L463,351 Z" stroke-width="2"><title>MacBook Air, Apple M1, 16 GB · BeIR/scifact @b3b5335 · voyage-4-nano, 0.1.6: 0.6613</title></path>
+<path class="f7 ring" d="M533.5,342.5 L538,351 L529,351 Z" stroke-width="2"><title>MacBook Air, Apple M1, 16 GB · BeIR/scifact @b3b5335 · voyage-4-nano, 0.1.7: 0.6613</title></path>
+<text class="t1" x="622" y="221.6" font-size="12" font-weight="600">0.8345</text>
+<path class="lead" d="M598.5,223.7 L618,231.6" fill="none" stroke-width="1"/>
+<text class="t1" x="622" y="235.6" font-size="12" font-weight="600">0.8264</text>
+<text class="t1" x="622" y="263.6" font-size="12" font-weight="600">0.7786</text>
+<text class="t1" x="622" y="323.4" font-size="12" font-weight="600">0.6988</text>
+<text class="t1" x="622" y="351.5" font-size="12" font-weight="600">0.6613</text>
+<text class="t1 halo" x="533.5" y="309.5" font-size="12" font-weight="600" text-anchor="middle">0.6987</text>
+<text class="t1 halo" x="533.5" y="337.5" font-size="12" font-weight="600" text-anchor="middle">0.6613</text>
+</g>
+<g role="img" aria-label="Recall@10, ↑ higher is better">
+<text class="t1" x="16" y="414" font-size="13" font-weight="600">Recall@10</text>
+<text class="t3" x="704" y="414" font-size="12" text-anchor="end">↑ higher is better</text>
+<line class="axis" x1="56" y1="580" x2="608" y2="580" stroke-width="1"/>
+<text class="t3" x="48" y="584" font-size="11" text-anchor="end" style="font-variant-numeric:tabular-nums">0.75</text>
+<line class="grid" x1="56" y1="542.5" x2="608" y2="542.5" stroke-width="1"/>
+<text class="t3" x="48" y="546.5" font-size="11" text-anchor="end" style="font-variant-numeric:tabular-nums">0.80</text>
+<line class="grid" x1="56" y1="505" x2="608" y2="505" stroke-width="1"/>
+<text class="t3" x="48" y="509" font-size="11" text-anchor="end" style="font-variant-numeric:tabular-nums">0.85</text>
+<line class="grid" x1="56" y1="467.5" x2="608" y2="467.5" stroke-width="1"/>
+<text class="t3" x="48" y="471.5" font-size="11" text-anchor="end" style="font-variant-numeric:tabular-nums">0.90</text>
+<line class="grid" x1="56" y1="430" x2="608" y2="430" stroke-width="1"/>
+<text class="t3" x="48" y="434" font-size="11" text-anchor="end" style="font-variant-numeric:tabular-nums">0.95</text>
+<text class="t3" x="68" y="596" font-size="11" text-anchor="middle">0.1.0</text>
+<text class="t3" x="134" y="596" font-size="11" text-anchor="middle">0.1.1</text>
+<text class="t3" x="134" y="609" font-size="10" text-anchor="middle">no run</text>
+<text class="t3" x="200" y="596" font-size="11" text-anchor="middle">0.1.2</text>
+<text class="t3" x="200" y="609" font-size="10" text-anchor="middle">no run</text>
+<text class="t3" x="266" y="596" font-size="11" text-anchor="middle">0.1.3</text>
+<text class="t3" x="266" y="609" font-size="10" text-anchor="middle">no run</text>
+<text class="t3" x="332" y="596" font-size="11" text-anchor="middle">0.1.4</text>
+<text class="t3" x="332" y="609" font-size="10" text-anchor="middle">no run</text>
+<text class="t3" x="398" y="596" font-size="11" text-anchor="middle">0.1.5</text>
+<text class="t3" x="398" y="609" font-size="10" text-anchor="middle">no run</text>
+<text class="t3" x="464" y="596" font-size="11" text-anchor="middle">0.1.6</text>
+<text class="t3" x="530" y="596" font-size="11" text-anchor="middle">0.1.7</text>
+<text class="t3" x="596" y="596" font-size="11" text-anchor="middle">0.2.0</text>
+<path class="s1" d="M64.5,517.9 L460.5,517.9 L526.5,517.9 L596,517.9" fill="none" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path class="s2" d="M64.5,437.5 L526.5,437.5 L592.5,437.5" fill="none" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path class="s3" d="M71.5,434.6 L533.5,434.6 L599.5,434.6" fill="none" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path class="s4" d="M71.5,517.9 L467.5,517.9 L533.5,517.9" fill="none" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path class="s5" d="M464,450 L530,450 L596,450" fill="none" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path class="s6" d="M460.5,565.8 L526.5,565.8 L596,565.8" fill="none" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path class="s7" d="M467.5,565.8 L533.5,565.8" fill="none" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle class="f1 ring" cx="64.5" cy="517.9" r="4" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · f2llm-v2-0.6b, 0.1.0: 0.8328</title></circle>
+<circle class="f1 ring" cx="460.5" cy="517.9" r="4" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · f2llm-v2-0.6b, 0.1.6: 0.8328</title></circle>
+<circle class="f1 ring" cx="526.5" cy="517.9" r="4" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · f2llm-v2-0.6b, 0.1.7: 0.8328</title></circle>
+<circle class="f1 ring" cx="596" cy="517.9" r="4" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · f2llm-v2-0.6b, 0.2.0: 0.8328</title></circle>
+<rect class="f2 ring" x="61" y="434" width="7" height="7" rx="1" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · nemotron3-8b, 0.1.0: 0.94</title></rect>
+<rect class="f2 ring" x="523" y="434" width="7" height="7" rx="1" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · nemotron3-8b, 0.1.7: 0.94</title></rect>
+<rect class="f2 ring" x="589" y="434" width="7" height="7" rx="1" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · nemotron3-8b, 0.2.0: 0.94</title></rect>
+<path class="f3 ring" d="M71.5,429.6 L76,438.1 L67,438.1 Z" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · nemotron3-8b-reranked, 0.1.0: 0.9439</title></path>
+<path class="f3 ring" d="M533.5,429.6 L538,438.1 L529,438.1 Z" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · nemotron3-8b-reranked, 0.1.7: 0.9439</title></path>
+<path class="f3 ring" d="M599.5,429.6 L604,438.1 L595,438.1 Z" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · nemotron3-8b-reranked, 0.2.0: 0.9439</title></path>
+<path class="f4 ring" d="M71.5,512.9 L76.5,517.9 L71.5,522.9 L66.5,517.9 Z" stroke-width="2"><title>MacBook Air, Apple M1, 16 GB · BeIR/scifact @b3b5335 · f2llm-v2-0.6b, 0.1.0: 0.8328</title></path>
+<path class="f4 ring" d="M467.5,512.9 L472.5,517.9 L467.5,522.9 L462.5,517.9 Z" stroke-width="2"><title>MacBook Air, Apple M1, 16 GB · BeIR/scifact @b3b5335 · f2llm-v2-0.6b, 0.1.6: 0.8328</title></path>
+<path class="f4 ring" d="M533.5,512.9 L538.5,517.9 L533.5,522.9 L528.5,517.9 Z" stroke-width="2"><title>MacBook Air, Apple M1, 16 GB · BeIR/scifact @b3b5335 · f2llm-v2-0.6b, 0.1.7: 0.8328</title></path>
+<circle class="f5 ring" cx="464" cy="450" r="4" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · f2llm-v2-4b, 0.1.6: 0.9233</title></circle>
+<circle class="f5 ring" cx="530" cy="450" r="4" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · f2llm-v2-4b, 0.1.7: 0.9233</title></circle>
+<circle class="f5 ring" cx="596" cy="450" r="4" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · f2llm-v2-4b, 0.2.0: 0.9233</title></circle>
+<rect class="f6 ring" x="457" y="562.3" width="7" height="7" rx="1" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · voyage-4-nano, 0.1.6: 0.7689</title></rect>
+<rect class="f6 ring" x="523" y="562.3" width="7" height="7" rx="1" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · voyage-4-nano, 0.1.7: 0.7689</title></rect>
+<rect class="f6 ring" x="592.5" y="562.3" width="7" height="7" rx="1" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · voyage-4-nano, 0.2.0: 0.7689</title></rect>
+<path class="f7 ring" d="M467.5,560.8 L472,569.3 L463,569.3 Z" stroke-width="2"><title>MacBook Air, Apple M1, 16 GB · BeIR/scifact @b3b5335 · voyage-4-nano, 0.1.6: 0.7689</title></path>
+<path class="f7 ring" d="M533.5,560.8 L538,569.3 L529,569.3 Z" stroke-width="2"><title>MacBook Air, Apple M1, 16 GB · BeIR/scifact @b3b5335 · voyage-4-nano, 0.1.7: 0.7689</title></path>
+<text class="t1" x="622" y="438.6" font-size="12" font-weight="600">0.9439</text>
+<path class="lead" d="M598.5,437.5 L618,448.6" fill="none" stroke-width="1"/>
+<text class="t1" x="622" y="452.6" font-size="12" font-weight="600">0.94</text>
+<path class="lead" d="M602,450 L618,462.6" fill="none" stroke-width="1"/>
+<text class="t1" x="622" y="466.6" font-size="12" font-weight="600">0.9233</text>
+<text class="t1" x="622" y="521.9" font-size="12" font-weight="600">0.8328</text>
+<text class="t1" x="622" y="569.8" font-size="12" font-weight="600">0.7689</text>
+<text class="t1 halo" x="533.5" y="507.9" font-size="12" font-weight="600" text-anchor="middle">0.8328</text>
+<text class="t1 halo" x="533.5" y="555.8" font-size="12" font-weight="600" text-anchor="middle">0.7689</text>
+</g>
+<g role="img" aria-label="Median search time (s), ↓ lower is better">
+<text class="t1" x="16" y="638" font-size="13" font-weight="600">Median search time (s)</text>
+<text class="t3" x="704" y="638" font-size="12" text-anchor="end">↓ lower is better</text>
+<line class="axis" x1="56" y1="804" x2="608" y2="804" stroke-width="1"/>
+<text class="t3" x="48" y="808" font-size="11" text-anchor="end" style="font-variant-numeric:tabular-nums">0.10</text>
+<line class="grid" x1="56" y1="754" x2="608" y2="754" stroke-width="1"/>
+<text class="t3" x="48" y="758" font-size="11" text-anchor="end" style="font-variant-numeric:tabular-nums">0.15</text>
+<line class="grid" x1="56" y1="704" x2="608" y2="704" stroke-width="1"/>
+<text class="t3" x="48" y="708" font-size="11" text-anchor="end" style="font-variant-numeric:tabular-nums">0.20</text>
+<line class="grid" x1="56" y1="654" x2="608" y2="654" stroke-width="1"/>
+<text class="t3" x="48" y="658" font-size="11" text-anchor="end" style="font-variant-numeric:tabular-nums">0.25</text>
+<text class="t3" x="68" y="820" font-size="11" text-anchor="middle">0.1.0</text>
+<text class="t3" x="134" y="820" font-size="11" text-anchor="middle">0.1.1</text>
+<text class="t3" x="134" y="833" font-size="10" text-anchor="middle">no run</text>
+<text class="t3" x="200" y="820" font-size="11" text-anchor="middle">0.1.2</text>
+<text class="t3" x="200" y="833" font-size="10" text-anchor="middle">no run</text>
+<text class="t3" x="266" y="820" font-size="11" text-anchor="middle">0.1.3</text>
+<text class="t3" x="266" y="833" font-size="10" text-anchor="middle">no run</text>
+<text class="t3" x="332" y="820" font-size="11" text-anchor="middle">0.1.4</text>
+<text class="t3" x="332" y="833" font-size="10" text-anchor="middle">no run</text>
+<text class="t3" x="398" y="820" font-size="11" text-anchor="middle">0.1.5</text>
+<text class="t3" x="398" y="833" font-size="10" text-anchor="middle">no run</text>
+<text class="t3" x="464" y="820" font-size="11" text-anchor="middle">0.1.6</text>
+<text class="t3" x="530" y="820" font-size="11" text-anchor="middle">0.1.7</text>
+<text class="t3" x="596" y="820" font-size="11" text-anchor="middle">0.2.0</text>
+<path class="s1" d="M68,792 L460.5,792 L526.5,791 L592.5,781" fill="none" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path class="s2" d="M64.5,682 L519.5,681 L596,715" fill="none" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path class="s4" d="M71.5,682 L457,681 L526.5,680" fill="none" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path class="s5" d="M464,680 L533.5,680 L596,748" fill="none" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path class="s6" d="M467.5,791 L533.5,792 L599.5,787" fill="none" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path class="s7" d="M471,680 L540.5,681" fill="none" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle class="f1 ring" cx="68" cy="792" r="4" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · f2llm-v2-0.6b, 0.1.0: 0.112 s</title></circle>
+<circle class="f1 ring" cx="460.5" cy="792" r="4" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · f2llm-v2-0.6b, 0.1.6: 0.112 s</title></circle>
+<circle class="f1 ring" cx="526.5" cy="791" r="4" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · f2llm-v2-0.6b, 0.1.7: 0.113 s</title></circle>
+<circle class="f1 ring" cx="592.5" cy="781" r="4" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · f2llm-v2-0.6b, 0.2.0: 0.123 s</title></circle>
+<rect class="f2 ring" x="61" y="678.5" width="7" height="7" rx="1" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · nemotron3-8b, 0.1.0: 0.222 s</title></rect>
+<rect class="f2 ring" x="516" y="677.5" width="7" height="7" rx="1" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · nemotron3-8b, 0.1.7: 0.223 s</title></rect>
+<rect class="f2 ring" x="592.5" y="711.5" width="7" height="7" rx="1" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · nemotron3-8b, 0.2.0: 0.189 s</title></rect>
+<path class="f4 ring" d="M71.5,677 L76.5,682 L71.5,687 L66.5,682 Z" stroke-width="2"><title>MacBook Air, Apple M1, 16 GB · BeIR/scifact @b3b5335 · f2llm-v2-0.6b, 0.1.0: 0.222 s</title></path>
+<path class="f4 ring" d="M457,676 L462,681 L457,686 L452,681 Z" stroke-width="2"><title>MacBook Air, Apple M1, 16 GB · BeIR/scifact @b3b5335 · f2llm-v2-0.6b, 0.1.6: 0.223 s</title></path>
+<path class="f4 ring" d="M526.5,675 L531.5,680 L526.5,685 L521.5,680 Z" stroke-width="2"><title>MacBook Air, Apple M1, 16 GB · BeIR/scifact @b3b5335 · f2llm-v2-0.6b, 0.1.7: 0.224 s</title></path>
+<circle class="f5 ring" cx="464" cy="680" r="4" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · f2llm-v2-4b, 0.1.6: 0.224 s</title></circle>
+<circle class="f5 ring" cx="533.5" cy="680" r="4" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · f2llm-v2-4b, 0.1.7: 0.224 s</title></circle>
+<circle class="f5 ring" cx="596" cy="748" r="4" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · f2llm-v2-4b, 0.2.0: 0.156 s</title></circle>
+<rect class="f6 ring" x="464" y="787.5" width="7" height="7" rx="1" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · voyage-4-nano, 0.1.6: 0.113 s</title></rect>
+<rect class="f6 ring" x="530" y="788.5" width="7" height="7" rx="1" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · voyage-4-nano, 0.1.7: 0.112 s</title></rect>
+<rect class="f6 ring" x="596" y="783.5" width="7" height="7" rx="1" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · voyage-4-nano, 0.2.0: 0.117 s</title></rect>
+<path class="f7 ring" d="M471,675 L475.5,683.5 L466.5,683.5 Z" stroke-width="2"><title>MacBook Air, Apple M1, 16 GB · BeIR/scifact @b3b5335 · voyage-4-nano, 0.1.6: 0.224 s</title></path>
+<path class="f7 ring" d="M540.5,676 L545,684.5 L536,684.5 Z" stroke-width="2"><title>MacBook Air, Apple M1, 16 GB · BeIR/scifact @b3b5335 · voyage-4-nano, 0.1.7: 0.223 s</title></path>
+<text class="t1" x="622" y="719" font-size="12" font-weight="600">0.189 s</text>
+<text class="t1" x="622" y="752" font-size="12" font-weight="600">0.156 s</text>
+<text class="t1" x="622" y="785" font-size="12" font-weight="600">0.123 s</text>
+<path class="lead" d="M605.5,787 L618,795" fill="none" stroke-width="1"/>
+<text class="t1" x="622" y="799" font-size="12" font-weight="600">0.117 s</text>
+<text class="t1 halo" x="526.5" y="670" font-size="12" font-weight="600" text-anchor="middle">0.224 s</text>
+<text class="t1 halo" x="540.5" y="684" font-size="12" font-weight="600" text-anchor="middle">0.223 s</text>
+</g>
+<g role="img" aria-label="Median search time with the reranker (s), ↓ lower is better">
+<text class="t1" x="16" y="862" font-size="13" font-weight="600">Median search time with the reranker (s)</text>
+<text class="t3" x="704" y="862" font-size="12" text-anchor="end">↓ lower is better</text>
+<line class="axis" x1="56" y1="1028" x2="608" y2="1028" stroke-width="1"/>
+<text class="t3" x="48" y="1032" font-size="11" text-anchor="end" style="font-variant-numeric:tabular-nums">6.0</text>
+<line class="grid" x1="56" y1="990.5" x2="608" y2="990.5" stroke-width="1"/>
+<text class="t3" x="48" y="994.5" font-size="11" text-anchor="end" style="font-variant-numeric:tabular-nums">6.5</text>
+<line class="grid" x1="56" y1="953" x2="608" y2="953" stroke-width="1"/>
+<text class="t3" x="48" y="957" font-size="11" text-anchor="end" style="font-variant-numeric:tabular-nums">7.0</text>
+<line class="grid" x1="56" y1="915.5" x2="608" y2="915.5" stroke-width="1"/>
+<text class="t3" x="48" y="919.5" font-size="11" text-anchor="end" style="font-variant-numeric:tabular-nums">7.5</text>
+<line class="grid" x1="56" y1="878" x2="608" y2="878" stroke-width="1"/>
+<text class="t3" x="48" y="882" font-size="11" text-anchor="end" style="font-variant-numeric:tabular-nums">8.0</text>
+<text class="t3" x="68" y="1044" font-size="11" text-anchor="middle">0.1.0</text>
+<text class="t3" x="134" y="1044" font-size="11" text-anchor="middle">0.1.1</text>
+<text class="t3" x="134" y="1057" font-size="10" text-anchor="middle">no run</text>
+<text class="t3" x="200" y="1044" font-size="11" text-anchor="middle">0.1.2</text>
+<text class="t3" x="200" y="1057" font-size="10" text-anchor="middle">no run</text>
+<text class="t3" x="266" y="1044" font-size="11" text-anchor="middle">0.1.3</text>
+<text class="t3" x="266" y="1057" font-size="10" text-anchor="middle">no run</text>
+<text class="t3" x="332" y="1044" font-size="11" text-anchor="middle">0.1.4</text>
+<text class="t3" x="332" y="1057" font-size="10" text-anchor="middle">no run</text>
+<text class="t3" x="398" y="1044" font-size="11" text-anchor="middle">0.1.5</text>
+<text class="t3" x="398" y="1057" font-size="10" text-anchor="middle">no run</text>
+<text class="t3" x="464" y="1044" font-size="11" text-anchor="middle">0.1.6</text>
+<text class="t3" x="530" y="1044" font-size="11" text-anchor="middle">0.1.7</text>
+<text class="t3" x="596" y="1044" font-size="11" text-anchor="middle">0.2.0</text>
+<path class="s3" d="M68,884 L530,1000.9 L596,1007.1" fill="none" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path class="f3 ring" d="M68,879 L72.5,887.5 L63.5,887.5 Z" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · nemotron3-8b-reranked, 0.1.0: 7.92 s</title></path>
+<path class="f3 ring" d="M530,995.9 L534.5,1004.4 L525.5,1004.4 Z" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · nemotron3-8b-reranked, 0.1.7: 6.362 s</title></path>
+<path class="f3 ring" d="M596,1002.1 L600.5,1010.6 L591.5,1010.6 Z" stroke-width="2"><title>MacBook Pro, Apple M5 Pro, 64 GB · BeIR/scifact @b3b5335 · nemotron3-8b-reranked, 0.2.0: 6.279 s</title></path>
+<text class="t1" x="622" y="1011.1" font-size="12" font-weight="600">6.279 s</text>
+</g>
+</svg>

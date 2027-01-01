@@ -9,7 +9,8 @@ folder, one or both reached through a link, or stores/ itself a link, and names 
 the real path. In each, a caller other than the Apple reader is refused a copy under every spelling of it and through
 a file link in a root of its own, and the Apple reader's own code still copies a database there and reads it back. An
 ordinary home, with no link, behaves as before. A plug-in reader's own folder in stores/ keeps its one owner too. A
-".." after a link, and a stores/ linked only after a first look, are followed as the disk has them.
+".." after a link, and a stores/ linked only after a first look, are followed as the disk has them. What a link inside
+stores/ leads to and a copy's second name (a hard link) are refused in the same way, by both walks and by the open.
 
 Every folder is made for the test, every text is invented, and the account's home is never used. Standard library
 only; runs on /usr/bin/python3 3.9.
@@ -25,6 +26,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 from pathlib import Path
@@ -36,6 +38,7 @@ require_temp_home("test_s_guard_stores_link")
 
 from hayfind import common as C             # noqa: E402
 from hayfind import guard as G              # noqa: E402
+from hayfind import locations               # noqa: E402
 from hayfind import sources                 # noqa: E402
 from hayfind.readers import apple           # noqa: E402
 
@@ -182,6 +185,161 @@ class TestAnotherReader(Case):
         with self.roots(lay, lay.base):
             self.assertFalse(G._in_stores(p))
             self.assertEqual(G.safe_read_bytes(p), b"wombat")
+
+
+class TestOtherNames(Case):
+    """What a link inside stores/ leads to, and a second name of a copy (a hard link), are copies as well."""
+
+    def look(self, lay, root):
+        """({file name: why refused}, the names read) by walk(). walk_files() has to read the same names, and gives the
+        same reasons but for a folder, which its rules may call hayfind's own without a word."""
+        out = []
+        for rows in (False, True):
+            refused, ctx = {}, C.ScanCtx(full=True, known={}, stats=collections.Counter(),
+                                         staging=Path(lay.base) / "staging")
+            kw = dict(want=lambda n: n.endswith(".md"), on_refuse=lambda r, w: refused.setdefault(os.path.basename(r), w))
+            if rows:
+                with mock.patch.dict(os.environ, HOME=lay.home):
+                    rules = locations.Rules(locations.settings({"roots": [root]}.get))
+                    got = [f[1] for start in rules.starts() for f in G.walk_files(rules, start, ctx, **kw)]
+            else:
+                got = [p for p, _ in G.walk(root, ctx, **kw)]
+            out.append((refused, sorted(os.path.basename(p) for p in got)))
+        self.assertEqual(out[0][1], out[1][1])
+        self.assertEqual({n: w for n, w in out[0][0].items() if n.endswith(".md")}, out[1][0])
+        return out[0]
+
+    @in_each_layout
+    def test_a_second_name_of_a_copy(self, lay):
+        rel, docs = self.put(lay), os.path.join(lay.home, "docs")
+        os.link(os.path.join(lay.real, rel), os.path.join(docs, "note.md"))
+        os.symlink("note.md", os.path.join(docs, "to-note.md"))
+        with open(os.path.join(docs, "a.md"), "wb") as f:
+            f.write(b"wombat")
+        os.link(os.path.join(docs, "a.md"), os.path.join(docs, "b.md"))          # a control: two names, no copy
+        with self.roots(lay, lay.home):
+            for n in ("note.md", "to-note.md"):
+                with self.assertRaises(G.Refused) as cm:
+                    G.safe_read_bytes(os.path.join(docs, n))
+                self.assertIn(STORE_COPY, cm.exception.reason)
+            self.assertEqual(G.safe_read_bytes(os.path.join(docs, "b.md")), b"wombat")
+            self.assertEqual(reader("hayfind.readers.apple")(G.safe_read_bytes, os.path.join(docs, "note.md")), b"quokka")
+            self.assertEqual(self.look(lay, docs), ({"note.md": STORE_COPY, "to-note.md": STORE_COPY}, ["a.md", "b.md"]))
+
+    @in_each_layout
+    def test_where_a_link_among_the_copies_leads(self, lay):
+        docs = os.path.join(lay.home, "docs")
+        kept = os.path.join(docs, "kept")
+        os.mkdir(kept)
+        for p in (os.path.join(kept, NAME), os.path.join(kept, "k.md"), os.path.join(docs, "one.md"),
+                  os.path.join(docs, "a.md")):
+            with open(p, "wb") as f:
+                f.write(b"quokka")
+        os.symlink(kept, os.path.join(lay.real, "raw"))
+        os.symlink(os.path.join(docs, "one.md"), os.path.join(lay.real, "one"))
+        real = os.path.realpath(kept)
+        with self.roots(lay, lay.home):
+            for p in (os.path.join(real, NAME), os.path.join(real, NAME).upper(),
+                      G.DATA_VOLUME + os.path.join(real, NAME), os.path.join(os.path.dirname(real), "one.md")):
+                with self.subTest(p=p):
+                    self.assertEqual(G.refuse_deep(p), STORE_COPY)
+            for p in (os.path.join(kept, NAME), os.path.join(docs, "one.md")):
+                with self.assertRaises(G.Refused):
+                    G.safe_read_bytes(p)
+                self.assertEqual(reader("hayfind.readers.apple")(G.safe_read_bytes, p), b"quokka")
+            self.assertEqual(self.look(lay, docs), ({"kept": STORE_COPY, "one.md": STORE_COPY}, ["a.md"]))
+
+    @in_each_layout
+    def test_a_package_in_a_folder_a_link_leads_to_is_not_handed_over(self, lay):
+        docs = os.path.join(lay.home, "docs")
+        os.makedirs(os.path.join(docs, "kept", "a.rtfd"))
+        os.makedirs(os.path.join(docs, "b.rtfd"))
+        os.symlink(os.path.join(docs, "kept"), os.path.join(lay.real, "raw"))
+        ctx = C.ScanCtx(full=True, known={}, stats=collections.Counter(), staging=Path(lay.base) / "staging")
+        with self.roots(lay, lay.home), mock.patch.dict(os.environ, HOME=lay.home):
+            rules = locations.Rules(locations.settings({
+                "id_roots": [docs], "locations": [{"path": docs, "index": True}]}.get))
+            got = [os.path.basename(f[1]) for start in rules.starts()
+                   for f in G.walk_files(rules, start, ctx, package=lambda name, path: name.endswith(".rtfd"))]
+        self.assertEqual((got, ctx.stats["refused"]), (["b.rtfd"], 1))
+
+    @in_each_layout
+    def test_a_link_to_the_home_or_above_the_copies_takes_nothing_else_along(self, lay):
+        docs = os.path.join(lay.home, "docs")
+        with open(os.path.join(docs, "a.md"), "wb") as f:
+            f.write(b"wombat")
+        for i, to in enumerate((lay.home, "/", lay.state, lay.real, "missing", "round")):
+            os.symlink(to, os.path.join(lay.real, "round" if to == "round" else "l%d" % i))
+        with self.roots(lay, lay.home):
+            self.assertEqual(G.safe_read_bytes(os.path.join(docs, "a.md")), b"wombat")
+            self.assertEqual(self.look(lay, docs), ({}, ["a.md"]))
+
+    @in_each_layout
+    def test_a_name_made_after_a_first_look(self, lay):
+        rel, docs = self.put(lay), os.path.join(lay.home, "docs")
+        note, a = os.path.join(docs, "note.md"), os.path.join(docs, "a.md")
+        with open(a, "wb") as f:
+            f.write(b"wombat")
+        with self.roots(lay, lay.home):
+            self.assertEqual(G.safe_read_bytes(a), b"wombat")
+            self.put(lay, "raw/new.db")
+            os.link(os.path.join(lay.real, "raw/new.db"), note)
+            with self.assertRaises(G.Refused):
+                G.safe_read_bytes(note)
+            os.symlink(os.path.realpath(a), os.path.join(lay.real, "way"))
+            with self.assertRaises(G.Refused):
+                G.safe_read_bytes(a)
+            os.unlink(os.path.join(lay.real, "way"))
+            self.assertEqual(G.safe_read_bytes(a), b"wombat")
+            self.assertEqual(self.look(lay, docs), ({"note.md": STORE_COPY}, ["a.md"]))
+
+    @in_each_layout
+    def test_a_plug_ins_folder_kept_elsewhere_has_its_one_owner(self, lay):
+        names = {"zz-mine": "zz_mine_plugin", "zz-other": "zz_other_plugin"}
+        kept = os.path.join(lay.home, "docs", "kept")
+        os.mkdir(kept)
+        os.mkdir(os.path.join(lay.real, "readers"))
+        os.symlink(kept, os.path.join(lay.real, "readers", "zz-mine"))
+        with open(os.path.join(kept, "copy.db"), "wb") as f:
+            f.write(b"quokka")
+        with self.roots(lay, lay.base, **{n: [Path(lay.base)] for n in names}), \
+                mock.patch.object(sources, "module_of", lambda n: names.get(n, "hayfind.readers." + n)):
+            p = os.path.join(kept, "copy.db")
+            self.assertEqual(reader("zz_mine_plugin")(G.safe_read_bytes, p), b"quokka")
+            for other in ("zz_other_plugin", "hayfind.readers.files"):
+                with self.assertRaises(G.Refused) as cm:
+                    reader(other)(G.safe_read_bytes, p)
+                self.assertIn(STORE_COPY, cm.exception.reason)
+
+    def test_a_folder_that_cant_be_listed(self):
+        """Nobody can say what it holds: a file with two names is kept as it is and not read; one name is read."""
+        lay = Layout(self, "an ordinary home")
+        docs, shut = os.path.join(lay.home, "docs"), os.path.join(lay.real, "raw")
+        for n in ("a.md", "b.md"):
+            with open(os.path.join(docs, n), "wb") as f:
+                f.write(b"wombat")
+        os.link(os.path.join(docs, "a.md"), os.path.join(docs, "a2.md"))
+        os.mkdir(shut, 0)
+        self.addCleanup(os.chmod, shut, 0o700)
+        with mock.patch.object(C.P, "stores", Path(lay.stores)), mock.patch.object(G, "HOME_DIR", lay.home), \
+                self.roots(lay, lay.home):
+            self.assertRaises(G.Changed, G.safe_read_bytes, os.path.join(docs, "a.md"))
+            self.assertEqual(G.safe_read_bytes(os.path.join(docs, "b.md")), b"wombat")
+            self.assertEqual(self.look(lay, docs), ({}, ["a.md", "a2.md", "b.md"]))
+
+    def test_many_folders_are_looked_at_again_within_a_second(self):
+        lay = Layout(self, "an ordinary home")
+        for i in range(G._FOLDERS_ASKED + 1):
+            os.makedirs(os.path.join(lay.real, "readers", "zz", str(i)))
+        with mock.patch.object(C.P, "stores", Path(lay.stores)), mock.patch.object(G, "HOME_DIR", lay.home), \
+                mock.patch.object(G, "_mark", side_effect=G._mark) as asked:
+            G._stores_inside()
+            first = asked.call_count
+            G._stores_inside()
+            self.assertEqual(asked.call_count, first)
+            with mock.patch.object(G.time, "monotonic", lambda t=time.monotonic(): t + 5):
+                G._stores_inside()
+            self.assertGreater(asked.call_count, first)
 
 
 class TestTheAppleReader(Case):

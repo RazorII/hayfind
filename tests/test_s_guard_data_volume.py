@@ -223,6 +223,7 @@ class TestTheHomesLinkIsMoved(Case):
         a marker above a link's target, which asks for each link."""
         self.make("a link")
         guard._first_spellings(self.home)
+        guard._stores_inside()                           # its own look at the home, once while stores/ is unchanged
         counts = []
         for more in (0, 40):
             for i in range(more):

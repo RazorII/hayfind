@@ -110,7 +110,7 @@ PYPI_HOSTS = ("pypi.org", "files.pythonhosted.org")
 RELEASE_HOSTS = ("github.com", "release-assets.githubusercontent.com")
 # Every host installing and setting up hayfind reaches (the README's "What the plugin runs and connects to"):
 # hayfind itself from the four above; uv's Python from releases.astral.sh, else GitHub; setup --venv's packages from
-# PyPI's two; the models from huggingface.co and hf.co; gitleaks from Homebrew's hosts.
+# PyPI's two; the models from huggingface.co and hf.co; Betterleaks from Homebrew's hosts.
 INSTALL_HOSTS = ("github.com", "pypi.org", "files.pythonhosted.org", "releases.astral.sh",
                  "release-assets.githubusercontent.com", "huggingface.co", "hf.co", "formulae.brew.sh", "ghcr.io",
                  "pkg-containers.githubusercontent.com")
@@ -533,19 +533,20 @@ def wheel_url(version):
     return "https://github.com/RazorII/hayfind/releases/download/v%s/hayfind-%s-py3-none-any.whl" % (version, version)
 
 
-# README.md's lines that take hayfind from PyPI, each let through as this whole line and in no other form: Install's,
-# Upgrade's two, and the one of "Going back to 0.1.6", which names another release on purpose.
+# The lines that take hayfind from PyPI, each let through as this whole line and in no other form: README.md's for
+# Install and Upgrade, and docs/upgrading.md's two for going back, which name another release on purpose.
 BY_NAME = "uv tool install --python 3.14 hayfind"
 MOVE_TO_PYPI = "uv tool install --force --python 3.14 hayfind"
 UPGRADE = "uv tool upgrade hayfind"
 GOING_BACK = "uv tool install --force --python 3.14 hayfind==0.1.6"
+BACK_TO_017 = "uv tool install --force --python 3.14 hayfind==0.1.7"
 
 
 def uv_lines(version):
-    """Every `uv tool` line README.md gives, the release's file named in full, and there is no other in any
-    document."""
+    """Every `uv tool` line README.md and docs/upgrading.md give, the release's file named in full, and there is no
+    other in any document."""
     return (BY_NAME, "uv tool install --python 3.14 " + wheel_url(version), MOVE_TO_PYPI, UPGRADE, GOING_BACK,
-            "uv tool update-shell", "uv tool uninstall hayfind")
+            BACK_TO_017, "uv tool update-shell", "uv tool uninstall hayfind")
 
 
 def install_problems(text, version, name):
@@ -570,8 +571,12 @@ def install_problems(text, version, name):
         problems.append("%s installs the latest release, not this one" % name)
     if "git+" in text:
         problems.append("%s has a git+ install" % name)
-    for line in (ln.strip() for ln in fenced_lines(text)):
-        if line.startswith("uv tool install") and line not in (BY_NAME, MOVE_TO_PYPI, GOING_BACK):
+    lines = [ln.strip() for ln in fenced_lines(text)]
+    for line in (GOING_BACK, BACK_TO_017):                # each in its own part, and nowhere else
+        if lines.count(line) > 1:
+            problems.append("%s gives more than once: %s" % (name, line))
+    for line in lines:
+        if line.startswith("uv tool install") and line not in (BY_NAME, MOVE_TO_PYPI, GOING_BACK, BACK_TO_017):
             if "--python 3.14" not in line:
                 problems.append("%s: an install without --python 3.14: %s" % (name, line))
             if not WHEEL.search(line):
@@ -582,7 +587,7 @@ def install_problems(text, version, name):
 
 
 def uv_tool_problems(text, version, name):
-    """Every `uv tool` line the document gives is one of README.md's (uv_lines), whole, in a code block, in a span or
+    """Every `uv tool` line the document gives is one of uv_lines, whole, in a code block, in a span or
     in plain words; the name of a command alone (`uv tool install`) passes."""
     lines = uv_lines(version)
     named = {" ".join(x.split()[:3]) for x in lines}
@@ -806,7 +811,8 @@ class PluginChecks(object):
 
     def test_the_readme_names_what_doctor_needs_and_every_host(self):
         failing = [name for name, _, level, _ in doctor.TOOLS if level == "fail"]
-        self.assertIn("gitleaks", failing)
+        self.assertEqual(failing, ["betterleaks", "gitleaks"])              # one of them is enough (scanner.pick)
+        failing.remove("gitleaks")
         self.assertEqual(requirement_problems(README, failing), [])
         self.assertEqual(host_problems(README, INSTALL_HOSTS), [])
 

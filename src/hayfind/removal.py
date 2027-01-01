@@ -41,19 +41,22 @@ import time
 
 from hayfind import common as C
 from hayfind import locations
+from hayfind import members
 from hayfind import profile_store
 from hayfind import settled
 from hayfind import sources as S
 from hayfind import statefolder as SF
 
 # Tables whose rows go by doc_id; missing ones pass.
-BY_DOC = ["chunks", "doc_tags", "doc_producer", "link_targets", "mentions", "mention_marks", "scan_again"]
+BY_DOC = ["chunks", "doc_tags", "doc_producer", "link_targets", "mentions", "mention_marks", "scan_again",
+          "members"]
 DUE = "clean_due"                          # meta: "full", "files" (only other files are left) or "checkpoint"
 LATER = "clean_later"                      # meta: the same for what is only gone from the disk: "full" or "checkpoint"
 CLEANED = "clean_done"                     # meta: when the index was last written anew
 LATER_S = 24 * 3600
 SCAN_LEFT = "scan_left"                    # meta: when a run last left unchanged files unscanned (collect._Left),
 SCAN_LEFT_FILES = "scan_left_files"        # and how many
+SCAN_ASIDE = "scan_aside"                  # meta: the documents it couldn't scan though each was alone (collect._Aside)
 FINISHED = "finished_for"                  # meta: the yes whose removal `removal tidy` has finished (_finish)
 SNAPSHOT_NAME = re.compile(r"[A-Za-z0-9._-]+\.md")
 ROOM_SPARE = 64 * 1024 * 1024
@@ -62,10 +65,10 @@ ROOM_SPARE = 64 * 1024 * 1024
 # ------------------------------------------------------------------ one document, everywhere
 
 class Gone(object):
-    """What one call of remove() took out."""
+    """What one call of remove() took out. `members`: how many of the documents are files in an archive."""
 
     def __init__(self):
-        self.docs, self.chunks, self.pages, self.snapshots = 0, 0, 0, []
+        self.docs, self.members, self.chunks, self.pages, self.snapshots = 0, 0, 0, 0, []
 
 
 def _names():
@@ -86,6 +89,35 @@ def _batched(seq, n=500):
 def _each(db, sql, ids):
     """`sql` with one %s for the ids, run for all of them; how many rows it changed."""
     return sum(db.execute(sql % ",".join("?" * len(part)), part).rowcount for part in _batched(ids))
+
+
+aside_key = C.mark_of                      # what stands for a document, a source or a text in the rows of SCAN_ASIDE
+
+
+def aside(db):
+    """The rows of SCAN_ASIDE (collect._Aside), none when that is damaged: each document is tried again then."""
+    try:
+        rows = json.loads(C.meta_get(db, SCAN_ASIDE) or "{}")
+        return {k: r for k, r in rows.items() if len(r) == 5 and r[1] > 0}
+    except (AttributeError, TypeError, ValueError, RecursionError):
+        return {}
+
+
+def put_aside(db, rows):
+    if rows:
+        C.meta_set(db, SCAN_ASIDE, json.dumps(rows, sort_keys=True))
+    else:
+        db.execute("DELETE FROM meta WHERE key=?", (SCAN_ASIDE,))
+
+
+def drop_aside(db, docs=(), on=None):
+    """The rows of these documents go, and with `on` those of every source but these. The caller commits."""
+    rows = aside(db)
+    if rows:
+        docs, on = {aside_key(d) for d in docs}, None if on is None else {aside_key(s) for s in on}
+        left = {k: r for k, r in rows.items() if k not in docs and (on is None or r[3] in on)}
+        if len(left) < len(rows):
+            put_aside(db, left)
 
 
 def _note(db, what, values):
@@ -188,7 +220,36 @@ def _files(db, docs, gone, pages_too):
 HANDLERS = [_conversations, _files]        # each (db, {doc_id: (source, path)}, Gone, pages_too); one may add documents
 
 
-def remove(db, doc_ids, pages_too=False, vectors=False, later=False):
+def _members(db, docs, vectors, listed):
+    """An archive takes the documents of the files in it along. One that stays, and loses some of them, keeps no name of a
+    file inside: which are to go isn't told by an id, whose names no secret scan has read. Its key says that it isn't
+    finished, so the next run lists it again. `listed`: the archives whose entries were written without those."""
+    for a in [d for d, (source, _p) in docs.items() if source == "file" and not members.is_member(d)]:
+        docs.update({d: ("file", path) for d, path in db.execute(
+            "SELECT doc_id, path FROM documents WHERE doc_id >= ? AND doc_id < ?", members.span(a))})
+    for a in members.by_archive(docs):
+        row = None if a in docs or a in listed else db.execute("SELECT source_key, extra FROM documents WHERE doc_id=?",
+                                                               (a,)).fetchone()
+        extra = json.loads(row[1] or "{}") if row is not None else {}
+        if "members" not in extra:                       # no name in it
+            continue
+        chunks = db.execute("SELECT date, ts, text, text_hash, redactions FROM chunks WHERE doc_id=? ORDER BY seq",
+                            (a,)).fetchall()
+        if vectors:
+            _note(db, "vector", [h for _d, _t, _x, h, _r in chunks])
+        db.execute("DELETE FROM chunks WHERE doc_id=?", (a,))
+        for date, ts, text, _h, redactions in chunks[:1]:
+            text = text.partition("\n")[0]
+            n = db.execute("INSERT INTO chunks(doc_id, seq, date, ts, text, text_hash, redactions) VALUES (?,0,?,?,?,?,?)",
+                           (a, date, ts, text, C.sha256_text(text), redactions)).lastrowid
+            db.execute("INSERT INTO fts(rowid, body) VALUES (?, ?)", (n, C.fts_text(text)))
+        del extra["members"]
+        key = row[0] if row[0].startswith(members.PART) else members.PART + row[0]
+        db.execute("UPDATE documents SET source_key=?, content_hash=?, n_chunks=?, extra=? WHERE doc_id=?",
+                   (key, C.sha256_text(key), len(chunks[:1]), json.dumps(extra, ensure_ascii=False, sort_keys=True), a))
+
+
+def remove(db, doc_ids, pages_too=False, vectors=False, later=False, listed=()):
     """Takes these documents out of the index, inside the caller's transaction: Gone. `pages_too` takes the web pages
     only these conversations link to as well. `vectors` has the next gc take the vectors of their text at once; without
     it they go after 30 days, so a folder that comes back sooner isn't embedded again. `later`: they are only gone from
@@ -200,6 +261,7 @@ def remove(db, doc_ids, pages_too=False, vectors=False, later=False):
             docs[d] = (source, path)
     if not docs:
         return gone
+    _members(db, docs, vectors, listed)
     for fn in HANDLERS:
         fn(db, docs, gone, pages_too)
     ids = list(docs)
@@ -215,6 +277,8 @@ def remove(db, doc_ids, pages_too=False, vectors=False, later=False):
             if table == "chunks":
                 gone.chunks = n
     gone.docs = _each(db, "DELETE FROM documents WHERE doc_id IN (%s)", ids)
+    gone.members = sum(map(members.is_member, ids))
+    drop_aside(db, ids)
     C.meta_set(db, LATER if later else DUE, "full")
     return gone
 
@@ -347,6 +411,16 @@ def rename_forgotten(db, came):
     db.commit()
 
 
+def forgotten_archives(db):
+    """An older version notes a file it forgets in an archive by the archive's path: it doesn't know that others have
+    the path too. The archive stays forgotten, since it keeps only the last of several such files, and the name of that
+    one goes from the note. Commits."""
+    if db.execute("UPDATE forgotten SET doc_id=substr(doc_id, 1, instr(doc_id, '//') - 1) WHERE path IS NOT NULL AND "
+                  "doc_id LIKE 'file:_%//%'").rowcount:
+        C.meta_set(db, DUE, "full")
+    db.commit()                                          # also when it was none: the statement began a transaction
+
+
 # ------------------------------------------------------------------ nothing left to remove
 
 def unsettle(db):
@@ -458,7 +532,8 @@ def log_due(db):
 def clean(db):
     """The clean-up when it's due, for a collect at its end, under its lock and outside a transaction. None when nothing
     was due, "done", or why it stays due: "files" (another file couldn't be cleaned), "room", "reader" (a search is
-    reading), "stopped" (this step has to end), "busy". One that writes the index anew does all there is, and the 24
+    reading), "stopped" (this step has to end), "busy", "damaged" (the list of names is, readers.names.usable, and
+    SQLite can't write an index with a damaged page anew). One that writes the index anew does all there is, and the 24
     hours start again (due). When only what is gone from the disk was due, another file that couldn't be cleaned waits
     as long.
 
@@ -489,6 +564,9 @@ def clean(db):
         if out == "done" and (what == "files" or noted):
             what = "full"                                # the notes of it were in the index until now
         if what == "full":
+            if not _names().usable(db):
+                C.log_event("clean-up-waits", part="index", error="damaged")
+                return "damaged"
             if not _room(_size(db)):
                 C.log_event("clean-up-waits", part="index", error="room")
                 return "room"
@@ -614,7 +692,8 @@ class Judge(object):
         self.db, self.rules = db, rules
         self.targets = dict(db.execute("SELECT doc_id, target FROM link_targets")) \
             if "link_targets" in _tables(db) else {}
-        self.kinds = {"file": self._file} if S.is_builtin("file") else {}
+        self.kinds = {"file": self._any_file} if S.is_builtin("file") else {}
+        self._archives = {}                              # id -> (what holds for the archive itself, its sign)
         for name, fn in (("convo", self._convo), ("note", self._note), ("reminder", self._reminder)):
             if S.is_builtin(name):
                 self.kinds[name] = fn
@@ -703,6 +782,31 @@ class Judge(object):
         except r.G.Refused as e:
             return e.sure, None
         return r.G.refused_for_sure(real, is_dir, r._seen), real
+
+    def _any_file(self, doc_id, source, path, extra):
+        """A file, or one in an archive: what holds for the archive holds for it, and then its name inside counts."""
+        if not members.is_member(doc_id):
+            why = self._file(doc_id, source, path, extra)
+            return why if why is not None or self.rules.s.archives else self.inside(doc_id, path)
+        a = members.archive_of(doc_id)
+        if a not in self._archives:
+            why = self._file(a, source, path, extra)
+            self._archives[a] = why, self.sign
+        why, self.sign = self._archives[a]
+        return why if why is not None else self.inside(doc_id, path)
+
+    def inside(self, doc_id, path):
+        """ask() for the names of a file in an archive alone, which stays by its own place, and for whether archives are
+        looked into at all, which is asked of the archive's document too."""
+        self.sign, r = None, self.rules
+        try:
+            p = r.where(C.nfc(path))
+            a = r.left_inside(p, doc_id) if p is not None else None
+        except (OSError, ValueError, r.G.Refused):
+            return UNSURE
+        if a is None or r.old and a.rule not in (locations.DENIED, locations.ARCHIVES_OFF):   # its reader takes them out
+            return None
+        return REFUSED if a.rule == locations.DENIED else RULE
 
     def _file(self, doc_id, _source, path, _extra):
         r = self.rules
@@ -805,14 +909,29 @@ def _documents(db):
         yield d, source, path, e if isinstance(e, dict) else {}
 
 
+def _by_these(db, rules, ids):
+    """Those archives of the files in `ids` whose entries were written by `rules`, and so without a name that these leave
+    out."""
+    out = set()
+    for a in members.by_archive(ids):
+        for path, key in db.execute("SELECT path, source_key FROM documents WHERE doc_id=? AND source='file'", (a,)):
+            p = rules.where(C.nfc(path))
+            if p is not None and not key.startswith(members.PART) and "/" in key:
+                from hayfind.readers import in_archive
+                if key.rpartition("/")[2] == in_archive.rules_mark(rules.within(p)):
+                    out.add(a)
+    return out
+
+
+GOES = (RULE, REFUSED, DISK)
 Count = collections.namedtuple("Count", "docs only_here kept_chats pages held refused unsure signs")
 
 
 def count(profile, apps=(), only=None):
-    """What would go under the rules of `profile` (a config.Profile, saved or not), without removing anything, or None
-    without an index that can be read. Count: `docs` {source: how many go}, `only_here` how many of those exist nowhere
-    else any more, `kept_chats` conversations that are left out and stay because their transcript is gone, `pages` web
-    pages that go because only these conversations link to them, `held` how many only something on the disk leaves out
+    """How many files and entries would go under the rules of `profile` (a config.Profile, saved or not), without removing
+    anything, or None without an index that can be read. Count: `docs` {source: how many go}, `only_here` how many of
+    those exist nowhere else any more, `kept_chats` conversations that are left out and stay because their transcript is
+    gone, `pages` web pages that go because only these conversations link to them, `held` how many only something on the disk leaves out
     (over the cap they stay) and `signs` {MARKER, BROWSER or LINK: how many of those}, `refused` how many of `docs`
     hayfind never reads, `unsure` how many the disk doesn't say it of now. `apps` are the sources whose entries the
     person is asked about; `only` the sources to count. Downloads nothing from iCloud (no_downloads)."""
@@ -824,7 +943,7 @@ def count(profile, apps=(), only=None):
     except (OSError, sqlite3.Error):
         return None
     try:
-        judge = Judge(db, rules_of(profile))
+        judge, units = Judge(db, rules_of(profile)), set()
         docs, n, sids, here, signs = collections.Counter(), collections.Counter(), set(), 0, collections.Counter()
         for d, source, path, extra in _documents(db):
             if only is not None and source not in only:
@@ -835,10 +954,14 @@ def count(profile, apps=(), only=None):
                     here += 1
             else:
                 why = judge.ask(d, source, path, extra)
+            unit = members.archive_of(d)                 # an archive and what is in it count as one file
+            if (unit, why) in units or why in GOES and unit in units:
+                continue
+            units.update(((unit, why), unit) if why in GOES else ((unit, why),))
             n[why] += 1
             if why == DISK:
                 signs[judge.sign] += 1
-            if why in (RULE, REFUSED, DISK):
+            if why in GOES:
                 docs[source] += 1
                 if source == "convo":
                     sids.add(d[len("convo:"):])
@@ -855,10 +978,11 @@ class Result(object):
     """What step() did. `held` stay for the cap, by source, and `signs` {why: {source: how many}} says for what: MARKER,
     BROWSER, LINK, or RULE where nobody said yes; `unsure` how many the disk doesn't say it of; `only_here`
     conversations that stay because their transcript is gone. clear: the index holds no file the rules leave out, and
-    the disk said so of each. stopped: it had to end before it deleted anything."""
+    the disk said so of each. stopped: it had to end before it deleted anything. `members`: of `docs`, those in an
+    archive; commands say these apart."""
 
     def __init__(self):
-        self.docs, self.chunks, self.pages, self.refused = 0, 0, 0, 0
+        self.docs, self.members, self.chunks, self.pages, self.refused = 0, 0, 0, 0, 0
         self.held, self.unsure, self.only_here = collections.Counter(), 0, 0
         self.signs = {}
         self.clear, self.stopped = True, False
@@ -876,19 +1000,25 @@ def said_yes(profile, kept=True):
 def step(db, rules, yes, apps=(), seen=(), used=None, allow=False, stop=None, agreed=False):
     """Takes out what `rules` leave out, by the rules and never by a list: Result. `yes`: the person said yes to these
     rules, so as many go as have to; without it, and for what only something on the disk leaves out, a run deletes at
-    most C.DELETE_CAP of a source, together with the `used` ones it already deleted. What the guard refuses for sure
-    goes always. `agreed`: only what the person said yes to goes, with `yes` what the rules leave out and the guard
-    surely refuses, and the `apps`; the rest stays, whatever the cap. `apps`: sources that go whole
-    (apps_to_delete). `seen` are the documents this run has just read by the same rules. `stop()` is asked before
-    anything is deleted. Commits."""
+    most C.DELETE_CAP of a source, together with the `used` ones it already deleted. An archive and the files in it count
+    as one. What the guard refuses for sure goes always. `agreed`: only what the person said yes to goes, with `yes`
+    what the rules leave out and the guard surely refuses, and the `apps`; the rest stays, whatever the cap. `apps`:
+    sources that go whole (apps_to_delete). `seen` are the documents this run has just read by the same rules. `stop()`
+    is asked before anything is deleted. Commits."""
     out, judge = Result(), Judge(db, rules)
     free, capped, total = [], collections.defaultdict(list), collections.Counter()
     for d, source, path, extra in _documents(db):
-        total[source] += 1
+        inside = members.is_member(d)
+        total[source] += not inside
         if source in apps:
             free.append(d)
             continue
-        why = None if d in seen else judge.ask(d, source, path, extra)
+        if members.archive_of(d) not in seen:
+            why = judge.ask(d, source, path, extra)
+        elif inside or source == "file" and not rules.s.archives:    # the archive stays: what the rules say of the rest
+            why = judge.inside(d, path)
+        else:
+            why = None
         if why == REFUSED and agreed and not yes:
             out.clear = False
         elif why == REFUSED or (why == RULE and yes):
@@ -906,11 +1036,12 @@ def step(db, rules, yes, apps=(), seen=(), used=None, allow=False, stop=None, ag
     for source, ids in capped.items():
         before = (used or {}).get(source, 0)
         cap = max(C.DELETE_CAP[0], int((total[source] + before) * C.DELETE_CAP[1]))
-        if agreed or (before + len(ids) > cap and not allow):
-            out.held[source], out.clear = len(ids), False
-            for sign, n in collections.Counter(sign for _d, sign in ids).items():
+        files = {members.archive_of(d): sign for d, sign in reversed(ids)}
+        if agreed or (before + len(files) > cap and not allow):
+            out.held[source], out.clear = len(files), False
+            for sign, n in collections.Counter(files.values()).items():
                 out.signs.setdefault(sign, {})[source] = n
-            C.log_event("removal-held", source=source, held=len(ids), total=total[source], cap=cap)
+            C.log_event("removal-held", source=source, held=len(files), total=total[source], cap=cap)
         else:
             free += [d for d, _sign in ids]
     if not free:
@@ -918,8 +1049,9 @@ def step(db, rules, yes, apps=(), seen=(), used=None, allow=False, stop=None, ag
     if stop is not None and stop():                      # the next run asks again
         out.clear, out.stopped = False, True
         return out
-    gone = remove(db, free, pages_too=True)
+    gone = remove(db, free, pages_too=True, listed=_by_these(db, rules, free))
     out.docs, out.chunks, out.pages = gone.docs - gone.pages, gone.chunks, gone.pages
+    out.members = gone.members
     db.commit()
     C.log_event("removed", n=out.docs, pages=out.pages, refused=out.refused)
     return out
@@ -971,6 +1103,55 @@ def drop_store_copies(db, rules, apps=()):
     for p in sorted(set(out)):
         apple._unlink_db(p)
     return len(set(out))
+
+
+# ------------------------------------------------------------------ copies in staging/
+
+def sweep_staging(whole=False):
+    """Deletes what a run that was killed left in staging/, copies of the person's files and texts. For whoever holds
+    the collect lock: a run that lives has it, so nothing of one is there. The folder of a guided setup stays
+    (made.py), but for a run (`whole`), as does a staging/ that is a link: a run takes the link away and makes a folder in
+    its place, and nothing in the folder it leads to is touched."""
+    try:
+        mode = os.lstat(str(C.P.staging)).st_mode
+    except FileNotFoundError:
+        return
+    if stat.S_ISLNK(mode) and whole:
+        os.unlink(str(C.P.staging))                      # when that fails, the run does: its copies go nowhere else
+        C.log_event("staging-link")
+    if not stat.S_ISDIR(mode):
+        return
+    for e in os.scandir(str(C.P.staging)):
+        if whole or not e.name.startswith("setup-"):
+            take_away(e.path)
+
+
+def take_away(path):
+    """Deletes a file or a folder of staging/, also where a folder or a file in it can't be written. What stays all the
+    same is logged, and the next run tries again. A link goes, not what it leads to."""
+    def delete():
+        if os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            with contextlib.suppress(OSError):
+                os.unlink(path)
+        return not os.path.lexists(path)
+
+    def free(p):
+        with contextlib.suppress(OSError):
+            st = os.lstat(p)
+            folder = stat.S_ISDIR(st.st_mode)
+            if not folder and (stat.S_ISLNK(st.st_mode) or st.st_nlink > 1):
+                return                                   # what it leads to, or is as well, isn't ours
+            os.chflags(p, 0)
+            os.chmod(p, 0o700)
+            if folder:
+                for name in os.listdir(p):
+                    free(os.path.join(p, name))
+    if not delete():
+        free(path)
+        if not delete():
+            C.log_event("staging-left", name=os.path.basename(path))
 
 
 # ------------------------------------------------------------------ making the others stop
@@ -1054,6 +1235,8 @@ def make_way(wait=None, say=None, pages=True, tick=0.05):
             way = None
         if C.P.collect_lock in held:
             _finish_move()
+            with contextlib.suppress(OSError):           # no reason to leave what goes in the index
+                sweep_staging()
         yield left
     finally:
         for fd in list(held.values()) + ([way] if way is not None else []):
@@ -1067,15 +1250,16 @@ def _finish_move():
     moving.finish()
 
 
-Applied = collections.namedtuple("Applied", "done docs pages held only_here unsure")
+Applied = collections.namedtuple("Applied", "done docs pages held only_here unsure in_archives", defaults=(0,))
 
 
 def apply_now(wait=None, say=None):
     """For a command that has just written the profile: has whatever runs stop, and takes out what the profile's rules
-    leave out, and the entries of apps the person had deleted, so that no search finds them once this returns. Applied:
-    `done` is False when it couldn't get the lock in `wait` seconds or the profile can't be used, and then the next
-    collect does it. The files are cleaned by a collect as well (clean()). From here on this process downloads nothing
-    from iCloud (no_downloads)."""
+    leave out, and the entries of apps the person had deleted, so that no search finds them once this returns.
+    Applied: `docs` without the files in archives, of which `in_archives` has the number; `done` is False when it
+    couldn't get the lock in `wait` seconds or the profile can't be used, and then the next collect does it. The files
+    are cleaned by a collect as well (clean()). From here on this process downloads nothing from iCloud
+    (no_downloads)."""
     from hayfind import syncs
     no_downloads()
     with make_way(wait, say) as left:
@@ -1100,7 +1284,7 @@ def apply_now(wait=None, say=None):
                 C.bump(db, "index_gen")
             note_held(db, r, seen.profile)
             _names().step(db, rules_of(seen.profile), listed=_names().Listed(seen.profile))
-            return Applied(True, r.docs, r.pages, dict(r.held), r.only_here, r.unsure)
+            return Applied(True, r.docs - r.members, r.pages, dict(r.held), r.only_here, r.unsure, r.members)
         finally:
             db.close()
 
@@ -1163,6 +1347,8 @@ def tidy():
         sign(fd)
         C.heed_way(True)
         _finish_move()
+        with contextlib.suppress(OSError):
+            sweep_staging()
         db = C.open_index()
         try:
             n = _finish(db)

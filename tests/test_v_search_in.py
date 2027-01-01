@@ -56,12 +56,13 @@ def matrix():
 
 def table():
     ix = sqlite3.connect(":memory:")
-    ix.executescript("CREATE TABLE documents (doc_id TEXT, source TEXT, born TEXT, date TEXT, path TEXT);"
+    ix.executescript("CREATE TABLE documents (doc_id TEXT, source TEXT, born TEXT, date TEXT, path TEXT, extra TEXT);"
                      "CREATE TABLE chunks (chunk_id INTEGER PRIMARY KEY, text_hash TEXT, doc_id TEXT, ts TEXT, "
                      "date TEXT);CREATE TABLE doc_tags (doc_id TEXT, kind TEXT, value TEXT);")
     n = 0
     for doc, src, path in DOCS:
-        ix.execute("INSERT INTO documents VALUES (?,?,?,?,?)", (doc, src, "2026-01-01T00:00:00+00:00", "2026-01-01", path))
+        ix.execute("INSERT INTO documents VALUES (?,?,?,?,?,'{}')",
+                   (doc, src, "2026-01-01T00:00:00+00:00", "2026-01-01", path))
         for _ in range(2):
             n += 1
             ix.execute("INSERT INTO chunks VALUES (?,?,?,?,?)", (n, "h%d" % n, doc, None, None))

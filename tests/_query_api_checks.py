@@ -456,7 +456,7 @@ class SearchChecks(_Base):
                 res = RS.result_for(db, {"rep": doc, "docs": [doc], "best_chunk": best, "score": 0.5}, 1)
                 fields = [f for f in res if f not in OLD_KEYS and f != "flags"]
                 self.assertEqual(list(res)[:len(OLD_KEYS) + 1], list(OLD_KEYS) + ["flags"], doc)
-                self.assertEqual(fields, list(FL.FIELDS) + ["mentions"] + list(S.result_fields()), doc)
+                self.assertEqual(fields, list(FL.FIELDS) + ["mentions", "place", "inside"] + list(S.result_fields()), doc)
                 self.assertEqual(res["flags"], ["garbled_text", "underread"] if doc == NOTES_MD else [], doc)
                 src = res["source"]
                 field, obj = RS.source_object(db, doc, src, json.loads(
@@ -482,11 +482,11 @@ class SearchChecks(_Base):
 class ShowAndMarkChecks(_Base):
     def test_show_gives_the_row_tags_chunks_flags_and_source_object(self):
         d = self.ask({"v": 1, "op": "show", "doc_id": PLAN})["doc"]
-        self.assertEqual(list(d), list(server.SHOW_KEYS) + ["tags", "chunks", "flags"] + list(FL.FIELDS) + ["mentions"])
+        self.assertEqual(list(d), list(server.SHOW_KEYS) + ["tags", "chunks", "flags"] + list(FL.FIELDS) + ["mentions", "inside"])
         self.assertEqual((d["doc_id"], d["source"], d["path"], d["n_chunks"], d["extra"], d["tags"]),
                          (PLAN, "file", "garden/plan.md", 2, {"ext": "md"}, [["ws", "garden"]]))
         self.assertEqual([c["seq"] for c in d["chunks"]], [0, 1])
-        self.assertEqual(set(d["chunks"][0]), {"seq", "date", "text", "redactions"})
+        self.assertEqual(set(d["chunks"][0]), {"seq", "date", "text", "redactions", "place"})
         one = self.ask({"v": 1, "op": "show", "doc_id": PLAN, "chunk": 1})["doc"]
         self.assertEqual([c["seq"] for c in one["chunks"]], [1])
         self.assertEqual(self.ask({"v": 1, "op": "show", "doc_id": PLAN, "chunk": 9})["doc"]["chunks"], [])
@@ -508,6 +508,19 @@ class ShowAndMarkChecks(_Base):
         for bad in ({}, {"doc_id": ""}, {"doc_id": 3}, {"doc_id": PLAN, "chunk": "1"}, {"doc_id": PLAN, "chunk": True}):
             self.assertEqual(self.ask(dict(bad, v=1, op="show"))["error"], "bad-request", bad)
 
+    def test_half_a_surrogate_pair_is_a_bad_request(self):
+        half = "\\ud83d"                                # as JSON writes it: Python's own text can't be sent
+        with inproc_server() as srv:
+            for req in ('{"v": 1, "op": "search", "mode": "exact", "query": "a%s"}', '{"v": 1, "op": "a%s"}',
+                        '{"v": 1, "op": "show", "doc_id": "file:a%s"}', '{"v": 1, "op": "ping", "a%s": 1}'):
+                for text, error in ((half, "bad-request"), (half + "\\ude00", None)):
+                    a, b = socket.socketpair()
+                    with a, b:
+                        a.sendall((req % text + "\n").encode("ascii"))
+                        srv.handle(b)
+                        got = json.loads(a.recv(1 << 16).decode("utf-8"))
+                    self.assertIn(got.get("error"), (error, "unknown-op") if error is None else (error,), req)
+
     def test_a_hidden_document_reads_as_missing(self):
         with mock.patch.object(server.Server, "visible", staticmethod(lambda row, owner: row[0] != NOTE)):
             for peer in (OWNER, OTHER):
@@ -515,6 +528,50 @@ class ShowAndMarkChecks(_Base):
                 self.assertEqual(hidden, self.ask({"v": 1, "op": "show", "doc_id": "note:NOPE"}, peer))
                 self.assertEqual(hidden, {"ok": True, "doc": None})
             self.assertEqual(self.ask({"v": 1, "op": "show", "doc_id": PLAN}, OTHER)["doc"]["doc_id"], PLAN)
+
+    def test_anyone_else_gets_named_fields_and_no_folder_of_the_owners(self):
+        folder, slug = "/Volumes/Made up/Garden plans", "-Volumes-Made-up-Garden-plans"
+        sid = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+        convo, page = "convo:" + sid, "page:https://example.com/thimble"
+        db = C.open_index()
+        add_doc(db, convo, "convo", "Thimbles", ["Session: Thimbles\nthe walnut thimble"], path="%s/%s.jsonl" % (slug, sid),
+                extra={"project": slug, "cwd": folder}, ws=[slug], sessions=[sid])
+        add_doc(db, page, "page", "Thimble care", ["Page: Thimble care\nwalnut thimble care"],
+                path="https://example.com/thimble", sessions=[sid],
+                extra={"url": "https://example.com/thimble", "origin": folder, "snapshot": folder + "/t.html"})
+        db.commit()
+        db.close()
+        for ref, keys in ((convo, {"id", "short"}), (page, {"url", "fetched_at", "sessions"})):
+            mine, theirs = (self.ask({"v": 1, "op": "show", "doc_id": ref}, peer)["doc"] for peer in (OWNER, OTHER))
+            self.assertIn(folder, json.dumps(mine))
+            self.assertNotIn(folder, json.dumps(theirs))
+            self.assertNotIn(slug, json.dumps(theirs))
+            self.assertEqual((theirs["chunks"], theirs["extra"], theirs["tags"]), (mine["chunks"], {}, []))
+            field = "session" if ref == convo else "page"
+            self.assertEqual(set(theirs[field]), keys)
+            self.assertEqual(set(theirs), set(server.DOC_FOR_OTHERS) | {"extra", "tags", field})
+        mine, theirs = (self.exact("walnut thimble", peer) for peer in (OWNER, OTHER))
+        self.assertEqual([r["doc_id"] for r in theirs["results"]], [r["doc_id"] for r in mine["results"]])
+        self.assertEqual({r["doc_id"] for r in theirs["results"]}, {convo, page})
+        self.assertIn(slug, json.dumps(mine))
+        for hidden in (folder, slug):
+            self.assertNotIn(hidden, json.dumps(theirs))
+        self.assertIn("Thimbles", client.format_results(theirs), "the command line reads what is left")
+        for r in theirs["results"]:
+            self.assertEqual(set(r), set(server.RESULT_FOR_OTHERS) | set(server.SOURCE_FOR_OTHERS))
+
+    def test_a_key_nobody_named_stays_with_the_owner(self):
+        r = {"doc_id": "x:1", "source": "x", "title": "t", "new_key": 1, "x": {"folder": "f"}, "note": {"folder": "n", "at": 1}}
+        want = {"doc_id": "x:1", "source": "x", "title": "t", "note": {"folder": "n"}}
+        self.assertEqual(server._for_others("search", {"ok": True, "results": [r]})["results"], [want])
+        self.assertEqual(server._for_others("show", {"ok": True, "doc": r})["doc"], dict(want, extra={}, tags=[]))
+
+    def test_why_there_are_no_vectors_is_told_to_the_owner_only(self):
+        req = {"v": 1, "op": "search", "query": "quokka", "mode": "fast"}
+        with mock.patch.object(server, "exact_only_profile", return_value=False), \
+                mock.patch.object(server.Server, "no_vectors_why", return_value="no venv at /Volumes/Made up/venv"):
+            self.assertIn("/Volumes/Made up", self.ask(req)["detail"])
+            self.assertEqual(self.ask(req, OTHER), {"ok": False, "error": "no-vectors"})
 
     def test_mark_records_an_outcome(self):
         sid = self.exact('"quokka lantern"', session_id=SESSION)["search_id"]

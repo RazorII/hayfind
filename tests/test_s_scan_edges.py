@@ -81,8 +81,11 @@ from hayfind import redact as X            # noqa: E402
 from hayfind.readers import convo as V     # noqa: E402
 from hayfind.readers import files as F     # noqa: E402
 from hayfind.readers import pages as P     # noqa: E402
+import _reader_process as RP               # noqa: E402
 
-REAL = X.GITLEAKS                          # what the package runs, resolved before any test patches it
+import _scanners as SC                     # noqa: E402
+
+REAL = SC.SCANNER.path                     # what the package runs, resolved before any test patches it
 HAVE_GITLEAKS = os.path.isabs(REAL) and os.path.isfile(REAL) and os.access(REAL, os.X_OK)
 DATE = "2026-10-01"
 WORDS = ("garden", "compost", "river", "lamp", "window", "orange", "table", "kettle", "bridge", "pencil", "cloud",
@@ -399,7 +402,8 @@ class TestTitleCardFromChunks(Staging, unittest.TestCase):
 class TestCardPassBesideAChunk(Staging, unittest.TestCase):
     def token(self):
         header = base64.urlsafe_b64encode(b'{"alg":"RS256","typ":"JWT"}').decode("ascii").rstrip("=")
-        return header + ".ey" + rnd(24, string.ascii_letters) + "." + rnd(24, string.ascii_letters)
+        letters = re.sub("[aeAE]", "", string.ascii_letters)     # so no card word comes up by chance
+        return header + ".ey" + rnd(24, letters) + "." + rnd(24, letters)
 
     def test_the_number_a_redaction_brings_near_its_word_leaves_both_chunks(self):
         """A number whose card word is about 90 characters before it, a token between them: the card rule on the
@@ -567,7 +571,7 @@ class TestWordsAcrossSections(Staging, unittest.TestCase):
         doc = file_doc(sectioned("Here is the new app password for the mail:", "Mail", pw, 150), "unread-sections")
         self.assertEqual(len(doc.chunks), 2)
         n = len(doc.chunks) + 1                          # its chunks, its meta item, then its sections' seam
-        real = X._gitleaks
+        real = X._run_scanner
 
         def drop_seam_canary(work, in_dir, *rest):
             found = real(work, in_dir, *rest)
@@ -575,7 +579,7 @@ class TestWordsAcrossSections(Staging, unittest.TestCase):
                 self.assertTrue(os.path.exists(os.path.join(in_dir, "%d.txt" % n)))
                 found[n] = [f for f in found.get(n, []) if f["rule"] != X.CANARY_RULE]
             return found
-        with mock.patch.object(X, "_gitleaks", drop_seam_canary):
+        with mock.patch.object(X, "_run_scanner", drop_seam_canary):
             kept, stats = X.redact_docs([doc], self.staging)
         self.assertEqual([ch.text for ch in kept[0].chunks], [X.withheld_line(doc)] * 2)
         self.assertEqual(stats["chunks_withheld"], 2)
@@ -600,7 +604,9 @@ class TestReadersHandTheScanWhatTheyDrop(unittest.TestCase):
     def test_none_without_headings_or_in_other_kinds(self):
         self.assertEqual(read_file(self, "notes/plain.md", prose(5000, 162)).gaps, [])
         html = "<html><body><h1>Card</h1><h2>Payment</h2><p>%s</p></body></html>" % prose(400, 163)
-        self.assertEqual(read_file(self, "notes/plain.html", html).gaps, [])
+        RP.open_wall(self)
+        doc = read_file(self, "notes/plain.html", html)
+        self.assertEqual((doc.gaps, "Payment" in doc.chunks[0].text), ([], True))
 
     def test_the_counts_follow_the_windows(self):
         text = "# Top\n## Sub\n" + prose(7000, 164) + "\n## Gap\n## Next\n" + prose(500, 165)

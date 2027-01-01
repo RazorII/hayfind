@@ -60,6 +60,7 @@ from hayfind import collect as L           # noqa: E402
 from hayfind.readers import apple as apple_reader                 # noqa: E402
 from hayfind.readers import convo as convo_reader                 # noqa: E402
 from hayfind.readers import files as files_reader                 # noqa: E402
+import _reader_process as RP                                      # noqa: E402
 rows_reader = _owner.plugin("purchase_rows") if _owner.HAVE else None   # the owner's purchase rows reader
 OWNER = convo_reader.OWNER_LABEL                            # how a chunk names the person at the keyboard
 
@@ -213,7 +214,7 @@ def write_jsonl(path, records):
 
 
 LONG_REPLY = " ".join("The burr set decides the grind consistency more than the motor does." for _ in range(110))
-LONG_ASK = "x" * 7000
+LONG_ASK = "xx " * 2333 + "x"
 
 
 def session1(t):
@@ -367,8 +368,8 @@ def build_files(t):
                                      title="Grinder Invoice"))
     w("docs/scan.pdf", pdf_bytes([]))
     w("mail/order.eml", EML)
-    # never indexed as files
     w("data/sheet.csv", "a,b\n1,2\n")
+    # never indexed as files
     w("img/photo.jpg", b"\xff\xd8\xff\xe0 not really a jpeg")
     w("logs/run.md", "# Log\n\nA log file inside a skipped folder, which must never be indexed.\n")
     w("_Backups/old.md", "# Old\n\nA backup copy inside a skipped folder, which must never be indexed.\n")
@@ -555,8 +556,8 @@ class TestConversations(unittest.TestCase):
             with open(str(t.projects / PROJ / (SID1 + ".jsonl")), "rb") as fh:
                 parsed = convo_reader.parse(fh)
             ask = (set(parsed.exchanges[-1]) - {"ts", "claude"}).pop()      # the owner's side of an exchange
-            self.assertEqual(parsed.exchanges[-1][ask], "x" * C.MSG_CAP)    # the long ask, capped at 6,000
-            self.assertTrue(texts[-1].endswith("x\nClaude: Noted."), texts[-1][-40:])
+            self.assertEqual(parsed.exchanges[-1][ask], LONG_ASK[:C.MSG_CAP])  # the long ask, capped at 6,000
+            self.assertTrue("x\nClaude: Noted." in texts[-1].replace(" \n", "\n"), texts[-1][-40:])
             long_ex = [x for x in texts if "burr set decides" in x]
             self.assertGreaterEqual(len(long_ex), 2)                         # the long reply is windowed
             self.assertTrue(all(len(x.split("\n", 1)[1]) <= C.WINDOW for x in texts))
@@ -630,15 +631,19 @@ class TestConversations(unittest.TestCase):
 
 class TestFiles(unittest.TestCase):
     def test_every_kind_and_the_exclusions(self):
+        RP.open_wall(self)
         with Tree() as t:
             build_files(t)
             build_rows(t)
             res = t.collect(["file"])
             self.assertTrue(res["ok"], res)
+            # The owner's row files are read here too, but for those their own reader claims.
+            rows = {NFC(p.relative_to(t.files_root).as_posix()) for p in t.files_root.rglob("*.csv")}
+            rows = {r for r in rows if not files_reader.claimed(r)}
             want = {"CLAUDE.md", MUSIC + "/CLAUDE.md", HOME_WS + "/CLAUDE.md", SHOP_WS + "/CLAUDE.md",
                     SHOP_WS + "/wishlist.md", MUSIC + "/plan.md", NFC(MUSIC + "/Ärzte.md"), "notes/readme.txt",
                     "web/page.html", "docs/letter.docx", "docs/memo.rtf", "docs/invoice.pdf", "docs/scan.pdf",
-                    "mail/order.eml"}
+                    "mail/order.eml", "data/sheet.csv"} | rows
             self.assertEqual(t.docs("file"), {"file:" + r for r in want})
             self.assertEqual(res["too_big"], 1)
             self.assertEqual(res["pdf_no_text"], 1)
@@ -648,7 +653,7 @@ class TestFiles(unittest.TestCase):
                 "File: %s/plan.md › Sleep\n## Sleep\n\nLights out by ten thirty; no screens in the bedroom after "
                 "nine at night." % MUSIC])                           # "## Tiny" is under 40 characters: dropped
             d = t.doc("file:" + MUSIC + "/plan.md")
-            self.assertEqual((d["title"], d["extra"]), ("Daily plan", {"folder": MUSIC, "ext": "md"}))
+            self.assertEqual((d["title"], d["extra"]), ("Daily plan", {"folder": MUSIC, "ext": "md", "kind": "other"}))
             self.assertEqual(set(t.q("SELECT value FROM doc_tags WHERE doc_id=? AND kind='ws'",
                                      "file:" + SHOP_WS + "/wishlist.md")), {(HOME_WS,), (SHOP_WS,)})
             html = t.texts("file:web/page.html")
@@ -674,7 +679,7 @@ class TestFiles(unittest.TestCase):
             self.assertNotIn("ATTACHMENT-TEXT", et)
             for doc in t.docs("file"):
                 extra = t.doc(doc)["extra"]
-                self.assertLessEqual(set(extra), set(C.EXTRA_KEYS["file"]))
+                self.assertLessEqual(set(extra), set(C.EXTRA_KEYS["file"]) | {"kind"})
             # a docx's hash is of its bytes; nothing is left in staging
             self.assertEqual(t.doc("file:docs/letter.docx")["content_hash"],
                              C.sha256_bytes((t.files_root / "docs/letter.docx").read_bytes()))
@@ -683,6 +688,7 @@ class TestFiles(unittest.TestCase):
     def test_crlf_and_cr_files_chunk_as_lf(self):
         """corpus.py reads with read_text (universal newlines), so a CRLF or CR file must give the same chunks
         as its LF twin, with no \\r in the stored text."""
+        RP.open_wall(self)
         with Tree() as t:
             t.write("CLAUDE.md", "# Root\n\nThe root file the access probe reads in this invented tree.\n")
             t.write("lf.md", PLAN)
@@ -1118,7 +1124,7 @@ class TestDeleteGuards(unittest.TestCase):
     def test_gitleaks_missing_stores_nothing(self):
         with Tree() as t:
             build_files(t)
-            with mock.patch.object(X, "GITLEAKS", str(t.dir / "no-gitleaks")):
+            with mock.patch.object(X, "SCANNER", X.scanner.Scanner(X.SCANNER.name, str(t.dir / "none"))):
                 with self.assertRaises(X.SecretScanError):
                     t.collect(["file"])
                 self.assertEqual(L.main(["--source", "file"]), 1)
@@ -1143,6 +1149,7 @@ class TestDeleteGuards(unittest.TestCase):
 
 class TestCollector(unittest.TestCase):
     def test_everything_together_and_the_runs_row(self):
+        RP.open_wall(self)
         with Tree() as t:
             build_all(t)
             page = types.ModuleType("hayfind.readers.pages")   # C's reader, stubbed: imported lazily through READERS
@@ -1168,16 +1175,17 @@ class TestCollector(unittest.TestCase):
             run_id, kind, ok, stats = t.q("SELECT run_id, kind, ok, stats FROM runs")[0]
             self.assertEqual((kind, ok), ("collect", 1))
             stats = json.loads(stats)
-            allowed = set(C.STAT_KEYS["collect"]) | {"incomplete", "docs_missing", "scan_readings"}
+            allowed = set(C.STAT_KEYS["collect"]) | {"incomplete", "docs_missing", "scan_readings", "scanned_by"}
             for k in stats:
-                self.assertTrue(k in allowed or k.startswith(C.STAT_PREFIXES), k)
+                # "reader.": a converter without its wall, as when the suite runs in a sandbox of its own
+                self.assertTrue(k in allowed or k.startswith(C.STAT_PREFIXES + ("reader.",)), k)
             self.assertEqual(t.q("SELECT value FROM meta WHERE key='index_gen'")[0][0], "1")
             self.assertTrue(t.q("SELECT value FROM meta WHERE key='last_collect_ok'"))
             self.assertEqual(fts_hits(t, "conical burr grinder"), 2)        # the wishlist and the eml
             # every extra holds only its source's keys, every document has a born time
             for src, extra, born in t.q("SELECT source, extra, born FROM documents"):
                 keys = C.EXTRA_KEYS[src] if src in C.EXTRA_KEYS else rows_reader.READER.extra_keys   # the owner's
-                self.assertLessEqual(set(json.loads(extra)), set(keys), src)
+                self.assertLessEqual(set(json.loads(extra)) - {"kind"}, set(keys), src)
                 self.assertTrue(born)
 
     def test_a_missing_reader_fails_the_run(self):
@@ -1194,7 +1202,11 @@ class TestCollector(unittest.TestCase):
             try:
                 with self.assertRaises(L.AlreadyRunning):
                     t.collect(["note"])
-                self.assertEqual(L.main(["--source", "note"]), 0)
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    self.assertEqual(L.main(["--source", "note"]), 0)
+                self.assertEqual(err.getvalue(), "collect: already running, so this read nothing. Run it again when the "
+                                                 "other run is done.\n")
             finally:
                 os.close(lock)
             out = io.StringIO()

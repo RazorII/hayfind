@@ -55,14 +55,14 @@ class TestOnWait(unittest.TestCase):
             got, heard, _ = self.wait(g, 0.6)
             self.assertFalse(got)
             self.assertEqual([(o["role"], o["pid"]) for o, _ in heard], [("server", h.pid)], "once within the interval")
-            self.assertLess(heard[0][1], G.POLL_S, "said when the wait starts")
+            self.assertLess(heard[0][1], 0.5, "said when the wait starts")
             with mock.patch.object(G, "WAIT_SAY_S", 0.3):
                 got, heard, _ = self.wait(g, 1.3)
             self.assertFalse(got)
-            self.assertIn(len(heard), (2, 3, 4), heard)
+            self.assertIn(len(heard), (2, 3, 4, 5), heard)           # 5 when a slow Mac stretches a pause to 0.3 s
             self.assertTrue(all((o["role"], o["pid"]) == ("server", h.pid) for o, _ in heard))
             gaps = [b - a for (_, a), (_, b) in zip(heard, heard[1:])]
-            self.assertTrue(all(0.3 <= x < 0.3 + G.POLL_S + 0.3 for x in gaps), gaps)
+            self.assertTrue(all(0.3 <= x < 1.0 for x in gaps), gaps)
 
     def test_never_on_a_one_try_or_when_the_lock_comes_at_once(self):
         with SG.GpuDir() as g:

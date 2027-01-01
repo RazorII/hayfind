@@ -51,14 +51,15 @@ def store_extra():
     return all(importlib.util.find_spec(m) is not None for m in ("numpy", "sqlite_vec"))
 
 
-def gitleaks():
-    return shutil.which("gitleaks", path=os.pathsep.join([os.environ.get("PATH", ""), "/opt/homebrew/bin",
-                                                          "/usr/local/bin"]))
+def scanner():
+    """The program collect looks for secrets with here: Betterleaks, else gitleaks, else None."""
+    path = os.pathsep.join([os.environ.get("PATH", ""), "/opt/homebrew/bin", "/usr/local/bin"])
+    return shutil.which("betterleaks", path=path) or shutil.which("gitleaks", path=path)
 
 
 @unittest.skipUnless(B is not None, "scripts/ is only in a work tree")
 @unittest.skipUnless(store_extra(), "the run's embed and server need the store extra")
-@unittest.skipUnless(gitleaks(), "collect needs gitleaks")
+@unittest.skipUnless(scanner(), "collect needs Betterleaks or gitleaks")
 class TestTheWholeRun(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -111,6 +112,7 @@ class TestTheWholeRun(unittest.TestCase):
         self.assertNotIn(B.account_home() + "/", text)
 
     def test_two_builds_back_to_back(self):
+        self.assertTrue(self.result["tools"]["scanner"].startswith(os.path.basename(scanner()) + " "))
         builds = self.result["builds"]
         self.assertEqual([b["n"] for b in builds], [1, 2])
         for b in builds:
@@ -168,7 +170,7 @@ class TestTheWholeRun(unittest.TestCase):
 
 @unittest.skipUnless(B is not None, "scripts/ is only in a work tree")
 @unittest.skipUnless(store_extra(), "the run's embed and server need the store extra")
-@unittest.skipUnless(gitleaks(), "collect needs gitleaks")
+@unittest.skipUnless(scanner(), "collect needs Betterleaks or gitleaks")
 class TestTheClassFolderGoesWhenARunFails(unittest.TestCase):
     """The whole run's class above, its run made to raise: its folder in /tmp is removed all the same."""
 
@@ -249,7 +251,7 @@ class Recorded(object):
 
 @unittest.skipUnless(B is not None, "scripts/ is only in a work tree")
 @unittest.skipUnless(store_extra(), "the run's embed and server need the store extra")
-@unittest.skipUnless(gitleaks(), "collect needs gitleaks")
+@unittest.skipUnless(scanner(), "collect needs Betterleaks or gitleaks")
 @unittest.skipUnless(ps_runs(), "the recorder reads the Mac's processes with /bin/ps, which a sandbox won't start")
 class TestTheConditionsAreRecorded(Recorded, unittest.TestCase):
     WORK = {"documents": 6}                     # three documents, two builds

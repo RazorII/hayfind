@@ -1,14 +1,15 @@
-"""test_v_uv_install_lines.py: README.md's uv lines, run by the real uv against a small package index in a folder.
+"""test_v_uv_install_lines.py: the uv lines of README.md and docs/upgrading.md, run by the real uv against a small
+package index in a folder.
 
     scripts/run-tests.sh test_v_uv_install_lines
 
 The index is a folder of invented wheels named hayfind, a dozen lines each, which uv reads as it reads PyPI's (a
-file:// address, so nothing of this touches a network and the offline run holds it too). The lines are README.md's
-own, taken from there, but for the Python: this Mac's /usr/bin/python3 in place of 3.14, which uv would otherwise
+file:// address, so nothing of this touches a network and the offline run holds it too). The lines are the
+pages' own, taken from there, but for the Python: this Mac's /usr/bin/python3 in place of 3.14, which uv would otherwise
 look for or download. uv gets folders of its own for its tools, commands, cache and Pythons, so the account's are
 neither read nor changed. Skipped where there's no uv: hayfind's own setup is tested elsewhere.
 
-What it holds README.md to:
+What it holds the pages to:
 - a hayfind installed from a release's file stays at its version under `uv tool upgrade`, which is why Upgrade starts
   with the line that moves it to PyPI; after that line, `uv tool upgrade` gets each newer version;
 - after "Going back to 0.1.6" `uv tool upgrade` stays there, as the page says, and the same first line comes forward.
@@ -61,7 +62,8 @@ class TestTheReadmesUvLines(unittest.TestCase):
                     "UV_DEFAULT_INDEX": "file://%s" % self.index.parent}
         for name in ("TOOL", "TOOL_BIN", "CACHE", "PYTHON_INSTALL"):
             self.env["UV_%s_DIR" % name] = str(self.root / name.lower())
-        self.given = P.fenced_lines((P.ROOT / "README.md").read_text(encoding="utf-8"))
+        self.given = [line for name in ("README.md", "docs/upgrading.md")
+                      for line in P.fenced_lines((P.ROOT / name).read_text(encoding="utf-8"))]
         self.release("0.1.6")
         self.file = wheel(self.root / "release", "0.1.6")
 
@@ -119,7 +121,8 @@ class TestTheReadmesUvLines(unittest.TestCase):
         self.run_line(P.GOING_BACK)
         self.assertEqual(self.installed(), "hayfind 0.1.6")
         self.run_line(P.UPGRADE)
-        self.assertEqual(self.installed(), "hayfind 0.1.6", "README.md: `uv tool upgrade` stays at 0.1.6 after this")
+        self.assertEqual(self.installed(), "hayfind 0.1.6",
+                         "docs/upgrading.md: `uv tool upgrade` stays at 0.1.6 after this")
         self.run_line(P.MOVE_TO_PYPI)
         self.assertEqual(self.installed(), "hayfind 0.1.7")
         self.assertEqual(self.requirement(), ['requirements = [{ name = "hayfind" }]'])

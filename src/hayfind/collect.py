@@ -23,7 +23,8 @@ One run:
   3. runs each installed reader of the registry (sources.registry(): the built-ins, the entry points, the
      profile's plugin_paths) in run order, importing its module again by name as the run reaches it.
      Changed Docs go through the secret scan about 200 at a time (redact.redact_docs), then
-     replace_doc. After --deadline, readers stop between documents and the run ends cleanly, marked
+     replace_doc. One the scan can't finish is put aside and counted (_Left); a scan that doesn't work at all
+     ends the run. After --deadline, readers stop between documents and the run ends cleanly, marked
      incomplete;
   4. updates last_seen for every Seen, and sets state='evicted' for every EvictedDoc;
   5. deletes, guarded three ways, only for a source whose scan finished, wasn't denied, wasn't sampled with
@@ -36,7 +37,9 @@ One run:
   6. once after an update that finds more keys (redact.READINGS), puts the stored texts of all other documents through
      the secret scan where they lie, of sources that are off and of originals that are gone too (_marks_again,
      _clean_again); a run that has to end goes on there next time. So it does after a run of an earlier version
-     (_other_version);
+     (_other_version), and once with every stored text when Betterleaks came, or another version or other rules of it
+     (_other_scanner). A text it finds nothing new in keeps its row, and with it its vector. A document in whose path it
+     finds something goes, whatever the cap says (_refuse);
   7. bumps meta.index_gen when anything changed and writes a `runs` row with the STAT_KEYS counters (and by
      which READINGS it read, and, when the index job started the run, the job's run id: job_run).
 
@@ -54,7 +57,7 @@ reader, None for the built-ins, which open their own) and `stores` (the folder i
 Readers that only know ScanCtx still work. A plug-in reader that fails fails its own sources only.
 
 Exit codes: 0 done (also "already running", and a clean deadline stop); 1 the run failed (a reader that
-wouldn't load or failed its scan, a secret-scan failure); 2 usage; 3 ~/.hayfind missing (`hayfind setup`);
+wouldn't load or failed its scan, a secret scan that doesn't work); 2 usage; 3 ~/.hayfind missing (`hayfind setup`);
 5 a root was refused, the index can't be written by this code (schema.SchemaError), or the deny-lists can't be
 put together (the guard's DenyListError). Exit 6: the run failed only because it skipped sources it couldn't read
 (denied, or missing where that fails the run: _required) and read the rest; the index job goes on after it.
@@ -91,12 +94,16 @@ try:
     GUARD_ERROR = None
 except denylist.DenyListError as _e:      # the deny-lists can't be put together: main() refuses, in one line
     GUARD_ERROR, G = _e, None
+from hayfind import locations              # noqa: E402
+from hayfind import members                # noqa: E402
 from hayfind import mentions as M          # noqa: E402
 from hayfind import moving                 # noqa: E402
+from hayfind import order                  # noqa: E402
+from hayfind import places                 # noqa: E402
 from hayfind import profile_store          # noqa: E402
 from hayfind import redact as X           # noqa: E402
 from hayfind import sources as S           # noqa: E402
-from hayfind.records import KeyOnly        # noqa: E402
+from hayfind.records import KeyOnly, Written          # noqa: E402
 from hayfind import registry as R          # noqa: E402
 from hayfind import removal               # noqa: E402
 from hayfind import schema                 # noqa: E402
@@ -152,6 +159,7 @@ class CollectCtx(C.ScanCtx):
     known_hash: dict = field(default_factory=dict)    # doc_id → content_hash (files_reader' KeyOnly test)
     meta: dict = field(default_factory=dict)          # index.db meta rows a reader may consult (its meta_prefix)
     meta_out: dict = field(default_factory=dict)      # meta rows the reader wants written once its docs are in
+    meta_kept: tuple = ()                             # those of them that are true even when a batch was dropped
     incomplete: set = field(default_factory=set)      # sources whose scan couldn't finish: no deletes
     excluded: set = field(default_factory=set)        # prefixes guard's walks skipped for the user's exclusions
     left_out: set = field(default_factory=set)        # the same beside `locations`: their documents stay
@@ -159,6 +167,8 @@ class CollectCtx(C.ScanCtx):
     rules: object = None                              # the run's locations.Rules (guard.rules_of, the files reader)
     stores_out: set = field(default_factory=set)      # (source, store or "") of the Notes and Reminders left out
     walks: object = None                              # the files reader's walks for one folder alone (one_folder)
+    inside: dict = field(default_factory=dict)        # a package's doc_id -> those the index has of files in it
+    packages: set = field(default_factory=set)        # doc_ids of the folders handed over as one document (files)
     link_targets: dict = field(default_factory=dict)  # doc_id -> where the file's link leads (the files reader)
     name_skips: collections.Counter = field(default_factory=collections.Counter)   # folders each name rule stopped
     names: object = None                              # what the walk finds for the list of names (readers.names.Gather)
@@ -167,15 +177,27 @@ class CollectCtx(C.ScanCtx):
     again: set = field(default_factory=set)           # unchanged documents the reader made anew for the secret scan
     reread: set = field(default_factory=set)          # those, and all others read once more for their names alone
     no_more: bool = False                             # none of these (any more) in this run (_Left)
+    members: object = None                            # what the files reader and _store tell each other: members.Book
 
 # ------------------------------------------------------------------ storing one document
 
+def _extra(extra):
+    """A document's extra strings as text, without the files reader's mark (order.MARK): an older hayfind stored none,
+    and nothing a file says is in it."""
+    return json.dumps({k: v for k, v in extra.items() if k != order.MARK}, ensure_ascii=False, sort_keys=True)
+
+
 def _stored(db, doc_id):
     """(how many places the secret scan took something out of, the content's hash, every text) the index holds of a
-    document, a conversation's links and files among them."""
+    document, a conversation's links and files among them, and the names in its places, but never their numbers: pages
+    an older version didn't count are nothing the index has to be cleaned of."""
     kept = db.execute("SELECT content_hash, title, extra FROM documents WHERE doc_id=?", (doc_id,)).fetchone()
-    texts = [t or "" for t in kept[1:]] + [t for (t,) in db.execute("SELECT text FROM chunks WHERE doc_id=? ORDER BY seq",
-                                                                   (doc_id,))]
+    try:
+        extra = _extra(json.loads(kept[2] or "{}"))
+    except (AttributeError, ValueError, RecursionError):
+        extra = kept[2]                                  # damaged, so like no document's
+    texts = [kept[1] or "", extra] + [t for (t,) in db.execute(
+        "SELECT text FROM chunks WHERE doc_id=? ORDER BY seq", (doc_id,))] + places.names(places.of_document(db, doc_id))
     if doc_id.startswith("convo:"):
         sid = doc_id.split(":", 1)[1]
         texts += [u for (u,) in db.execute("SELECT url_norm FROM links WHERE session_id=? ORDER BY 1", (sid,))]
@@ -185,13 +207,14 @@ def _stored(db, doc_id):
 
 def replace_doc(db, doc):
     """One document in one savepoint: upsert documents (first_seen kept), doc_tags; delete its old chunks
-    (the trigger cleans fts) and insert the new ones with fts(body=fts_text(text)); for a conversation,
-    its links and session_files; its doc_producer rows name the producer its reader said made its text (none
-    for text read as it is), and a producer first seen in this process is noted in the derived-text store
-    (derived.record: the pdftotext and textutil versions the files reader read once per run). When the secret scan took
-    out more than before, or the same content now gives another text (a newer rule), what stood there still lies in the
-    index's file: the clean-up is due, as after a document that is gone from the disk (removal.LATER). (An edit that
-    took a secret out with the rest: _still_held.) The caller commits. Returns (chunks added, chunks deleted)."""
+    (the trigger cleans fts, and their places go with them) and insert the new ones with fts(body=fts_text(text)) and
+    their places; for a conversation, its links and session_files; its doc_producer rows name the producer its reader said
+    made its text (none for text read as it is), and a producer first seen in this process is noted in the
+    derived-text store (derived.record: the pdftotext and textutil versions the files reader read once per run). When
+    the secret scan took out more than before, or the same content now gives another text (a newer rule), what stood
+    there still lies in the index's file: the clean-up is due, as after a document that is gone from the disk
+    (removal.LATER). (An edit that took a secret out with the rest: _still_held.) The caller commits. Returns (chunks
+    added, chunks deleted)."""
     now = C.now_iso()
     born = doc.born
     if not born:
@@ -214,12 +237,15 @@ def replace_doc(db, doc):
             db.execute("INSERT INTO documents(source, title, date, born, date_last, path, content_hash, source_key,"
                        " last_seen, n_chunks, extra, doc_id, state, first_seen)"
                        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'live',?)", vals + (doc.doc_id, now))
+        placed = []
         for ch in doc.chunks:
             cur = db.execute("INSERT INTO chunks(doc_id, seq, date, ts, text, text_hash, redactions)"
                              " VALUES (?,?,?,?,?,?,?)",
                              (doc.doc_id, ch.seq, ch.date, getattr(ch, "ts", None), ch.text,
                               C.sha256_text(ch.text), getattr(ch, "redactions", 0) or 0))
             db.execute("INSERT INTO fts(rowid, body) VALUES (?, ?)", (cur.lastrowid, C.fts_text(ch.text)))
+            placed.append((cur.lastrowid, getattr(ch, "place", None)))
+        places.add(db, placed)
         tags = {("ws", C.nfc(t)) for t in doc.ws} | {("session", C.nfc(s)) for s in doc.sessions}
         db.executemany("INSERT OR IGNORE INTO doc_tags(doc_id, kind, value) VALUES (?,?,?)",
                        [(doc.doc_id, k, v) for k, v in sorted(tags)])
@@ -349,7 +375,7 @@ def access_probe(sources, fresh_stores=False, stats=None):
             C.log_event("probe-refused", source=s, reason=e.reason)
         except OSError as e:
             st = "denied"
-            C.log_event("probe-error", source=s, errno=e.errno, error=str(e)[:200])
+            C.log_event("probe-error", source=s, errno=e.errno, error=C.log_words(e))
         except (Exception, SystemExit) as e:             # a plug-in's own failure (never ^C)
             if builtin:
                 raise
@@ -443,29 +469,113 @@ def _under(source, rel, prefixes):
 def _as_stored(db, d):
     """Whether nothing of a document made anew is to be written: the index holds it just so, or doesn't hold it any more
     (forgotten meanwhile)."""
-    now = [d.title or "", json.dumps(d.extra or {}, ensure_ascii=False, sort_keys=True)] + [c.text for c in d.chunks]
+    where = [c.place for c in d.chunks]
+    now = [d.title or "", _extra(d.extra or {})] + [c.text for c in d.chunks] + places.names(where)
     if db.execute("SELECT 1 FROM documents WHERE doc_id=?", (d.doc_id,)).fetchone() is None:
         return True
-    return _stored(db, d.doc_id)[1:] == (d.content_hash, now)
+    return _stored(db, d.doc_id)[1:] == (d.content_hash, now) and places.of_document(db, d.doc_id) == where
+
+
+class _Aside(object):
+    """The new and changed documents the secret scan couldn't finish though each was scanned alone, in the meta row
+    removal.SCAN_ASIDE: {a hash of the id: [a hash of the text, in how many runs, which scan it was, a hash of the source,
+    when]}. Hashes only. One that is another document now, or that another scan is to read (other rules, another
+    gitleaks, another hayfind), counts as never tried, and so does each one with `anew`: somebody asked for this run by
+    hand, for everything (`collect --all`) or for one folder. Without `db`, nothing is kept."""
+
+    _hash = staticmethod(removal.aside_key)
+
+    def __init__(self, db=None, anew=False):
+        self.db, self.anew, self.met, self._scan = db, anew, set(), None
+        self.rows = removal.aside(db) if db is not None else {}
+
+    def _now(self, d):
+        if self._scan is None:
+            from hayfind import __version__
+            self._scan = self._hash(__version__, X.READINGS, *X.scan_state())
+        return self._hash(d.title, _extra(d.extra or {}), *[c.text for c in d.chunks],
+                          *places.names(c.place for c in d.chunks)), self._scan
+
+    def tries(self, d):
+        """In how many runs the scan couldn't finish the document as it is now."""
+        k = self.rows and self._hash(d.doc_id)
+        if not k or k not in self.rows:
+            return 0
+        self.met.add(k)
+        row = self.rows[k]
+        return row[1] if not self.anew and (row[0], row[2]) == self._now(d) else 0
+
+    def failed(self, d):
+        """Counts one more run, at once: the run may be ended any time. Whether this is the first."""
+        if self.db is None:
+            return True
+        n, (text, scan), k = self.tries(d), self._now(d), self._hash(d.doc_id)
+        self.met.add(k)
+        self.rows[k] = [text, n + 1, scan, self._hash(d.source), int(time.time())]
+        self._write()
+        return not n
+
+    def stored(self, docs):
+        gone = [k for k in (self._hash(d.doc_id) for d in docs) if k in self.rows] if self.rows else ()
+        for k in gone:
+            del self.rows[k]
+        if gone:
+            self._write()
+
+    def keep_met(self, sources):
+        """After a run that met every document of these sources: the others are gone, or read by now."""
+        sources = {self._hash(s) for s in sources}
+        gone = [k for k, r in self.rows.items() if r[3] in sources and k not in self.met]
+        for k in gone:
+            del self.rows[k]
+        if gone:
+            self._write()
+
+    def _write(self):
+        removal.put_aside(self.db, self.rows)
+        self.db.commit()
 
 
 class _Left(object):
-    """The unchanged files a run read once more (ctx.reread) whose text the secret scan couldn't finish. What the index
-    holds of each stays as it is, without a mark that its names were taken, so a later run tries again; and this run
-    goes on, where a new or changed document the scan can't finish ends it. `stop()`: the run is to end, so nothing is tried
-    a second time; what was read by then still gets its first try, and is left only when that fails.
+    """The documents whose text the secret scan couldn't finish. `ids`: unchanged files a run read once more
+    (ctx.reread). What the index holds of each stays as it is, without a mark that its names were taken, so a later run
+    tries again. `aside`: new and changed documents. Nothing of what they say now is stored; what the index held stays,
+    under its old key, so every run reads them again; `alone` are those of them that failed by themselves, not
+    with the run's end.
+
+    Each batch is scanned once (scan()), for as long as its length asks for (_limit). What fails then waits for the end of
+    the run (settle()): the longest parts first, by halves, so that the good ones beside a bad one get in soon, then the
+    shortest, so that each run finds some of the bad ones. One that failed by itself is remembered (`memory`, _Aside). In
+    the next runs it goes last, by itself, and after TRIES runs it isn't scanned again while it, the rules and the scan
+    are the same, but in a run asked for by hand. When even two words take longer than SLOW_S, the Mac is too busy to
+    tell, and a failure isn't remembered; a try then gets twice as long as they took, up to LIMIT_S, so that the good
+    ones still get in. LOST_S is what a run may spend on all this, about: on the first tries that fail, on every second
+    try, whether it fails or not, and on those two words. A third of it always goes to the second tries. The run goes on
+    with all others, unless the scan doesn't work at all (_words): then it ends, and nothing of the batch is stored or
+    remembered. `stop()`: the run is to end, so nothing is tried a second time; what was read by then still gets its first
+    try, and is left only when that fails.
+    `gone(document, alone, first)` is called for each document that isn't stored; `first`: no run before had it so.
     After a run that left some, no run but `collect --all` reads an unchanged file once more
     for WAIT_S (SINCE says when that was), or a file that makes gitleaks hang would cost LOST_S in every run. Status says
     how many there are (overview.scan_left)."""
     SINCE, FILES = removal.SCAN_LEFT, removal.SCAN_LEFT_FILES                  # meta
     WAIT_S = 24 * 3600
-    LIMIT_S = 120                                        # for one gitleaks run over unchanged files alone
-    LOST_S = 900                                         # after so much time in such runs that failed, about, what fails
-                                                         # is left without halves; the rest still gets its one try
+    LIMIT_S = 120                                        # the most for one gitleaks run
+    BASE_S, ALONE_S, CHARS_S = 20, 40, 25000             # what it gets: so long, one document alone so long, and a
+                                                         # second more for so many characters. After a failure a part gets
+    LEAST_S, WORDS = 5, 10                               # as many times what two words took just then, or LEAST_S
+    SLOW_S = 10                                          # for two words: they take a fraction of a second
+    LOST_S = 900
+    TRIES = 3
+    HOLD_CHARS = 20 * 1000 * 1000                        # of texts that wait in memory for the end of the run
 
-    def __init__(self, ctx, staging, stop):
+    def __init__(self, ctx, staging, stop, memory=None, gone=None):
         self.ctx, self.staging, self.stop = ctx, staging, stop
-        self.ids, self.lost = set(), 0.0
+        self.memory, self.gone = memory or _Aside(), gone or (lambda *a: None)
+        self.ids, self.aside, self.alone = set(), set(), set()
+        self.first, self.spent = 0.0, 0.0                # seconds in first tries that failed, and in all later ones
+        self.parts, self.last, self.names, self.held = [], [], [], 0
+        self.base, self.slow = self.BASE_S, False        # `slow`: how it was when last asked (_words)
 
     @classmethod
     def waits(cls, db):
@@ -474,57 +584,152 @@ class _Left(object):
         return since is not None and 0 <= time.time() - since.timestamp() < cls.WAIT_S
 
     def scan(self, things, unchanged, scan):
-        """scan(things), all of them at once (each has a doc_id). When the secret scan can't finish that, the new and
-        changed ones go by themselves and raise as ever; those in `unchanged` go by halves, down to the file it can't
-        finish, which is left."""
-        if self.ctx.no_more:
-            self._leave(t for t in things if t.doc_id in unchanged)
-        old = [t for t in things if t.doc_id in unchanged and t.doc_id not in self.ids]
-        new = [t for t in things if t.doc_id not in unchanged]
-        if new:
-            try:
-                return scan([t for t in things if t.doc_id not in self.ids])
-            except X.SecretScanError:
-                if not old:
-                    raise
-            scan(new)
-        parts, tried = [old] if old else [], bool(new)
-        while parts:
-            part = parts.pop()
-            if self.ctx.no_more or tried and self.stop():
-                self._leave(part)
+        """scan(things), all of them at once (each has a doc_id), which also stores them. Those it can't finish wait for
+        settle(). Raises when the scan doesn't work at all."""
+        waiting = {t.doc_id for part, _old, _scan in self.parts for t in part}.union(t.doc_id for t, _scan in self.last)
+        some = []
+        for t in things:
+            old = t.doc_id in unchanged
+            if t.doc_id in self.aside or t.doc_id in self.ids:
                 continue
-            tried = True
-            if not self._try(lambda: scan(part)):
-                # Not even two plain words: it's gitleaks, not a file.
-                self.ctx.no_more = not self._try(
-                    lambda: X.scan_and_redact([("words", "plain words")], self.staging))
-                if self.ctx.no_more or len(part) == 1 or self.lost > self.LOST_S:
-                    self._leave(part)
-                else:
-                    n = len(part) // 2
-                    parts += [part[n:], part[:n]]
+            if t.doc_id in waiting:                      # its text first, then the names in it
+                self.names.append(t)
+                continue
+            tries = 0 if old or isinstance(t, M.Taken) else self.memory.tries(t)
+            if self.ctx.no_more and old:
+                self._leave([t], old)
+            elif tries >= self.TRIES:
+                self._failed(t, tried=False)
+            elif tries:
+                self.last.append((t, scan))
+                self.held += _chars(t) or 0
+            else:
+                some.append(t)
+        if not some:
+            return
+        lost = self._try(some, scan)
+        if not lost:
+            return
+        old, new = [t for t in some if t.doc_id in unchanged], [t for t in some if t.doc_id not in unchanged]
+        self.first += lost + self._still_works(not new)
+        if old and new:                                  # the new ones have their first try, without the others
+            self._wait([(old, True, scan)])
+            lost = self._try(new, scan)
+            if not lost:
+                return
+            self.first += lost + self._still_works(False)
+        self._halve(new or old, not new, scan)
 
-    def _leave(self, things):
-        self.ids.update(t.doc_id for t in things)
+    def settle(self):
+        """The second tries: the parts that failed, by halves, and then those that failed by themselves in a run before."""
+        while self.parts:
+            order = sorted(range(len(self.parts)), key=lambda i: len(self.parts[i][0]))
+            i = order[0] if self.spent > self._most() / 2 else max(order, key=lambda i: (len(self.parts[i][0]), -i))
+            part, old, scan = self.parts.pop(i)
+            if self._over() or old and self.ctx.no_more:
+                self._leave(part, old)
+                continue
+            if self._again(part, old, scan):
+                self._halve(part, old, scan)
+        for t, scan in self.last:
+            over = self._over()
+            if over or self._again([t], False, scan):
+                self._failed(t, tried=not over)
+        self.last, self.held = [], 0
 
-    def _try(self, scan):
+    def _again(self, part, old, scan):
+        """A second try. All of its time counts, also when it works. Whether it failed."""
+        began = time.monotonic()
+        lost = self._try(part, scan)
+        self.spent += lost + self._still_works(old) if lost else time.monotonic() - began
+        return bool(lost)
+
+    def _most(self):
+        return max(self.LOST_S - self.first, self.LOST_S / 3)
+
+    def _over(self):
+        return self.spent >= self._most() or self.stop()
+
+    def _halve(self, part, old, scan):
+        n = len(part) // 2
+        if n:
+            self._wait([(part[:n], old, scan), (part[n:], old, scan)])
+        elif old or isinstance(part[0], M.Taken):
+            self._leave(part, True)
+        else:
+            self._failed(part[0])
+
+    def _wait(self, parts):
+        self.parts += parts
+        self.held = sum(_chars(t) or 0 for part, _old, _scan in self.parts for t in part)
+        self.held += sum(_chars(t) or 0 for t, _scan in self.last)
+
+    def _words(self):
+        """Whether the scan gets through two plain words. When it doesn't, it's gitleaks, not a file."""
         began = time.monotonic()
         try:
             with X.time_limit(self.LIMIT_S):
-                scan()
+                X.scan_and_redact([("words", "plain words")], self.staging)
+            took = time.monotonic() - began
+            self.base = max(min(self.BASE_S, max(self.LEAST_S, self.WORDS * took)), 2 * took)
+            self.slow = took > self.SLOW_S
             return True
         except X.SecretScanError:
-            self.lost += time.monotonic() - began
             return False
+
+    def _still_works(self, old):
+        """Asks _words after a failure. How long that took."""
+        began = time.monotonic()
+        if not self._words():
+            if not old:
+                raise self.why
+            self.ctx.no_more = True
+        return time.monotonic() - began
+
+    def _failed(self, t, tried=True):
+        if tried and self.slow:
+            return self._leave([t], False)
+        self.aside.add(t.doc_id)
+        self.alone.add(t.doc_id)
+        self.gone(t, True, self.memory.failed(t) if tried else False)
+
+    def _leave(self, things, old):
+        for t in things:
+            old = old or isinstance(t, M.Taken)
+            (self.ids if old else self.aside).add(t.doc_id)
+            self.gone(t, False, False)
+
+    def _limit(self, things):
+        sizes = [_chars(t) for t in things]
+        if None in sizes:
+            return self.LIMIT_S
+        base = self.base if len(things) > 1 else max(self.base, self.ALONE_S)
+        return min(self.LIMIT_S, base + sum(sizes) / self.CHARS_S)
+
+    def _try(self, things, scan):
+        """None once they are scanned and stored, else how long it took until that failed."""
+        began = time.monotonic()
+        try:
+            with X.time_limit(self._limit(things)):
+                scan(things)
+            return None
+        except X.SecretScanError as e:
+            self.why = e
+            return max(time.monotonic() - began, 1e-6)
+
+
+def _chars(t):
+    """How long a new or changed document's text is; None for what else the scan reads."""
+    return sum(len(c.text) for c in t.chunks) if isinstance(t, C.Doc) else None
 
 
 def _still_held(db, docs, staging):
     """The ids of those of `docs`, scanned and about to be stored, whose text in the index until now holds something
     that today's scan takes out: a version stored it whose rules didn't find it, and the file is another one now, so
-    the new text may not tell. Only a text the scan reads twice can (redact.read_twice), and only one the new document
-    doesn't have as well, since the scan has just read that; the chunks beside it are read with it, for what is written
-    across two. All of them when the scan can't finish, for which it gets _Left.LIMIT_S."""
+    the new text may not tell. Only a text the scan reads twice can (redact.read_twice), or any text of a document still
+    noted (scan_again), and only one the new document doesn't have as well, since the scan has just read that; the
+    chunks beside it are read with it, for what is written across two. All of them when the scan can't finish, for
+    which it gets _Left.LIMIT_S."""
     if C.meta_get(db, removal.LATER) == "full":          # due already
         return set()
     items, runs, of = [], [], {}
@@ -534,12 +739,14 @@ def _still_held(db, docs, staging):
         if row is None:                                  # a new one, or the same content: replace_doc compares those
             continue
         was = _stored(db, d.doc_id)[2]
-        chunks, others = was[2:2 + row[0]], [was[0]] + _strings(json.loads(was[1] or "{}")) + was[2 + row[0]:]
+        due = db.execute("SELECT 1 FROM scan_again WHERE doc_id=?", (d.doc_id,)).fetchone() is not None
+        chunks, others = was[2:2 + row[0]], [was[0]] + list(_extra_strings(was[1]).values()) + was[2 + row[0]:]
         now = {d.title or ""}.union(_strings(d.extra or {}), (c.text for c in d.chunks),
-                                    (C.nfc(l.url_norm) for l in d.links), (C.nfc(f.path) for f in d.files))
+                                    (C.nfc(l.url_norm) for l in d.links), (C.nfc(f.path) for f in d.files),
+                                    places.names(c.place for c in d.chunks))
 
         def look(texts):
-            return [j for j, t in enumerate(texts) if t not in now and X.read_twice(t)]
+            return [j for j, t in enumerate(texts) if t not in now and (due or X.read_twice(t))]
         near = sorted({k for j in look(chunks) for k in (j - 1, j, j + 1) if 0 <= k < len(chunks)})
         run = [("c%d.%d" % (i, j), chunks[j]) for j in near]
         some = run + [("o%d.%d" % (i, j), others[j]) for j in look(others)]
@@ -572,14 +779,17 @@ def _marks_again(db, stop):
     ids, marks, tried = set(), set(), 0
     has_mark = {d for (d,) in db.execute("SELECT doc_id FROM mention_marks")}
     for sql in ("SELECT doc_id, title FROM documents", "SELECT doc_id, extra FROM documents",
-                "SELECT doc_id, text FROM chunks", "SELECT 'convo:' || session_id, url_norm FROM links",
+                "SELECT doc_id, path FROM documents", "SELECT doc_id, text FROM chunks",
+                None, "SELECT 'convo:' || session_id, url_norm FROM links",       # None: the names in the places
                 "SELECT 'convo:' || session_id, path FROM session_files"):
-        extra = " extra " in sql
-        for doc_id, text in db.execute(sql):
+        extra, path = sql is not None and " extra " in sql, sql is not None and ", path FROM documents" in sql
+        for doc_id, text in places.named(db) if sql is None else db.execute(sql):
             tried += 1
             if not tried % 1000 and stop():
                 return
-            texts = list(_extra_strings(text).values()) if extra else [text or ""]
+            texts = [members.shown(doc_id, text) if path and text else text or ""]
+            if extra:
+                texts = list(_extra_strings(text).values())
             if doc_id not in ids and any(X.read_twice(t) for t in texts):
                 ids.add(doc_id)
             if doc_id in has_mark and doc_id not in marks and any(X.key_before_mark(t) for t in texts):
@@ -587,24 +797,72 @@ def _marks_again(db, stop):
     for i in sorted(ids):                                # a link's conversation may be out of the index
         db.execute("INSERT OR IGNORE INTO scan_again(doc_id) SELECT doc_id FROM documents WHERE doc_id=?", (i,))
     db.executemany("DELETE FROM mention_marks WHERE doc_id=?", [(i,) for i in sorted(marks)])
-    C.meta_set(db, READINGS, X.READINGS)
+    _mark(db, READINGS, X.READINGS)
     db.commit()
     if ids:
         C.log_event("secret-scan-again", documents=len(ids), files=len(marks))
+
+
+def _last_run(db):
+    return db.execute("SELECT run_id, stats FROM runs WHERE kind LIKE 'collect%' "
+                      "ORDER BY rowid DESC LIMIT 1").fetchone()
+
+
+def _mark(db, key, value):
+    """Sets the meta row `key`, and beside it which collect run's row was the last one then: a run that is killed leaves
+    no row of its own, and what it noted holds all the same (_told). The caller commits."""
+    C.meta_set(db, key, value)
+    C.meta_set(db, key + "_after", (_last_run(db) or ("",))[0])
+
+
+def _told(db, key):
+    """Whether no version that doesn't know `key` has run since the mark was set: the last collect run's row has it, as
+    each run of a version that knows it does, or no row is newer than the mark; True without a run."""
+    row = _last_run(db)
+    try:
+        return row is None or C.meta_get(db, key + "_after") == row[0] or key in dict(json.loads(row[1] or "{}"))
+    except (TypeError, ValueError, RecursionError):
+        return False
 
 
 def _other_version(db):
     """An earlier version, used again for a while, may have stored texts by its own reading. Its runs don't say in their
     stats by which one (READINGS), so when the last collect run is one of them, _marks_again looks through everything
     once more in the next run over all sources."""
-    row = db.execute("SELECT stats FROM runs WHERE kind LIKE 'collect%' ORDER BY rowid DESC LIMIT 1").fetchone()
-    try:
-        told = row is None or READINGS in dict(json.loads(row[0] or "{}"))
-    except (TypeError, ValueError, RecursionError):
-        told = False
-    if not told:
+    if not _told(db, READINGS):
         db.execute("DELETE FROM meta WHERE key=?", (READINGS,))
         db.commit()                                      # at once: this run's own row says it
+
+
+SCANNED = "scanned_by"                    # meta: redact.scanned_by() of all that is stored, or noted to be read again
+
+
+def _other_scanner(db, whole):
+    """Takes the mark away that says which scanner read everything stored, when this run's is another one, or when the
+    last collect run was an earlier version's, which had gitleaks. Then a `whole` run notes every document and every
+    name of the list for Betterleaks, once, and sets the mark: what it finds beyond gitleaks may stand in any of them
+    (_clean_again, names.scan_again). gitleaks finds nothing that Betterleaks under hayfind's rules doesn't, and it
+    has read whatever wasn't Betterleaks' to read, so for gitleaks nothing is noted. The files in whose stored text
+    neither could find anything are read once more (files.wide_again). Nothing is noted while the scanner doesn't say
+    its version."""
+    from hayfind.readers import files, names
+    now, was = X.scanned_by(), C.meta_get(db, SCANNED)
+    same = was is None or was == now or not now and was.split(" ")[0] == X.SCANNER.name
+    if not same or not _told(db, SCANNED):
+        db.execute("DELETE FROM meta WHERE key=?", (SCANNED,))
+        db.commit()                                      # at once: this run's own row says it
+    if not whole or not now or C.meta_get(db, SCANNED) == now:
+        return
+    n = 0
+    files.wide_again(db)
+    if X.SCANNER.name != X.scanner.GITLEAKS:
+        n = db.execute("INSERT OR REPLACE INTO scan_again(doc_id) SELECT doc_id FROM documents").rowcount
+        if names.any_listed(db):
+            C.meta_set(db, names.SCAN_AGAIN, "0")
+    _mark(db, SCANNED, now)
+    db.commit()
+    if n:
+        C.log_event("secret-scan-again", documents=n, scanner=X.SCANNER.name)
 
 
 def _strings(extra):
@@ -621,8 +879,9 @@ def _extra_strings(text):
 
 
 class _Held(object):
-    """What the index holds of one document, for the secret scan to read once more where it lies. Its path isn't among it:
-    that is what a result opens, and part of its id; a scan that finds something there refuses the document (redact_docs)."""
+    """What the index holds of one document, for the secret scan to read once more where it lies. Its path is read the way
+    redact_docs reads it, and what is found there says what becomes of the whole document (_path_read). `stays`: one
+    that its source keeps when its original is gone (a conversation), so it isn't taken out for its path."""
 
     def __init__(self, db, doc_id, row):
         self.doc_id = doc_id
@@ -630,36 +889,41 @@ class _Held(object):
         self.chunks = db.execute("SELECT chunk_id, seq, date, ts, text, text_hash, redactions FROM chunks WHERE doc_id=? "
                                  "ORDER BY seq", (doc_id,)).fetchall()
         self.sid = doc_id.split(":", 1)[1] if self.source == "convo" else None
+        spec = S.spec(self.source)
+        self.stays = spec is None or spec.on_gone == "missing"
+        self.shown = members.shown(doc_id, self.path) if self.path else ""
         self.texts = {("title", ""): self.title or ""}   # {(what, its key or its text): text}
         self.texts.update({("extra", k): v for k, v in _extra_strings(self.extra).items()})
+        self.texts.update({("place", n): n for n in places.names(places.of_document(db, doc_id))})
+        self.mentions = [n for n, in db.execute("SELECT DISTINCT name FROM mentions WHERE doc_id=?", (doc_id,))]
         for what, sql in (("link", "SELECT DISTINCT url_norm FROM links WHERE session_id=?"),
                           ("file", "SELECT DISTINCT path FROM session_files WHERE session_id=?")):
             if self.sid is not None:
                 self.texts.update({(what, t): t for (t,) in db.execute(sql, (self.sid,))})
 
     def items(self, i):
-        """([(key, text)], [run]) to scan: the texts that are read twice (redact.read_twice), a chunk with the ones beside
-        it, for what is written across two. A run is chunks that follow one another."""
-        items = [((i,) + k, t) for k, t in self.texts.items() if X.read_twice(t)]
-        look = [j for j, c in enumerate(self.chunks) if X.read_twice(c[4])]
-        runs = []
-        for j in sorted({k for j in look for k in (j - 1, j, j + 1) if 0 <= k < len(self.chunks)}):
-            if not runs or runs[-1][-1] != j - 1:
-                runs.append([])
-            runs[-1].append(j)
-        items += [((i, "chunk", j), self.chunks[j][4]) for run in runs for j in run]
-        return items, [[(i, "chunk", j) for j in run] for run in runs]
+        """([(key, text)], [run]) to scan: every text. The chunks follow one another, so they are one run, for what is
+        written across two."""
+        run = [((i, "chunk", j), c[4]) for j, c in enumerate(self.chunks)]
+        items = [((i,) + k, t) for k, t in self.texts.items()]
+        items += [((i, "mention", n), "path: %s\n" % X._esc(n)) for n in self.mentions]
+        if self.shown:
+            items.append(((i, "path", ""), "path: %s\n" % X._esc(self.shown)))
+        if self.stays:
+            items.append(((i, "id", ""), "path: %s\n" % X._esc(self.doc_id)))
+        return items + run, [[k for k, _t in run]] if run else []
 
 
-def _clean_again(db, staging, stats, stop):
-    """The documents _marks_again noted that no reader has made anew since: their stored texts go through today's secret
-    scan where they lie, whatever the source, whether it's on, and whether the original is still there. Only the texts it
-    takes something out of are written (_put). A document it can't finish keeps its text, is counted (overview.scan_left)
-    and tried again after _Left.WAIT_S. The run may end between two batches (`stop()`): the rest stays noted, and the next
-    run goes on there."""
+def _clean_again(db, staging, stats, stop, at_once=False):
+    """The documents noted (_marks_again, _other_scanner) that no reader has made anew since: their stored texts go
+    through today's secret scan where they lie, whatever the source, whether it's on, and whether the original is still
+    there. Only the texts it takes something out of are written (_put); a document whose path holds something goes, as
+    redact_docs refuses one (_refuse). A document it can't finish keeps its text, is counted (overview.scan_left) and tried
+    again after _Left.WAIT_S; with `at_once` (`collect --all`) each of them is due now. The run may end between two
+    batches (`stop()`): the rest stays noted, and the next run goes on there."""
     now = time.time()                                    # a time still to come holds nothing up
     due = [d for (d,) in db.execute("SELECT doc_id FROM scan_again WHERE tried IS NULL OR tried > ? OR tried <= ? "
-                                    "ORDER BY tried IS NOT NULL, doc_id", (now, now - _Left.WAIT_S))]
+                                    "ORDER BY tried IS NOT NULL, doc_id", (now, now - (0 if at_once else _Left.WAIT_S)))]
     due.reverse()
     ctx = types.SimpleNamespace(no_more=False)
     left = _Left(ctx, staging, stop)
@@ -689,27 +953,79 @@ def _clean_again(db, staging, stats, stop):
                 texts[k[0]][k[1:]] = v
             done.extend(zip(docs, texts, found))
         left.scan(part, {d.doc_id for d in part}, scan)
+        left.settle()
         db.execute("BEGIN IMMEDIATE")
+        refused = []
         for d, res, found in done:
-            if not _put(db, d, res, found, stats):
+            path, read = _path_read(d, res)
+            if path is None:
+                refused.append(d)
+            elif not _put(db, d, path, res, found, stats) or not read:
                 left.ids.add(d.doc_id)
         db.executemany("DELETE FROM scan_again WHERE doc_id=?", [(d.doc_id,) for d in part if d.doc_id not in left.ids])
         db.executemany("UPDATE scan_again SET tried=?, reader=0 WHERE doc_id=?",
                        [(now, d.doc_id) for d in part if d.doc_id in left.ids])
+        due += _refuse(db, refused, stats)               # last: an archive that stays is written anew there
         db.commit()
     if left.ids:
         C.log_event("secret-scan-left", documents=len(left.ids))
 
 
-def _put(db, d, res, found, stats):
-    """Writes what the scan made of a document's stored texts (_Held; res: {its key: (text, n, rules)}, found: the texts of
-    its findings) in the caller's transaction, each only where the index still holds the text that was scanned. What a
-    finding can't be placed in is withheld, as when a document is stored (redact_docs). False when the scan couldn't read
-    one of them: that one stays as it is."""
+def _path_read(d, res):
+    """(the path to store, whether the scan could read it) of a _Held: None for the path when the document has to go,
+    since something is found in it, or in the id of a document that `stays`. Such a document's path is stored with the
+    marks: nothing brings a conversation back whose transcript is gone."""
+    def look(what):
+        text, n, rules = res.get((what, ""), ("", 0, []))
+        if text is None and set(rules) <= {X.UNSCANNED, X.UNSLICEABLE}:
+            return text, False, False
+        return text, text is None or n > 0, True
+    text, found, read = look("path")
+    found = found or bool(X._card_hits(d.shown, None))
+    _text, in_id, id_read = look("id")
+    if in_id or found and not d.stays:
+        return None, True
+    if not found:
+        return d.path or "", read and id_read
+    tag = "path: "
+    text = X._unesc(text[len(tag):].rstrip("\n")) if text and text.startswith(tag) else ""
+    return X.redact_cards(text)[0], read and id_read
+
+
+def _refuse(db, held, stats):
+    """Takes documents out in whose path the scan finds something, in the caller's transaction: everything the index and
+    the files beside it have of them, an archive's with those of the files in it. They count as deleted, but not for the
+    delete cap: nothing is gone from the disk. A page's address goes from the list of pages as well. Returns
+    the conversations that link to it, noted again: a link stays while its page does (_fetched)."""
+    ids, again = [d.doc_id for d in held], []
+    if not ids:
+        return again
+    out = removal.remove(db, ids, vectors=True)
+    for url in [i[len("page:"):] for i in ids if i.startswith("page:")]:
+        removal._page_files(db, [url])
+        db.execute("DELETE FROM pages WHERE url_norm=? AND reason IS NOT 'forgotten'", (url,))
+        again += [d for (d,) in db.execute("SELECT DISTINCT d.doc_id FROM links l JOIN documents d ON "
+                                           "d.doc_id='convo:' || l.session_id WHERE l.url_norm=?", (url,))]
+    db.executemany("INSERT OR REPLACE INTO scan_again(doc_id) VALUES (?)", [(d,) for d in again])
+    stats["refused_secret_path"] += len(ids)
+    stats["docs_deleted"] += out.docs
+    stats["members_deleted"] += out.members
+    stats["chunks_deleted"] += out.chunks
+    C.bump(db, "index_gen")                              # here: a run that is killed next has no end to do it at
+    C.log_event("secret-in-path", documents=out.docs)
+    return again
+
+
+def _put(db, d, path, res, found, stats):
+    """Writes what the scan made of a document's stored texts (_Held; path: _path_read's; res: {its key: (text, n,
+    rules)}, found: the texts of its findings) in the caller's transaction, each only where the index still holds the
+    text that was scanned. What a finding can't be placed in is withheld, as when a document is stored (redact_docs).
+    False when the scan couldn't read one of them: that one stays as it is."""
     if db.execute("SELECT 1 FROM documents WHERE doc_id=?", (d.doc_id,)).fetchone() is None:
         return True                                      # forgotten meanwhile
-    known, keep, whole, count = X._known_texts(found), tuple(x for x in (d.path, d.title) if x), True, []
-    doc = C.Doc(d.doc_id, d.source, d.title or "", None, None, d.path or "", "", "", [])
+    known, keep, whole, count = X._known_texts(found), tuple(
+        x for x in (members.shown(d.doc_id, path) if path else "", d.title) if x), True, []
+    doc = C.Doc(d.doc_id, d.source, d.title or "", None, None, path, "", "", [])
 
     def read(key, old):
         """(the text to store or None for withheld, how many places) of one text."""
@@ -727,22 +1043,44 @@ def _put(db, d, res, found, stats):
             new, n, rules = h + new[head:], n + k, rules + more
         count.extend(rules)
         return new, n
-    changed, gone = False, []
+    changed, gone, unnamed = False, [], set()
+    if path != (d.path or ""):
+        db.execute("UPDATE documents SET path=? WHERE doc_id=? AND path=?", (path, d.doc_id, d.path))
+        count.extend(res.get(("path", ""), ("", 0, []))[2])
+        C.meta_set(db, removal.LATER, "full")
+        stats["docs_changed"] += 1
     for j, (chunk_id, seq, date, ts, old, old_hash, had) in enumerate(d.chunks):
         new, n = read(("chunk", j), old)
         if new is None:
             new = X.withheld_line(doc)
             stats["chunks_withheld"] += 1
-        if new == old or not db.execute("DELETE FROM chunks WHERE chunk_id=? AND text_hash=?",
-                                        (chunk_id, old_hash)).rowcount:
+        if new == old:
+            continue
+        place = places.of(db, [chunk_id]).get(chunk_id)  # its row goes with the old piece
+        if not db.execute("DELETE FROM chunks WHERE chunk_id=? AND text_hash=?", (chunk_id, old_hash)).rowcount:
             continue
         cur = db.execute("INSERT INTO chunks(doc_id, seq, date, ts, text, text_hash, redactions) VALUES (?,?,?,?,?,?,?)",
                          (d.doc_id, seq, date, ts, new, C.sha256_text(new), had + n))
         db.execute("INSERT INTO fts(rowid, body) VALUES (?, ?)", (cur.lastrowid, C.fts_text(new)))
+        now = places.still_named(place, old, new)
+        places.add(db, [(cur.lastrowid, now)])
+        unnamed |= places.dropped([place], [now])
         stats["chunks_deleted"] += 1
         stats["chunks_added"] += 1
         gone.append(old_hash)
         changed = True
+    for name in unnamed:                                 # the document's other pieces have it too
+        places.rename(db, d.doc_id, name, None)
+    for name in d.mentions:                              # one the scan finds something in, as when it was taken
+        _text, n, rules = res.get(("mention", name), ("", 0, []))
+        if n and set(rules) <= {X.UNSCANNED, X.UNSLICEABLE}:
+            whole = False
+        elif n:
+            db.execute("DELETE FROM mentions WHERE doc_id=? AND name=?", (d.doc_id, name))
+            C.meta_set(db, removal.LATER, "full")
+    if changed:                                          # what stood in the old text: they are taken from the new one
+        db.execute("DELETE FROM mentions WHERE doc_id=?", (d.doc_id,))
+        db.execute("DELETE FROM mention_marks WHERE doc_id=?", (d.doc_id,))
     extra = {}
     for (what, key), old in d.texts.items():
         if what == "link" and _fetched(db, old):
@@ -756,6 +1094,8 @@ def _put(db, d, res, found, stats):
                        (X._withheld(doc).title if new is None else new, d.doc_id, old))
         elif what == "extra":
             extra[key] = new
+        elif what == "place":                            # withheld: the numbers stay
+            places.rename(db, d.doc_id, old, new)
         else:
             table, column = ("links", "url_norm") if what == "link" else ("session_files", "path")
             if new is not None:
@@ -780,10 +1120,10 @@ def _put(db, d, res, found, stats):
 
 
 def _fetched(db, url):
-    """Whether the index holds the text of a page with this address, or a file with it lies beside the index. Its link stays
-    as it is then: the page is found by it (readers/pages.py)."""
-    return db.execute("SELECT 1 FROM documents WHERE doc_id='page:' || ?1 UNION ALL "
-                      "SELECT 1 FROM pages WHERE url_norm=?1 AND snapshot IS NOT NULL", (url,)).fetchone() is not None
+    """Whether the index holds a page with this address. The link to it stays as it is while the page does. When something
+    is found in the page's own address, the page goes, and the link is cleaned then (_refuse); when the link only has in it
+    what was found elsewhere in the conversation, the page stays, and is found by its link (readers/pages.py)."""
+    return db.execute("SELECT 1 FROM documents WHERE doc_id='page:' || ?", (url,)).fetchone() is not None
 
 
 def _unlinked(db, url):
@@ -795,30 +1135,38 @@ def _unlinked(db, url):
         db.execute("DELETE FROM pages WHERE url_norm=?", (url,))
 
 
-def _flush(db, batch, staging, stats, seen, again, left):
-    """Scans the batch for secrets and stores it. A document in `again` hasn't changed on the disk (ctx.again): it is
-    written only where the scan gives another text now, and one the scan can't finish is `left` (_Left)."""
+def _flush(db, batch, staging, stats, seen, again, left, inside=None, book=None):
+    """Scans the batch for secrets and stores it (_store). A document in `again` hasn't changed on the disk (ctx.again): it
+    is written only where the scan gives another text now, and one the scan can't finish is `left` (_Left). A new or
+    changed one it can't finish is put aside: what the index held of it stays, and nothing else says that it is there."""
     if not batch:
         return
     if C.must_stop(now=True):                            # by rules that may be over: the next run reads it again
         batch[:] = []
         return
-    kept = []
 
     def scan(docs):
-        some, counters = X.redact_docs(docs, staging)
-        kept.extend(some)
+        kept, counters = X.redact_docs(docs, staging)
         stats.update(counters)
+        left.memory.stored(docs)
+        if len(kept) < len(docs):                        # the reader counts its own (files._Waits)
+            getattr(left.ctx, "refused", lambda *a: None)(docs, kept)
+        _store(db, kept, staging, stats, seen, again, inside, book)
+        if book is not None and len(kept) < len(docs):   # refused for a name: an archive doesn't wait for it
+            book.out.update({d.doc_id for d in docs if members.is_member(d.doc_id)} - {d.doc_id for d in kept})
     left.scan(batch, again, scan)                        # SecretScanError: nothing from this batch is stored
+    if left.held > left.HOLD_CHARS:
+        left.settle()
+    del batch[:]
+
+
+def _store(db, kept, staging, stats, seen, again, inside, book=None):
+    """Writes documents that have been through the secret scan. With a package's text go the documents of the files in it
+    (`inside`: ctx.inside), and with an archive's those of the files that aren't in it any more (`book`: ctx.members)."""
     from hayfind import derived as D
-    for d in batch:
-        if d.doc_id in left.ids:
-            D.take(d.doc_id, d.content_hash)
     held = _still_held(db, kept, staging)
-    db.executemany("UPDATE scan_again SET tried=?, reader=1 WHERE doc_id=?",
-                   [(time.time(), i) for i in sorted(left.ids)])
     # Today's scan has read these (_marks_again). One it refused isn't among them: its old text is still to be read.
-    db.executemany("DELETE FROM scan_again WHERE doc_id=?", [(d.doc_id,) for d in kept if d.doc_id not in left.ids])
+    db.executemany("DELETE FROM scan_again WHERE doc_id=?", [(d.doc_id,) for d in kept])
     for d in kept:
         if d.doc_id in again:
             if _as_stored(db, d):
@@ -831,10 +1179,74 @@ def _flush(db, batch, staging, stats, seen, again, left):
         stats["chunks_added"] += added
         stats["chunks_deleted"] += deleted
         stats["docs_changed"] += 1
+        stats["members_changed"] += members.is_member(d.doc_id)
         seen.add(d.doc_id)
+        if inside:
+            _taken_in(db, d.doc_id, inside, stats)
+        if book is not None:
+            stats["entries_twice"] += d.doc_id in book.entries       # it's written anew once all in it is there
+            book.entries.add(d.doc_id)
+            book.stored(db, d.doc_id, d.source_key)
+            _not_in_it(db, d.doc_id, book, stats)
     _record_sources(db, sorted(set(d.source for d in kept)))
     db.commit()
-    del batch[:]
+
+
+def _not_in_it(db, doc_id, book, stats, written=True):
+    """Once an archive is read whole, the documents of what isn't in it any more go, in the caller's transaction. They
+    count as deleted, but not for the delete cap: the archive is one file, and it is there. `written`: with its entry."""
+    gone = book.others(db, doc_id)
+    if gone:
+        out = removal.remove(db, gone, later=True, listed={members.archive_of(doc_id)} if written else ())
+        stats["docs_deleted"] += out.docs
+        stats["members_deleted"] += out.members
+        stats["chunks_deleted"] += out.chunks
+
+
+def _not_stored(db, d, alone, first, left, staging, stats, seen, book=None):
+    """After the scan couldn't finish a document or the names in it (_Left): what the index held stays. A file it never
+    held, whose own text is why, gets an entry by its name, under a key that isn't the file's, so that every run reads
+    it again. An archive and a file in one get the entry under their own key once they failed in as many runs as are
+    tried: until then the whole archive waits for them, and is listed in every run."""
+    from hayfind import derived as D
+    if isinstance(d, M.Taken):
+        return
+    D.take(d.doc_id, d.content_hash)
+    if d.doc_id in left.ids:
+        db.execute("UPDATE scan_again SET tried=?, reader=1 WHERE doc_id=?", (time.time(), d.doc_id))
+        db.commit()
+        return
+    stats["put_aside" if alone else "left"] += 1
+    if first:                                            # once, and in the runs after that a number (_scan_items)
+        C.log_event("secret-scan-aside", doc=removal.aside_key(d.doc_id))      # a name can hold a key
+    enough = alone and left.memory.tries(d) >= left.TRIES and (
+        members.is_member(d.doc_id) or d.source == "file" and locations.is_archive(d.path or ""))
+    if book is not None:
+        _not_in_it(db, d.doc_id, book, stats, written=False)
+        db.commit()
+    if not enough and db.execute("SELECT 1 FROM documents WHERE doc_id=?", (d.doc_id,)).fetchone():
+        seen.add(d.doc_id)                               # it's there, so its old text isn't gone
+    elif alone and d.source == "file" and S.is_builtin("file"):
+        from hayfind.readers import files as file_reader
+        with contextlib.suppress(X.SecretScanError), X.time_limit(left.ALONE_S):
+            kept, counters = X.redact_docs([file_reader.name_alone(d, d.source_key if enough else None)], staging)
+            stats.update(counters)
+            _store(db, kept, staging, stats, seen, (), None, book)
+
+
+def _taken_in(db, doc_id, inside, stats):
+    """Once the index has the text of a package, the documents an older hayfind made of the files in it go, in the
+    caller's transaction. They count as deleted, but not for the delete cap: nothing is gone. Not while the
+    package is there by its name alone. How many went."""
+    if doc_id not in inside or db.execute(
+            "SELECT 1 FROM doc_producer WHERE doc_id=?1 UNION ALL SELECT 1 FROM chunks c JOIN documents d USING(doc_id) "
+            "WHERE c.doc_id=?1 AND c.text IS NOT 'File: ' || d.path", (doc_id,)).fetchone() is None:
+        return 0
+    out = removal.remove(db, inside.pop(doc_id), later=True)
+    stats["docs_deleted"] += out.docs
+    stats["docs_unchanged"] -= out.docs                  # the reader says of each that it's there
+    stats["chunks_deleted"] += out.chunks
+    return out.docs
 
 
 def _record_sources(db, names):
@@ -887,6 +1299,8 @@ def _scan_module(db, mod, srcs, opts, staging, stats):
         ctx.rules, ctx.walks = opts["one"]
     if builtin and "file" in srcs and not opts["limit"]:
         ctx.names, ctx.mentions = _names_wanted(), M.taker(db)
+    if builtin and "file" in srcs:
+        ctx.members = members.Book(db)
     try:
         return _scan_items(db, mod, srcs, opts, staging, stats, ctx, known, prefixes)
     finally:
@@ -952,46 +1366,88 @@ def _forgotten(db):
     return frozenset(d for _, d in rows if d), frozenset(C.nfc(p) for p, _ in rows if p)
 
 
+def forgot(db, mod, ctx):
+    """Whether the person forgot a file, as a run of the files reader `mod` asks it: f(its id, its path)."""
+    ids, paths = _forgotten(db)
+    asked = _Unforgotten(mod, ids, paths, collections.Counter(), by_file=True)
+    asked._whole = ctx.packages
+    return lambda doc_id, path: doc_id in ids or asked._forgot(path)
+
+
 class _Unforgotten(object):
     """A reader whose scan leaves out every item the owner forgot: one whose doc id was forgotten, or (a
     document, or an evicted one) whose path was, or the path of a document package it lies in
     (readers.names.PACKAGES), whenever it came there. With `by_file` (the files reader) also a file whose name, or that
     of a folder on its way, has only another letter case or Unicode form now, where this volume opens it by the old name
-    too; the same goes for such a package. Each one left out is counted as forgotten_skipped. Since none reaches the
-    run, a forgotten document is never stored again, and with nothing of it in the index nothing of it is deleted
-    either."""
+    too; the same goes for such a package. A package that reader reads as one document (ctx.packages: a folder isn't
+    one for its name alone) is forgotten with any path or doc id in it, and then nothing in it is there any more. Each
+    one left out is counted as forgotten_skipped. Since none reaches the run, a forgotten document is never stored
+    again, and with nothing of it in the index nothing of it is deleted either."""
 
     def __init__(self, mod, ids, paths, stats, by_file=False):
         from hayfind.readers import names
         self.__name__ = mod.__name__
         self._mod, self._ids, self._paths, self._stats = mod, ids, paths, stats
-        self._folded, self._rules = {}, None
+        self._folded, self._rules, self._ups, self._whole = {}, None, {}, frozenset()
+        if by_file:
+            from hayfind.readers import files as file_reader
+            for p in list(paths) + [i[5:] for i in ids if i.startswith("file:") and not members.is_member(i)]:
+                for up in names.packages_above(p):
+                    if file_reader.is_package(up) and up not in self._ups.setdefault(G.folded(up), []):
+                        self._ups[G.folded(up)].append(up)
         for p in paths if by_file else ():
             self._folded.setdefault(G.folded(p), []).append(p)
-        self._packages = any(names.is_package(p) for p in paths)
+        self._inside = {}                                # what stands for a name inside -> {folded: [archive's path]}
+        for i in ids if by_file else ():
+            if members.is_member(i):
+                a, _sep, name = i[len("file:"):].partition(members.SEP)
+                self._inside.setdefault(name, {}).setdefault(G.folded(a), []).append(a)
+        self._packages = bool(self._ups) or any(names.is_package(p) for p in paths)
         self._above = names.packages_above
 
     def _forgot(self, path):
-        return any(p in self._paths or self._respelled(p)
-                   for p in [path] + (self._above(path) if self._packages else []))
+        for p in [path] + (self._above(path) if self._packages else []):
+            if p in self._paths or self._respelled(p):
+                return True
+            if self._ups and "file:" + p in self._whole and (
+                    p in self._ups.get(G.folded(p), ()) or self._respelled(p, self._ups)):
+                return True
+        return False
+
+    def _forgot_inside(self, doc_id):
+        """Whether a file in an archive was forgotten, by its id alone."""
+        a, _sep, name = members.forgotten_id(doc_id)[len("file:"):].partition(members.SEP)
+        olds = self._inside.get(name)
+        return olds is not None and (a in olds.get(G.folded(a), ()) or self._respelled(a, olds))
 
     def scan(self, ctx):
+        self._whole = getattr(ctx, "packages", self._whole)
+        if getattr(ctx, "members", None) is not None:
+            ctx.members.forgot = lambda doc_id, path: self._forgot_inside(doc_id) if path is None else (
+                doc_id in self._ids or self._forgot(path))
         for item in self._mod.scan(ctx):
+            if isinstance(item, Written):
+                yield item
+                continue
             if isinstance(item, M.Taken):                # goes with its document, which was counted
                 if item.doc_id not in self._ids and not self._forgot(item.doc_id.partition(":")[2]):
                     yield item
                 continue
             path = getattr(item, "path", None)
+            if path is None and self._packages and item.doc_id.startswith("file:"):
+                path = item.doc_id[5:]                   # what is said of a file an older hayfind read in a package
             if getattr(item, "doc_id", None) in self._ids or (path and self._forgot(C.nfc(str(path)))):
                 self._stats["forgotten_skipped"] += 1
+                if getattr(ctx, "members", None) is not None:
+                    ctx.members.out.add(item.doc_id)     # its archive doesn't wait for it
                 continue
             yield item
 
-    def _respelled(self, path):
-        """Whether `path` is a forgotten file whose name only has another spelling now: the old name leads to the very
-        same entry on the disk. Two files whose names differ in letter case, on a volume that tells them apart, or two
-        names of one file, aren't."""
-        olds = self._folded.get(G.folded(path)) if self._folded else None
+    def _respelled(self, path, olds=None):
+        """Whether `path` is a forgotten file (one of `olds`: {folded: [path]}) whose name only has another spelling now:
+        the old name leads to the very same entry on the disk. Two files whose names differ in letter case, on a volume
+        that tells them apart, or two names of one file, aren't."""
+        olds = (self._folded if olds is None else olds).get(G.folded(path))
         if not olds:
             return False
         if self._rules is None:
@@ -1046,14 +1502,38 @@ def _scan_items(db, mod, srcs, opts, staging, stats, ctx, known, prefixes):
     seen, batch, seen_only, evicted, keyonly = set(), [], [], [], []
     n_chunks = 0
     taken = M.Batch()
-    left = _Left(ctx, staging, lambda: C.must_stop(now=True) or C.deadline_passed(opts["deadline"]))
+    left = _Left(ctx, staging, lambda: C.must_stop(now=True) or C.deadline_passed(opts["deadline"]),
+                 _Aside(db, anew=bool(ctx.full or opts.get("one"))),
+                 lambda d, alone, first: _not_stored(db, d, alone, first, left, staging, stats, seen, ctx.members))
     ctx.no_more = waits = ctx.mentions is not None and not ctx.full and left.waits(db)
 
     def keep_taken():
-        _flush(db, batch, staging, stats, seen, ctx.again, left)     # a document first, then the names out of it
+        # A document first, then its names.
+        _flush(db, batch, staging, stats, seen, ctx.again, left, ctx.inside, ctx.members)
         if taken and not C.must_stop(now=True):
-            left.scan(taken, ctx.reread, lambda some: M.store(db, some, staging))
+            left.scan(taken, ctx.reread, store_names)
         taken.clear()
+
+    def store_names(some):
+        M.store(db, some, staging)
+
+    def settle():
+        left.settle()
+        names, left.names = left.names, []               # of those that waited, now that their text is there
+        if names and not C.must_stop(now=True):
+            left.scan(names, ctx.reread, store_names)
+            left.settle()
+
+    def same_bytes():
+        for k in keyonly:
+            db.execute("UPDATE documents SET source_key=?, date=COALESCE(?, date), date_last=COALESCE(?, date_last),"
+                       " last_seen=?, state='live' WHERE doc_id=?", (k.source_key, k.date, k.date_last, C.now_iso(), k.doc_id))
+            seen.add(k.doc_id)
+            if ctx.members is not None:
+                ctx.members.stored(db, k.doc_id, k.source_key)
+        stats["docs_unchanged"] += len(keyonly)
+        del keyonly[:]
+        db.commit()
     for item in mod.scan(ctx):
         if isinstance(item, C.Doc):
             if item.source not in srcs:
@@ -1062,7 +1542,7 @@ def _scan_items(db, mod, srcs, opts, staging, stats, ctx, known, prefixes):
             batch.append(item)
             n_chunks += len(item.chunks)
             if len(batch) >= BATCH_DOCS or n_chunks >= BATCH_CHUNKS:
-                _flush(db, batch, staging, stats, seen, ctx.again, left)
+                _flush(db, batch, staging, stats, seen, ctx.again, left, ctx.inside, ctx.members)
                 n_chunks = 0
         elif isinstance(item, C.Seen):
             seen_only.append(item.doc_id)
@@ -1070,8 +1550,18 @@ def _scan_items(db, mod, srcs, opts, staging, stats, ctx, known, prefixes):
             stats["evicted_skipped"] += 1
             if item.doc_id in known:
                 evicted.append(item.doc_id)
+        elif isinstance(item, KeyOnly) and item.source_key.startswith(members.PART):
+            if not C.must_stop(now=True):                # at once: before the first of its files is another
+                db.execute("UPDATE documents SET source_key=? WHERE doc_id=?", (item.source_key, item.doc_id))
+                db.commit()
         elif isinstance(item, KeyOnly):
             keyonly.append(item)
+        elif isinstance(item, Written):
+            keep_taken()
+            n_chunks = 0
+            settle()
+            if not C.must_stop(now=True):
+                same_bytes()
         elif isinstance(item, M.Taken) and ctx.mentions is not None:
             taken.add(item)
             if taken.full():
@@ -1080,20 +1570,21 @@ def _scan_items(db, mod, srcs, opts, staging, stats, ctx, known, prefixes):
         else:
             C.log_event("reader-unknown-item", reader=mod.__name__, item=type(item).__name__)
     keep_taken()
+    settle()
     finished = not C.deadline_passed(opts["deadline"]) or ctx.all_seen and not C.must_stop(now=True)
     now = C.now_iso()
     changed = 0
+    stats["docs_unchanged"] += len(seen_only)
+    same_bytes()
+    _with_members(db, known, seen, seen_only, evicted, left.memory)
     for ids in _batched(seen_only):
         db.executemany("UPDATE documents SET last_seen=? WHERE doc_id=?", [(now, d) for d in ids])
         changed += _rowcount(db, "UPDATE documents SET state='live' WHERE state!='live' AND doc_id IN (%s)", ids)
     seen.update(seen_only)
-    stats["docs_unchanged"] += len(seen_only) + len(keyonly)
-    for k in keyonly:
-        db.execute("UPDATE documents SET source_key=?, date=COALESCE(?, date), date_last=COALESCE(?, date_last),"
-                   " last_seen=?, state='live' WHERE doc_id=?", (k.source_key, k.date, k.date_last, now, k.doc_id))
-        seen.add(k.doc_id)
     for ids in _batched(evicted):
         changed += _rowcount(db, "UPDATE documents SET state='evicted' WHERE state!='evicted' AND doc_id IN (%s)", ids)
+    for d in [d for d in ctx.inside if d in seen]:       # read by an older hayfind after this one
+        changed += _taken_in(db, d, ctx.inside, stats)
     seen.update(evicted)
     db.commit()
     if ctx.mentions is not None:                         # of those only in iCloud, out of the text the index has
@@ -1106,20 +1597,45 @@ def _scan_items(db, mod, srcs, opts, staging, stats, ctx, known, prefixes):
             if taken.full():
                 keep_taken()
         keep_taken()
+        settle()
+    if left.alone:
+        C.log_event("secret-scan-aside", documents=len(left.alone))
     if left.ids:
         C.log_event("secret-scan-left", files=len(left.ids))
         C.meta_set(db, left.SINCE, C.now_iso())
         C.meta_set(db, left.FILES, str(len(left.ids)))
     elif ctx.mentions is not None and not waits and not opts.get("one") and not left.stop():
         db.execute("DELETE FROM meta WHERE key IN (?,?)", (left.SINCE, left.FILES))    # all were read, or there were none
-    # A run that has to stop may have dropped a batch: how far the reader got isn't true then.
-    for k, v in ({} if C.must_stop(now=True) else ctx.meta_out).items():
+    # A run that has to stop may have dropped a batch: how far the reader got isn't true then, nor when a document was
+    # put aside. (The files reader asks every file each time.)
+    untold = C.must_stop(now=True) or left.aside and "file" not in srcs
+    for k, v in ctx.meta_out.items():
+        if untold and k not in ctx.meta_kept:
+            continue
         if any(str(k).startswith(p) for p in prefixes):
             C.meta_set(db, k, v)
         else:
             C.log_event("reader-meta-refused", reader=mod.__name__, key=str(k)[:80])
     db.commit()
+    if finished and not opts.get("limit") and not opts.get("one") and not ctx.incomplete and not left.stop():
+        left.memory.keep_met(srcs)
     return ctx, seen, finished, changed
+
+
+def _with_members(db, known, seen, seen_only, evicted, memory):
+    """What a run found of an archive holds for the files in it: the reader says it of the archive alone. Those that wait
+    for their secret scan count as met: the archive may have been left for another run."""
+    held = members.by_archive(known)
+    if not held:
+        return
+    there, away = seen.union(seen_only), set(evicted)
+    for a, ids in held.items():
+        if a in away:
+            evicted.extend(ids)
+        elif a in there:
+            seen_only.extend(ids)
+        if (a in away or a in there) and memory.rows:
+            memory.met.update(memory._hash(d) for d in ids)
 
 
 def _batched(seq, n=500):
@@ -1195,7 +1711,7 @@ def _deletes(db, source, ctx, seen, allow, stats, within=None, used=None):
     rules = ctx.rules if _by_root(source) and ctx.rules is not None and not ctx.rules.old else None
     text = _older_by_text(ctx) if _by_root(source) else None
     rows = db.execute("SELECT doc_id, path, state FROM documents WHERE source=?", (source,)).fetchall()
-    total, gone, dropped, evict = len(rows), [], [], []
+    total, gone, dropped, evict = _files_in([d for d, _p, _s in rows]), [], [], []
     out_of = tuple("rem:%s:" % name[5:13] for s, name in ctx.stores_out if s == source == "reminder" and name)
     for doc_id, path, state in rows:
         if doc_id in seen or doc_id not in ctx.known:
@@ -1233,7 +1749,7 @@ def _deletes(db, source, ctx, seen, allow, stats, within=None, used=None):
     for ids in _batched(evict):
         changed += _rowcount(db, "UPDATE documents SET state='evicted' WHERE doc_id IN (%s)", ids)
     cap = max(C.DELETE_CAP[0], int(total * C.DELETE_CAP[1]))
-    n = len(gone) + len(dropped)
+    n = _files_in(gone + dropped)
     if n and n > cap and not allow:
         stats["deletes_refused_cap"] += n
         C.log_event("deletes-refused-cap", source=source, held=n, total=total, cap=cap)
@@ -1252,15 +1768,26 @@ def _deletes(db, source, ctx, seen, allow, stats, within=None, used=None):
     if delete:
         later = not dropped and (rules is not None or _only_gone(source, ctx, rows, gone))
         out = removal.remove(db, delete, later=later)
+        stats["members_deleted"] += out.members
         stats["chunks_deleted"] += out.chunks
         changed += out.docs
         if used is not None:
-            used[source] += len(delete)
+            used[source] += _files_in(delete)
         stats["docs_deleted"] += len(delete)
         extra = {"excluded": len(dropped)} if dropped else {}
         C.log_event("deleted", source=source, n=len(delete), missing=False, **extra)
     db.commit()
     return changed
+
+
+# For the caller of run() alone, in no run's row: of docs_changed, the files in archives and the second entry of an
+# archive; of docs_deleted and docs_removed, the files in archives.
+TOLD_APART = ("members_changed", "entries_twice", "members_deleted")
+
+
+def _files_in(ids):
+    """How many documents these are, an archive and the files in it counting as one."""
+    return len({members.archive_of(d) for d in ids})
 
 
 def _only_gone(source, ctx, rows, gone):
@@ -1410,17 +1937,8 @@ def _unlock(fd):
 
 
 def _sweep_staging():
-    """Whatever a crashed run left in staging/ (we hold collect.lock, so nothing else is using it)."""
-    if not C.P.staging.is_dir():
-        return
-    for e in os.scandir(str(C.P.staging)):
-        if e.is_dir(follow_symlinks=False):
-            shutil.rmtree(e.path, ignore_errors=True)
-        else:
-            try:
-                os.unlink(e.path)
-            except OSError:
-                pass
+    """What a run that was killed left in staging/ (we hold collect.lock, so nothing else is using it)."""
+    removal.sweep_staging(whole=True)
 
 
 def _unlisted_streak(db, ctxs):
@@ -1517,6 +2035,7 @@ def _run(sources, full, limit, verify_access, deadline, allow_deletes, folder=No
         db = C.open_index()
         _other_version(db)
         readings = X.READINGS                            # for this run's row
+        _other_scanner(db, whole=not limit and not folder)
         settled = removal.unsettle(db)                   # what waiting() goes by, until this run ends well
         _from_016(db)
         kept = _profile_kept()
@@ -1630,8 +2149,11 @@ def _run(sources, full, limit, verify_access, deadline, allow_deletes, folder=No
         if not folder or listing[0] is not None:
             _names_step(db, *listing, within, staging, stats)
         if not limit and not folder:
+            removal.drop_aside(db, on=[s for s, v in switches.items() if v == "on"])
             db.commit()
-            _clean_again(db, staging, stats, stop)
+            _clean_again(db, staging, stats, stop, bool(full))
+            from hayfind.readers import names
+            names.scan_again(db, staging, stop)
         if ctxs and not folder:
             _unlisted_streak(db, ctxs)
     except BaseException as e:
@@ -1648,12 +2170,13 @@ def _run(sources, full, limit, verify_access, deadline, allow_deletes, folder=No
                     db.rollback()
                 changed += stats["docs_changed"]
                 stats_out = dict(stats)
-                for k in ("job_run", "failed", READINGS):          # this run's own keys, never a reader's or a probe's
+                # this run's own keys, never a reader's or a probe's
+                for k in ("job_run", "failed", READINGS, SCANNED) + TOLD_APART:
                     stats_out.pop(k, None)
                 for s, v in access.items():
                     stats_out["access." + s] = v
                 if readings:
-                    stats_out[READINGS] = readings
+                    stats_out[READINGS], stats_out[SCANNED] = readings, X.scanned_by()
                 stats_out["incomplete"] = sorted(incomplete)
                 if off:
                     stats_out["off"] = off
@@ -1672,7 +2195,8 @@ def _run(sources, full, limit, verify_access, deadline, allow_deletes, folder=No
                     _clean_up(db, stats, settled, run_id)
                 db.close()
         finally:
-            shutil.rmtree(str(staging), ignore_errors=True)
+            if not staging.is_symlink():                 # else it was there before this run, which made none
+                removal.take_away(str(staging))
             if C.must_stop() == "way":
                 C.way_counted(True)
             elif not folder and C.must_stop() is None:
@@ -1737,6 +2261,7 @@ def _from_016(db):
     came = profile_store.forgotten_in_016()
     if came is not None:
         removal.rename_forgotten(db, came)
+    removal.forgotten_archives(db)
 
 
 def _left_out_step(db, ctx, kept, seen, used, allow, stats):
@@ -1750,6 +2275,7 @@ def _left_out_step(db, ctx, kept, seen, used, allow, stats):
     yes = removal.said_yes(C.PROFILE, kept)
     out = removal.step(db, rules, yes, apps, seen, used, allow, lambda: C.must_stop(now=True))
     stats["docs_removed"] += out.docs
+    stats["members_deleted"] += out.members
     stats["pages_removed"] += out.pages
     stats["chunks_deleted"] += out.chunks
     stats["docs_refused"] += out.refused
@@ -2006,7 +2532,8 @@ def main(argv=None):
               file=sys.stderr)
         return 0
     except AlreadyRunning:
-        print("collect: already running", file=sys.stderr)
+        print("collect: already running, so this read nothing. Run it again when the other run is done.",
+              file=sys.stderr)
         return 0
     except G.Refused as e:
         print(term_text("collect: refused: %s" % e), file=sys.stderr)

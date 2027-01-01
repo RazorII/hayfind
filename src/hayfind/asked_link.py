@@ -1,7 +1,7 @@
-"""asked_link.py: what the search server tells an app that names a file or folder by its full path: the link that opens
+"""asked_link.py: what the search server tells an app that names a file or folder by its full path: the links that open
 it and where it is, in words, or one refusal (the op `link`; docs/contracts.md 3.2).
 
-An app hands in any path it likes, so the answer may tell nothing about a file hayfind hasn't seen:
+An app hands in any path or name it likes, so the answer may tell nothing about a file hayfind hasn't seen:
 
   * Nothing is asked of the disk about the path. It is brought into one form as text (`~`, letter case and Unicode form,
     `//`, /System/Volumes/Data) and looked up in the index and in the list of names (readers.names).
@@ -11,8 +11,13 @@ An app hands in any path it likes, so the answer may tell nothing about a file h
   * What the index holds isn't enough: the rules in force now have to say yes too (locations.Rules without the disk), or
     a file somebody has just left out would be told until the clean-up has removed it.
 
-A folder has a link when something hayfind may name now is in it, and hayfind reads that folder itself: one above all
-the indexed ones is refused.
+A file in an archive has the archive's links, and `inside` says which it is. It's asked for by its name alone, or by the
+archive's path with its name in there behind it. A file on the disk goes before it, and one name two of them have is
+refused like any other.
+
+A folder in iCloud Drive has a link for an iPhone when something hayfind may name now is in it, and hayfind reads that
+folder itself: one above all the indexed ones is refused. No folder has a link for this Mac: a click on one that is a
+program would start it.
 
 stdlib only. The guard is loaded with the first request, never at the server's start.
 """
@@ -27,16 +32,18 @@ from array import array
 
 from hayfind import common as C
 from hayfind import file_links as FL
+from hayfind import members
 from hayfind import mentions
 from hayfind.denylist import folded
 
 LONGEST = 4096                 # characters of a path
 MOST_ASKED = 100               # files of one folder asked about, till one may be named
 MAC_ONLY = "[Mac only]"
+SAME_NAME = 4                  # files of one name that are asked about, always so many; a name more files have means none
 
 REFUSED = {"ok": False, "error": "refused"}
 BAD = {"ok": False, "error": "bad-request",
-       "detail": "link takes a file's or folder's full path, starting with / or ~"}
+       "detail": "link takes a file's name, or a file's or folder's full path, starting with / or ~"}
 
 
 def refused():
@@ -44,9 +51,14 @@ def refused():
 
 
 def well_formed(path):
-    """Whether `path` is a full path at all; else the answer is BAD, which only says how one is written."""
-    return isinstance(path, str) and len(path) <= LONGEST and (path.startswith(("/", "~/")) or path == "~") and not any(
-        unicodedata.category(c) in ("Cc", "Cs") for c in path)
+    """Whether `path` is a full path or a name at all; else the answer is BAD, which only says how one is written."""
+    return isinstance(path, str) and len(path) <= LONGEST and (path.startswith(("/", "~/")) or path == "~" or _named(
+        path)) and not any(unicodedata.category(c) in ("Cc", "Cs") for c in path)
+
+
+def _named(path):
+    """Whether `path` is a file's name alone. One that starts with ~ is another person's home folder to a shell."""
+    return bool(path.strip()) and "/" not in path and not path.startswith("~")
 
 
 def _one_form(path):
@@ -83,7 +95,7 @@ def _folders(db, files):
             seen.add(folder)
             rows.append((hash(folded(folder)), ref))
             folder = os.path.dirname(folder) if folder != "/" else ""
-    for i, p in db.execute("SELECT rowid, path FROM documents WHERE source='file' AND path IS NOT NULL"):
+    for i, p in db.execute("SELECT rowid, path FROM documents WHERE " + mentions._FILE):
         add(os.path.dirname(whole(p)), i)
     for i, f in names.places(db):
         add(whole(f).rstrip("/") or "/", -1 - i)
@@ -126,7 +138,7 @@ def _inside(db, folder, paths, listed):
         forms.append("")
     for form in forms:
         low = "file:" + form
-        for d, p in db.execute("SELECT doc_id, path FROM documents WHERE doc_id >= ? AND doc_id < ? AND source='file'",
+        for d, p in db.execute("SELECT doc_id, path FROM documents WHERE doc_id >= ? AND doc_id < ? AND %s" % mentions._FILE,
                                (low, low[:-1] + chr(ord(low[-1]) + 1))):
             if p and (form or not p.startswith("/")):
                 yield mentions.File(p, d, None)
@@ -135,6 +147,45 @@ def _inside(db, folder, paths, listed):
             listed.ask(db, [n.path for n in some])
             for n in some:
                 yield mentions.File(n.path, None, n)
+
+# ------------------------------------------------------------------ the files in archives
+
+
+_packed = (None, None)         # as _held: the hashes of the names alone of the files in archives, and their rows
+
+
+def _in_archives(db, files, asked, most):
+    """[File] in archives that are called `asked`, or are at the whole path `asked` when it is one: `most` at most, and
+    [None, None] where too many have the name (mentions._find)."""
+    global _packed
+    if not files.on:
+        return []
+    if _packed[0] is not files._hashes:
+        rows = sorted((hash(folded(d.rpartition("/")[2])), i) for i, d in _all_packed(db))
+        _packed = (files._hashes, (array("q", [h for h, _i in rows]), array("q", [i for _h, i in rows])))
+    hashes, refs = _packed[1]
+    want, out = folded(asked), []
+    h = hash(want.rpartition("/")[2])
+    low = bisect.bisect_left(hashes, h)
+    for n, i in enumerate(range(low, bisect.bisect_right(hashes, h))):
+        if n >= mentions.MANY:
+            return [None, None]
+        r = db.execute("SELECT doc_id, path FROM documents WHERE rowid=? AND source='file'", (refs[i],)).fetchone()
+        if r is None or not r[1] or not members.is_member(r[0]):
+            continue
+        name = members.shown(r[0], files.paths.whole(r[1])) if "/" in asked else members.inner(r[0]).rpartition("/")[2]
+        if folded(name) == want:
+            out.append(mentions.File(r[1], r[0], None))
+            if len(out) == most:
+                break
+    return out
+
+
+def _all_packed(db):
+    for i, d in db.execute("SELECT rowid, doc_id FROM documents WHERE source='file' AND instr(doc_id, ?) > 0",
+                           (members.SEP,)):
+        yield i, members.inner(d)
+
 
 # ------------------------------------------------------------------ may it be named now
 
@@ -163,15 +214,9 @@ class _May(object):
 
     def path(self, path, stored=None, folder=False):
         """By the rules and what was forgotten. `stored`: the path as documents.path has it."""
-        from hayfind.locations import CantTell
         paths = self.rules.spellings(path)
         yes = [not self.forgotten(paths + ([stored] if stored else []))]
-        for p in paths:
-            try:
-                a = self.rules.read(p, is_dir=folder)
-                yes.append(bool(a.known and a.yes))
-            except (OSError, ValueError, RecursionError, self.rules.G.Refused, CantTell):
-                yes.append(False)
+        yes.append(FL.reads(self.rules, path, folder))
         return all(yes)
 
     def ends(self, f):
@@ -180,9 +225,17 @@ class _May(object):
         path = f.path or f.name and os.path.join(f.name.where, f.name.name) or "/"
         yes = [self.path(self.whole(path), path, f.name is not None and f.name.kind == "package")]
         to = self.links and self.db.execute("SELECT target FROM link_targets WHERE doc_id=?",
-                                            (f.doc_id or "file:" + path,)).fetchone()
+                                            (members.archive_of(f.doc_id or "file:" + path),)).fetchone()
         yes.append(not to or self.path(to[0]))
         return all(yes)
+
+    def inside(self, path, doc_id):
+        """Whether the rules let a file in an archive be named by its name in there; True for any other."""
+        from hayfind.locations import CantTell
+        try:
+            return self.rules.left_inside(self.whole(path), doc_id) is None
+        except (OSError, ValueError, RecursionError, self.rules.G.Refused, CantTell):
+            return False
 
     def file(self, f, asked=False):
         """A mentions.File. A file that is gone is none, and one read through a link has to be allowed at both ends.
@@ -190,7 +243,7 @@ class _May(object):
         from hayfind import sources as S
         path, listed = f.path or "/", self.listed        # None: its name or folder held a secret
         doc = f.doc_id or "file:" + path
-        yes = [f.path is not None, self.ends(f)]
+        yes = [f.path is not None, self.ends(f), self.inside(path, doc)]
         state = self.db.execute("SELECT state FROM documents WHERE doc_id=?", (doc,)).fetchone()
         seen = not S.hidden(self.db, doc, self.off)      # of a document; a name is there while the files are on
         yes.append(f.name is not None or seen and state is not None and state[0] != "missing")
@@ -203,14 +256,18 @@ class _May(object):
 
 
 def look(db, path, off):
-    """The answer to a well formed `path`: {"ok", "link", "where", "note", "file"}, or REFUSED. `off`: the apps that are
-    off (sources.off_sources). `file` is what a plug-in's link hook is asked with, None for a folder."""
+    """The answer to a well formed `path`, or to a file's name alone, which is answered when only one file has it:
+    {"ok", "link", "mac_link", "where", "note", "file"}, and "inside" for a file in an archive, or REFUSED. `off`: the
+    apps that are off (sources.off_sources). `file` is what a plug-in's link hook is asked with, None for a folder."""
     files = mentions.Lookup(db)
     whole = files.paths.whole
+    if _named(path):
+        return _look_for_name(db, path, _May(db, off, whole), files)
     form = _one_form(path)
     asked = form or "/"                                  # `..` goes the way of every other path, and "/" has no link
     f = files.one(asked, by_end=False)
     may = _May(db, off, whole)
+    packed = _pick(_in_archives(db, files, whole(files.paths.id(asked)), SAME_NAME + 1), may)
     held = _folders(db, files)
     # the index has one of a folder's paths, or its files stand under more than one
     folders = [x for x in [_spelled(db, p, held, whole) for p in may.rules.spellings(asked)] if x is not None]
@@ -220,8 +277,9 @@ def look(db, path, off):
     folder_ok = may.path(folder or asked, folder=True)
     if form and f is not None:
         if file_ok:
-            place = files.place(f)
-            return _told(db, place["where"], place["link"], whole(f.path), f)
+            return _told_file(db, files, f)
+    elif form and packed:
+        return _told_file(db, files, packed)
     elif form and folder is not None and folder_ok:
         inside = itertools.chain.from_iterable(_inside(db, x, files.paths, may.listed) for x in dict.fromkeys(folders))
         if any(may.file(x) for x in itertools.islice(inside, MOST_ASKED)):
@@ -230,16 +288,41 @@ def look(db, path, off):
     return refused()
 
 
-def _told(db, where, link, path, f=None):
-    """The answer for a place and a link file_links gave. The note says that nothing but this Mac can open it; a file in
-    iCloud Drive whose link would be too long has none and no note."""
+def _look_for_name(db, name, may, files):
+    """The answer for a name alone. Only files that may be named count, so another one of that name shows in nothing:
+    neither in a refusal nor in how many files are asked about. One in an archive counts when none on the disk does."""
+    loose = _pick(files.called(name, SAME_NAME + 1), may)
+    packed = _pick(_in_archives(db, files, C.nfc(name), SAME_NAME + 1), may)
+    f = packed if loose is None else loose
+    return _told_file(db, files, f) if f else refused()
+
+
+def _pick(held, may):
+    """Of the files of one name the one that may be named: None when there is none, False when there are more, or more
+    than are asked about."""
+    asked = (held + [None] * SAME_NAME)[:SAME_NAME]
+    yes = [f for f in asked if may.file(f or mentions.File("/", None, None), asked=True) and f is not None]
+    return False if len(held) > SAME_NAME or len(yes) > 1 else yes[0] if yes else None
+
+
+def _told_file(db, files, f):
+    place = files.place(f)
+    out = _told(db, place["where"], place["link"], files.paths.whole(f.path), f, place["mac_link"])
+    if out["ok"] and members.is_member(f.doc_id or ""):
+        out[FL.INSIDE] = members.inner(f.doc_id)
+    return out
+
+
+def _told(db, where, link, path, f=None, mac=None):
+    """The answer for a place and the links file_links gave. The note says that the file isn't in iCloud Drive, so an
+    iPhone has no link, whether or not this Mac has one; one there whose link would be too long has none and no note."""
     if not where:
         return refused()
     note = None
     if link is None:
         cloud = (where + FL.SEP).startswith(FL.IN_CLOUD + FL.SEP)
         note = None if cloud and not FL._stays(os.path.basename(path)) else MAC_ONLY
-    out = {"ok": True, "link": link, "where": where, "note": note, "file": None}
+    out = {"ok": True, "link": link, "mac_link": mac, "where": where, "note": note, "file": None}
     if f is not None:
         out["file"] = _for_hooks(db, path, f)
     return out

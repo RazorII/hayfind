@@ -37,7 +37,7 @@ class Index(object):
     def __init__(self, *docs):
         self.db = sqlite3.connect(":memory:")
         self.db.executescript("CREATE TABLE documents(doc_id TEXT PRIMARY KEY, source TEXT, date TEXT, "
-                              "date_last TEXT, path TEXT, state TEXT); CREATE TABLE chunks("
+                              "date_last TEXT, path TEXT, state TEXT, extra TEXT NOT NULL DEFAULT '{}'); CREATE TABLE chunks("
                               "chunk_id INTEGER PRIMARY KEY, doc_id TEXT, text_hash TEXT)")
         self.missing = {}
         for n, (source, date, texts) in enumerate(docs):
@@ -45,7 +45,7 @@ class Index(object):
 
     def add(self, source, date, texts, n, path=None, last=None, state="live"):
         doc = "file:" + path if path is not None and source == "file" else "%s:%s" % (source, n)
-        self.db.execute("INSERT INTO documents VALUES (?,?,?,?,?,?)", (doc, source, date, last, path or "", state))
+        self.db.execute("INSERT INTO documents VALUES (?,?,?,?,?,?,'{}')", (doc, source, date, last, path or "", state))
         for t in texts.split() if isinstance(texts, str) else texts:
             self.db.execute("INSERT INTO chunks(doc_id, text_hash) VALUES (?,?)", (doc, t))
             self.missing[t] = len(t)

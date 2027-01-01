@@ -252,6 +252,16 @@ class TestWithoutACommitBeside(Base):
         self.assertEqual((out["file"]["missing_docs"], out["file"]["last_chunk"]), (waits, last), out)
         self.assertEqual(self.w.child("run", bump=False)["file"]["missing_docs"], 0)
 
+    def test_an_archive_that_waits_is_one_file(self):
+        from hayfind import embed
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.execute("CREATE TABLE chunks(doc_id, text_hash)")
+        db.executemany("INSERT INTO chunks VALUES (?, ?)", [
+            ("file:a.md", "1"), ("file:b.md", "had"), ("file:x.zip", "2"), ("file:x.zip//a.md", "3"),
+            ("file:x.zip//in.zip//a.md", "4"), ("file:y.zip", "had"), ("file:y.zip//a.md", "5"), ("convo:a//b", "6")])
+        self.assertEqual(embed._missing_docs(db, {"had"}), 4)
+
     def test_write_coverage_without_gen_reads_it_at_write_time(self):
         self.assertEqual(self.w.child("run", bump=False)["code"], 0)
         out = self.w.child("direct", bump=False)

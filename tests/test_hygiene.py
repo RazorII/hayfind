@@ -85,8 +85,8 @@ PROCESS_OS = re.compile(r"^(system|popen|exec\w*|spawn\w*|posix_spawn\w*|fork\w*
 # each call of the setup server runs in a child, which is what keeps a call away from the server's own state.)
 PROCESS_MODULES = {
     "hayfind.cli", "hayfind.client", "hayfind.cmd_admin", "hayfind.cmd_mcp_setup", "hayfind.common", "hayfind.derived",
-    "hayfind.fetch", "hayfind.notify", "hayfind.redact", "hayfind.scheduler", "hayfind.server", "hayfind.setup", "hayfind.tiers",
-    "hayfind.readers.apple", "hayfind.readers.files",
+    "hayfind.fetch", "hayfind.notify", "hayfind.scanner", "hayfind.scheduler", "hayfind.server", "hayfind.setup",
+    "hayfind.tiers", "hayfind.readers.apple", "hayfind.readers.runner",
 }
 MODEL_LIBS = ("torch", "transformers", "sentence_transformers", "huggingface_hub", "peft", "einops", "mlx")
 STORE_LIBS = ("numpy", "sqlite_vec")

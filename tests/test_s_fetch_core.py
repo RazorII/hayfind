@@ -17,11 +17,14 @@ import json
 import os
 import random
 import shutil
+import sqlite3
 import string
 import sys
 import tempfile
+import unicodedata
 import unittest
-from datetime import datetime, timedelta
+import urllib.parse
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -35,14 +38,20 @@ os.environ.setdefault("HAYFIND_FAKE_MODELS", "1")
 os.environ.setdefault("HAYFIND_DRY_MAIL", "1")
 require_temp_home("test_s_fetch_core")             # the runner gives every path a temp folder
 
+import _reader_process as RP               # noqa: E402
+
 from hayfind import common as C            # noqa: E402
 from hayfind import config                 # noqa: E402
 from hayfind import fetch as L             # noqa: E402
+from hayfind.readers import child, fetched  # noqa: E402
+from hayfind.readers import pages as PAGES  # noqa: E402
+from hayfind.readers import runner as RUN  # noqa: E402
 
 T0 = datetime(2026, 11, 2, 9, 0, 0, tzinfo=zone())
 LINK_TS = (T0 - timedelta(days=30)).isoformat(timespec="seconds")
 HOUR = 3600
 PUBLIC = ["203.0.113.34"]                 # an RFC 5737 documentation address: no LAN net of fetch.py holds it
+UNSEEN = [chr(c) for c in (0xad, 0x200b, 0x200d, 0x2060, 0xfe0f, 0x34f, 0x180b)]    # IDNA drops them from a name
 
 
 def profile(**over):
@@ -117,10 +126,13 @@ class FakeNet(object):
             return 28, mark + b"000", b"curl: (28) Operation timed out after 30001 milliseconds"
         if r == "toobig":
             return 63, mark + b"200", b"curl: (63) Maximum file size exceeded"
+        if isinstance(r, tuple) and len(r) == 4:         # curl's exit code and what it says, after an HTTP answer
+            code, headers, body, (rc, said) = r
+            return rc, FakeNet._http((code, headers, body))[1], said
         if r == "nocurl":
             return 127, b"", b"[Errno 2] No such file or directory"
         code, headers, body = r
-        head = ("HTTP/2 %d \r\n" % code + "".join("%s: %s\r\n" % kv for kv in headers.items()) + "\r\n").encode()
+        head = ("HTTP/2 %d \r\n" % code + "".join("%s: %s\r\n" % kv for kv in headers.items()) + "\r\n").encode("latin-1")
         return 0, head + body + mark + str(code).encode(), b""
 
     def curl_urls(self):
@@ -159,6 +171,8 @@ class Base(unittest.TestCase):
             self.addCleanup(p.stop)
         self.db = C.open_index()
         self.addCleanup(self.db.close)
+        RP.open_wall(self)                       # the suite's own sandbox takes no other inside it
+        self.addCleanup(RUN.begin)
 
     def resolve(self, host, port):
         self.resolved.append((host, port))
@@ -400,6 +414,221 @@ class TestPlainFetcher(Base):
         self.assertEqual(len(archive), 2)
         self.assertEqual(self.resolved[-1], ("web.archive.org", 443))
 
+    def test_a_page_that_broke_off_is_tried_again(self):
+        ways = {"cut": (18, b"curl: (18) end of response with 300 bytes missing"),
+                "stall": (28, b"curl: (28) Operation timed out after 30001 milliseconds with 5 bytes received"),
+                "reset": (56, b"curl: (56) Recv failure: Connection reset by peer")}
+        for name, way in ways.items():
+            with self.subTest(name):
+                u = self.link("https://%s.example.org/p" % name)
+                self.net.pages[u] = [html("T", LONG) + (way,)]
+                self.assertEqual(self.fetch(), 0, self.err)
+                self.assertEqual((self.row(u)["status"], self.row(u)["snapshot"], self.gap(u)), ("error", None, HOUR))
+
+    def test_an_archive_answer_that_broke_off_is_asked_for_again(self):
+        ways = {"cut": (18, b"curl: (18) end of response with 300 bytes missing"),
+                "stall": (28, b"curl: (28) Operation timed out after 45001 milliseconds with 0 bytes received"),
+                "big": (63, b"curl: (63) Maximum file size exceeded")}
+        for name, way in ways.items():
+            for which in ("available", "cdx", "both"):
+                with self.subTest(name, answer=which):
+                    u = self.link("https://%s-%s.example.org/p" % (name, which))
+                    self.net.pages[u] = [http(404, b"gone")]
+                    none, broken = CDX_NONE, http(200) + (way,)
+                    av = AVAIL_NONE if which == "cdx" else AVAIL_NONE + (way,)
+                    self.net.pages["https://archive.org/wayback/available"] = [av]
+                    self.net.pages["https://web.archive.org/cdx"] = [none if which == "available" else broken]
+                    self.assertEqual(self.fetch(), 0, self.err)
+                    self.assertEqual((self.row(u)["status"], self.row(u)["reason"]), ("pending", "wayback-retry"))
+        ts = "20250101022510"
+        there = http(200, {"archived_snapshots": {"closest": {"status": "200", "available": True, "timestamp": ts}}})
+        for name in ("cut", "stall"):
+            u = self.link("https://capture-%s.example.org/p" % name)
+            self.net.pages[u] = [http(404, b"gone")]
+            self.net.pages["https://archive.org/wayback/available"] = [there]
+            self.net.pages[L.id_url(u, ts)] = [html("T", LONG) + (ways[name],)]
+            self.assertEqual(self.fetch(), 0, self.err)
+            self.assertEqual((self.row(u)["status"], self.row(u)["reason"]), ("pending", "wayback-retry"))
+
+    def test_the_host_is_asked_for_as_it_was_looked_up(self):
+        u = chr(0xfc) + "ber.example.org"
+        for url, host, asked in (
+                ("https://%s/a?b#c" % u, "xn--ber-goa.example.org", "https://xn--ber-goa.example.org/a?b#c"),
+                ("https://EXAMPLE.org.:8443/A", "example.org", "https://example.org:8443/A"),
+                ("http://example.org", "example.org", "http://example.org"),
+                ("https://93.184.216.34/x", "93.184.216.34", "https://93.184.216.34/x"),
+                ("https://[2606:4700:0::1]:443/x", "2606:4700::1", "https://[2606:4700::1]:443/x")):
+            with self.subTest(url):
+                del self.net.calls[:], self.resolved[:]
+                self.net.pages[asked] = [http(503)]
+                L.plain_get(L.Run(None), url)
+                (call,) = self.net.calls
+                port = 8443 if ":8443" in url else 443 if url.startswith("https") else 80
+                self.assertEqual((self.resolved, call[-1]), ([(host, port)], asked))
+                pin = "[%s]" % host if ":" in host else host
+                self.assertEqual(call[call.index("--resolve") + 1], "%s:%d:203.0.113.34" % (pin, port))
+        del self.net.calls[:]
+        for host in ("a%2fb.example.org", "a\\b.example.org", "a..example.org", "a b.example.org"):
+            with self.subTest(host):
+                self.assertEqual(L.plain_get(L.Run(None), "https://%s/" % host)["status"], "ERROR")
+        self.assertEqual(self.net.calls, [])
+
+    def test_a_redirect_goes_by_the_name_that_is_asked_for(self):
+        """A Location is bytes, read as Latin-1: U+00AD is one of them, the others come with percent signs."""
+        shy = chr(0xad)
+        hosts = ["0177.0.0.1" + shy, "127.0.0" + shy + ".1", "mail.google.com" + shy, "router" + shy]
+        for c in UNSEEN:
+            hosts += ["0177.0.0.1" + urllib.parse.quote(c), "mail." + urllib.parse.quote(c) + "google.com"]
+        for host in hosts:
+            with self.subTest(host):
+                del self.net.calls[:], self.resolved[:]
+                self.net.pages["https://example.org/"] = [http(302, b"", {"Location": "http://%s/x" % host})]
+                got = L.plain_get(L.Run(None), "https://example.org/")
+                self.assertEqual((got["status"], len(self.net.calls), len(self.resolved)), ("ROUTED", 1, 1))
+                self.assertEqual(got["pointer"], "redirected to a page that is never fetched (%s)"
+                                 % ("logged-in page" if "google" in host else "local or LAN"))
+        for host, asked in (("b" + chr(0xfc) + "cher.example", "xn--bcher-kva.example"), ("8.8.8.8", "8.8.8.8"),
+                            ("my_host.example.", "my_host.example"), ("exam" + shy + "ple.net", "example.net")):
+            with self.subTest(host):
+                self.net.pages["https://example.org/"] = [http(302, b"", {"Location": "https://%s/x" % host})]
+                self.net.pages["https://%s/x" % asked] = [http(503)]
+                self.assertEqual(L.plain_get(L.Run(None), "https://example.org/")["message"], "http 503")
+
+    def test_the_fetcher_looks_at_the_name_once_more(self):
+        """Whoever hands it a URL: a host on the LAN is neither looked up nor asked."""
+        for host in ("127.0.0.1", "0177.0.0.1" + chr(0xad), "local" + chr(0x200b) + "host", "a.lan", "[::1]"):
+            with self.subTest(host):
+                got = L.plain_get(L.Run(None), "http://%s/" % host)
+                self.assertEqual((got["status"], got["message"][:33]), ("ERROR", "refusing a private/local address "))
+        self.assertEqual((self.net.calls, self.resolved), ([], []))
+
+    def test_the_archive_is_asked_by_the_same_name(self):
+        u = self.link("https://b%scher.example/a%sb" % (chr(0xfc), chr(0xfc)))
+        name = "https://xn--bcher-kva.example/a%sb" % chr(0xfc)
+        ts = "20250101022510"
+        self.net.pages[name] = [http(404)]
+        self.net.pages[L.avail_url(name, L.wb_date(LINK_TS))] = [http(200, {"archived_snapshots": {"closest": {
+            "status": "200", "available": True, "timestamp": ts}}})]
+        self.net.pages[L.id_url(name, ts)] = [html("T", LONG)]
+        self.assertEqual(self.fetch(), 0, self.err)
+        self.assertEqual((self.row(u)["status"], self.row(u)["origin"]), ("ok", "wayback"))
+        self.assertTrue(all(x.isascii() for x in (x.split("/a")[0] for x in self.net.curl_urls())))
+
+    def text_is(self, answer):
+        """What the reader's process says of every page from here on: an error to raise, or a child.Text. `waiting`
+        counts the files there each time."""
+        asked, self.waiting = [], []
+
+        def text(module, copy, name=""):
+            with open(copy, "rb") as fh:
+                asked.append((module, fh.read(), name, os.stat(copy).st_mode & 0o777))
+            self.waiting.append(sum(x.endswith(".page") for x in os.listdir(os.path.dirname(copy))))
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        RP.patch(self, RUN, "text", text)
+        return asked
+
+    def state(self, url):
+        r = self.row(url)
+        return r["status"], r["reason"], r["attempts"]
+
+    def test_a_page_is_handed_over_as_a_private_file(self):
+        u = self.link("https://example.org/a")
+        self.net.pages[u] = [http(200, b"<p>\xe9", {"Content-Type": "text/html; charset=latin1"})]
+        asked = self.text_is(child.Text(LONG, "A title"))
+        self.assertEqual(self.fetch(), 0, self.err)
+        self.assertEqual(asked, [("fetched", b"<p>\xe9", "text/html; charset=latin1", 0o600)])
+        self.assertEqual(L.front_matter(self.snapshot(u))[0]["title"], "A title")
+        self.assertEqual(os.listdir(str(self.P.pages / ".incoming")), [])
+
+    def test_a_page_that_cant_be_read(self):
+        u, v = self.link("https://example.org/a"), self.link("https://example.org/b")
+        for x in (u, v):
+            self.net.pages[x] = [html("T", LONG)]
+        asked = self.text_is(RUN.NotRead("the reader went over the limit of memory", "memory"))
+        self.assertEqual(self.fetch(), 0, self.err)
+        self.assertEqual((len(asked), self.waiting), (2, [1, 1]))
+        self.assertEqual(self.state(u), ("error", "NO_TEXT: the page can't be read", 1))
+        self.assertIsNone(self.row(u)["next_try"])
+        self.text_is(child.Text(late=True))
+        w = self.link("https://example.org/c")
+        self.net.pages[w] = [html("T", LONG)]
+        self.assertEqual(self.fetch(), 0, self.err)
+        self.assertEqual((self.state(w), self.gap(w)), (("error", "timed out", 1), HOUR))
+
+    def test_a_page_that_cant_be_read_now_waits_and_the_next_one_is_read(self):
+        u, v = self.link("https://example.org/a"), self.link("https://example.org/b")
+        for x in (u, v):
+            self.net.pages[x] = [html("T", LONG)]
+        answers = [RUN.NotLooked("the staged copy couldn't be read"), child.Text(LONG, "T")]
+
+        def text(*_a):
+            a = answers.pop(0)
+            if isinstance(a, Exception):
+                raise a
+            return a
+        RP.patch(self, RUN, "text", text)
+        self.assertEqual(self.fetch(), 0, self.err)
+        self.assertEqual(sorted(self.state(x)[::2] for x in (u, v)), [("ok", 1), ("pending", 0)])
+
+    def test_without_a_reader_no_page_is_read_and_the_run_fails(self):
+        u = self.link("https://example.org/a")
+        self.net.pages[u] = [html("T", LONG)]
+        RP.patch(self, RUN, "SANDBOX_EXEC", str(Path(self.dir) / "no-such-program"))
+        self.assertEqual(self.fetch(), 1)
+        self.assertIn("no page can be read now", self.err)
+        self.assertEqual(self.state(u)[::2], ("pending", 0))
+        self.assertEqual(os.listdir(str(self.P.pages / ".incoming")), [])
+
+    def test_whatever_one_page_does_the_next_one_is_read(self):
+        u, v = self.link("https://example.org/a"), self.link("https://example.org/b")
+        for x in (u, v):
+            self.net.pages[x] = [html("T", LONG)]
+        plain = L.plain_get
+
+        def get(run, url):
+            if url == u:
+                raise KeyError("an invented error")
+            return plain(run, url)
+        with mock.patch.object(L, "plain_get", get):
+            self.assertEqual(self.fetch(), 0, self.err)
+        self.assertEqual(self.state(u), ("error", "the page can't be read (KeyError)", 1))
+        self.assertEqual(self.gap(u), HOUR)
+        self.assertEqual(self.row(v)["status"], "ok")
+
+        def broken(run, url):
+            raise sqlite3.OperationalError("an invented error")
+        w = self.link("https://example.org/c")
+        with mock.patch.object(L, "plain_get", broken), contextlib.suppress(sqlite3.Error):
+            self.assertNotEqual(self.fetch(), 0)
+        self.assertEqual(self.state(w)[::2], ("pending", 0))      # the index's own error is no page's
+
+    def test_a_redirect_to_no_url(self):
+        n = self.net.pages
+        for k, where in (("a", "http://["), ("b", "/" + "x" * L.MAX_LOCATION), ("c", "https://example.org/" + "(" * 9000)):
+            u = self.link("https://%s.example.org/p" % k)
+            n[u] = [http(302, b"", {"Location": where})]
+            self.assertEqual(self.fetch(), 0, self.err)
+            self.assertEqual(self.state(u)[:2], ("routed", "redirected to a URL it can't read"), k)
+
+    def test_whatever_one_page_does_the_archive_is_asked_for_the_next(self):
+        u, v = self.link("https://a.example.org/p"), self.link("https://b.example.org/p")
+        n = self.net.pages
+        n[u] = n[v] = [http(404, b"gone")]
+        n["https://archive.org/wayback/available"] = [AVAIL_NONE]
+        n["https://web.archive.org/cdx"] = [CDX_NONE]
+        lookup = L.wayback_lookup
+
+        def look(run, row):
+            if row["url_norm"] == u:
+                raise KeyError("an invented error")
+            return lookup(run, row)
+        with mock.patch.object(L, "wayback_lookup", look):
+            self.assertEqual(self.fetch(), 0, self.err)
+        self.assertEqual(self.state(u)[:2], ("pending", "wayback-retry"))
+        self.assertEqual(self.row(v)["status"], "dead")
+
     def test_a_curl_that_cant_run_fails_the_run_and_charges_no_page(self):
         u = self.link("https://example.org/a")
         self.net.pages[u] = ["nocurl"]
@@ -638,9 +867,192 @@ class TestRouteApi(Base):
         self.assertEqual(self.net.curl_urls(), [])
 
 
+class TestAnswers(unittest.TestCase):
+    """What a server says, whatever it says."""
+
+    def test_retry_after(self):
+        now = datetime(2026, 11, 2, 9, 0, 0, tzinfo=timezone.utc)
+        for said, want in (("120", 120), (" 0 ", 0), ("000000000000120", 120), ("9" * 30, L.MAX_RETRY_AFTER),
+                           ("9" * 5000, L.MAX_RETRY_AFTER), ("\u00b2", None), ("-5", None), ("soon", None), ("", None),
+                           ("Mon, 02 Nov 2026 09:10:00 GMT", 600), ("Mon, 02 Nov 2026 08:00:00 GMT", 0),
+                           ("Mon, 02 Nov 9999 08:00:00 GMT", L.MAX_RETRY_AFTER), ("Mon, 02 Nov 2026 09:10:00", 600),
+                           ("Mon, 99 Nov 2026 09:10:00 GMT", None), ("(" * 5000, None),
+                           ("Mon, 02 Nov 2026 09:10:00 +999999999999", None)):
+            with self.subTest(said[:40]), mock.patch.object(L, "_now", lambda: now):
+                self.assertEqual(L.retry_after(L.Http(429, {"retry-after": said}, b"")), want)
+
+    def test_an_archive_answer_that_is_none(self):
+        for body in (b"{", b"[" * 90_000, b'{"a":' * 15_000, b"[]", b"7", b"null", b'{"archived_snapshots": []' + b"}",
+                     b'{"archived_snapshots": {"closest": [1]}}', b'"' + b"x" * L.MAX_ANSWER + b'"'):
+            with self.subTest(body[:40]):
+                got = L.parse_avail(L.Http(200, {}, body))
+                self.assertEqual(got, ("none", None) if body == b'{"archived_snapshots": []}' else ("error", None))
+        for body in (b"{", b"[" * 90_000, b"{}", b"7", b"[" + b" " * L.MAX_ANSWER + b"]"):
+            with self.subTest(body[:40]):
+                self.assertEqual(L.parse_cdx(L.Http(200, {}, body)), ("error", None))
+        for row in (b"[]", b'["a"]', b'["a", "2026"]', b'["a", ["20260203040506"]]', b'"20260203040506"'):
+            with self.subTest(row):
+                self.assertEqual(L.parse_cdx(L.Http(200, {}, b"[[1, 2], " + row + b"]")), ("none", None))
+
+    def test_a_snapshot_with_a_value_that_is_no_json(self):
+        for read in (L.front_matter, PAGES.front_matter):
+            deep = "[" * 90_000
+            self.assertEqual(read("---\na: %s\nb: \"c\"\n---\n\ntext" % deep), ({"a": deep, "b": "c"}, "\ntext"))
+
+    def test_the_answer_comes_after_interim_ones(self):
+        mark = L._CODE_MARK.encode()
+        for before in (b"", b"HTTP/2 103 \r\nlink: </a.css>\r\n\r\n",
+                       b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nX: y\r\n\r\n"):
+            with self.subTest(before):
+                h = L.parse_curl(0, before + b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"
+                                             b"HTTP/1.1 100 as text\r\n\r\nmore" + mark + b"200", b"")
+                self.assertEqual((h.code, h.headers, h.error), (200, {"content-type": "text/html"}, ""))
+                self.assertEqual(h.body, b"HTTP/1.1 100 as text\r\n\r\nmore")
+        self.assertEqual(L.parse_curl(28, b"HTTP/1.1 100 Continue\r\n\r\n" + mark + b"100", b"").body, b"")
+
+    def test_an_answer_with_an_error_of_curls_own(self):
+        for rc in (18, 28, 56, 63, None):
+            with self.subTest(rc):
+                h = L.parse_curl(rc, b"HTTP/1.1 200 OK\r\n\r\n" + L._CODE_MARK.encode() + b"200", b"")
+                self.assertEqual((h.code, h.error), (200, "curl exit %s" % rc))
+                self.assertEqual((L.parse_avail(h), L.parse_cdx(h)), (("error", None), ("error", None)))
+
+    def test_a_host_that_is_an_address(self):
+        local = ("0177.0.0.1", "0x7f.0.0.1", "0x7f000001", "2130706433", "127.1", "127.0.1", "017700000001", "0127.0.0.1",
+                 "127.0.0.01", "8.8.8.010", "8.8.8", "8.8.8.8.8", "8.8.8.256", "8.8.8.0x8", "a.example.0x", "a.example.7",
+                 "127.0.0.1", "127.0.0.1.", "10.1.2.3", "%31%32%37.0.0.1", chr(0xff11) + "27.0.0.1", "127.0.0.%30%31",
+                 "::1", "[::1]", "::127.0.0.1", "::ffff:127.0.0.1", "::ffff:7f00:1", "::ffff:0:10.0.0.1", "fe80::1%en0",
+                 "64:ff9b::192.168.1.1", "2002:0a00:0001::1", "::ffff:0177.0.0.1", "::g", "::g.example", "1::2::3")
+        for host in local:
+            with self.subTest(host):
+                self.assertTrue(L.lan_host(host))
+        for host in ("[::1]", "0x7f.0.0.1", "127.1", "[::127.0.0.1]"):
+            self.assertEqual(L.classify("http://%s/x" % host), ("skip", "local or LAN"))
+        for host in ("8.8.8.8", "8.8.8.8.", "example.org", "7.example.org", "0x7.example.org", "a.0xg", "a.example.x7",
+                     "2606:4700::1", "::ffff:8.8.8.8", "64:ff9b::8.8.8.8", "2002:0808:0808::1",
+                     "xn--ber-goa.example.org"):
+            with self.subTest(host):
+                self.assertFalse(L.lan_host(host))
+
+    def test_networks_that_are_not_the_internets(self):
+        for host in ("224.0.0.1", "239.255.255.250", "255.255.255.255", "240.0.0.1", "198.18.0.1", "198.19.255.1",
+                     "192.0.0.8", "ff02::1", "fec0::1", "64:ff9b:1::808:808", "::ffff:198.18.0.1", "64:ff9b::224.0.0.1"):
+            with self.subTest(host):
+                self.assertTrue(L.lan_host(host))
+        for host in ("223.255.255.1", "198.17.255.1", "198.20.0.1", "192.0.1.1", "64:ff9b:2::1", "2001:4860:4860::8888"):
+            with self.subTest(host):
+                self.assertFalse(L.lan_host(host))
+
+    def test_a_link_goes_by_the_name_that_is_asked_for(self):
+        """Invisible characters and other spellings, for the LAN, the pages behind a login and the service APIs."""
+        wide = "".join(chr(ord(c) + 0xfee0) if c.isdigit() else c for c in "0177.0.0.1")
+        want = {"mail.google.com": "logged-in page", "a.icloud.com": "logged-in page",
+                "login.example.org": "logged-in page", "0177.0.0.1": "local or LAN", "127.0.0.1": "local or LAN",
+                "192.168.1.1": "local or LAN", "localhost": "local or LAN", "router": "local or LAN",
+                "a.lan": "local or LAN", wide: "local or LAN", "api.example.org": "API endpoint"}
+        for host, why in want.items():
+            for c in UNSEEN:
+                for at in (0, 1, len(host) // 2, len(host)):
+                    for x in (c, urllib.parse.quote(c)):
+                        name = host[:at] + x + host[at:]
+                        with self.subTest(name):
+                            self.assertEqual(L.classify("https://%s/p" % name), ("skip", why))
+                            self.assertEqual(L.classify("https://%s.:8443/p" % name), ("skip", why))
+        for host in ("a..example", chr(0xad) + ".example", "a b.example", "a" * 64 + chr(0xfc) + ".example",
+                     chr(0xfffd) + ".org", "[::g]", "a.example%2f", (chr(0xfc) + ".") * 1200 + "example", "a." * 1200 + "example"):
+            with self.subTest(host[:40]):
+                self.assertEqual(L.classify("https://%s/p" % host), ("skip", "not a valid URL"))
+
+    def test_honest_hosts_are_fetched_under_their_own_url(self):
+        for host in ("example.org", "example.org.", "EXAMPLE.org", "my_host.example", "8.8.8.8", "[2606:4700:0::1]",
+                     "b" + chr(0xfc) + "cher.example", "xn--bcher-kva.example", "stra" + chr(0xdf) + "e.example",
+                     chr(0x65e5) + chr(0x672c) + ".example", chr(0x4f8b) + chr(0x3002) + "example", "www.example.co.uk"):
+            with self.subTest(host):
+                url = "https://%s:8443/p?q=1" % host
+                self.assertEqual(L.classify(url), ("fetch", url))
+        self.assertEqual(L._asked("https://u@b%scher.example.:8443/p?q=1" % chr(0xfc))[0],
+                         "https://u@xn--bcher-kva.example:8443/p?q=1")
+        self.assertEqual(L._asked("https://example.org/p?")[0], "https://example.org/p?")
+
+    def test_a_host_that_can_be_read_in_two_ways_is_no_name(self):
+        """What IDNA here leaves as it is and another program reads as a plain letter or digit, or as nothing."""
+        for host in ("192.168.1." + chr(0x1fbf1), "192.168." + chr(0x1ccf1) + ".1", "127.0.0." + chr(0x1fbf1), "\u1d38ocalhost",
+                     "route\u1d63.local", "pri\u2099ter.lan", "\ua7f2laude.ai", "mail.google.co\u1d50",
+                     "xn--192-" + "192\U0001fbf1".encode("punycode").decode()[4:] + ".example",
+                     "127.0.0.1\u2064", "127.0.0.1\u115f", "mai\u1160l.google.com", "mail.google.com\u17b4",
+                     "127.0.0.1\u180f", "local\U000e0100host", "a\u0378.example"):
+            for x in (host, urllib.parse.quote(host, safe=".-")):
+                with self.subTest(ascii(x)):
+                    self.assertEqual(L.classify("http://%s/setup" % x), ("skip", "not a valid URL"))
+                    self.assertEqual(L.plain_get(L.Run(None), "http://%s/" % x)["message"], "DNSError: not a host's name")
+
+    def test_every_spelling_of_a_host_is_checked(self):
+        """The LAN and the logged-in pages are looked for in the URL as it is written as well."""
+        with mock.patch.object(L, "_unsure", lambda label: False):
+            for host, why in (("192.168.1." + chr(0x1fbf1), "local or LAN"), ("route\u1d63.loca\u1d38", "local or LAN"),
+                              ("mail.google.co\u1d50", "logged-in page"), ("\u1d9claude.ai", "logged-in page")):
+                with self.subTest(ascii(host)):
+                    self.assertEqual(L.classify("http://%s/setup" % host), ("skip", why))
+
+    def test_names_in_many_scripts(self):
+        """Each as it is written, percent-encoded, and by the name it is asked for."""
+        hangul, thai = "\ud55c\uad6d", chr(0xe01)
+        for host in ("b\xfccher", "B\xdcCHER", "stra\xdfe", "STRA\u1e9eE", "\u03bf\u03b4\u03cc\u03c2", "\xe9t\xe9",
+                     "e\u0301te\u0301", hangul, unicodedata.normalize("NFD", hangul), "\u0645\u062b\u0627\u0644",
+                     "\u05e2\u05d1\u05e8\u05d9\u05ea", "\u0646\u0627\u0645\u0647\u200c\u0627\u06cc",
+                     thai * 3, thai + chr(0xe49) + chr(0xe33), "\u0915\u094d\u200d\u0937",
+                     "\u0936\u094d\u0930\u0940", "\u0958\u0932\u092e", "\u09ac\u09be\u0982\u09b2\u09be",
+                     "\u0b87\u0bb2\u0b99\u0bcd\u0b95\u0bc8", "\u65e5\u672c\u8a9e", "\u30c9\u30e1\u30a4\u30f3",
+                     "\uff84\uff9e\uff92\uff72\uff9d", "\u4e2d\u6587", "\U00020bb7\u91ce\u5bb6",
+                     "\u043f\u0440\u0438\u043c\u0435\u0440", "\u0457\u0436\u0430\u043a", "\u10e5\u10d0\u10e0\u10d7",
+                     "\u0570\u0561\u0575", "\u1019\u103c\u1014\u103a\u1019\u102c", "\u1781\u17d2\u1798\u17c2\u179a",
+                     "\u0ea5\u0eb2\u0ea7", "\u1275\u130d\u122d", "ti\u1ebfngvi\u1ec7t", "\u0130stanbul", "\u2764",
+                     "\U0001f600", "\U0001f9a6", "col\xb7legi", "\u2460", "xn--strae-oqa", "xn--nxasmm1c",
+                     "xn--mgba3gch31f060k", "xn--11b4c3d", "xn--a", "xn--"):
+            for dot in (".", "\u3002", "\uff0e"):
+                name = host + dot + "example"
+                by_name = "https://%s/p" % L._name(name)
+                self.assertTrue(by_name.isascii())
+                for x in ("https://%s/p" % name, "https://%s/p" % urllib.parse.quote(name), by_name):
+                    with self.subTest(ascii(x)):
+                        self.assertEqual(L.classify(x), ("fetch", x))
+
+    def test_a_plugins_rules_and_routes_get_that_name(self):
+        idn = "b" + chr(0xfc) + "cher.example"
+        seen = []
+
+        def check(url, p, host, path):
+            seen.append((url, p.hostname, host))
+            return "mine" if host in ("notes.example.org", idn) else None
+        pc = L.Pieces()
+        self.assertTrue(pc.add(L.SkipRule("mine", check), "a test"))
+        self.assertTrue(pc.add(L.Route("feed", lambda url, p, host, path: ("feed", url) if host == "feed.example" else None,
+                                       fetch=lambda *a: None), "a test"))
+        api = L.Route("api", lambda url, p, host, path: ("api", path) if host == "api.example" else None,
+                      fetch=lambda *a: None, reads_api=lambda url, p, host, path: host == "api.example")
+        self.assertTrue(pc.add(api, "a test"))
+        with mock.patch.object(L, "_ACTIVE", [L.Settings(fetch=True), pc]):
+            for c in UNSEEN:
+                with self.subTest(c):
+                    self.assertEqual(L.classify("https://notes.%sexample.org/n" % c), ("skip", "mine"))
+                    self.assertEqual(L.classify("https://fe%sed.example/n" % c), ("feed", "https://feed.example/n"))
+                    self.assertEqual(L.classify("https://api%s.example/n" % c), ("api", "/n"))
+            del seen[:]
+            for host in (idn, "xn--bcher-kva.example"):  # a rule may name it either way
+                self.assertEqual(L.classify("https://%s/n" % host)[0], "skip" if host == idn else "fetch")
+            name = "xn--bcher-kva.example"
+            self.assertEqual(seen, [("https://%s/n" % name, name, name), ("https://%s/n" % idn, idn, idn),
+                                    ("https://%s/n" % name, name, name)])
+
+    def test_words(self):
+        thai, kanji = chr(0xe01) * 8, chr(0x9df1) * 3
+        self.assertEqual(L.word_count("one two-three " + thai + " four" + kanji + "five"), 5 + 2 + 2)
+        self.assertEqual((L.word_count(""), L.word_count(" .,! ")), (0, 0))
+
+
 class TestHtmlText(unittest.TestCase):
     def test_blocks_headings_lists_and_what_is_left_out(self):
-        title, body = L.html_to_text(
+        title, body = fetched.html_to_text(
             "<!doctype html><html><head><meta charset=utf-8><title> A  title </title><style>x{}</style>"
             "<body><header>Site</header><h2>Part &lt;2&gt;</h2><p>First <b>bold</b> line<br>second line</p>"
             "<ol><li>a</li><li>b</li></ol><pre>  keep\n    this</pre><aside>ad</aside><form><p>in a form</p></form>"
@@ -650,14 +1062,14 @@ class TestHtmlText(unittest.TestCase):
                                               "  keep\n    this", "in a form"])
 
     def test_an_unclosed_head_and_no_title(self):
-        title, body = L.html_to_text("<html><head><script>x()</script><body><h1>Only heading</h1><p>text</p>")
+        title, body = fetched.html_to_text("<html><head><script>x()</script><body><h1>Only heading</h1><p>text</p>")
         self.assertEqual((title, body), ("Only heading", "# Only heading\n\ntext"))
 
     def test_charsets(self):
         latin = "<meta charset=\"iso-8859-1\"><p>caf\xe9</p>".encode("latin-1")
-        self.assertIn("caf\xe9", L._decode(latin, "text/html"))
-        self.assertIn("caf\xe9", L._decode("<p>caf\xe9</p>".encode("utf-8"), "text/html; charset=UTF-8"))
-        self.assertIn("caf", L._decode(b"<p>caf\xe9</p>", "text/html; charset=no-such-charset"))
+        self.assertIn("caf\xe9", fetched.decode(latin, "text/html"))
+        self.assertIn("caf\xe9", fetched.decode("<p>caf\xe9</p>".encode("utf-8"), "text/html; charset=UTF-8"))
+        self.assertIn("caf", fetched.decode(b"<p>caf\xe9</p>", "text/html; charset=no-such-charset"))
 
 
 if __name__ == "__main__":

@@ -11,7 +11,8 @@ asks once more when it leaves; on the system Python (3.9).
   differed from the files when it started leaves on its first request (loaded_settings_current).
 - client.request asks once more, of a server it starts afresh, when an answer carries "retry": once only, never
   with spawn False, and only after the old server let go of run/server.lock; end to end, a direct server that
-  left for a new profile is replaced by a new one, which answers.
+  left for a new profile is replaced by a new one, which answers. So it does when the server closes the connection
+  without an answer, for the requests that change nothing alone (client.ASKED_AGAIN).
 - A server the client started on /usr/bin/python3 before there was a venv leaves on a search by meaning once one
   exists (`restarting`); a server job launchd runs on /usr/bin/python3 can't move itself, so it answers no-vectors
   naming `hayfind setup --load server`; with no venv the answer names `hayfind setup --venv`.
@@ -295,15 +296,20 @@ class TestALineNobodyCanRead(unittest.TestCase):
 class TestTheClientAsksAgain(unittest.TestCase):
     RESTARTING = {"ok": False, "error": "restarting", "retry": True, "detail": "x"}
 
-    def ask(self, answers, **kw):
+    def ask(self, answers, op="search", **kw):
         calls, waits = [], []
 
         def once(op, timeout_s, spawn, fields):
             calls.append((op, spawn, dict(fields)))
+            if isinstance(answers[len(calls) - 1], Exception):
+                raise answers[len(calls) - 1]
             return dict(answers[len(calls) - 1])
         with mock.patch.object(client, "_request_once", once), \
                 mock.patch.object(client, "wait_server_gone", lambda *a: waits.append(1) or True):
-            r = client.request("search", query="q", **kw)
+            try:
+                r = client.request(op, query="q", **kw)
+            except client.ServerError as e:
+                r = e
         return r, calls, waits
 
     def test_once_on_a_retry_answer(self):
@@ -322,6 +328,66 @@ class TestTheClientAsksAgain(unittest.TestCase):
         self.assertEqual((r["error"], len(calls)), ("no-vectors", 1))
         r, calls, _ = self.ask([dict(self.RESTARTING, retry="yes"), {"ok": True}])
         self.assertEqual(len(calls), 1, "retry must be true itself")
+
+    def test_a_closed_connection_is_asked_again_once_and_only_for_what_changes_nothing(self):
+        closed, fine = client.ClosedError("closed"), {"ok": True}
+        for op in ("ping", "status", "search", "show", "link", "history"):
+            with self.subTest(op=op):
+                r, calls, waits = self.ask([closed, fine], op=op)
+                self.assertEqual((r, len(calls), len(waits)), (fine, 2, 1))
+                r, calls, _ = self.ask([closed, closed, fine], op=op)
+                self.assertEqual((r, len(calls)), (closed, 2))
+        for op in ("mark", "forget", "shutdown", "replay", "report", "an-op-of-another-version"):
+            with self.subTest(op=op):
+                r, calls, waits = self.ask([closed, fine], op=op)
+                self.assertEqual((r, len(calls), waits), (closed, 1, []))
+        r, calls, _ = self.ask([closed, fine], spawn=False)
+        self.assertEqual((r, len(calls)), (closed, 1))
+        r, calls, _ = self.ask([client.ServerError("no answer within 1 s"), fine])
+        self.assertEqual(len(calls), 1, "a server that didn't answer in time is asked no second time")
+        r, calls, _ = self.ask([closed, self.RESTARTING, fine])
+        self.assertEqual((r["error"], len(calls)), ("restarting", 2), "one more in all")
+
+    def test_end_to_end_a_server_that_leaves_with_the_connection_open(self):
+        """The listener takes the connection and closes it without a word, as one that is leaving does."""
+        where = tempfile.mkdtemp(prefix="hf-cl-", dir="/tmp")
+        self.addCleanup(shutil.rmtree, where, True)
+        for closes, reset in ((1, False), (1, True), (2, False)):
+            with self.subTest(closes=closes, reset=reset):
+                path = os.path.join(where, "s%d%d" % (closes, reset))
+                srv, asked = socket.socket(socket.AF_UNIX), []
+                srv.bind(path)
+                srv.listen(4)
+                srv.settimeout(20)
+
+                def answer():
+                    for n in range(2):
+                        try:
+                            conn, _ = srv.accept()
+                        except OSError:
+                            return
+                        with conn:
+                            if n < closes:
+                                asked.append(None if reset else conn.recv(65536))    # unread: the reset of a closed one
+                            else:
+                                asked.append(conn.recv(65536))
+                                conn.sendall(b'{"ok": true, "pong": true}\n')
+                t = threading.Thread(target=answer, daemon=True)
+                t.start()
+                with mock.patch.object(client, "ensure_server", lambda **kw: client._connect(path)), \
+                        mock.patch.object(client, "wait_server_gone", lambda *a: True):
+                    try:
+                        got = client.request("ping", timeout_s=20)
+                    except client.ServerError as e:
+                        got = e
+                srv.close()
+                t.join(20)
+                self.assertEqual(len(asked), 2)
+                if closes == 1:
+                    self.assertTrue(got["pong"], got)
+                else:
+                    self.assertIsInstance(got, client.ClosedError)
+                    self.assertEqual(str(got), "the server closed the connection without answering")
 
     def test_it_waits_for_the_old_server_to_let_go_of_the_lock(self):
         C.P.run.mkdir(mode=0o700, parents=True, exist_ok=True)

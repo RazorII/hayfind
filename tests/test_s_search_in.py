@@ -699,14 +699,14 @@ class InProcess(unittest.TestCase):
         self.assertEqual((r["ok"], r["mode_used"], r["paths"]), (True, "exact", sent), r)
         self.assertEqual(self.ids(r), ["file:Shared Notes/a.md"])
 
-    def test_a_folder_under_no_root_is_refused_with_its_detail_for_everyone(self):
+    def test_a_folder_under_no_root_is_refused_and_only_the_owner_is_told_the_roots(self):
         out = str(self.base / "elsewhere")
         for peer in (self.OWNER, Q.OTHER):
             for mode in ("exact", "fast", "full"):
                 r = self.ask([out], mode, peer=peer)
                 self.assertEqual((r["ok"], r["error"]), (False, "refused"), (peer, mode, r))
                 self.assertIn("is not a root, not inside one and holds none", r["detail"])
-                self.assertIn(str(self.one), r["detail"])
+                (self.assertIn if peer == self.OWNER else self.assertNotIn)(str(self.one), r["detail"])
 
     def make_store(self):
         store = Path(guard.HOME_DIR) / ".ssh"

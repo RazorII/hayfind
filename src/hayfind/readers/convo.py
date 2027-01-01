@@ -25,6 +25,7 @@ import os
 import re
 
 from hayfind import common as C
+from hayfind import cuts
 from hayfind import guard as G
 
 
@@ -184,7 +185,7 @@ def parse(fh):
             pairs = []
         for role, text in pairs:
             if role == OWNER_LABEL:
-                s.cur = {"ts": ts, "owner": text[:C.MSG_CAP], "claude": []}
+                s.cur = {"ts": ts, "owner": cuts.text(text, C.MSG_CAP), "claude": []}
                 s.exchanges.append(s.cur)
                 kind = "pasted"
             else:
@@ -311,7 +312,7 @@ def scan(ctx):
             continue
         except OSError as e:                             # an unreadable transcript is kept, never dropped
             ctx.stats["errors"] += 1
-            C.log_event("read-error", source="convo", path=rel, errno=e.errno, error=str(e))
+            C.log_event("read-error", source="convo", path=rel, errno=e.errno, error=C.file_error(e))
             if doc_id in ctx.known:
                 yield C.Seen(doc_id)
             continue

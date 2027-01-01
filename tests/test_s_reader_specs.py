@@ -222,7 +222,10 @@ class TestBuiltinSpecs(unittest.TestCase):
         self.assertEqual([n for n in reg.names() if sp[n].grouped], t["GROUPED_SOURCES"])
         self.assertEqual({n: s.label for n, s in sp.items()}, t["SOURCE_LABELS"])
         self.assertEqual(sorted(s.header_prefix for s in sp.values()), sorted(t["HEADER_PREFIXES"]))
-        self.assertEqual({n: list(s.extra_keys) for n, s in sp.items()}, t["EXTRA_KEYS"])
+        since = ("kind", "truncated", "unread", "members", "members_left")       # the files reader's, from 0.2.0 on
+        self.assertEqual({n: [k for k in s.extra_keys if n != "file" or k not in since] for n, s in sp.items()},
+                         t["EXTRA_KEYS"])
+        self.assertLessEqual(set(since), set(sp["file"].extra_keys))
         self.assertEqual({n: reg.origin(n)[len("builtin:"):] for n in sp if n != "purchase"},
                          {n: m for n, m in t["READERS"].items() if n != "purchase"})
         if _owner.HAVE:
@@ -234,7 +237,7 @@ class TestBuiltinSpecs(unittest.TestCase):
         self.assertEqual({w: n for w, n in reg.alias_map().items() if w != "chat"}, t["ALIASES"])
         self.assertEqual(reg.alias_map()["chat"], "convo")
         for s in sp.values():
-            self.assertTrue(set(s.stat_keys) <= set(t["STAT_KEYS"]["collect"]), s.name)
+            self.assertTrue(set(s.stat_keys) <= set(S.STAT_KEYS["collect"]), s.name)
 
     def test_the_amendment_fields(self):
         sp = self.specs
@@ -393,9 +396,12 @@ class TestResultForUnchanged(unittest.TestCase):
                     keys = list(new)                     # the result's flags (docs/contracts.md 3.3) follow state
                     self.assertEqual(keys[keys.index("state") + 1], "flags", d.doc_id)
                     self.assertEqual(new.pop("flags"), [], d.doc_id)
-                    for k in FIELDS:                     # 0.1.7's place and links: a file's only (test_s_file_links)
-                        self.assertEqual(new.pop(k) is None, d.source != "file" or "link" in k, (d.doc_id, k))
+                    for k in FIELDS:                     # its place and links: a file's only (test_s_file_links)
+                        has = d.source == "file" and k in ("full_path", "where", "mac_link")
+                        self.assertEqual(new.pop(k) is not None, has, (d.doc_id, k))
                     self.assertEqual(new.pop("mentions"), [], d.doc_id)          # (test_s_mentions)
+                    self.assertIsNone(new.pop("place"), d.doc_id)                # 0.2.0's (test_s_places)
+                    self.assertIsNone(new.pop("inside"), d.doc_id)               # 0.2.0's (test_s_archive_results)
                     for ensure_ascii in (True, False):
                         self.assertEqual(json.dumps(new, ensure_ascii=ensure_ascii),
                                          json.dumps(old, ensure_ascii=ensure_ascii), d.doc_id)

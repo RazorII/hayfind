@@ -8,7 +8,7 @@
 # runs it before it tags. It needs a Mac with Apple silicon, uv with its managed CPython (the version setup.py's
 # VENV_PYTHON_VERSION names, read from the wheel), the tier's models at their pinned revisions in the Hugging Face
 # cache, uv's cache holding the venv's pinned packages (an earlier `hayfind setup --venv` leaves both), and
-# gitleaks. Nothing is downloaded: uv and the hub run offline, and the install, the setup and the second test pass
+# Betterleaks or gitleaks. Nothing is downloaded: uv and the hub run offline, and the install, the setup and the second test pass
 # run under sandbox-exec with the network denied (unix sockets allowed).
 #
 # usage: scripts/models-local.sh --wheel FILE --tier small|medium [--home DIR] [--gpu-lock-dir DIR --share-gpu-lock]
@@ -450,7 +450,7 @@ def cmd_check_installed(home, exe):
         die(3, "%d link(s) the install made lead out of the test home (%s)" % (len(bad), ", ".join(bad[:5])))
 
 
-def cmd_profile(home, info_json, lock_dir, gitleaks, uv):
+def cmd_profile(home, info_json, lock_dir, scanner, uv):
     info = json.loads(info_json)
     d = os.path.join(home, ".config", "hayfind")
     os.makedirs(d, mode=0o700, exist_ok=True)
@@ -464,7 +464,7 @@ def cmd_profile(home, info_json, lock_dir, gitleaks, uv):
         "sources": {"claude_transcripts": False, "apple_notes": False, "apple_reminders": False},
         "notify": {"backend": "log"}, "launchd": {"label_prefix": LABEL_PREFIX},
         "schedule": {"policy": "off"}, "timezone": "UTC",
-        "gpu": {"lock_dir": lock_dir}, "tools": {"gitleaks": gitleaks, "uv": uv}})
+        "gpu": {"lock_dir": lock_dir}, "tools": {os.path.basename(scanner): scanner, "uv": uv}})
 
 
 def cmd_count(path, rc):
@@ -737,11 +737,13 @@ main() {
     fail 1 "the real-model gate can't run under Rosetta: run it from an arm64 shell"
   fi
   [ -n "$uv" ] && [ -x "$uv" ] || fail 1 "uv isn't installed, or isn't on PATH (brew install uv)"
-  gitleaks="$(command -v gitleaks || true)"
-  for p in /opt/homebrew/bin/gitleaks /usr/local/bin/gitleaks; do
-    if [ -z "$gitleaks" ] && [ -x "$p" ]; then gitleaks="$p"; fi
+  scanner=""
+  for name in betterleaks gitleaks; do
+    for p in "$(command -v "$name" || true)" "/opt/homebrew/bin/$name" "/usr/local/bin/$name"; do
+      if [ -z "$scanner" ] && [ -n "$p" ] && [ -x "$p" ]; then scanner="$p"; fi
+    done
   done
-  [ -n "$gitleaks" ] || fail 1 "gitleaks isn't installed (CONTRIBUTING.md): collect stores no text it can't scan"
+  [ -n "$scanner" ] || fail 1 "Betterleaks isn't installed (CONTRIBUTING.md): collect stores no text it can't scan"
   py_from="${py_from:-$acct/.local/share/uv/python}"
   uv_from="${uv_from:-$acct/.cache/uv}"
   hub_from="${hub_from:-$acct/.cache/huggingface/hub}"
@@ -768,7 +770,7 @@ main() {
     "UV_CACHE_DIR=$home/.cache/uv" "XDG_DATA_HOME=$home/.local/share" "XDG_CACHE_HOME=$home/.cache"
     "XDG_CONFIG_HOME=$home/.config" "XDG_BIN_HOME=$home/.local/bin"
     "HF_HOME=$home/.cache/huggingface" "HF_HUB_CACHE=$home/.cache/huggingface/hub"
-    "TMPDIR=$home/tmp/" "PATH=$home/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin:${uv%/*}:${gitleaks%/*}:${py%/*}"
+    "TMPDIR=$home/tmp/" "PATH=$home/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin:${uv%/*}:${scanner%/*}:${py%/*}"
     "LANG=en_US.UTF-8" "USER=$(id -un)" "LOGNAME=$(id -un)"
     "UV_OFFLINE=1" "UV_NO_CONFIG=1" "UV_PYTHON_DOWNLOADS=never" "UV_NO_PROGRESS=1"
     "HF_HUB_OFFLINE=1" "TRANSFORMERS_OFFLINE=1" "HF_HUB_DISABLE_TELEMETRY=1" "DO_NOT_TRACK=1"
@@ -778,6 +780,7 @@ main() {
     "HAYFIND_MODELS_WHEEL=$wheel"
   )
 
+  say "collect looks for secrets with $scanner"
   say "sealing the test home: clones of CPython $python_version, uv's cache and the $tier tier's pinned models"
   hp seal "$home" "$info" "$py_from" "$uv_from" "$hub_from"
 
@@ -791,7 +794,7 @@ main() {
   export HAYFIND_MODELS_BIN="$bin"
   ENVV+=("HAYFIND_MODELS_BIN=$bin")
 
-  hp profile "$home" "$info" "${lock_dir:-$home/.hayfind/run}" "$gitleaks" "$uv"
+  hp profile "$home" "$info" "${lock_dir:-$home/.hayfind/run}" "$scanner" "$uv"
   say "hayfind setup --venv on the $tier tier (offline)"
   rc=0
   offline "$bin" setup --root "$home/corpus" --venv > "$work/setup.log" 2>&1 || rc=$?

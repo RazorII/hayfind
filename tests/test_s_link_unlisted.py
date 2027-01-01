@@ -282,8 +282,9 @@ class TestCollect(unittest.TestCase):
             self.assertIn("file:docs/l4.pdf", docs)
             self.assertEqual(res.get("docs_deleted"), 2)
             self.assertEqual(res.get("docs_kept_unlisted"), 5)    # locked/'s three, and the two links into it
-            logged = sorted(e["path"] for e in events("unlisted")[n:])
-            self.assertEqual(logged, ["docs/l1.pdf", "docs/l2.pdf", "locked"])
+            logged = [e.get("path") or e["doc"] for e in events("unlisted")[n:]]      # a folder has its name, a link a mark
+            self.assertEqual(sorted(logged), sorted([C.mark_of("file:docs/l1.pdf"), C.mark_of("file:docs/l2.pdf"),
+                                                     "locked"]))
 
     def test_the_links_document_is_kept_and_not_read(self):
         for mode in MODES:

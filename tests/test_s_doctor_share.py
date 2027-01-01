@@ -1,4 +1,4 @@
-"""test_s_doctor_share.py: `hayfind doctor --share` and doctor's gitleaks version row, on the system Python (3.9).
+"""test_s_doctor_share.py: `hayfind doctor --share` and doctor's row of the scanner's version, on the system's Python.
 
     scripts/run-tests.sh test_s_doctor_share
 
@@ -22,7 +22,8 @@
 - the tool.gitleaks.version row, with doctor's own stand-ins for gitleaks: a gitleaks whose `gitleaks version`
   says 8.31.0 warns, naming both versions and the pinned one's install, and the exit code stays 0; one that says
   8.30.1 is ok; one that won't say warns; a missing gitleaks gets no version row (tool.gitleaks fails, as before).
-  The tool.gitleaks row itself stays ok with the binary's path, which the install smoke reads.
+  The tool.gitleaks row itself stays ok with the binary's path, which the install smoke reads. The same for
+  Betterleaks, with /bin/echo and with the real one in its place, and a word of it where gitleaks is in use.
 
 Every run is a subprocess on this interpreter with a temp HOME and temp state (test_s_doctor's harness); tmutil
 and launchctl are stand-ins. The names are invented. test_v_doctor_share runs the same tests on the venv's Python.
@@ -41,6 +42,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from _harness import LIBEXEC, require_temp_home   # noqa: E402
 
@@ -48,7 +50,8 @@ require_temp_home("test_s_doctor_share")
 
 from test_s_doctor import Doctor, tools   # noqa: E402
 from test_s_doctor_log import make_log    # noqa: E402
-from hayfind import labels                # noqa: E402
+from hayfind import doctor, labels, scanner                # noqa: E402
+import _scanners as SC                    # noqa: E402
 
 PINNED = "8.30.1"                         # the version the secret scan's slicing bounds come from
 NAME = "quillmarsh"                       # the owner's name: in the home folder, the log, the label, the prefix
@@ -565,8 +568,8 @@ class TestGitleaksVersion(unittest.TestCase):
         rc, c, out, prof = self.doctor_with("echo 8.31.0; exit 0")
         row = c["tool.gitleaks.version"]
         self.assertEqual((rc, out["ok"], row["level"]), (0, True, "warn"))
-        self.assertIn("gitleaks is 8.31.0, not %s, the version hayfind is tested with" % PINNED, row["message"])
-        self.assertIn("100,000 bytes", row["message"])
+        self.assertIn("gitleaks is 8.31.0, and hayfind is tested with %s. Until they match, hayfind leaves out very long "
+                      "pieces of text, and stores nothing if it can't read what gitleaks reports." % PINNED, row["message"])
         self.assertIn("install gitleaks %s" % PINNED, row["hint"])
         self.assertIn("releases/tag/v%s" % PINNED, row["hint"])
         self.assertIn("tools.gitleaks", row["hint"])
@@ -574,7 +577,7 @@ class TestGitleaksVersion(unittest.TestCase):
                            env=self.w.env(HAYFIND_PROFILE=prof), capture_output=True, text=True, timeout=300,
                            stdin=subprocess.DEVNULL, cwd=self.w.root)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("warn tool.gitleaks.version: gitleaks is 8.31.0, not %s" % PINNED, r.stdout)
+        self.assertIn("warn tool.gitleaks.version: gitleaks is 8.31.0, and hayfind is tested with %s" % PINNED, r.stdout)
         self.assertIn("ok   tool.gitleaks: <path>", r.stdout)
         self.assertNotIn(self.w.root, r.stdout)
 
@@ -587,8 +590,8 @@ class TestGitleaksVersion(unittest.TestCase):
         rc, c, out, _ = self.doctor_with("echo broken >&2; exit 1")
         row = c["tool.gitleaks.version"]
         self.assertEqual((rc, row["level"]), (0, "warn"))
-        self.assertIn("`gitleaks version` doesn't say which gitleaks this is", row["message"])
-        self.assertIn("so it isn't %s" % PINNED, row["message"])
+        self.assertIn("`gitleaks version` doesn't say which gitleaks this is, and hayfind is tested with %s." % PINNED,
+                      row["message"])
 
     def test_a_missing_gitleaks_has_no_version_row(self):
         prof = self.w.profile(tools(gitleaks="/nonexistent/gitleaks"))
@@ -597,6 +600,69 @@ class TestGitleaksVersion(unittest.TestCase):
         rc, c, _ = self.w.doctor(HAYFIND_PROFILE=prof)
         self.assertEqual((rc, c["tool.gitleaks"]["level"]), (3, "fail"))
         self.assertNotIn("tool.gitleaks.version", c)
+        self.assertNotIn("tool.betterleaks", c)          # what's missing comes first
+
+
+class TestBetterleaks(unittest.TestCase):
+    def setUp(self):
+        self.w = Doctor(self)
+
+    def doctor_with(self, **named):
+        prof = self.w.profile({"tools": dict(tools()["tools"], **named)})
+        r = self.w.setup("--no-deploy", HAYFIND_PROFILE=prof)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        rc, c, _out = self.w.doctor(HAYFIND_PROFILE=prof)
+        return rc, c, prof
+
+    def test_one_that_answers_something_else(self):
+        rc, c, prof = self.doctor_with(betterleaks="/bin/echo")
+        self.assertEqual((c["tool.betterleaks"]["level"], c["tool.betterleaks"]["message"]), ("ok", "/bin/echo"))
+        self.assertNotIn("tool.gitleaks", c)
+        row = c["tool.betterleaks.version"]
+        self.assertEqual((rc, row["level"]), (0, "warn"))
+        self.assertIn("betterleaks is version, and hayfind is tested with 2.0.3.", row["message"])
+        page = "https://github.com/betterleaks/betterleaks/releases/tag/v2.0.3"
+        self.assertIn(page, row["hint"])
+        r = subprocess.run([sys.executable, "-I", "-B", str(LIBEXEC / "hayfind"), "doctor", "--share"],
+                           env=self.w.env(HAYFIND_PROFILE=prof), capture_output=True, text=True, timeout=300,
+                           stdin=subprocess.DEVNULL, cwd=self.w.root)
+        self.assertIn(page, r.stdout)
+
+    @unittest.skipUnless(SC.have(SC.BETTERLEAKS), "needs Betterleaks")
+    def test_the_measured_one(self):
+        rc, c, _prof = self.doctor_with(betterleaks=SC.BETTERLEAKS.path)
+        self.assertEqual((rc, c["tool.betterleaks.version"]), (0, {
+            "level": "ok", "id": "tool.betterleaks.version",
+            "message": "betterleaks 2.0.3, the version hayfind is tested with"}))
+
+    def test_a_missing_one(self):
+        rc, c, _prof = self.doctor_with(betterleaks="/nonexistent/betterleaks")
+        self.assertEqual((rc, c["tool.betterleaks"]["level"]), (3, "fail"))
+        self.assertIn("brew install betterleaks", c["tool.betterleaks"]["hint"])
+        self.assertNotIn("tool.betterleaks.version", c)
+
+    def test_where_gitleaks_is_in_use(self):
+        rc, c, _prof = self.doctor_with()
+        self.assertEqual((rc, c["tool.betterleaks"]["level"]), (0, "info"))
+        self.assertEqual(c["tool.betterleaks"]["hint"], doctor.ONLY_GITLEAKS_NAMED)
+
+    def test_older_newer_and_silent(self):
+        for name in ("betterleaks", "gitleaks"):
+            one = scanner.Scanner(name, "/x")
+            for have in ("0.9.0", "3.0.0", "99.0.0", "", one.measured):
+                rep = doctor.Report()
+                with self.subTest(scanner=name, version=have), \
+                        mock.patch.object(scanner.Scanner, "version", lambda self, env: have):
+                    doctor.check_scanner_version(rep, one)
+                    row, = rep.rows
+                    self.assertEqual((row["id"], row["level"]), (
+                        "tool.%s.version" % name, "ok" if have == one.measured else "warn"))
+                    if row["level"] == "warn":
+                        self.assertEqual(row["message"], (
+                            "%s, and hayfind is tested with %s. Until they match, hayfind leaves out very long pieces of "
+                            "text, and stores nothing if it can't read what %s reports.") % (
+                                "%s is %s" % (name, have) if have else
+                                "`%s version` doesn't say which %s this is" % (name, name), one.measured, name))
 
 
 if __name__ == "__main__":

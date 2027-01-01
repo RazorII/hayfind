@@ -70,7 +70,7 @@ out = {
     "tag_marker": C.TAG_MARKER, "tag_depth": C.TAG_DEPTH, "tags": sorted(C.workstations(refresh=True)),
     "fetch_tools": convo.FETCH_TOOLS.pattern, "owner_label": convo.OWNER_LABEL,
     "skip_dirs": sorted(files.SKIP_DIRS), "pdftotext": files.PDFTOTEXT, "pdfinfo": files.PDFINFO,
-    "textutil": files.TEXTUTIL, "gitleaks": redact.GITLEAKS, "reranker_floor": server.RERANKER_MIN_FREE_GIB,
+    "textutil": files.TEXTUTIL, "scanner": redact.SCANNER.path, "reranker_floor": server.RERANKER_MIN_FREE_GIB,
     "physical_gib": C.physical_gib(), "no_root": str(C.NO_ROOT), "missing_dir": C.MISSING_TOOL_DIR,
     "cred_paths": sorted(guard.S.CREDENTIAL_PATHS), "device": models._device() if C.SETTINGS["models.device"] != "auto" else None,
     "system_zone": C.config.system_zone(),
@@ -130,7 +130,7 @@ def _offset(zone, when=None):
 
 class TestStrangerProfile(_Child):
     def test_a_profile_with_nothing_set(self):
-        for name in ("pdftotext", "pdfinfo", "gitleaks"):
+        for name in ("pdftotext", "pdfinfo", "gitleaks", "betterleaks"):
             self.fake_tool(name)
         os.makedirs(os.path.join(self.home, "Documents", "Garden"))
         Path(self.home, "Documents", "Garden", "CLAUDE.md").write_text("x")
@@ -146,8 +146,8 @@ class TestStrangerProfile(_Child):
         self.assertEqual(got["owner_label"], "User")
         self.assertEqual(got["skip_dirs"], sorted(
             {".git", ".claude", ".obsidian", ".Trash", "node_modules", "__pycache__", "venv", ".venv"}))
-        for name in ("pdftotext", "pdfinfo", "gitleaks"):
-            self.assertEqual(got[name], os.path.join(self.bin, name), name)
+        for name, tool in (("pdftotext", "pdftotext"), ("pdfinfo", "pdfinfo"), ("scanner", "betterleaks")):
+            self.assertEqual(got[name], os.path.join(self.bin, tool), name)
         self.assertEqual(got["textutil"], shutil.which("textutil", path="/usr/bin") or got["missing_dir"] + "/textutil")
         if got["physical_gib"]:
             self.assertAlmostEqual(got["reranker_floor"], round(got["physical_gib"] * 3 / 8, 1))
@@ -165,8 +165,8 @@ class TestStrangerProfile(_Child):
 
     def test_a_tool_on_no_path_is_a_path_that_never_exists(self):
         got = self.probe(STRANGER, PATH="/usr/bin:/bin")
-        for name in ("pdftotext", "gitleaks"):
-            if got[name] != got["missing_dir"] + "/" + name:            # Homebrew's usual folders hold one here
+        for name, tool in (("pdftotext", "pdftotext"), ("scanner", "gitleaks")):
+            if got[name] != got["missing_dir"] + "/" + tool:            # Homebrew's usual folders hold one here
                 self.assertTrue(got[name].startswith(("/opt/homebrew/bin/", "/usr/local/bin/")), got[name])
             self.assertTrue(os.path.isabs(got[name]))
 
@@ -215,7 +215,7 @@ class TestProfileKeys(_Child):
         self.assertIn("_private", got["skip_dirs"])
         self.assertIn(".git", got["skip_dirs"])
         for n, p in tools.items():
-            self.assertEqual(got[n], p, n)
+            self.assertEqual(got["scanner" if n == "gitleaks" else n], p, n)
         enc = "".join(c if c.isascii() and c.isalnum() else "-" for c in self.home)
         self.assertEqual(got["skip_projects"],
                          sorted(["-already-a-name", enc + "-Library-Application-Support-Some-Agent"]))
@@ -259,7 +259,7 @@ class TestProjectFolderNames(unittest.TestCase):
     def test_every_code_unit_that_isnt_a_letter_or_digit_is_a_dash(self):
         from hayfind import common as C
         self.assertEqual(C.claude_project_dir("/Users/me/My App.v2"), "-Users-me-My-App-v2")
-        self.assertEqual(C.claude_project_dir("/a/Tools \U0001F527 \U0001F33F/b\u00e9"), "-a-Tools-------b-")
+        self.assertEqual(C.claude_project_dir("/a/b\U0001F527\U0001F33F c/\u00e9"), "-a-b-----c--")
 
 
 ZONE_CODE = r"""
@@ -387,7 +387,10 @@ class TestDenyList(unittest.TestCase):
                  for t in n.targets if isinstance(t, ast.Name) and t.id in D.NAMES}
         own = {"SECRET_NAMES", "SECRET_ENDINGS", "SECRET_FILES", "SECRET_FILE_ENDINGS"}  # hayfind's own
         self.assertEqual(sorted(lists), sorted(set(D.NAMES) - own))
-        added = {"CREDENTIAL_FILE_PARTS": {"id_dsa", "id_ecdsa"}}   # and the two entries hayfind added
+        added = {"CREDENTIAL_FILE_PARTS": {"id_dsa", "id_ecdsa"},   # and the entries hayfind added
+                 "CREDENTIAL_PATHS": {
+                     "~/Library/Mail", "~/Library/Mail Downloads", "~/Library/Containers/com.apple.mail",
+                     "~/Library/Group Containers/group.com.apple.mail"}}
         for n in lists:
             core, theirs = getattr(D, n), lists[n]
             if n in added:

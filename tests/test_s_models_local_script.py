@@ -178,7 +178,7 @@ def shared():
         for name, text in (("python-standin", PYTHON_STANDIN), ("sandbox-standin", SANDBOX_STANDIN),
                            ("uv-standin", UV_STANDIN), ("hayfind-template", HAYFIND_STANDIN),
                            ("uname-standin", UNAME_STANDIN), ("sysctl-standin", SYSCTL_STANDIN),
-                           ("gitleaks", "#!/bin/bash\nexit 0\n")):
+                           ("betterleaks", "#!/bin/bash\nexit 0\n")):
             counter = COUNTER % ((name.split("-")[0],) * 2)
             write_exec(stubs / name, text.replace("@COUNTER@", counter).replace("@STUBS@", str(stubs))
                        .replace("@REAL_PYTHON@", sys.executable).replace("@PY@", PY_VERSION))
@@ -585,7 +585,7 @@ class TestSealedHome(Base):
         prof = json.loads((home / ".config" / "hayfind" / "profile.json").read_text(encoding="utf-8"))
         self.assertEqual((prof["tier"], prof["models"]), ("small", {"embedder": "small-embedder", "reranker": None}))
         self.assertEqual(prof["gpu"]["lock_dir"], os.path.join(str(home), ".hayfind", "run"))
-        self.assertEqual(prof["tools"]["gitleaks"], str(self.w.stubs / "gitleaks"))
+        self.assertEqual(prof["tools"]["betterleaks"], str(self.w.stubs / "betterleaks"))
         self.assertEqual(prof["notify"]["backend"], "log")
         self.assertEqual(stat.S_IMODE(os.stat(str(home)).st_mode), 0o700)
         self.assertEqual(self.w.calls("uv"), ["uv tool install --offline --python 3.14 %s" % self.w.wheel])

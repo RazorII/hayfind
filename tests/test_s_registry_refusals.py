@@ -8,8 +8,8 @@
 - plugin_paths given as one string (or bytes, or a path object) is refused with TypeError, never read letter by
   letter as a list of one-character folders.
 - discover(entry_points=False) over the real hayfind.readers package: the baseline the reader wiring starts from
-  (today no built-in module declares a reader, so 0 readers and 0 refusals), run in a child process with the
-  sweep list on its path, as a deploy has it.
+  (five built-in readers, no refusal, and only the modules that hold them or that they need), run in a child process
+  with the sweep list on its path, as a deploy has it. Every other module of the package imports there as well.
 
 stdlib only; runs on /usr/bin/python3 3.9.
 """
@@ -28,6 +28,7 @@ import unittest
 from _harness import PKG, SRC, SWEEP_DIR, ROOT  # noqa: E402
 
 from hayfind import registry as R              # noqa: E402
+from hayfind.readers import READER_MODULES     # noqa: E402
 
 READER = textwrap.dedent('''
     from hayfind.registry import ReaderSpec
@@ -146,11 +147,13 @@ class TestPluginPathsType(_Tmp):
 
 
 CHILD = r'''
-import json, sys
+import importlib, json, sys
 sys.path[0:0] = [sys.argv[1], sys.argv[2]]
 from hayfind import registry as R
 reg = R.discover(entry_points=False)
 mods = sorted(m for m in sys.modules if m.startswith("hayfind.readers."))
+for name in sys.argv[3:]:
+    importlib.import_module("hayfind.readers." + name)
 print(json.dumps({"readers": reg.names(), "refused": [str(e) for e in reg.refused], "modules": mods}))
 '''
 
@@ -163,14 +166,17 @@ class TestTheRealReadersPackage(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if k.startswith("HAYFIND_")}
         env.update({"PATH": "/usr/bin:/bin", "HOME": os.environ.get("HOME", "/nonexistent"),
                     "PYTHONDONTWRITEBYTECODE": "1"})
-        r = subprocess.run(["/usr/bin/python3", "-I", "-B", "-c", CHILD, str(SRC), str(sweep)], env=env,
+        found = sorted(p.stem for p in (PKG / "readers").glob("*.py") if not p.stem.startswith("_"))
+        r = subprocess.run(["/usr/bin/python3", "-I", "-B", "-c", CHILD, str(SRC), str(sweep), *found], env=env,
                            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
         self.assertEqual(r.returncode, 0, r.stderr[-2000:])
         got = json.loads(r.stdout.strip().splitlines()[-1])
         self.assertEqual((got["readers"], got["refused"]),
                          (["convo", "file", "note", "reminder", "page"], []), got)     # the purchase reader is a plug-in
-        found = sorted(p.stem for p in (PKG / "readers").glob("*.py") if not p.stem.startswith("_"))
-        self.assertEqual(got["modules"], ["hayfind.readers." + m for m in found], "every built-in module imports")
+        loaded = {m.rpartition(".")[2] for m in got["modules"]}
+        self.assertLessEqual(set(READER_MODULES), loaded)
+        self.assertEqual(loaded & {"mail", "sheets", "slides"}, set(), "a single kind's reader loads with its first file")
+        self.assertLess(loaded, set(found))
 
 
 if __name__ == "__main__":

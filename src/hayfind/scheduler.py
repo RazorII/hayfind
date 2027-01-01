@@ -14,7 +14,8 @@ Apple's own tools say, and runs only that:
           first build, a backlog), then `--model next` in the time left when a new space is being built beside
           main (next_model), the re-derive queue, then the challenger and replay; only when on power (unless
           schedule.heavy_needs_ac is false), when schedule.big says so (idle for schedule.idle_min_s, or inside the
-          night hours, whatever the user does), or for a build the person asked for (run/build-now), thermal nominal, memory pressure
+          night hours, whatever the user does), or for a build the person asked for (run/build-now, which lasts until
+          the index is whole and no file is left to read), thermal nominal, memory pressure
           normal, and free memory above the measured indexing peak (tiers.index_peak_gib) of every model a heavy
           tick loads (main, the new space, the challenger) plus
           HEAVY_MARGIN_GIB. A peak nobody measured keeps the tick light, and says so. On tier 0 (exact search, no
@@ -97,6 +98,7 @@ from __future__ import annotations
 import argparse
 import errno
 import fcntl
+import hashlib
 import json
 import math
 import os
@@ -140,6 +142,9 @@ DEFERRED = (EXIT_GPU_BUSY, EXIT_YIELDED, EXIT_ON_BATTERY, EXIT_USER_RETURNED)
 UNKNOWN = "unknown"
 THERMAL = config.THERMAL         # nominal, fair, serious, critical
 PRESSURE = config.PRESSURE       # normal, warn, critical
+
+BUILD_MOST_S, BUILD_LAST_S = 7 * 86400, 3600                # _build
+LEFT_STILL, LEFT_MOST = 3, 20000                            # build_goes_on; LEFT_MOST is readers/files._Waits.MOST
 
 FALSE = "/usr/bin/false"
 TOOLS = {"ioreg": "/usr/sbin/ioreg", "pmset": "/usr/bin/pmset", "sysctl": "/usr/sbin/sysctl"}
@@ -886,6 +891,63 @@ def _keep(eff, name, obj):
     _write_json(_run_file(eff, name), obj)
 
 
+def _asked(f):
+    """(what the open run/build-now says, when it was asked for): when the file was written, if it doesn't say."""
+    try:
+        now = json.loads(f.read(JSON_MAX) or b"")
+    except (ValueError, RecursionError):
+        now = None
+    now = now if isinstance(now, dict) else {}
+    at = now.get("at")
+    return now, at if type(at) in (int, float) and abs(at) < 1e11 else os.fstat(f.fileno()).st_mtime
+
+
+def _open_build(eff, how="rb"):
+    return open(_run_file(eff, BUILD_NOW), how, opener=lambda p, h: os.open(p, h | os.O_NONBLOCK | os.O_NOFOLLOW))
+
+
+def _renew_build(eff, obj, at=None):
+    """Writes run/build-now while it's there and still the one that was asked for then (`at`): into the file itself, so
+    one taken away meanwhile never comes back. Whether it was written."""
+    try:
+        with _open_build(eff, "r+b") as f:
+            if _asked(f)[1] != (obj["at"] if at is None else at):
+                return False
+            f.seek(0)
+            f.write(json.dumps(obj, sort_keys=True).encode())
+            f.truncate()
+        return True
+    except OSError:
+        return False
+
+
+def _build(eff, now=None):
+    """What run/build-now says while it counts, else None. It ends BUILD_MOST_S after it was asked for, whatever happened
+    in between. The first look after that gives it BUILD_LAST_S more, once: a Mac that slept through the days still
+    tries. When the clock was set back, the days begin anew. A file that can't be written ends by its first time."""
+    now = time.time() if now is None else now
+    try:
+        with _open_build(eff) as f:
+            old, at = _asked(f)
+    except OSError:
+        try:
+            old, at = {}, os.lstat(_run_file(eff, BUILD_NOW)).st_mtime
+        except OSError:
+            return None
+    if now < at - 60:
+        new = dict(old, at=now)
+        new.pop("last", None)
+        _renew_build(eff, new, at)
+        return new
+    if now - at < BUILD_MOST_S:
+        return dict(old, at=at)
+    last = old.get("last")
+    if last is None:
+        new = dict(old, at=at, last=now)
+        return new if _renew_build(eff, new) else None
+    return dict(old, at=at) if type(last) in (int, float) and 0 <= now - last < BUILD_LAST_S else None
+
+
 def _unlink(path):
     try:
         os.unlink(path)
@@ -950,16 +1012,61 @@ def pause(eff, until, now=None):
 
 def build_now(eff):
     """True while the person wants the first index (or a new model's) built whatever schedule.big says."""
-    return os.path.exists(_run_file(eff, BUILD_NOW))
+    return _build(eff) is not None
 
 
 def start_build(eff):
-    """`Build it now`: run/build-now, which stays through restarts until the build is done or stop_build()."""
+    """`Build it now`: run/build-now, which stays through restarts until the build is done and no file is left
+    to read (build_goes_on), its days are over (_build), or stop_build()."""
     _keep(eff, BUILD_NOW, {"at": time.time()})
 
 
 def stop_build(eff):
     _unlink(_run_file(eff, BUILD_NOW))
+
+
+def files_left(eff):
+    """The files the last runs had no time to read: {"n", "of" (a mark of which ones), "docs" (files in the index),
+    "run" (the newest run over every folder)}. None while the index is busy; nothing is left when there is none, or one
+    that can't be read."""
+    try:
+        db = sqlite3.connect("file:%s?mode=ro" % urllib.parse.quote(os.path.join(eff["state_home"], "index.db")),
+                             uri=True, timeout=5)
+        try:
+            row = db.execute("SELECT value FROM meta WHERE key='file:left'").fetchone()
+            left = json.loads(row[0]) if row else []
+            left = sorted({h for h in left if isinstance(h, str)}) if isinstance(left, list) else []
+            return {"n": len(left), "of": hashlib.sha256(" ".join(left).encode()).hexdigest()[:16],
+                    "docs": db.execute("SELECT COUNT(*) FROM documents WHERE source='file'").fetchone()[0],
+                    "run": db.execute("SELECT COALESCE(MAX(rowid), 0) FROM runs WHERE kind='collect'").fetchone()[0]}
+        finally:
+            db.close()
+    except (sqlite3.Error, ValueError, RecursionError) as e:
+        return None if "locked" in str(e) or "busy" in str(e) else {"n": 0, "of": "", "docs": 0, "run": 0}
+
+
+def build_goes_on(eff, now=None):
+    """What run/build-now has to say while files are left to read, else None. It goes on as long as they get fewer or
+    the index gets more files (with more left than are noted: as long as they're others). It ends after LEFT_STILL
+    runs without any of that, and when its days are over (_build): the light runs go on trying."""
+    old, left = _build(eff, now), files_left(eff)
+    if old is None:
+        return None
+    was = old.get("left") if isinstance(old.get("left"), dict) else {}
+    if not all(isinstance(was.get(k), t) for k, t in (("n", int), ("of", str), ("docs", int), ("run", int),
+                                                      ("still", int))):
+        was = None
+    if left is None:                                        # busy: not known
+        left = was or {"n": 1, "of": "", "docs": 0, "run": 0}
+    elif not left["n"]:
+        return None
+    if was is None or left["n"] < was["n"] or left["docs"] > was["docs"] or \
+            left["n"] >= LEFT_MOST and left["of"] != was["of"]:
+        return dict(old, left=dict(left, still=0))
+    still = was["still"] + (left["run"] != was["run"])
+    if still >= LEFT_STILL:
+        return None
+    return dict(old, left=dict(was, run=left["run"], still=still))
 
 
 def _coverage(vec_dir, key):
@@ -992,8 +1099,9 @@ def _since(eff, cov):
             if row is None or str(row[0]) == str(cov.get("index_gen")):
                 return None
             last = cov.get("last_chunk") if cov else 0
+            from hayfind import members                  # the job's shell asks this module often: it stays light
             new = (None, None) if not isinstance(last, int) else db.execute(
-                "SELECT COUNT(*), COUNT(DISTINCT doc_id) FROM chunks WHERE chunk_id > ?", (last,)).fetchone()
+                "SELECT COUNT(*), COUNT(DISTINCT %s) FROM chunks WHERE chunk_id > ?" % members.ONE_FILE, (last,)).fetchone()
             return (int(db.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]),) + tuple(new)
         finally:
             db.close()
@@ -1017,7 +1125,8 @@ def waiting(eff, plan):
     since = _since(eff, cov)
     if since is not None:
         chunks, new, new_docs = since
-        missing = min(chunks, max(missing, chunks - n) if new is None else missing + new)
+        rest = cov.get("resting") if isinstance(cov.get("resting"), int) else 0         # those wait no more
+        missing = min(chunks, max(missing, chunks - n - rest) if new is None else missing + new)
         docs = None if docs is None or new_docs is None else docs + new_docs
     none["unread"] = bool(plan["first_build"] and since is None and not cov)
     # A space 0.1.6 wrote doesn't say whether it was ever whole: with fewer chunks in it than missing, it wasn't.
@@ -1039,9 +1148,14 @@ def big_waits(w):
 def note_waiting(eff, sched, res):
     """Keeps run/waiting.json: since when what waits hasn't moved on under the schedule there is now. It starts again
     when something was embedded, during a pause and with another schedule, so nobody hears of a wait they chose. The
-    freshness check reads it (when.missed). It also ends a build-now that has nothing left to build."""
+    freshness check reads it (when.missed). It also ends a build-now that has nothing left to build or to read."""
     w = res["waiting"]
     if not big_waits(w) and (res["plan"]["source"] == "tiers" or res["plan"]["exact_only"]):   # else: not known
+        if res["reading"]:                                   # only while it's there: the person may have stopped it
+            _renew_build(eff, res["reading"])
+        else:
+            stop_build(eff)
+    elif not build_now(eff):                                 # its days are over
         stop_build(eff)
     path, big_new = _run_file(eff, WAITING), list(when(sched))
     old = _read_json(path)
@@ -1111,8 +1225,9 @@ def tick(eff, probes, env, manual=False, during_heavy=False, prof=None, run_now=
     snap = quick_look(eff, probes, sched, now)
     snap.update({"free_gib": probes.free_gib(), "floor_gib": floor, "floor_note": note,
                  "search": probes.search(gpu_dir(env, eff)), "building": wait["building"]})
-    if not big_waits(wait):
-        snap["build_now"] = False                # nothing left to build: the schedule alone decides
+    reading = build_goes_on(eff) if snap["build_now"] and not big_waits(wait) else None
+    if not big_waits(wait) and not reading:
+        snap["build_now"] = False                # nothing left to build or to read: the schedule alone decides
     d = decide(sched, snap, manual=manual, during_heavy=during_heavy, run_now=run_now)
     budget = dict(HEAVY if d["state"] == "heavy" else LIGHT, rederive_minutes=REDERIVE["minutes"])
     new_at_night = when(sched)[1] == "night" and d["gpu"] and d["embed_main"] and not (run_now or big_waits(wait))
@@ -1131,7 +1246,8 @@ def tick(eff, probes, env, manual=False, during_heavy=False, prof=None, run_now=
     out = dict(d)
     out.update(clk)
     out.update({"embed_minutes": budget["embed_minutes"], "wait_gpu": budget["wait_gpu"],
-                "daily_after_m": _minutes(DAILY_AFTER), "waiting": wait, "detail": detail, "readings": snap, "schedule": sched,
+                "daily_after_m": _minutes(DAILY_AFTER), "waiting": wait, "reading": reading,
+                "detail": detail, "readings": snap, "schedule": sched,
                 "main_model": plan["main_model"], "next_model": plan["next_model"],
                 "first_build": int(plan["first_build"]), "gpu": int(d["gpu"]),
                 "embed_main": int(d["embed_main"]), "only_off": int(d["only_off"]), "local_now": now.isoformat(),

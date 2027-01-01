@@ -435,6 +435,17 @@ class ByTheRules(Base):
         self.collect()
         self.assertEqual(self.files(), ["Marked/n%02d.md" % i for i in range(30)])
 
+    def test_a_skipped_name_in_a_folder_with_a_marker_file(self):
+        """A pattern leaves them out as well, and that is the person's own word: the cap doesn't hold them."""
+        self.many("Marked/Old", 30)
+        self.write("Papers/a.md", "Marked/b.md")
+        self.rows(yes(self.home))
+        self.collect()
+        self.write("Marked/.hayfind-ignore")
+        self.leave_out(dict(yes(self.home), skip=["old"]))
+        self.collect()
+        self.assertEqual(self.files(), ["Papers/a.md"])
+
     def test_what_hayfind_never_reads_goes_with_the_first_collect(self):
         self.many("Plain", 31)
         self.write("Papers/a.md")

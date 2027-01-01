@@ -66,8 +66,8 @@ APP_WORDS = {"convo": ("Claude Code chats", "conversation"), "note": ("Apple Not
 OFF_KEPT = "   (off: searches leave it out; %s in the index; `hayfind apps off %s` can delete them)"      # MSG-3
 OFF_EMPTY = "   (off)"
 OFF_LINE = "off (hayfind apps switches them): "
-ALWAYS = ("password managers, browser profiles and cookies, keychains, locked notes, files that hold keys or "
-          "passwords, and login folders such as .ssh and .aws")
+ALWAYS = ("password managers, browser profiles and cookies, keychains, locked notes, Apple Mail's own mail "
+          "folder, files that hold keys or passwords, and login folders such as .ssh and .aws")
 CHANGE = "Change something: hayfind locations, exclude, apps, schedule, models"
 NAMES_OFF = "off: only files that one of your documents mentions are listed, with that document"
 GONE = "isn't there any more. If you renamed it, leave out the new name"
@@ -78,10 +78,12 @@ HELD_WHY = {"marker": "a %s file leaves", "browser": "a browser's file in the sa
             "link": "a changed link leaves", "rule": "your changed settings leave"}
 CLEAN_UP_DUE = ("clean-up: due. Text you took out is still in hayfind's files, where no search finds it. An index run "
                 "cleans it out when there's enough free disk space and no search is open")
-SCAN_LEFT = {True: "1 indexed document couldn't be scanned again for keys and passwords, so its old text stays "
-                   "searchable. hayfind tries again once a day.",
-             False: "%d indexed documents couldn't be scanned again for keys and passwords, so their old text "
-                    "stays searchable. hayfind tries again once a day."}
+SCAN_LEFT = {True: "1 document couldn't be scanned for keys and passwords. What hayfind had of it stays searchable; if "
+                   "it's new, that's only its name. hayfind may try again by itself; `hayfind collect --all` tries "
+                   "again at once.",
+             False: "%d documents couldn't be scanned for keys and passwords. What hayfind had of them stays searchable; "
+                    "of new ones that's only the name. hayfind may try again by itself; `hayfind collect --all` "
+                    "tries again at once."}
 
 # ------------------------------------------------------------------ small things
 
@@ -126,6 +128,10 @@ def _count(n, noun):
     return "%d %s%s" % (n, noun, "" if n == 1 else "s")
 
 
+def in_archives(n):
+    return "1 file in an archive" if n == 1 else "%d files in archives" % n
+
+
 def _time(at):
     """An aware datetime from a time as the index or the history keeps it; Python 3.9 wants a colon in its zone."""
     return datetime.fromisoformat(re.sub(r"([+-]\d\d)(\d\d)\Z", r"\1:\2", at)).astimezone()
@@ -158,7 +164,8 @@ def gather(advanced=False, profile=None, disk=True):
     try:
         facts = {"version": __version__, "mac": _mac(), "model": _quiet(_model, prof),
                  "by_meaning": _quiet(_by_meaning, prof, db), "answers": _answers(),
-                 "scans": _scans(prof, r, db), "schedule": _quiet(_schedule, prof if profile is not None else None),
+                 "scans": _scans(prof, r, db), "archives": _quiet(_archives, prof, db),
+                 "schedule": _quiet(_schedule, prof if profile is not None else None),
                  "apps": _quiet(_apps, prof, db),
                  "folders": folders(r, db, there), "patterns": _patterns(r.s),
                  "not_downloaded": _quiet(_passed_over, db),
@@ -252,6 +259,21 @@ def _by_meaning(prof, db):
     with open(str(C.P.vec_dir / tiers.current()["main_folder"] / "coverage.json"), encoding="utf-8") as f:
         cov = json.load(f)
     return order.progress(cov, C.meta_get(db, "index_gen"), prof.get("order.first"), sources.off_sources(prof))
+
+
+def _archives(prof, db):
+    """Whether hayfind looks into archives, and what goes from the index with them: `archives`, their own documents, and
+    `documents`, the files in them. None while it can't look into any."""
+    from hayfind import members
+    from hayfind.readers import kinds
+    if not kinds.ARCHIVES_READY:
+        return None
+    n = docs = None
+    if db is not None:
+        docs = _quiet(lambda: members.counted(db)[1])
+        n = None if docs is None else sum(1 for (path,) in db.execute(
+            "SELECT path FROM documents WHERE source='file' AND instr(doc_id, '//')=0") if L.is_archive(path or ""))
+    return {"on": L.archives_on(prof.get), "archives": n, "documents": docs}
 
 
 def _answers():
@@ -357,9 +379,10 @@ def folders(r, db, there=None):
             elif not r.disk and found == "left_out":
                 f.update(state="left_out", why=why, marker=r.s.marker)
             else:
-                n, evicted = counts[i] if counts is not None else (None, 0)
+                n, evicted, inside = counts[i] if counts is not None else (None, 0, 0)
                 # without a look at the disk a 0 proves nothing: a link may lead to where the documents are filed
-                f.update(count=n if r.disk else n or None, not_downloaded=evicted or None)
+                f.update(count=n if r.disk else n or None, not_downloaded=evicted or None,
+                         in_archives=inside or None)
                 if rule == L.MISSING or not r.disk and found == "missing" or row.path in empty:
                     f["state"] = "not_found"
                 elif found == "denied" or denied:
@@ -391,18 +414,20 @@ def _extra(db, name):
 
 
 def _counts(r, rows, db):
-    """[(documents, those not downloaded)] for each Row: every document counts once, for the closest folder of the
-    list it lies in. None without an index."""
+    """[(documents, those not downloaded, files in archives, which aren't among the documents)] for each Row: every
+    document counts once, for the closest folder of the list it lies in. None without an index."""
     if db is None:
         return None
     try:
         docs = db.execute("SELECT path, doc_id, state FROM documents WHERE source='file'").fetchall()
     except sqlite3.Error:
         return None
-    got = [[0, 0] for _ in rows]
-    for i, (_path, _doc_id, state) in _placed(r, rows, docs):
-        got[i][0] += 1
-        got[i][1] += state == "evicted"
+    from hayfind import members
+    got = [[0, 0, 0] for _ in rows]
+    for i, (_path, doc_id, state) in _placed(r, rows, docs):
+        inside = members.is_member(doc_id)
+        got[i][2 if inside else 0] += 1
+        got[i][1] += state == "evicted" and not inside
     return [tuple(x) for x in got]
 
 
@@ -673,6 +698,13 @@ def lines(facts):
     if facts["scans"]:
         from hayfind import plan
         set_to.append(_line("Scans", plan.scans_line(facts["scans"]["answer"])))
+    if facts.get("archives"):
+        a = facts["archives"]
+        n, inside = a["archives"], a["documents"]
+        text = in_archives(inside) if inside and not n else _count(n, "archive") + (
+            ", with %s in %s" % (_count(inside, "file"), "it" if n == 1 else "them") if inside else "") if n else ""
+        set_to.append(_line("Archives", "off: hayfind doesn't look into them" if not a["on"] else "on" + ": " * bool(
+            text) + text))
     parts += [set_to, ["APPS"] + [_app_line(a) for a in facts["apps"]] if facts["apps"] else [], folder_lines(facts)]
     if facts["names"]:
         n = facts["names"]["count"]
@@ -740,6 +772,8 @@ _STATES = {"indexed": "indexed", "left_out": "left out", "waiting": "waiting", "
 
 def _folder_words(f):
     n = _count(f["count"], "document") if f["count"] is not None else None
+    if n and f.get("in_archives"):
+        n += " and " + in_archives(f["in_archives"])
     if f["state"] == "indexed":
         if f["why"] == "not_counted":
             return "not counted"
@@ -855,11 +889,13 @@ NO_ANSWER = "a drive isn't answering"                    # a reason of cant_tell
 
 def why(path):
     """{path, folder, answer, rule, row, other, place, pattern, reason, target, since, app, size_mb, not_downloaded,
-    itself, marker, list}: whether the place is indexed, and what decides. `answer` is indexed, not_indexed, by_name,
-    not_by_name or cant_tell; `rule` is the one locations.Rules decided by, or kind, size or app where the file itself
-    or an app's switch does. A place that isn't there is answered by the rules as well. `itself` says whether the rule
+    itself, marker, list, can_add}: whether the place is indexed, and what decides. `answer` is indexed, not_indexed,
+    by_name, not_by_name or cant_tell; `rule` is the one locations.Rules decided by, or kind, size or app where
+    the file itself or an app's switch does. A place that isn't there is answered by the rules as well. `itself` says whether the rule
     is about this very place and not a folder above it, `marker` is the marker file's name,
-    `list` False for an older profile, where a folder can't be added inside one that is left out.
+    `list` False for an older profile, where a folder can't be added inside one that is left out, and `can_add` False
+    when no row can be written for the folder that why_lines() would else tell to add. A folder of the profile that is
+    a link is answered by the folder it leads to, as the index job reads it.
 
     The profile's folders and the place are asked about first, with a limit (looked()). Of a place on a drive that
     doesn't answer nothing is known: cant_tell, with the reason NO_ANSWER. Any other place is judged by the disk
@@ -909,15 +945,20 @@ def _may_decide(s, silent, full, out):
 def _why(path, full, prof, r):
     """why() by the Rules `r`, which ask the disk."""
     from hayfind.readers import files
-    pl, ext = r.place(full), os.path.splitext(full)[1]
-    folder = pl.kind == "dir" or pl.kind is None and (path.endswith("/") or not ext)
+    asked, pl = full, r.place(full)
+    if any(L._norm(p) == L._norm(full) for p in _listed(r.s)):
+        to = r.follow(full)                              # by the rules for folders, whatever the link is named
+        if to.kind == "dir" and not to.refused:
+            full, pl = to.stored, to
+    name = os.path.basename(full)
+    folder = pl.kind == "dir" or pl.kind is None and (path.endswith("/") or not os.path.splitext(name)[1])
     app = _app_at(full, folder)
     a = r.left_out(full) if app else None
     if app and a.known and not a.yes:
         on = _app_on(app, prof)
-        return _said(r, full, folder, "indexed" if on else "not_indexed", "app", app=app)
+        return _said(r, asked, folder, "indexed" if on else "not_indexed", "app", app=app)
     a = r.read(full, is_dir=folder) if a is None or a.rule == L.NOT_LEFT_OUT else a
-    out = _said(r, full, folder, "cant_tell", a.rule)
+    out = _said(r, asked, folder, "cant_tell", a.rule)
     at = a.folder or (r.follow(a.row.path).stored if a.row is not None else None)
     out.update(itself=at == pl.stored, row=a.row.path if a.row is not None else None,
                other=a.other.path if a.other is not None else None,
@@ -931,9 +972,12 @@ def _why(path, full, prof, r):
     elif a.rule == L.DENIED:                             # is it the file, or the folder it's in?
         up = r.read(os.path.dirname(full), is_dir=True)
         out["place"] = os.path.dirname(full) if folder or up.known and up.rule == L.DENIED else None
+    elif a.rule in (L.NO_ROW, L.DEFAULT_SKIP, L.HIDDEN, L.TOOL_FOLDER):
+        near = r.follow(full if folder else os.path.dirname(full))
+        out["can_add"] = r._refuses(None, near) is None
     elif a.rule == L.INDEXED and not folder:
         name = os.path.basename(full)
-        if not files._want(name):
+        if not files._takes(name) or files.kind_of(name) == files.K.ARCHIVE and not L.archives_on(prof.get):
             on = prof.get("names.search") is True
             out.update(answer="by_name" if on else "not_by_name", rule="kind")
         elif pl.kind is not None:
@@ -941,22 +985,27 @@ def _why(path, full, prof, r):
                 st = os.stat(full)
             except OSError:
                 st = None
-            if st is not None and files._too_big(files.KIND[ext.lower()], st.st_size):
-                out.update(answer="not_indexed", rule="size", size_mb=_limit(files, files.KIND[ext.lower()]))
+            if st is not None and files._too_big(files.kind_of(name), st.st_size):
+                out.update(answer="not_indexed", rule="size", size_mb=_limit(files, files.kind_of(name)))
             elif st is not None and C.is_dataless(st):
                 out["not_downloaded"] = True
     return out
 
 
+def _listed(s):
+    """The folders of the settings `s`, as the profile has them."""
+    return [x.path for x in s.rows] if s.rows is not None else list(s.roots) + list(s.exclude)
+
+
 def _said(r, path, folder, answer, rule, **more):
     return dict({"path": path, "folder": folder, "answer": answer, "rule": rule, "row": None, "other": None,
                  "place": None, "pattern": None, "reason": None, "target": None, "since": None, "app": None,
-                 "size_mb": None, "not_downloaded": None, "itself": False,
+                 "size_mb": None, "not_downloaded": None, "itself": False, "can_add": None,
                  "marker": r.s.marker, "list": not r.old}, **more)
 
 
 def _limit(files, kind):
-    return (files.MAX_TEXT_BYTES if kind in ("md", "txt", "html") else files.MAX_EML_BYTES if kind == "eml" else
+    return (files.MAX_TEXT_BYTES if kind in ("md", "txt", "html") else files.MAX_EML_BYTES if kind in files.MAILS else
             files.MAX_BINARY_BYTES) // 1000000
 
 
@@ -1003,8 +1052,8 @@ def why_lines(w):
         return ["%s There's a file named %s in %s. Remove it to index the folder." % (
             first, _t(w["marker"] or ""), place)]
     elif rule == L.DEFAULT_SKIP:
-        return ["%s hayfind leaves out %s unless you add a folder in it: hayfind locations add %s"
-                % (first, place, _arg(near))]
+        return ["%s hayfind leaves out %s%s" % (first, place, "." if w["can_add"] is False else
+                                                " unless you add a folder in it: hayfind locations add %s" % _arg(near))]
     elif rule == L.PATTERN:
         return ["%s You leave out %ss named %s in %s." % (
             first, "file" if w["itself"] and not w["folder"] else "folder", _t(w["pattern"]),
@@ -1037,12 +1086,15 @@ def _why_else(w, place, near):
         if w["itself"] and not w["folder"]:
             return "hayfind leaves out files whose name begins with a dot."
         what = "folders named %s" % _t(os.path.basename(w["place"])) if rule == L.TOOL_FOLDER else "hidden folders"
-        if w["list"]:
+        if w["list"] and w["can_add"] is not False:
             return "hayfind leaves out %s unless you add one: hayfind locations add %s" % (what, _arg(near))
         return "hayfind leaves out %s, here %s." % (what, place)
     if rule == L.LINK_TARGET:
         return "It's a link to %s." % ((place + ", " if place else "a place ") + leads.get(
             w["target"], "which isn't in a folder you index" if w["target"] == L.NO_ROW else "which is left out"))
+    if rule == L.NO_ROW and w["can_add"] is False:
+        return "It isn't in a folder you index, and %s can't be added by itself: passwords or keys may be kept there." % (
+            shown(near))
     return {
         L.NO_ROW: "It isn't in a folder you index. To add its folder: hayfind locations add %s" % _arg(near),
         L.OWN_FOLDER: "It's in hayfind's own folder, which hayfind never reads.",
@@ -1112,8 +1164,9 @@ def clean_up_due():
 
 def scan_left():
     """{"documents": how many, "since": when} of the unchanged files the last run that read some again couldn't finish the
-    secret scan of (collect._Left), and of the documents of any source whose stored text it couldn't (collect._clean_again):
-    what the index held of them stays. {} for none. A number, never a name."""
+    secret scan of (collect._Left), of the documents of any source whose stored text it couldn't (collect._clean_again),
+    and of the new and changed ones it couldn't (collect._Aside): what the index held of them stays. {} for none. A
+    number, never a name."""
     from hayfind import profile_store, removal
     n, since = _quiet(int, _meta(removal.SCAN_LEFT_FILES)), _meta(removal.SCAN_LEFT)
     n = n if since and n and n > 0 else 0
@@ -1122,6 +1175,10 @@ def scan_left():
     more, tried = rows[0] if rows else (0, None)
     if not n and more:
         since = _quiet(lambda: datetime.fromtimestamp(tried, C.ZONE).isoformat(timespec="seconds"))
+    aside = _quiet(lambda: [int(r[4]) for r in json.loads(_meta(removal.SCAN_ASIDE) or "{}").values()]) or ()
+    if not n + more and aside:
+        since = _quiet(lambda: datetime.fromtimestamp(max(aside), C.ZONE).isoformat(timespec="seconds"))
+    n += len(aside)
     return {"documents": n + more, "since": since} if since and n + more else {}
 
 

@@ -62,7 +62,7 @@ Every step is safe to repeat, in this order:
   7. The three launchd jobs, rendered from launchd/*.plist.in into the state folder's launchd/ folder. Nothing
      is loaded: --load installs the server job, or all three, into ~/Library/LaunchAgents and bootstraps them;
      --unload boots all three out and removes them. A non-default HAYFIND_HOME or HAYFIND_PROFILE, and an
-     HF_HOME or HF_HUB_CACHE this process has, is written into every job, so launchd's runs read the same state,
+     HF_HOME or HF_HUB_CACHE this process has (else the installed jobs': jobs_env), is written into every job, so launchd's runs read the same state,
      profile and model weights as this one. The server job runs on the venv's Python whenever there is a venv,
      whatever the tier: launchd starts it again as it was rendered after a change of tier (the server leaves for
      moved settings), and a venv server on a profile that runs no embedder answers in exact mode and loads
@@ -580,6 +580,27 @@ def non_default_env(env=None):
         if raw and raw.strip():
             out[k] = os.path.abspath(config.expand(raw, env))
     return out
+
+
+def jobs_env(env, prefix=None):
+    """`env`, with the model folder the installed jobs of this state folder have (HF_CACHE_VARS) when `env` names none:
+    the shell setup runs in may be another one than last time."""
+    env = _env(env)
+    if any((env.get(k) or "").strip() for k in HF_CACHE_VARS):
+        return env
+    for kind in labels.KINDS:
+        try:
+            with open(os.path.join(agents_dir(env), labels.label(kind, prefix) + ".plist"), "rb") as f:
+                has = dict(plistlib.load(f)["EnvironmentVariables"])
+        except Exception:                            # noqa: BLE001 (none installed, or one that can't be read)
+            continue
+        kept = {k: has[k] for k in HF_CACHE_VARS if isinstance(has.get(k), str) and has[k].strip()}
+        if kept and has.get(config.ENV_HOME) == non_default_env(env).get(config.ENV_HOME):
+            return dict({k: v for k, v in env.items() if k not in HF_CACHE_VARS}, **kept)
+    return env
+
+
+KEPT_CACHE = "  model folder %s: kept as it was set up before"
 
 
 def hub_cache(env=None):
@@ -2539,10 +2560,13 @@ def run(a, env=None, say=print):
     if getattr(a, "root", None):
         refuse_silent(a.root, env)
     roots = check_roots(getattr(a, "root", None), state, env)
-    lock = None
+    lock, kept = None, False
     if have_profile:                                 # a GPU lock folder it refuses: refused before anything is made
         try:
-            lock = lock_dir(config.load(env=env), env)
+            prof = config.load(env=env)
+            lock = lock_dir(prof, env)
+            its = jobs_env(env, prof.get("launchd.label_prefix"))
+            env, kept = its, its != env
         except config.ProfileError:
             lock = None                              # step 3 says why the profile can't be used
         if lock:
@@ -2582,6 +2606,8 @@ def run(a, env=None, say=print):
                 "offline" % wanted)
         else:
             say("  models: no (--models, or --venv, gets %s)" % wanted)
+        if kept:
+            say(KEPT_CACHE % hub_cache(env))
         say("  jobs rendered into %s; %s" % (os.path.join(state, "launchd"),
                                             "loaded: %s" % a.load if a.load else "unloaded" if a.unload
                                             else "nothing loaded (--load)"))
@@ -2650,6 +2676,8 @@ def run(a, env=None, say=print):
         from hayfind import estimate
         estimate.sweep_leftovers()                       # what a timing in a terminal left when it was killed
     say("7. launchd jobs")
+    if kept:
+        say(KEPT_CACHE % hub_cache(env))
     rendered = render_all(state, env, prefix)
     rendered = apply_job_hooks(rendered, hooks, state, env)
     for kind, p in write_rendered(state, rendered).items():

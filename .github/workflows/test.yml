@@ -10,6 +10,7 @@ name: test
 # venv     the venv suite (the store extra: numpy, sqlite-vec) on the newest Python hayfind supports: uv's
 #          CPython at the exact version `hayfind setup` gives the model venv (VENV_PYTHON_VERSION below)
 # offline  both suites with every test file under sandbox-exec, the network denied (unix sockets allowed)
+# gitleaks the tests of the redaction once more, with gitleaks in Betterleaks' place
 # ci-ok    passes only when every other job passed: the one check to read before merging a pull request
 #
 # The whole suite takes hours on one runner, so each of the first three runs in parts, side by side: part K/N is
@@ -23,12 +24,13 @@ name: test
 # and the token is read-only (tests/test_workflows.py checks all three). uv is pinned to an exact version too,
 # and makes the venv with `--managed-python`, as setup does, so the venv suite runs on uv's own CPython build.
 #
-# The collector runs three programs a runner doesn't have: gitleaks (it refuses to store text it can't scan for
-# secrets) and poppler's pdftotext and pdfinfo. Every job that runs a suite installs them first: gitleaks as its
-# release archive, checked against the SHA-256 below (the version the tests pin its finding positions to), and
-# poppler from Homebrew (its version printed in the log). tests/conftest.py writes where they are into the test
-# profile. gitleaks goes into Homebrew's own folder, where a Mac with Homebrew has it and where hayfind looks
-# whatever the PATH is: many tests start hayfind with a bare one.
+# The collector runs three programs a runner doesn't have: Betterleaks (it refuses to store text it can't scan for
+# secrets) and poppler's pdftotext and pdfinfo. gitleaks still works in Betterleaks' place, and some tests need both.
+# Every job that runs tests installs them first: Betterleaks and gitleaks as their release archives, checked against
+# the SHA-256s below (the versions the tests pin their finding positions to), and poppler from Homebrew (its version
+# printed in the log). tests/conftest.py writes where they are into the test profile. The two scanners go into
+# Homebrew's own folder, where a Mac with Homebrew has them and where hayfind looks whatever the PATH is: many tests
+# start hayfind with a bare one.
 
 on:
   push:
@@ -44,6 +46,8 @@ env:
   PYTHONDONTWRITEBYTECODE: "1"
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
   VENV_PYTHON_VERSION: "3.14.8" # src/hayfind/setup.py's VENV_PYTHON_VERSION: the model venv's CPython
+  BETTERLEAKS_VERSION: "2.0.3"
+  BETTERLEAKS_SHA256: "66b4ee570aeb0a8183503c89f39c5f619a526756ddc07ceaf67e7903754b7fce" # betterleaks_2.0.3_darwin_arm64.tar.gz, from the release's checksums
   GITLEAKS_VERSION: "8.30.1"
   GITLEAKS_SHA256: "b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5" # gitleaks_8.30.1_darwin_arm64.tar.gz, from the release's checksums
   HOMEBREW_NO_AUTO_UPDATE: "1"
@@ -67,15 +71,18 @@ jobs:
         env:
           TOOLS: ${{ runner.temp }}/tools
         run: |
-          [ "$(uname -m)" = arm64 ] || { echo "this step installs gitleaks' darwin arm64 build" >&2; exit 1; }
-          mkdir -p "$TOOLS/unpack"
-          archive="$TOOLS/gitleaks.tar.gz"
-          curl -fsSL --retry 3 -o "$archive" \
-            "https://github.com/gitleaks/gitleaks/releases/download/v$GITLEAKS_VERSION/gitleaks_${GITLEAKS_VERSION}_darwin_arm64.tar.gz"
-          echo "$GITLEAKS_SHA256  $archive" | shasum -a 256 -c -
-          tar -xzf "$archive" -C "$TOOLS/unpack"
-          install -m 0755 "$TOOLS/unpack/gitleaks" /opt/homebrew/bin/gitleaks
-          [ "$(/opt/homebrew/bin/gitleaks version)" = "$GITLEAKS_VERSION" ]
+          [ "$(uname -m)" = arm64 ] || { echo "this step installs the darwin arm64 builds" >&2; exit 1; }
+          take() { # NAME VERSION SHA256: a scanner's release archive, checked, into Homebrew's folder
+            mkdir -p "$TOOLS/$1"
+            curl -fsSL --retry 3 -o "$TOOLS/$1.tar.gz" \
+              "https://github.com/$1/$1/releases/download/v$2/$1_$2_darwin_arm64.tar.gz"
+            echo "$3  $TOOLS/$1.tar.gz" | shasum -a 256 -c -
+            tar -xzf "$TOOLS/$1.tar.gz" -C "$TOOLS/$1"
+            install -m 0755 "$TOOLS/$1/$1" "/opt/homebrew/bin/$1"
+            [ "$("/opt/homebrew/bin/$1" version)" = "$2" ]
+          }
+          take betterleaks "$BETTERLEAKS_VERSION" "$BETTERLEAKS_SHA256"
+          take gitleaks "$GITLEAKS_VERSION" "$GITLEAKS_SHA256"
           brew install poppler
           pdftotext -v 2>&1 | head -n 1
       - name: Install
@@ -105,15 +112,18 @@ jobs:
         env:
           TOOLS: ${{ runner.temp }}/tools
         run: |
-          [ "$(uname -m)" = arm64 ] || { echo "this step installs gitleaks' darwin arm64 build" >&2; exit 1; }
-          mkdir -p "$TOOLS/unpack"
-          archive="$TOOLS/gitleaks.tar.gz"
-          curl -fsSL --retry 3 -o "$archive" \
-            "https://github.com/gitleaks/gitleaks/releases/download/v$GITLEAKS_VERSION/gitleaks_${GITLEAKS_VERSION}_darwin_arm64.tar.gz"
-          echo "$GITLEAKS_SHA256  $archive" | shasum -a 256 -c -
-          tar -xzf "$archive" -C "$TOOLS/unpack"
-          install -m 0755 "$TOOLS/unpack/gitleaks" /opt/homebrew/bin/gitleaks
-          [ "$(/opt/homebrew/bin/gitleaks version)" = "$GITLEAKS_VERSION" ]
+          [ "$(uname -m)" = arm64 ] || { echo "this step installs the darwin arm64 builds" >&2; exit 1; }
+          take() { # NAME VERSION SHA256: a scanner's release archive, checked, into Homebrew's folder
+            mkdir -p "$TOOLS/$1"
+            curl -fsSL --retry 3 -o "$TOOLS/$1.tar.gz" \
+              "https://github.com/$1/$1/releases/download/v$2/$1_$2_darwin_arm64.tar.gz"
+            echo "$3  $TOOLS/$1.tar.gz" | shasum -a 256 -c -
+            tar -xzf "$TOOLS/$1.tar.gz" -C "$TOOLS/$1"
+            install -m 0755 "$TOOLS/$1/$1" "/opt/homebrew/bin/$1"
+            [ "$("/opt/homebrew/bin/$1" version)" = "$2" ]
+          }
+          take betterleaks "$BETTERLEAKS_VERSION" "$BETTERLEAKS_SHA256"
+          take gitleaks "$GITLEAKS_VERSION" "$GITLEAKS_SHA256"
           brew install poppler
           pdftotext -v 2>&1 | head -n 1
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
@@ -152,15 +162,18 @@ jobs:
         env:
           TOOLS: ${{ runner.temp }}/tools
         run: |
-          [ "$(uname -m)" = arm64 ] || { echo "this step installs gitleaks' darwin arm64 build" >&2; exit 1; }
-          mkdir -p "$TOOLS/unpack"
-          archive="$TOOLS/gitleaks.tar.gz"
-          curl -fsSL --retry 3 -o "$archive" \
-            "https://github.com/gitleaks/gitleaks/releases/download/v$GITLEAKS_VERSION/gitleaks_${GITLEAKS_VERSION}_darwin_arm64.tar.gz"
-          echo "$GITLEAKS_SHA256  $archive" | shasum -a 256 -c -
-          tar -xzf "$archive" -C "$TOOLS/unpack"
-          install -m 0755 "$TOOLS/unpack/gitleaks" /opt/homebrew/bin/gitleaks
-          [ "$(/opt/homebrew/bin/gitleaks version)" = "$GITLEAKS_VERSION" ]
+          [ "$(uname -m)" = arm64 ] || { echo "this step installs the darwin arm64 builds" >&2; exit 1; }
+          take() { # NAME VERSION SHA256: a scanner's release archive, checked, into Homebrew's folder
+            mkdir -p "$TOOLS/$1"
+            curl -fsSL --retry 3 -o "$TOOLS/$1.tar.gz" \
+              "https://github.com/$1/$1/releases/download/v$2/$1_$2_darwin_arm64.tar.gz"
+            echo "$3  $TOOLS/$1.tar.gz" | shasum -a 256 -c -
+            tar -xzf "$TOOLS/$1.tar.gz" -C "$TOOLS/$1"
+            install -m 0755 "$TOOLS/$1/$1" "/opt/homebrew/bin/$1"
+            [ "$("/opt/homebrew/bin/$1" version)" = "$2" ]
+          }
+          take betterleaks "$BETTERLEAKS_VERSION" "$BETTERLEAKS_SHA256"
+          take gitleaks "$GITLEAKS_VERSION" "$GITLEAKS_SHA256"
           brew install poppler
           pdftotext -v 2>&1 | head -n 1
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
@@ -188,9 +201,53 @@ jobs:
           PART: ${{ matrix.part }}
         run: bash scripts/run-tests.sh --suite all --offline --part "$PART"
 
+  gitleaks:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The programs the collector runs
+        env:
+          TOOLS: ${{ runner.temp }}/tools
+        run: |
+          [ "$(uname -m)" = arm64 ] || { echo "this step installs the darwin arm64 builds" >&2; exit 1; }
+          take() { # NAME VERSION SHA256: a scanner's release archive, checked, into Homebrew's folder
+            mkdir -p "$TOOLS/$1"
+            curl -fsSL --retry 3 -o "$TOOLS/$1.tar.gz" \
+              "https://github.com/$1/$1/releases/download/v$2/$1_$2_darwin_arm64.tar.gz"
+            echo "$3  $TOOLS/$1.tar.gz" | shasum -a 256 -c -
+            tar -xzf "$TOOLS/$1.tar.gz" -C "$TOOLS/$1"
+            install -m 0755 "$TOOLS/$1/$1" "/opt/homebrew/bin/$1"
+            [ "$("/opt/homebrew/bin/$1" version)" = "$2" ]
+          }
+          take betterleaks "$BETTERLEAKS_VERSION" "$BETTERLEAKS_SHA256"
+          take gitleaks "$GITLEAKS_VERSION" "$GITLEAKS_SHA256"
+          brew install poppler
+          pdftotext -v 2>&1 | head -n 1
+      - name: Install
+        env:
+          VENV: ${{ runner.temp }}/stdlib
+        run: |
+          /usr/bin/python3 -m venv "$VENV"
+          "$VENV/bin/python" -m pip install -c scripts/test-constraints.txt pytest
+      - name: The redaction's tests, with gitleaks
+        env:
+          STDLIB_PYTHON: ${{ runner.temp }}/stdlib/bin/python
+          _HAYFIND_TEST_SCANNER: gitleaks
+        run: |
+          bash scripts/run-tests.sh --suite stdlib \
+            test_s_betterleaks_rules test_s_chunk_cuts test_s_curl_rule test_s_cut_rows test_s_doctor_share \
+            test_s_escaped_keys test_s_foundation test_s_fragment_cuts test_s_gitleaks_semantics \
+            test_s_login_in_address test_s_punctuated_keys test_s_query_value \
+            test_s_rule_edges test_s_scan_change test_s_scan_edges test_s_scan_reach test_s_scanner \
+            test_s_scanner_wall test_s_secret_encodings test_s_unsliceable_meta test_s_url_userinfo \
+            test_s_window_views
+
   ci-ok:
     if: always()
-    needs: [stdlib, venv, offline]
+    needs: [stdlib, venv, offline, gitleaks]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -199,6 +256,7 @@ jobs:
           STDLIB: ${{ needs.stdlib.result }}
           VENV: ${{ needs.venv.result }}
           OFFLINE: ${{ needs.offline.result }}
+          GITLEAKS: ${{ needs.gitleaks.result }}
         run: |
-          echo "stdlib: $STDLIB, venv: $VENV, offline: $OFFLINE"
-          [ "$STDLIB" = success ] && [ "$VENV" = success ] && [ "$OFFLINE" = success ]
+          echo "stdlib: $STDLIB, venv: $VENV, offline: $OFFLINE, gitleaks: $GITLEAKS"
+          [ "$STDLIB" = success ] && [ "$VENV" = success ] && [ "$OFFLINE" = success ] && [ "$GITLEAKS" = success ]

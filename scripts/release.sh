@@ -18,13 +18,16 @@
 # HAYFIND_RELEASE_BELEBELE_DIR names the Belebele data Gate 2b runs on (the folder `scripts/bench_belebele.py fetch`
 # fills; the benchmark checks every file's SHA-256), and must be set;
 # HAYFIND_RELEASE_BENCH_CONDITIONS names the shared copy of bench_conditions.py (RazorII/bench-conditions), which
-# scripts/bench_conditions.py must equal byte for byte, and must be set.
+# scripts/bench_conditions.py must equal byte for byte, and must be set;
+# RELEASE_SCAN is the maintainer's release scan, and must be set: a command on one line (split on whitespace, never
+# globbed; a relative path to it is taken from the folder this is started in) that is run with the wheel and the notes
+# file, both by their absolute paths, as its last two arguments. A non-zero exit stops the release.
 #
 # The checks come cheapest first, so a refusal late in a run never costs a second real-model run, but for the
 # two checks Gate 2b's benchmark makes inside its runs: its data's SHA-256 and voyage-4-nano's weights in the
 # account's Hugging Face hub. Nothing is tagged unless:
 #   1. HEAD says X.Y.Z everywhere it writes the version: src/hayfind/__init__.py's __version__ line (pyproject.toml
-#      reads the version from there), claude-plugin/.claude-plugin/plugin.json, and every hayfind install URL in
+#      reads the version from there), claude-plugin/.claude-plugin/plugin.json, server.json, and every hayfind install URL in
 #      README.md, claude-plugin/README.md and claude-plugin/skills/hayfind/SKILL.md, each either the release's
 #      wheel (.../releases/download/vX.Y.Z/hayfind-X.Y.Z-py3-none-any.whl) or the tag's archive
 #      (.../archive/refs/tags/vX.Y.Z.tar.gz); README.md carries at least one (its lines that install hayfind by name
@@ -46,18 +49,21 @@
 #   2. the tree is clean and on main, and the name and email git will put on the tag are RazorII's, with RazorII's
 #      GitHub noreply address. main itself reaches GitHub before this runs (Gate 4 below), so its commits'
 #      identity is checked where they are pushed; a commit here that GitHub's main lacks is checked as well, though
-#      Gate 4 refuses it anyway. This checkout must contain GitHub's main;
+#      Gate 4 refuses it anyway. This checkout must contain GitHub's main. docs/benchmarks/history.json has X.Y.Z's
+#      benchmark runs, or says why it has none, and the chart and table drawn from it are up to date;
 #   3. Gate 3: GitHub's immutable releases are on for the repo, so a published release, its tag and its asset can
 #      never change. The setting applies only to releases published after it is turned on;
 #   4. Gate 4: HEAD is GitHub's main and its check run named ci-ok concluded success, so CI passed on exactly what
 #      is tagged: push, and wait for ci-ok, before running this;
 #   5. Gate 1: the repo-level tests (the release, workflow and hygiene tests) pass in strict mode with nothing
 #      skipped (a missing document, a left-over TBD marker or a module passed over fails instead of skipping);
-#   6. Gate 2: scripts/models-local.sh passes on this Mac with this wheel at tier small: the real models end to
+#   6. the release scan (RELEASE_SCAN) passes the wheel and the notes, the two things that become public. It runs before
+#      Gate 2, so a finding costs no run of the real models, and the two are still the files it saw at the tag;
+#   7. Gate 2: scripts/models-local.sh passes on this Mac with this wheel at tier small: the real models end to
 #      end, nothing skipped, a run with the network denied included. CI never runs real models, so this is the
 #      only place they are tested; it and Gate 2b run last before the tag because they are the costly ones. Its
 #      test home is kept for Gate 2b (under /tmp: a server socket's path must stay short) and removed after it;
-#   7. Gate 2b: voyage-4-nano gives the same vectors with this release's code as with the last release's. The
+#   8. Gate 2b: voyage-4-nano gives the same vectors with this release's code as with the last release's. The
 #      last release is the newest vX.Y.Z tag merged into HEAD below X.Y.Z; its src/ comes from `git archive`.
 #      scripts/bench_belebele.py runs Belebele twice on Gate 2's venv (this wheel's pins), at tier small, on the
 #      data HAYFIND_RELEASE_BELEBELE_DIR names, once with that src/ and once with this checkout's. Both runs must
@@ -136,6 +142,14 @@ belebele_dir="${HAYFIND_RELEASE_BELEBELE_DIR:-}"
 [ -z "$belebele_dir" ] || belebele_dir="$(absolute "$belebele_dir")"
 bench_conditions="${HAYFIND_RELEASE_BENCH_CONDITIONS:-}"
 [ -z "$bench_conditions" ] || bench_conditions="$(absolute "$bench_conditions")"
+# The release scan's command, as words. `read` splits on whitespace and expands nothing.
+no_scan="RELEASE_SCAN must hold the release scan command, which gets the wheel and the release notes: refusing to release"
+[ -n "${RELEASE_SCAN:-}" ] || { echo "RELEASE_SCAN is unset or empty. $no_scan" >&2; exit 1; }
+case "$RELEASE_SCAN" in *$'\n'*) echo "RELEASE_SCAN holds more than one line. $no_scan" >&2; exit 1 ;; esac
+read -ra scan <<< "$RELEASE_SCAN"
+[ ${#scan[@]} -gt 0 ] || { echo "RELEASE_SCAN holds no command. $no_scan" >&2; exit 1; }
+case "${scan[0]}" in */*) scan[0]="$(absolute "${scan[0]}")" ;; esac
+command -v -- "${scan[0]}" > /dev/null || { echo "RELEASE_SCAN's command isn't found: ${scan[0]}. $no_scan" >&2; exit 1; }
 
 # Its own checkout: the one this script is scripts/release.sh of. Each step stops on its own, since a failed
 # command inside `cd "$(...)"` would leave cd an empty folder name, and bash's cd takes that as "stay here".
@@ -172,6 +186,7 @@ REPO_URL = "https://github.com/" + SLUG
 PIN_FILES = ("README.md", "claude-plugin/README.md", "claude-plugin/skills/hayfind/SKILL.md")
 SKILL = "claude-plugin/skills/hayfind/SKILL.md"
 PLUGIN_JSON = "claude-plugin/.claude-plugin/plugin.json"
+SERVER_JSON = "server.json"                              # the MCP Registry's entry
 # A URL ends at whitespace, a bracket or a quote; trailing punctuation and Markdown emphasis (**URL**, _URL_) are
 # not part of it. An ssh or git URL counts as well as https (git+ssh://git@github.com/... installs too).
 URL = re.compile(r"""(?:git\+)?(?:https?|ssh|git)://[^\s<>"'`()\[\]{}]+""")
@@ -261,6 +276,13 @@ def pins(v):
         plugin_version = None
     if plugin_version != v:
         die("%s is not at %s" % (PLUGIN_JSON, v))
+    try:
+        entry = json.loads(at_head(SERVER_JSON) or "")
+        said = [entry["version"]] + [p["version"] for p in entry["packages"]]
+    except (ValueError, KeyError, TypeError):
+        said = []
+    if len(said) < 2 or set(said) != {v}:
+        die("%s is not at %s" % (SERVER_JSON, v))
     allowed = (wheel_url(v), archive_url(v))
     problems = []
     texts = {}
@@ -863,6 +885,9 @@ hub="$(helper account-hub)"
 [ -z "$(git status --porcelain)" ] || { echo "commit everything first" >&2; exit 1; }
 branch="$(git symbolic-ref --short -q HEAD || true)"
 [ "$branch" = main ] || { echo "release from main: this checkout is on ${branch:-a detached HEAD}" >&2; exit 1; }
+# Every release publishes its benchmarks. The tree is clean, so these files are HEAD's.
+"$py" -I -B scripts/bench_history.py check --version "$v"
+"$py" -I -B scripts/bench_history.py render --check
 
 # hayfind is published as RazorII. A fresh clone takes the global git identity, so check the identity the tag
 # will carry before anything is tagged. main's commits reach GitHub before this runs (Gate 4 requires HEAD to be
@@ -912,7 +937,13 @@ HAYFIND_RELEASE_STRICT=1 "$py" -B -m pytest -q -p no:cacheprovider -rs --junitxm
 [ -f "$work/repo.xml" ] || { echo "the repo-level tests didn't run (pytest exit $rc)" >&2; exit 1; }
 helper no-skips "$work/repo.xml" "$rc"
 
-# 6. Gate 2: the real models on this Mac with this wheel, nothing skipped, the network-denied run included. It
+# 6. The release scan, on the two things that become public: the wheel and the notes. After the cheap gates and before
+# the costly ones; `helper unchanged` below holds both to the files it saw.
+rc=0
+"${scan[@]}" "$wheel" "$notes" || rc=$?
+[ "$rc" = 0 ] || { echo "the release scan stopped the release (exit $rc): see what it printed above" >&2; exit 1; }
+
+# 7. Gate 2: the real models on this Mac with this wheel, nothing skipped, the network-denied run included. It
 # and Gate 2b come last before the tag. Its test home is kept for Gate 2b's venv. It lives under /tmp, not in
 # $work: the server's socket sits in it, and a socket's path may be at most 103 bytes, which $work's folder under
 # /var/folders leaves no room for.
@@ -923,7 +954,7 @@ else
   PYTHON="$py" scripts/models-local.sh --wheel "$wheel" --tier small --keep --home "$gate_home"
 fi
 
-# 7. Gate 2b: voyage-4-nano's vectors on Belebele with the last release's code and with this checkout's, on Gate 2's
+# 8. Gate 2b: voyage-4-nano's vectors on Belebele with the last release's code and with this checkout's, on Gate 2's
 # venv, so only hayfind's code differs between the two runs. The tree is clean (step 2), so src/ is HEAD's. The runs
 # compare vectors, not times, so they record no conditions.
 venv_py="$gate_home/.hayfind/venv/bin/python"

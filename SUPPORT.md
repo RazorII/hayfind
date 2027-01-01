@@ -23,13 +23,13 @@ Look through [Known and planned](#known-and-planned) and the open issues first. 
 
 ## What never goes in an issue
 
-Nothing hayfind reads leaves your Mac, and a report shouldn't change that. Never paste:
+What hayfind reads is private, and a report shouldn't change that. Never paste:
 
 - Text from your files, notes, mail or conversations. That includes `hayfind show` output, search results with their titles and snippets, and screenshots of either.
 - Your real search questions. `hayfind history` lists them, and the first line of a search's own output repeats the question.
 - File names, folder names and paths in your home folder. A document's id is a path too: `file:` followed by where the file is.
 - Whole log files, `hayfind status --json`, your profile (`~/.config/hayfind/profile.json` lists your folders), what `hayfind config`, `config history` or a plan prints (they name your folders too), and anything from `~/.hayfind`: the index, the vectors and the search log.
-- Claude conversation transcripts.
+- Claude Code conversation transcripts.
 
 Describe things instead. "A scanned PDF of about 40 pages from 2019", "a Markdown note of about 3,000 words, in German" and "a five-word question about a kitchen appliance" tell us what we need. The issue's title is public too, so keep it as plain.
 
@@ -47,7 +47,7 @@ sw_vers -productVersion
 sysctl -n hw.model machdep.cpu.brand_string
 echo "$(( $(sysctl -n hw.memsize) / 1073741824 )) GB"
 hayfind models show
-uv --version; gitleaks version; pdftotext -v 2>&1 | head -1
+uv --version; betterleaks version; gitleaks version; pdftotext -v 2>&1 | head -1
 ```
 
 Say too:
@@ -142,7 +142,7 @@ print(r.get("mode_used"), r.get("notes"), r.get("timings"), ranks or "not in the
 ' "part of the expected file's name"
 ```
 
-Put `--fast` or `--exact` after `search` to try those modes too. For a Claude conversation, give its session id in place of the file's name.
+Put `--fast` or `--exact` after `search` to try those modes too. For a Claude Code conversation, give its session id in place of the file's name.
 
 Whether it's indexed, and with how much of its text:
 
@@ -176,9 +176,9 @@ On any Mac:
 - **Text not in English.** Search by meaning on it, and tier 1's two embedders compared on the same text: `hayfind profile set-tier small --embedder voyage-4-nano`, or `--embedder f2llm-v2-0.6b` on a Mac with 12 GB or more, then `hayfind setup --models`. Exact search has its own handling for Thai only, so we'd like to hear how it does on other scripts written without spaces between words (Chinese, Japanese, Khmer, Lao, Burmese) and on right-to-left scripts.
 - **Big folders:** 10,000 or 100,000 files, many PDFs, long Markdown or text files (over 100 KB), mail archives (`.eml`), years of Claude Code conversations.
 - **Cloud folders and other disks:** iCloud Drive with Optimize Mac Storage on, Dropbox, Google Drive and OneDrive files that are online only, external drives, network shares, exFAT and case-sensitive volumes, and file names that aren't plain ASCII.
-- **A gitleaks other than 8.30.1,** the version hayfind is tested with (`hayfind doctor` warns about any other). Homebrew installs the newest one. Tell us `gitleaks version`, whether the job log says `secret scan failed`, and the `ls-unsliceable` count on the redactions line (the one case where that line, or just that count, belongs in a report).
+- **A Betterleaks other than 2.0.3,** the version hayfind is tested with (`hayfind doctor` warns about any other). Homebrew installs the newest one. Tell us `betterleaks version`, whether the job log says `secret scan failed`, and the `ls-unsliceable` count on the redactions line (the one case where that line, or just that count, belongs in a report).
 - **Full Disk Access:** whether the grant survives a restart and a macOS update.
-- **Upgrades and uninstalling:** a newer release installed over an older one, or an older one over a newer one, as the README's [Upgrade](README.md#upgrade) says, and anything an uninstall as the README says leaves behind.
+- **Upgrades and uninstalling:** a newer release installed over an older one, as the README's [Upgrade](README.md#upgrade) says, or an older one over a newer one, as [Going back](docs/upgrading.md#going-back) says, and anything an uninstall as the README says leaves behind.
 - **The first `hayfind setup --venv` from an empty Hugging Face cache:** how long the download took, and whether it finished.
 - **The Claude Code plugin,** including with Claude Code's sandbox on.
 - **What macOS shows:** a notice about background items when setup loads the jobs, and whether hayfind's alerts show up as notifications, under which name.
@@ -191,14 +191,14 @@ Five tests need no files of yours at all. The SciFact benchmark ([docs/benchmark
 ## Expected, not a bug
 
 - A search after 10 minutes without one waits while the model loads.
-- The index job waits while the Mac is on battery, in Low Power Mode, hot, short of memory or in your quiet hours. The first build of search by meaning runs when you chose in setup: by default while the Mac is idle and on power. If you chose "at night", that's 01:00 to 06:00 unless you set other hours; `hayfind schedule set night=23:00-07:00 --apply` changes them. `hayfind status` says what it waits for, with the free memory it needs and the free memory there is. Exact searches (`--exact`) work from the start; search by meaning works once the first embed has run, on whatever is embedded so far.
+- The index job waits while the Mac is on battery, in Low Power Mode, hot, short of memory or in your quiet hours. The first build of search by meaning runs when you chose in setup: by default while the Mac is idle and on power. If you chose "at night", that's 01:00 to 06:00 unless you set other hours; `hayfind schedule set night=23:00-07:00 --apply` changes them. `hayfind status` says what it waits for, with the free memory it needs and the free memory there is. Exact searches (`--exact`) work as soon as the first files are collected; search by meaning starts while the index is still being built, on the text that is ready so far.
 - "Now" in setup runs while you use the Mac, so the Mac gets warmer and slower until it's done. It stops on battery, or when the Mac gets hot or short of memory, and goes on at a later run. `hayfind pause 1h` stops it for an hour.
 - A folder in `~/Documents`, `~/Desktop`, `~/Downloads`, iCloud Drive or another volume reads as denied until you grant Full Disk Access, as the [README](README.md#full-disk-access) says.
 - A file that is only a cloud placeholder (in iCloud Drive, Dropbox and the like) isn't downloaded or read: `hayfind status` counts it under `evicted skipped`. While finding files by name is on, a search finds one in iCloud Drive by its name. A folder iCloud hasn't downloaded isn't looked into, so the files in it aren't found at all.
 - A scanned PDF has no text to read, and an encrypted one can't be read: both are found by their name only. Text in images is planned.
-- hayfind reads `.md`, `.markdown`, `.txt`, `.html`, `.htm`, `.docx`, `.doc`, `.rtf`, `.odt`, `.pdf` and `.eml` files. Other types, such as Pages, Numbers and Keynote files, spreadsheets, presentations, photos, videos and source code, aren't read; spreadsheets and presentations are planned. A file that one of your documents mentions is listed with that document. While finding files by name is on, a search also finds these files by their name: up to three at the end of the results. Hidden files and folders aren't read, nor are folders such as `node_modules`, `.git` and `venv`, nor text files over 2 MB.
+- hayfind reads `.md`, `.markdown`, `.txt`, `.html`, `.htm`, `.docx`, `.doc`, `.rtf`, `.rtfd`, `.odt`, `.pages`, `.pdf`, `.xlsx`, `.xlsm`, `.xls`, `.numbers`, `.ods`, `.csv`, `.tsv`, `.pptx`, `.pptm`, `.ppsx`, `.ppt`, `.pps`, `.key`, `.odp`, `.eml`, `.emlx` and `.webarchive` files. Pages, Numbers and Keynote documents saved by iWork '09 or older aren't read, and neither is a `.key` file that isn't Keynote's. Pictures, scans and recordings aren't read yet, nor is source code. hayfind also looks into archives (`.zip`, `.tar`, `.tar.gz`, `.tar.bz2`, `.tar.xz`, `.tgz`, `.tbz`, `.tbz2`, `.txz`, and one file packed as `.gz`, `.bz2` or `.xz`) and into an archive inside one, but no deeper. The files in them that it can read are found like any others, and a link opens the archive. `hayfind config set archives=off --apply` turns that off, and the documents inside archives can't be found any more. Other archives (`.7z`, `.rar`, `.zst`, `.iso`) aren't read, and nothing with a password is. A Pages, Numbers or Keynote document that was saved as a folder isn't read inside an archive. In very large archives and sheets it stops at a limit: `hayfind status --files` names the files it only read in part. A file that one of your documents mentions is listed with that document. While finding files by name is on, a search also finds these files by their name: up to three at the end of the results. Hidden files and folders aren't read, nor are folders such as `node_modules`, `.git` and `venv`, nor text files over 2 MB.
 - `collect held N deletes` means more than 20 of a source's documents, and more than 5% of them, looked gone at once, as after moving or renaming a big folder. Check, then run `hayfind collect --source <the source it names> --allow-deletes` once. What you leave out or remove with a hayfind command isn't held: its plan shows you the number, and so does the command when it writes. What goes because you put a `.hayfind-ignore` file in a folder, or changed the profile by hand, is still held. After a change by hand, that lasts until your next change to the folders with a hayfind command: its plan counts those documents too, and they go with it. An app you switch off isn't deleted at all, only hidden.
-- A search in an app names where a file is, and most files have no link. Only files in iCloud Drive have one, and it opens on an iPhone or iPad, not on the Mac. The Claude iPhone app doesn't open it either: the place beside it says where to look in the Files app.
+- A search in an app names where a file is, and each link says where it opens: on this Mac, or on iPhone or iPad. Only files in iCloud Drive have one for the iPhone. Some files have no link for the Mac: one that is only in iCloud, one of a kind hayfind doesn't know, and a script or a program. Not every app opens a link you click: the place beside it says where to look.
 - A command that leaves a folder out can take a moment while an index run is busy: it stops the run first. Once it's done, no search finds anything from that folder. If the command is interrupted, the next index run finishes the job.
 - Claude Code conversations held in a folder you left out are still found. They're kept in `~/.claude/projects`, not in that folder. To leave those out, leave out their own folder there, or hide all of them with `hayfind apps off chats --apply`.
 - After an upgrade from 0.1.6, an app that was already off isn't found any more. Its entries are hidden, not deleted.
@@ -214,3 +214,5 @@ We know about these already, so they need no new issue unless one behaves differ
 - A folder you index that has gone, such as one on a drive that isn't plugged in, gets two alerts from the index job's third run on: that collect couldn't reach it, and that collect can't list it. Nothing under it is updated or deleted while it's gone. Plug the drive back in. If you moved or renamed the folder, run `hayfind locations move OLD NEW`. Its plan says whether hayfind keeps the folder's documents or reads them again. Your marks, and what you told hayfind to forget, move along either way. If you don't want the folder any more, run `hayfind locations remove PATH --apply`: its documents can't be found any more after that. Planned: one alert per folder.
 - Nothing in hayfind tells you when the Osaurus agent with hayfind's tools runs on a cloud model or on Osaurus's Claude Code runtime, where what it reads leaves the Mac. One click in the chat's model picker can make that change, and picking a model on the phone changes the agent's model too. `hayfind history` still says `via osaurus`. Meanwhile, leave the agent's model as `hayfind mcp connect` set it ([docs/other-apps.md](docs/other-apps.md) step 17). Planned: `hayfind doctor` warns about it where it can read Osaurus's settings.
 - A scanned PDF without a text layer has no words for hayfind to read, so a search by what it says doesn't find it. Meanwhile, give it a text layer with [pdfintake](https://github.com/RazorII/pdfintake) (`pdfintake run`) in a folder you index, and hayfind finds the searchable copy. Planned: hayfind reads scans itself.
+
+This product includes software developed by David Giffin <david@giffin.org>.

@@ -12,6 +12,7 @@ import dataclasses
 import importlib
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -69,7 +70,7 @@ class TestReaderSpec(unittest.TestCase):
         self.assertEqual(R.NAME_RE.pattern, r"[a-z][a-z0-9_]{1,23}\Z")
         self.assertEqual(set(R.ERROR_CODES), {"collision", "bad_spec", "unknown_api", "import_failed"})
         for k in ("rank", "doc_id", "source", "title", "date", "path", "locations", "snippet", "chunk_seq",
-                  "chunk_date", "score_vec", "score_rr", "state", "flags"):
+                  "chunk_date", "score_vec", "score_rr", "state", "flags", "link", "mac_link"):
             self.assertIn(k, R.RESERVED_RESULT_KEYS)
 
     def test_error_code_checked(self):
@@ -376,6 +377,37 @@ class TestDiscover(_TempMixin, unittest.TestCase):
         self.assertEqual(reg.names(), ["alpha", "zeta"])
         self.assertEqual(reg.origin("alpha"), "builtin:%s.alpha" % pkg)
         self.assertEqual(reg.refused, [])
+
+    def test_a_package_can_name_its_reader_modules(self):
+        """Only those are loaded: the rest are helpers, and every search builds the registry."""
+        pkg = self.builtin_pkg({"zeta.py": self.reader_src("zeta"), "alpha.py": self.reader_src("alpha"),
+                                "helper.py": "raise RuntimeError('loaded')\n"})
+        named = importlib.import_module(pkg)
+        named.READER_MODULES = ("zeta", "alpha")
+        reg = R.discover(builtin_package=pkg, entry_points=False)
+        self.assertEqual(reg.names(), ["alpha", "zeta"])
+        named.READER_MODULES = ("alpha",)
+        self.assertEqual(R.discover(builtin_package=pkg, entry_points=False).names(), ["alpha"])
+        del named.READER_MODULES
+        with self.assertRaises(R.RegistryError):
+            R.discover(builtin_package=pkg, entry_points=False)
+
+    def test_hayfinds_own_list_is_complete(self):
+        import pkgutil
+        import hayfind.readers as P
+        holds = [m.name for m in pkgutil.iter_modules(P.__path__)
+                 if R.specs_from_module(importlib.import_module("hayfind.readers." + m.name))]
+        self.assertEqual(sorted(P.READER_MODULES), sorted(holds))
+
+    def test_a_search_loads_no_reader_of_one_kind(self):
+        """Building the registry leaves the readers of single kinds of file alone."""
+        code = ("import sys; sys.path.insert(0, %r)\nfrom hayfind import registry as R\n"
+                "R.discover(entry_points=False)\nprint(sorted(m for m in sys.modules if m.startswith('hayfind.readers.')))"
+                % str(_SRC))
+        out = subprocess.run([sys.executable, "-I", "-B", "-c", code], stdout=subprocess.PIPE, universal_newlines=True,
+                             check=True).stdout
+        for short in ("iwork", "legacy", "sheets", "slides", "mail", "saved", "watch", "start"):
+            self.assertNotIn("'hayfind.readers.%s'" % short, out)
 
     def test_builtin_failure_raises(self):
         pkg = self.builtin_pkg({"bad.py": "raise ImportError('nope')\n"})

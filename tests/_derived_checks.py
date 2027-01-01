@@ -4,8 +4,10 @@ test_s_derived runs on /usr/bin/python3 and test_v_derived on the venv's Python.
 Every tree is test_s_collect's (a temp state home and files root, common's paths patched into it). pdftotext, pdfinfo
 and textutil are fakes written into a temp folder: each prints "<name> version <V>" for -v, logs every call, and
 prints the file it is given (its "PDF" and "Word" files are plain text) as it is, garbled, cut short, or not at all,
-or fails on a file holding a given phrase, as files beside it say ("none" for a version prints none). textutil's version is the system's, so derived.system_version is patched. gitleaks really runs. Every
-fixture is invented.
+or fails on a file holding a given phrase, as files beside it say ("none" for a version prints none). Each reads
+runner.py's known file whatever its mode is, unless `known` says "fail", and doesn't log that call. textutil's version is
+the system's, so derived.system_version is patched. gitleaks really runs. Every fixture is
+invented.
 """
 from __future__ import annotations
 
@@ -23,13 +25,15 @@ from unittest import mock
 
 import test_s_collect as SC                 # noqa: E402  (its temp tree; sets the environment up)
 from test_s_collect import C, L, files_reader  # noqa: E402
+from _reader_process import OPEN as RP_OPEN  # noqa: E402
 from hayfind import derived as D            # noqa: E402
 from hayfind import notify                  # noqa: E402
 from hayfind import replay as RP            # noqa: E402
 from hayfind import searchlog               # noqa: E402
+from hayfind.readers import runner as RUN   # noqa: E402
 
 FAKE_TOOL = '''#!/usr/bin/python3 -IS
-import os, sys
+import os, sys, time
 here = os.path.dirname(os.path.abspath(__file__))
 name = os.path.basename(sys.argv[0])
 def cfg(key, default):
@@ -38,6 +42,15 @@ def cfg(key, default):
             return f.read().strip()
     except OSError:
         return default
+src = sys.argv[-2] if name == "pdftotext" else sys.argv[-1]
+if sys.argv[1:] != ["-v"]:                               # runner.py's known file: whether the program works at all
+    with open(src, "rb") as f:
+        head = f.read(4000)
+    if head == b"{\\\\rtf1\\\\ansi hayfind}" or b"Title(hayfind)" in head:
+        if cfg("known", "well") == "fail":
+            sys.exit(3)
+        sys.stdout.write("Title: hayfind")
+        sys.exit(0)
 with open(os.path.join(here, "calls.log"), "a") as f:
     f.write(name + " " + " ".join(sys.argv[1:]) + "\\n")
 args = sys.argv[1:]
@@ -46,15 +59,16 @@ if args == ["-v"]:
     if version != "none":
         sys.stderr.write("%s version %s\\n" % (name, version))
     sys.exit(0)
+time.sleep(float(cfg("sleep", "0")))
 mode = cfg("mode", "clean")
 if mode == "fail":
     sys.stderr.write("broken\\n")
     sys.exit(3)
-if name == "pdfinfo":
-    sys.exit(0)
-src = args[-2] if name == "pdftotext" else args[-1]
 with open(src, "rb") as f:
     text = f.read().decode("utf-8", "replace")
+if name == "pdfinfo":                                    # a page ends with a break, as in what pdftotext prints
+    sys.stdout.write("Encrypted:       no\\n" if mode == "uncounted" else "Pages:           %d\\n" % text.count("\\f"))
+    sys.exit(0)
 failon = cfg("failon", "")
 if failon and failon in text:
     sys.stderr.write("broken\\n")
@@ -79,6 +93,11 @@ MD_TEXT = {"notes/plan.md": "# Plan\n\nWalk every morning for thirty minutes bef
            "index.md": "# Index\n\nAn invented files root for the producer tests, nothing more in it.\n"}
 
 
+# D.check's word for the kinds no file here is of.
+TABLES = dict.fromkeys(("csv", "emlx", "keynote", "numbers", "old_sheet", "old_slides", "pages", "sheet", "slides",
+                        "webarchive"), "first")
+
+
 class Tools(object):
     """The three fake converters in one temp folder, patched into the files reader."""
 
@@ -88,8 +107,12 @@ class Tools(object):
             p = self.dir / name
             p.write_text(FAKE_TOOL)
             p.chmod(0o755)
+        wall = self.dir / "open-wall"                    # the suite runs in a sandbox, where no other one can start
+        wall.write_text(RP_OPEN)
+        wall.chmod(0o755)
         self.office_version = "27.0 (A1)"
-        self.patches = [mock.patch.object(files_reader, "PDFTOTEXT", str(self.dir / "pdftotext")),
+        self.patches = [mock.patch.object(RUN, "SANDBOX_EXEC", str(wall)),
+                        mock.patch.object(files_reader, "PDFTOTEXT", str(self.dir / "pdftotext")),
                         mock.patch.object(files_reader, "PDFINFO", str(self.dir / "pdfinfo")),
                         mock.patch.object(files_reader, "TEXTUTIL", str(self.dir / "textutil")),
                         mock.patch.object(D, "system_version", lambda *a: self.office_version)]
@@ -432,7 +455,7 @@ class DerivedChecks(object):
             write_world(t)
             t.collect(["file"])
             t.tools.set("pdftotext", "version", "2.0")
-            self.assertEqual(D.check(out=quiet), {"pdf": "moved", "office": "same", "eml": "first"})
+            self.assertEqual(D.check(out=quiet), dict(TABLES, pdf="moved", office="same", eml="first"))
             self.assertEqual(queue("pdf"), sorted("file:" + r for r in PDF_TEXT))
             self.assertEqual(queue("office"), [])
             self.assertEqual(dict(store_rows("SELECT source_kind, producer_key FROM producer_current"))["pdf"],
@@ -441,7 +464,7 @@ class DerivedChecks(object):
                              {D.producer_key(pdf_producer())})
             moved = events("producer-moved")
             self.assertEqual([(e["source_kind"], e["version"], e["queued"]) for e in moved], [("pdf", "2.0", 3)])
-            self.assertEqual(D.check(out=quiet), {"pdf": "same", "office": "same", "eml": "same"})
+            self.assertEqual(D.check(out=quiet), dict.fromkeys(("pdf", "office", "eml") + tuple(TABLES), "same"))
             self.assertEqual(len(events("producer-moved")), 1)
             # textutil comes with the system: a system update moves it, and queues only the Word file
             t.tools.office_version = "27.1 (B2)"
@@ -480,7 +503,7 @@ class DerivedChecks(object):
                 self.assertEqual(files_reader.documents_of(db, "image"), [])
             finally:
                 db.close()
-            self.assertEqual(D.check(out=quiet), {"pdf": "first", "office": "first", "eml": "first"})
+            self.assertEqual(D.check(out=quiet), dict(TABLES, pdf="first", office="first", eml="first"))
             # a first producer moves nothing, but one that names hayfind's rules queues what older rules read
             self.assertEqual(queue(), sorted("file:" + r for r in PDF_TEXT))
             t.tools.set("pdftotext", "version", "2.0")
@@ -507,7 +530,7 @@ class DerivedChecks(object):
             write_world(t)
             t.collect(["file"])
             with mock.patch.object(files_reader, "PDFTOTEXT", "/nonexistent/not-on-path/pdftotext"):
-                self.assertEqual(D.check(out=quiet), {"office": "same", "eml": "first"})
+                self.assertEqual(D.check(out=quiet), dict(TABLES, office="same", eml="first"))
             self.assertEqual(queue(), [])
 
     # ---------------------------------------------------------------- the gate
@@ -742,7 +765,7 @@ class DerivedChecks(object):
             self.assertEqual(t.tools.calls().count("pdftotext -v"), D.VERSION_TRIES)   # read again, then unknown
             self.assertEqual(events("producer-moved"), [])
             self.assertEqual(sorted(doc_producers(t)), ["file:docs/letter.docx"])      # made, but by nobody named
-            self.assertEqual(D.check(out=quiet), {"office": "same", "eml": "first"})   # check reads it the same way
+            self.assertEqual(D.check(out=quiet), dict(TABLES, office="same", eml="first"))   # check reads it the same way
             self.assertEqual(queue(), [])
             t.tools.set("pdftotext", "version", "1.0")
             self.assertEqual(D.check(out=quiet)["pdf"], "same")                        # which rules read them, nobody
@@ -786,6 +809,22 @@ class DerivedChecks(object):
             t.tools.set("pdftotext", "failon", "")                # it converts again at the next run
             self.assertEqual(D.apply(out=quiet), {"done": 1, "changed": 1, "failed": 0, "left": 0})
             self.assertEqual(t.texts(b), ["File: docs/b.pdf\n" + long["docs/b.pdf"].strip()])
+
+    def test_the_full_re_derive_says_when_another_scanner_read_its_texts(self):
+        """What it stores was scanned by today's program. The index's mark names one that read everything stored: with
+        another one it goes, and the next collect reads everything again; the re-derive itself notes nothing."""
+        with world() as t:
+            self.bumped(t, "half", "clean", pdfs={rel: (text + " ") * 4 for rel, text in PDF_TEXT.items()})
+            D.gate(out=quiet)
+            db = C.open_index()
+            C.meta_set(db, "scanned_by", "another 0123456789abcdef")
+            db.commit()
+            db.close()
+            self.assertEqual(D.apply(out=quiet)["done"], 3)
+            db = C.open_index()
+            self.assertIsNone(C.meta_get(db, "scanned_by"))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM scan_again").fetchone(), (0,))
+            db.close()
 
     def test_new_text_without_a_text_layer_never_replaces_indexed_text(self):
         with world() as t:

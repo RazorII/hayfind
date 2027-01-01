@@ -10,18 +10,20 @@ pytest adds around them.
   same everywhere (64 GiB of memory, 40 GiB of it free: ``HAYFIND_FAKE_MEMSIZE_GB``, ``HAYFIND_FAKE_FREE_GB``),
   so a search on a small CI runner takes the same road as on a big Mac. A test of the real memory probes takes
   those two away itself. Every other ``HAYFIND_*`` or ``_HAYFIND_*`` variable (but ``HAYFIND_TEST_OVERLAY``,
-  ``HAYFIND_RELEASE_STRICT``, ``HAYFIND_TEST_OLD_WHEEL`` and ``HAYFIND_TEST_KEEP_HOME``, which choose how the run
-  itself goes) and Hugging Face tokens are removed first. The
-  values from before are kept in ``REAL_ENV`` and put back at the end.
+  ``HAYFIND_RELEASE_STRICT``, ``HAYFIND_TEST_OLD_WHEEL``, ``HAYFIND_TEST_WHEEL_017``,
+  ``HAYFIND_TEST_KEEP_HOME`` and ``_HAYFIND_TEST_SCANNER``,
+  which choose how the run itself goes) and Hugging Face tokens are removed first. The values from before are kept
+  in ``REAL_ENV`` and put back at the end.
 * **The test profile.** ``HAYFIND_PROFILE`` names a profile made from ``fixtures/profile-legacy.template.json``
   (the settings the tests were written against: the tier, the models, every reader on) with its two folders filled
   in, plus an overlay of invented values for the rest: ``fixtures/profile-test-overlay.json``, or the file
   ``HAYFIND_TEST_OVERLAY`` names (a maintainer who keeps other values in a file of their own). The fixture names
   no zone; the overlay does, and a maintainer's file that names none gets the invented overlay's, so no run takes
   the machine's own zone. Written 0600 into the scratch folder. The external programs the collector runs and the
-  overlay doesn't name (``TOOLS``: gitleaks, pdftotext, pdfinfo) are found where the package itself would look
-  (this process's PATH, then common.py's ``TOOL_DIRS``) and written into the profile by their absolute paths, so
-  every child finds the same ones whatever its PATH. One that isn't found stays missing, and the collector then
+  overlay doesn't name (``TOOLS``: Betterleaks, pdftotext, pdfinfo; gitleaks in Betterleaks' place where that isn't
+  there, or with ``_HAYFIND_TEST_SCANNER=gitleaks``) are found where the package itself would look (this process's
+  PATH, then common.py's ``TOOL_DIRS``) and written into the profile by their absolute paths, so every child finds the
+  same ones whatever its PATH. One that isn't found stays missing, and the collector then
   refuses to store text it can't scan: the report's header and its summary say which, and how to install it
   (CONTRIBUTING.md).
 * **No network.** From ``pytest_configure`` on (so while the test files are imported, in ``setUpModule`` and
@@ -78,7 +80,8 @@ LOOPBACK_ONLY = "127.0.0.1,localhost,::1"
 REMOVED_VARS = ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "HF_ENDPOINT", "HUGGINGFACE_HUB_CACHE", "HAYFIND_PROFILE")
 REMOVED_PREFIXES = ("HAYFIND_", "_HAYFIND_")
 KEPT_HAYFIND = ("HAYFIND_TEST_OVERLAY", "HAYFIND_RELEASE_STRICT",     # the caller's choices for the run itself
-                "HAYFIND_TEST_OLD_WHEEL", "HAYFIND_TEST_KEEP_HOME")
+                "HAYFIND_TEST_OLD_WHEEL", "HAYFIND_TEST_WHEEL_017", "HAYFIND_TEST_KEEP_HOME",
+                "_HAYFIND_TEST_SCANNER")
 SUITES = ("stdlib", "venv")
 SUITE_PREFIXES = ("test_s_", "test_v_")
 MARKERS = (
@@ -88,9 +91,13 @@ MARKERS = (
     "models: needs the real models; never run in CI",
 )
 # The programs the collector runs that a test can't stand in for everywhere, and where to get them.
-TOOLS = ("gitleaks", "pdftotext", "pdfinfo")
-GITLEAKS_VERSION = "8.30.1"                    # test_s_foundation pins its finding positions to this version
-INSTALL_HINT = {"gitleaks": "gitleaks %s (its release archive; CONTRIBUTING.md)" % GITLEAKS_VERSION,
+TOOLS = ("betterleaks", "pdftotext", "pdfinfo")
+SCANNER_VAR = "_HAYFIND_TEST_SCANNER"          # betterleaks or gitleaks: the one that looks for secrets in this run
+BETTERLEAKS_VERSION = "2.0.3"                  # the tests pin the finding positions of these two versions
+GITLEAKS_VERSION = "8.30.1"
+SCANNERS = {"betterleaks": BETTERLEAKS_VERSION, "gitleaks": GITLEAKS_VERSION}
+INSTALL_HINT = {"betterleaks": "betterleaks %s (its release archive; CONTRIBUTING.md)" % BETTERLEAKS_VERSION,
+                "gitleaks": "gitleaks %s (its release archive; CONTRIBUTING.md)" % GITLEAKS_VERSION,
                 "pdftotext": "poppler (brew install poppler)", "pdfinfo": "poppler (brew install poppler)"}
 
 
@@ -278,12 +285,32 @@ def make_profile(root: Path, projects: Path, overlay_path: Path) -> Dict[str, An
     return prof
 
 
+def scanner_of(tools: Dict[str, Any], path: Optional[str] = None) -> str:
+    """The program that looks for secrets in this run: the one SCANNER_VAR names, else the one the profile's `tools`
+    name, else Betterleaks, or gitleaks where only that is there; the package picks in the same order."""
+    named = REAL_ENV.get(SCANNER_VAR)
+    if named:
+        if named not in SCANNERS:
+            raise pytest.UsageError("%s is betterleaks or gitleaks, not %r" % (SCANNER_VAR, named))
+        return named
+    for there in (tools.get, lambda n: find_tool(n, path)):
+        for name in SCANNERS:
+            if there(name):
+                return name
+    return TOOLS[0]
+
+
 def fill_tools(prof: Dict[str, Any], path: Optional[str] = None) -> Dict[str, Optional[str]]:
-    """Each of TOOLS the profile doesn't name, by its absolute path where find_tool finds it (written into `prof`);
-    returns {name: path or None} for all of them."""
+    """Each of TOOLS (scanner_of's scanner for the first) the profile doesn't name, by its absolute path where
+    find_tool finds it (written into `prof`, which then names no other scanner); returns {name: path or None} for
+    all of them."""
     tools = prof.setdefault("tools", {})
+    scanner = scanner_of(tools, path)
+    for name in SCANNERS:
+        if name != scanner:
+            tools.pop(name, None)
     out: Dict[str, Optional[str]] = {}
-    for name in TOOLS:
+    for name in (scanner,) + TOOLS[1:]:
         given = tools.get(name)
         if isinstance(given, str) and given:
             out[name] = given if os.path.isfile(given) else None
@@ -360,14 +387,13 @@ def _missing_tools() -> List[str]:
 def pytest_report_header(config: pytest.Config) -> List[str]:
     tools = _SESSION.get("tools") or {}
     parts = []
-    for name in TOOLS:
-        p = tools.get(name)
+    for name, p in tools.items():
         if not p:
             parts.append("%s MISSING" % name)
-        elif name == "gitleaks":
+        elif name in SCANNERS:
             v = _version(p)
-            parts.append("gitleaks %s (%s)%s" % (p, v, "" if v == GITLEAKS_VERSION else
-                                                  ", the tests expect %s" % GITLEAKS_VERSION))
+            parts.append("%s %s (%s)%s" % (name, p, v, "" if v == SCANNERS[name] else
+                                           ", the tests expect %s" % SCANNERS[name]))
         else:
             parts.append("%s %s" % (name, p))
     lines = ["hayfind tests: scratch home %s; %s" % (_SESSION.get("root", "?"), "; ".join(parts))]

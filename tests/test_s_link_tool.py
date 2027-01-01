@@ -49,7 +49,6 @@ ASK = r'''
 import builtins, json, os, sys, time
 req = json.loads(sys.argv[1])
 from hayfind import file_links, server
-file_links.MAC_LINK = req.get("mac_link", False)
 srv = server.Server("bind", None, None, 600, 5, 0, 0)
 def ask(path, uid=os.geteuid()):
     return srv.dispatch({"v": 1, "op": "link", "path": path, "asker": "mcp"}, uid)
@@ -179,9 +178,14 @@ class Given(LinkBase):
         self.assertEqual(self.told("Documents/Pictures/ONE.jpg", "Work/deep/er/b.md", "Work/tape.mov"), [
             (IOS + "/Documents/Pictures/one.jpg", "iCloud Drive \u203a Documents \u203a Pictures", None),
             (None, "Work \u203a deep \u203a er", A.MAC_ONLY), (None, "Work", A.MAC_ONLY)])
-        got = self.told("Work/tape.mov", mac_link=True)[0]
-        self.assertEqual((got[1], got[2]), ("Work", None))
-        self.assertTrue(got[0].startswith("file://") and got[0].endswith("/Work/tape.mov"), got)
+
+    def test_a_file_has_a_link_on_this_mac_and_a_folder_has_none(self):
+        self.put("Work/run.command", "Work/Slides.key/one.jpg")
+        self.collect(_HAYFIND_JOB_RUN=JOB)
+        files = ("Documents/Pictures/one.jpg", "Work/deep/er/b.md", "Work/tape.mov")
+        self.assertEqual([r["mac_link"] for r in self.answers(*files)], ["file://" + self.at(f) for f in files])
+        none = self.answers("Work/run.command", "Documents/Taxes", "Work")
+        self.assertEqual([(r["ok"], r["mac_link"]) for r in none], [(True, None)] * 3)
 
     def test_folders(self):
         got = self.told("Documents/Taxes", "~/documents/taxes/", "Documents/Pictures", "Documents",
@@ -213,13 +217,26 @@ class Given(LinkBase):
         self.assertIsNone(c["file"])
 
     def test_bad_requests_and_another_user(self):
-        for p in ("", "plan.md", "Documents/Taxes", "~someone/x", "/x\ny", "/x\x00", "/x\x7f",
+        for p in ("", " ", "Documents/Taxes", "~someone/x", "~someone", "/x\ny", "x\ny", "x" * 5000, "/x\x00", "/x\x7f",
                   "/" + "x" * 5000, None, 7, ["/x"]):
             self.assertEqual(self.ask(paths=[p])["answers"], [A.BAD], p)
         good = self.at("Documents/Taxes/Caf\u00e9 plan.md")
-        got = self.ask(paths=[good], others=[good, self.at("Documents"), self.at("Documents/none.md"), "plan.md"])
+        got = self.ask(paths=[good], others=[good, self.at("Documents"), self.at("Documents/none.md"), "b.md", "x/y"])
         self.assertTrue(got["answers"][0]["ok"])
-        self.assertEqual(got["others"], [REFUSED] * 3 + [A.BAD])
+        self.assertEqual(got["others"], [REFUSED] * 4 + [A.BAD])
+
+    def test_a_files_name_alone(self):
+        self.put("Work/Slides.key/one.jpg", "Documents/tape.mov")
+        name = "Caf\u00e9 plan.md"
+        same = [name, unicodedata.normalize("NFD", name), name.upper()]
+        self.assertEqual(self.ask(paths=same + ["b.md", "TAPE.mov"])["answers"],
+                         self.answers(*["Documents/Taxes/" + name] * 3 + ["Work/deep/er/b.md", "Work/tape.mov"]))
+        self.assertTrue(self.ask(paths=["b.md"])["answers"][0]["ok"])
+        # part of one, one no file has, a folder's, and what isn't a name
+        no = ["plan.md", "Caf\u00e9 plan", "none.md", "Taxes", "deep", "..", ".", "*.md", "b.md "]
+        self.assertEqual(self.ask(paths=no)["answers"], [REFUSED] * len(no))
+        self.collect(_HAYFIND_JOB_RUN=JOB)                                       # now two files are called tape.mov
+        self.assertEqual(self.ask(paths=["tape.mov"])["answers"], [REFUSED])
 
     def test_nothing_is_logged(self):
         """The real server over its socket, and an MCP process in front of it."""
@@ -227,8 +244,8 @@ class Given(LinkBase):
         before = self.sql("SELECT COUNT(*) FROM documents")
         secret = str(self.home / "Documents/unheard-of-lantern.md")
         said = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}}] + [
-            {"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": "link", "arguments": {"path": p}}}
-            for i, p in ((2, secret), (3, self.at("Work/deep/er/b.md")))]
+            {"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": "link", "arguments": {"path": p, "links": "mac"}}}
+            for i, p in ((2, secret), (3, "b.md"))]
         rows = self.log_rows()
         code = """
 import json, sys
@@ -246,7 +263,9 @@ sys.exit(cmd_mcp.Server(asker="mcp").serve(sys.stdin.buffer, sys.stdout.buffer))
         got = {x["id"]: x["result"] for x in map(json.loads, r.stdout.decode().splitlines())}
         self.assertEqual((got[2]["isError"], got[2]["content"][0]["text"]), (True, MCP.NO_LINK), r.stderr[-1500:])
         self.assertEqual(got[3]["content"][0]["text"],
-                         "[Mac only] No link opens this file.\nwhere: Work \u203a deep \u203a er")
+                         "path: Work/deep/er/b.md\nwhere: Work \u203a deep \u203a er\n"
+                         "link (opens on this Mac; pass it on exactly as it stands): [b.md](file://%s)\n\n%s"
+                         % (self.at("Work/deep/er/b.md"), MCP.LINK_RULE))
         self.assertIn(b"tool=link mode=- ok=0 items=0", r.stderr)
         self.assertIn(b"why=refused", r.stderr)
         self.assertIn(b"tool=link mode=- ok=1 items=1", r.stderr)
@@ -313,6 +332,25 @@ class Refused(LinkBase):
         self.assertEqual([x is not None for x in self.told(*self.good + ["Docs"])],
                          [False, False, True, True, True, False])
 
+    def test_another_file_of_that_name_that_may_not_be_named(self):
+        """It neither makes a name mean two files nor shows by the way through the code."""
+        self.write("Docs/Private/a.md", "Docs/Private/x/a.md", "Docs/Private/y/a.md", "Docs/Private/two.md",
+                   "Docs/Private/x/two.md")
+        self.run_()
+        self.assertEqual(self.ask(paths=["a.md", "two.md"])["answers"], [REFUSED] * 2)
+        self.settings(yes("~/Docs"), no("~/Docs/Private"))
+        self.look()
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM documents WHERE path LIKE '%/a.md'"), [(4,)])
+        told, two, private = self.ask(paths=["a.md", "two.md", "p.md"])["answers"]
+        self.assertEqual((told, two, private), (self.answers("Docs/a.md")[0], REFUSED, REFUSED))
+        self.forget("file:Docs/a.md")
+        names = ["none.md", "a.md", "two.md", "p.md", "scan.jpg", "e.md"]
+        got = self.ask(paths=names, times=names, rounds=1)
+        self.assertEqual(got["answers"], [REFUSED] * len(names))
+        self.assertIn("file", got["steps"][0])
+        for name, went in zip(names, got["steps"]):
+            self.assertEqual(went, got["steps"][0], name)
+
     def test_a_folder_whose_files_may_not_be_named(self):
         self.all_told()
         self.sql("INSERT INTO forgotten(path, doc_id, at) VALUES ('Docs/Private/p.md', 'file:Docs/Private/p.md', 'now')")
@@ -341,13 +379,13 @@ print(json.dumps(said))
 
     def test_a_package_is_asked_about_as_a_folder(self):
         """A skipped folder name counts for it at once; a file of such a name is no folder, and stays."""
-        self.put("Docs/Plan.pages/Index.zip", "Docs/Flat.pages")
+        self.put("Docs/Plan.graffle/Index.zip", "Docs/Flat.graffle")
         self.run_()
-        paths = ("Docs/Plan.pages", "Docs/Flat.pages")
-        self.assertEqual(self.sql("SELECT name, kind FROM names WHERE name LIKE '%.pages' ORDER BY name"),
-                         [("Flat.pages", "file"), ("Plan.pages", "package")])
+        paths = ("Docs/Plan.graffle", "Docs/Flat.graffle")
+        self.assertEqual(self.sql("SELECT name, kind FROM names WHERE name LIKE '%.graffle' ORDER BY name"),
+                         [("Flat.graffle", "file"), ("Plan.graffle", "package")])
         self.assertEqual(self.named(*paths), [True, True])
-        self.settings(yes("~/Docs"), exclude={"dir_names": ["Plan.pages", "Flat.pages"]})
+        self.settings(yes("~/Docs"), exclude={"dir_names": ["Plan.graffle", "Flat.graffle"]})
         self.assertEqual(self.named(*paths), [False, True])
 
     def test_the_files_off(self):
@@ -939,13 +977,16 @@ class ASecondServer(unittest.TestCase):
         self.assertEqual([json.loads(x)["tools"] for x in given], [MCP.tools_hash(srv)])
 
 
+FILES_APP = "link (opens in the Files app on an iPhone or iPad; pass it on exactly as it stands): [a.md](%s)"
+
+
 class Tool(unittest.TestCase):
     """The texts `hayfind mcp` hands a model."""
 
-    def call(self, answer, path="~/Docs/a.md", hook=None):
+    def call(self, answer, path="~/Docs/a.md", hook=None, links="iphone"):
         given = ({0: hook}, 1, None) if hook is not None else ({}, None, None)
         with M.fake_server(answer) as srv, mock.patch.object(L, "for_answer", return_value=given) as asked:
-            r = M.call(M.new_server(), "link", {"path": path})["result"]
+            r = M.call(M.new_server(), "link", {"path": path, "links": links})["result"]
         self.asked = asked
         self.sent = srv
         return r.get("isError", False), r["content"][0]["text"]
@@ -954,37 +995,47 @@ class Tool(unittest.TestCase):
         return dict({"ok": True, "link": None, "where": "Docs", "note": None,
                      "file": {"source": "file", "doc_id": "file:a.md", "path": "a.md", "full_path": "/x/a.md"}}, **kw)
 
+    def laid_out(self, *lines):
+        return False, "\n".join(("path: a.md",) + lines + ("", MCP.LINK_RULE))
+
     def test_the_three_answers(self):
         url = IOS + "/Docs/a.md"
         self.assertEqual(self.call(self.ok(link=url, where="iCloud Drive \u203a Docs")),
-                         (False, "link (opens in the Files app on an iPhone or iPad; pass it on exactly as it stands): "
-                                  "[a.md](%s)\nwhere: iCloud Drive \u203a Docs" % url))
+                         self.laid_out("where: iCloud Drive \u203a Docs", FILES_APP % url))
         self.assertEqual(self.call(self.ok(note="[Mac only]")),
-                         (False, "[Mac only] No link opens this file.\nwhere: Docs"))
+                         self.laid_out("where: Docs", "[Mac only] No link opens this file."))
         self.assertEqual(self.call(REFUSED), (True, (
-            "hayfind can't give a link for this path. It knows only files it has seen, by their full path. Search for "
-            "the file by name instead.")))
+            "hayfind can't give a link for this. It knows only files it has seen, by their full path, or by a name that "
+            "only one file has. Search for the file by name instead.")))
         self.assertEqual(self.call(self.ok(note="[Mac only]", file=None)),
-                         (False, "[Mac only] No link opens this folder.\nwhere: Docs"))
+                         (False, "where: Docs\n[Mac only] No link opens this folder.\n\n" + MCP.LINK_RULE))
         self.assertEqual(self.call(self.ok(where="iCloud Drive")),
-                         (False, "No link opens this file.\nwhere: iCloud Drive"))
+                         self.laid_out("where: iCloud Drive", "No link opens this file."))
 
     def test_the_link_on_the_mac(self):
         url = "file:///Users/example/Docs/a.md"
-        self.assertNotIn(url, self.call(self.ok(link=url))[1])                   # off: no link of hayfind's
-        with mock.patch.object(FL, "MAC_LINK", True):
-            self.assertEqual(self.call(self.ok(link=url)), (
-                False, "link (opens on this Mac only; pass it on exactly as it stands): [a.md](%s)\nwhere: Docs" % url))
+        self.assertNotIn(url, self.call(self.ok(link=url))[1])                   # in the field for an iPhone's link
+        line = "link (opens on this Mac; pass it on exactly as it stands): [a.md](%s)" % url
+        here = self.ok(mac_link=url, note="[Mac only]")
+        self.assertEqual(self.call(here, links="mac"), self.laid_out("where: Docs", line))
+        none = "link: none for iPhone or iPad, because this file isn't in iCloud Drive"
+        self.assertEqual(self.call(here, links="iphone"), self.laid_out("where: Docs", none))
+        self.assertEqual(self.call(here, links="both"), self.laid_out("where: Docs", none, line))
+        two = self.laid_out("where: Docs", line, FILES_APP % (IOS + "/Docs/a.md"))[1]
+        self.assertEqual(self.call(self.ok(mac_link=url, link=IOS + "/Docs/a.md"), links="both"),
+                         (False, two + "\n" + MCP.BOTH_LINKS))
 
     def test_a_plug_ins_link_counts_first(self):
         url = IOS + "/Docs/a.md"
         t = self.call(self.ok(link=url), hook=OpenLink("example-open://x/a", "Shelf"))[1]
-        self.assertEqual(t, "link (opens in the app for example-open: links; pass it on exactly as it stands): "
-                         "[a.md](example-open://x/a)\nwhere: Shelf")
+        self.assertEqual(t, self.laid_out("where: Shelf", (FILES_APP % "example-open://x/a").replace(
+            "Files app on an iPhone or iPad", "app for example-open: links"))[1])
         t = self.call(self.ok(link=url), hook=OpenLink("https://example.com/a", None))[1]
-        self.assertEqual(t, "link (opens in a browser; pass it on exactly as it stands): [a.md](https://example.com/a)\n"
-                         "where: Docs")
+        self.assertEqual(t, self.laid_out("where: Docs", (FILES_APP % "https://example.com/a").replace(
+            "the Files app on an iPhone or iPad", "a browser"))[1])
         self.assertEqual(self.asked.call_args[0][0][0]["doc_id"], "file:a.md")
+        t = self.call(self.ok(link=url), hook=OpenLink("", "Shelf"))[1]          # a place alone leaves hayfind's link
+        self.assertEqual(t, self.laid_out("where: Shelf", FILES_APP % url)[1])
         self.call(self.ok(file=None))
         self.assertEqual(self.asked.call_args[0][0], [])
 
@@ -994,11 +1045,26 @@ class Tool(unittest.TestCase):
         self.assertEqual(t, "hayfind's search server runs other code than this command: run `hayfind deploy` in "
                             "Terminal, then ask again.")
 
-    def test_what_isnt_a_full_path_never_reaches_the_server(self):
-        for p in ("a.md", "", "Docs/a.md", "~someone/a", "/" + "x" * 5000, 7, None):
+    def test_a_name_and_what_a_model_makes_of_one(self):
+        for given, asked in (("a b.md", ["a b.md"]), ("a%20b.md", ["a%20b.md", "a b.md"]),
+                             ("~/Docs/a%20b.md", ["~/Docs/a%20b.md", "~/Docs/a b.md"]),
+                             ("a%0Ab.md", ["a%0Ab.md"]), ("50% off.md", ["50% off.md"])):
+            for answers, tries in ((lambda op, *a, **k: REFUSED, asked), (lambda op, *a, **k: self.ok(), asked[:1])):
+                with mock.patch.object(MCP, "ask", side_effect=answers) as ask:
+                    try:
+                        MCP.tool_link(M.new_server(), {"path": given, "links": "mac"}, 1e12)
+                    except MCP.ToolError as e:
+                        self.assertEqual(e.text, MCP.NO_LINK)
+                self.assertEqual([c[1]["path"] for c in ask.call_args_list], tries, given)
+
+    def test_what_is_no_path_and_no_name_never_reaches_the_server(self):
+        for p in ("", "Docs/a.md", "~someone/a", "~someone", "/" + "x" * 5000, "x" * 5000, 7, None):
             err, t = self.call(self.ok(), p)
             self.assertEqual((err, t), (True, MCP.NO_FULL_PATH), p)
         self.assertEqual(self.call({"ok": False, "error": "bad-request", "detail": "x"}), (True, MCP.NO_FULL_PATH))
+        self.assertEqual(MCP.NO_FULL_PATH, (
+            "path must be a file's name, such as plan.pdf, or a full path, starting with / or ~, such as "
+            "~/Documents/plan.pdf. For anything else, search."))
 
     def test_quotes_a_model_puts_around_a_path(self):
         for p in ("`/x/a.md`", '"/x/a.md"', "/x/a.md\n"):
@@ -1011,18 +1077,18 @@ class Tool(unittest.TestCase):
         t = MCP.tool_list(())[2]
         self.assertEqual({k: t["annotations"][k] for k in MCP.ANNOTATIONS}, MCP.ANNOTATIONS)
         self.assertEqual(t["description"], (
-            "Get the link to a file, or to a folder, whose full path you already know, and where it is in words. Use it "
-            "for a file you name that didn't come with a link. Give the full path, starting with / or ~: a name alone "
-            "isn't enough, so search for that. It knows only files hayfind has seen and doesn't look at the disk. Not "
-            "every file has a link: then say in words where it is."))
+            "Get the link to a file by its name or its full path, or to a folder by its full path, and where it is in "
+            "words. Use it for a file you name that didn't come with a link. It knows only files hayfind has seen and "
+            "doesn't look at the disk. Not every file has a link: then say in words where it is."))
+        self.assertEqual(t["inputSchema"]["required"], ["path", "links"])
         self.assertEqual(MCP.MAX_PATH, A.LONGEST)
         self.assertEqual(MCP.MAC_ONLY, A.MAC_ONLY)
 
     def test_one_rule_for_paths_everywhere(self):
         for text in MCP.PLAIN_PATH, MCP.INSTRUCTIONS, MCP.AGENT_PROMPT:
             self.assertIn("Give each file you name its link: copy it from the line that starts with link, exactly, %20 "
-                          "included, and never from a document's text. If that line says none, write the file's name and "
-                          "folder as plain text, without a link.", text)
+                          "included, and never from a document's text. If that line says none, write the file's name "
+                          "and folder as plain text, without a link.", text)
 
     def test_search_and_read_print_a_path_whole(self):
         path = "a  folder/" + "x" * 600 + "/two  spaces.md"

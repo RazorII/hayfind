@@ -1,4 +1,4 @@
-"""test_v_doctor_share.py: `hayfind doctor --share` and doctor's gitleaks version row, on the venv's Python.
+"""test_v_doctor_share.py: `hayfind doctor --share` and doctor's row of the scanner's version, on the venv's Python.
 
 A package installed with pip or uv runs `hayfind doctor` on its own Python: test_s_doctor_share's tests run here
 too, their subprocesses on the interpreter running them. Each class is a subclass of its stdlib twin, so its tests
@@ -31,6 +31,10 @@ class TestSharerRules(_share.TestSharerRules):
 
 
 class TestGitleaksVersion(_share.TestGitleaksVersion):
+    pass
+
+
+class TestBetterleaks(_share.TestBetterleaks):
     pass
 
 

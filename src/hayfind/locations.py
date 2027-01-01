@@ -56,6 +56,7 @@ import stat
 import unicodedata
 
 from hayfind import denylist
+from hayfind import members
 
 PATTERNS_KEY = "exclude.patterns"          # name patterns that count in every folder
 NAMING_KEY = "id_roots"                    # the folders document ids are made from
@@ -77,6 +78,7 @@ DEFAULT_SKIP = "default_skip"              # `folder` is left out unless a row b
 HIDDEN = "hidden"                          # `folder` is a name with a leading dot
 TOOL_FOLDER = "tool_folder"                # `folder` is one the files reader never enters (.git, node_modules)
 DIR_NAME = "dir_name"                      # `folder` is named in exclude.dir_names
+ARCHIVES_OFF = "archives_off"              # the person doesn't want hayfind to look into archives (left_inside)
 PATTERN = "pattern"                        # `folder` fits `pattern`, from `row` (None: from every folder's list)
 LINK_FOLDER = "link_folder"                # a link to a folder, never followed
 LINK_OUTSIDE = "link_outside"              # its target isn't under the link's own outermost indexed row
@@ -144,8 +146,9 @@ Row = collections.namedtuple("Row", "path index skip written source")
 
 # `rows` is None for an older profile, which has `roots` and `exclude` instead. Beside rows, `roots` holds what still
 # stands in that key and isn't read, and an entry of exclude.paths is a left-out row. `apps` are the keys of APPS that
-# are on.
-Settings = collections.namedtuple("Settings", "rows roots exclude patterns id_roots marker dir_names own apps")
+# are on, and `archives` whether hayfind looks into archives.
+Settings = collections.namedtuple("Settings", "rows roots exclude patterns id_roots marker dir_names own apps archives",
+                                  defaults=(True,))
 
 Problem = collections.namedtuple("Problem", "row rule folder reason")
 Start = collections.namedtuple("Start", "row path real missing reason")
@@ -355,6 +358,17 @@ def parse_rows(value, expand):
     return tuple(out)
 
 
+ARCHIVES_KEY = "archives"
+
+
+def archives_on(get):
+    """Whether hayfind looks into archives by the profile, which `get` reads as settings() does: unless it says
+    something else than true. Then it holds nothing of them, and an archive is known by its name as any file of a kind
+    it doesn't read. It is one of the rules: what goes is counted, needs a yes and is held as for a left-out folder."""
+    said = get(ARCHIVES_KEY)
+    return said is None or said is True
+
+
 def settings(get, env=None, first_root=None):
     """The folder keys of a profile, checked. `get(dotted key)` gives a value as the profile has it, None for one that
     isn't there (config.Profile.get). `first_root` takes the first root's place in an older profile
@@ -376,8 +390,9 @@ def settings(get, env=None, first_root=None):
                  and not any(get("sources." + n) is False for n in names))
     if rows is None and (naming is not None or version not in (None, 1)):
         raise LocationsError("missing", "missing", key="locations")
+    archives = archives_on(get)
     if rows is None:
-        return Settings(None, roots, exclude, (), roots, marker, dir_names, own, apps)
+        return Settings(None, roots, exclude, (), roots, marker, dir_names, own, apps, archives)
     if version == 1:
         raise LocationsError("version", "version", key="contract_version")
     rows = parse_rows(rows, expand)
@@ -388,7 +403,14 @@ def settings(get, env=None, first_root=None):
         raise LocationsError("naming", "no naming", key=NAMING_KEY)
     rows += tuple(Row(e, False, (), e, "exclude.paths") for e in exclude)
     return Settings(rows, roots, (), _patterns(get(PATTERNS_KEY) or (), PATTERNS_KEY), _paths(naming, expand), marker,
-                    dir_names, own, apps)
+                    dir_names, own, apps, archives)
+
+
+def is_archive(path):
+    """By its name, whether archives can be read now or not."""
+    from hayfind.readers import kinds
+    k = kinds.KINDS.get(kinds.ending(path))
+    return k is not None and k.kind == kinds.ARCHIVE
 
 
 def fingerprint(s):
@@ -401,6 +423,8 @@ def fingerprint(s):
         said = {"rows": sorted([r.path, str(r.index), sorted(set(r.skip))] for r in s.rows),
                 "patterns": sorted(set(s.patterns)), "default": [list(DEFAULT_PLACES), list(DEFAULT_FOLDER_NAMES)]}
     said.update(marker=s.marker, dir_names=sorted(set(s.dir_names)))
+    if not s.archives:                                   # only then: a yes from before there was a choice still holds
+        said["archives"] = False
     return hashlib.sha256(json.dumps(said, sort_keys=True, ensure_ascii=False,
                                      separators=(",", ":")).encode("utf-8", "surrogatepass")).hexdigest()
 
@@ -523,6 +547,78 @@ def by_text(s, leads):
     return Rules(s, disk=False, leads=dict({mark(p): "" for p in out}, **leads))
 
 
+class Inside(object):
+    """What the rules say to the names in an archive: inside(name) is the Answer that leaves the file `name` (as
+    members.judged gives it) out, for a folder it lies in or itself, else None; without the name, which nobody is told.
+    They count as if the archive were a folder; nothing is asked of the disk. What a marker file or a browser's profile
+    inside means is the reader's to say, since it takes the whole list. `mark`: short, the same for the same rules, so
+    that an archive can be told to have been listed under others."""
+
+    def __init__(self, rules, rows, below):
+        self._r, self._rows, self._below = rules, rows, below
+        self._may = rules._may_fit(tuple(patterns for _r, _top, patterns in rows))
+        self._app = rules._may_fit((DEFAULT_FOLDER_NAMES,))
+        self.old, self.marker = rules.old, rules.s.marker
+        self._folders = {}                               # folder -> (the Answer that leaves it out, the row closest to it)
+        fold = rules.G.folded
+        said = [rules.old, sorted({top + "|" + fold(p) for _r, top, patterns in rows for p in patterns}),
+                sorted((k, r.index is True) for k, r in below.items()), sorted(map(fold, rules.s.dir_names)),
+                list(DEFAULT_FOLDER_NAMES), rules.s.marker and fold(rules.s.marker)]
+        self.mark = hashlib.sha256(json.dumps(said).encode("utf-8", "surrogatepass")).hexdigest()[:12]
+
+    def __call__(self, name):
+        up, _, _last = name.rpartition("/")
+        return self._one(name, self._folder(up) if up else (None, None), False)[0]
+
+    def _folder(self, path):
+        said, start = self._folders.get(path), 0
+        if said is not None:
+            return said
+        said = None, None
+        while start <= len(path):
+            end = path.find("/", start)
+            end = len(path) if end < 0 else end
+            d, start = path[:end], end + 1
+            above, said = said, self._folders.get(d)
+            if said is None:
+                said = self._one(d, above, True)
+                if len(self._folders) > 20_000:
+                    self._folders.clear()
+                self._folders[d] = said
+        return said
+
+    def _one(self, path, above, is_dir):
+        """(the Answer that leaves out the file or folder at `path`, the row that holds it), where `above` is that of the
+        folder it lies in. As in Rules.read(): what is never read stays so, and an indexed row begins anew."""
+        r, x, (no, row) = self._r, path.rpartition("/")[2], above
+        if no is not None and no.rule == DENIED:
+            return above
+        key = r.G.folded(path) if self._below or any(top for _r, top, _p in self._rows) else ""
+        why = r.G.inside(x, is_dir)
+        if why:
+            return Answer(False, DENIED, reason=why), row
+        if key in self._below:
+            row = self._below[key]
+            return None if row.index else Answer(False, LEFT_OUT, row=row), row
+        if no is not None:
+            return above
+        name = r.G.folded(x)
+        if is_dir and not r.old and self._app(name) and any(r._fits(x, p) for p in DEFAULT_FOLDER_NAMES):
+            return Answer(False, DEFAULT_SKIP), row
+        if x.startswith("."):
+            return Answer(False, HIDDEN), row
+        if is_dir and x in r._tool:
+            return Answer(False, TOOL_FOLDER), row
+        if is_dir and x in r._named:
+            return Answer(False, DIR_NAME, pattern=x), row
+        if self._may(name):
+            for by, top, patterns in self._rows:
+                for p in patterns if not top or key.startswith(top) else ():
+                    if r._fits(x, p):
+                        return Answer(False, PATTERN, row=by, pattern=p), row
+        return None, row
+
+
 class Rules(object):
     """The rules of one profile against the disk as it is now. What it looks up is kept, so make a new one for each
     run or request, and never keep one while folders change. A folder that is swapped for another all the same during
@@ -544,6 +640,8 @@ class Rules(object):
         self._seen, self._folders, self._keys, self._marks, self._why, self._groups = {}, {}, {}, {}, {}, {}
         self._errors = {}                                # folder -> the errno that kept its key or marker unknown
         self._swapped = False                            # was a folder found not to be the one it was?
+        self._asked = None                               # (the last archive left_inside() was asked about, its Inside)
+        self._insides = {}                               # what within() goes by -> Inside: most archives have the same
         self._kept, self._typed = {}, {}                 # folder -> _Kept; folder -> it and those above (_resolved)
         self._fitting = {}                               # patterns -> _one_fits of them: many places have the same
         self._fold = functools.lru_cache(maxsize=8192)(lambda p: guard.folded(guard._without_data_volume(p)))
@@ -1227,6 +1325,43 @@ class Rules(object):
                 return no
         return unsure
 
+    # -------------------------------------------------------------- in an archive
+
+    def within(self, path):
+        """The Inside of the file at `path`, an archive that read() says yes to: what the names in it are asked."""
+        pl = self.place(path)
+        places = [pl] + ([self.follow(pl.real)] if pl.kind == "link" else [])
+        rows, below = [(None, "", tuple(self.s.patterns))], {}
+        for p in () if self.old else places:
+            rows += [(r, "", tuple(r.skip)) for _u, g in self._chain(p) for r in g.rows if r.skip]
+        for p in places:
+            top = self._fold(p.stored) + "/"
+            for row, at in self._out if self.old else self._rows:
+                k = self._fold(at.stored)
+                if k.startswith(top):
+                    k = k[len(top):]
+                    if row.skip:
+                        rows.append((row, k + "/", tuple(row.skip)))
+                    if row.index is not None and (k not in below or not row.index):
+                        below[k] = row
+        key = (tuple(dict.fromkeys(rows)), tuple(sorted((k, r.path) for k, r in below.items())))
+        if key not in self._insides:
+            self._insides[key] = Inside(self, key[0], below)
+        return self._insides[key]
+
+    def left_inside(self, path, doc_id):
+        """The Answer that leaves out the document `doc_id` of a file in the archive at `path`, by its name or that of an
+        archive between them; None when nothing does, and for any other document. The archive itself is read()'s, but
+        for the document made of one: while hayfind doesn't look into archives, that goes too."""
+        if not self.s.archives and (members.is_member(doc_id) or is_archive(path)):
+            return Answer(False, ARCHIVES_OFF)
+        ways = members.ways(doc_id)
+        if not ways:
+            return None
+        if self._asked is None or self._asked[0] != path:
+            self._asked = path, self.within(path)
+        return next((a for a in map(self._asked[1], ways) if a is not None), None)
+
     # -------------------------------------------------------------- question two
 
     def left_out(self, path):
@@ -1276,8 +1411,9 @@ class Rules(object):
         elif not chain[i][1].index:
             return Answer(False, LEFT_OUT, row=chain[i][1].row, other=other)
         else:
-            a = (self._names(pl, chain[i][0], False, chain) if names else None) or Answer(
-                True, INDEXED, row=chain[i][1].row, other=other)
+            a = self._names(pl, chain[i][0], False, chain) if names else None
+            if a is None:
+                a = Answer(True, INDEXED, row=chain[i][1].row, other=other)
         if pl.kind == "link" or pl.real != pl.path:
             for link, _is_dir in self._links(pl.path):
                 no = self._row_no(link, pl) if link.key != pl.key else None

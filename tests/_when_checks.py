@@ -350,6 +350,46 @@ class WhenChecks(object):
             store.mutate(lambda d: dict(d, schedule=dict(d["schedule"], big="night")), "a test")
         self.assertEqual(str(e.exception), W.LENGTH)
 
+    def test_files_left_to_read_are_no_index_that_is_up_to_date(self):
+        self.coverage(9, 0, completed="2026-12-23T10:00:00+01:00")
+        with self.person(NIGHT, HAYFIND_FAKE_IDLE=1):
+            self.assertIsNone(W.build_now())
+            for left, says in ({"n": 4, "of": "", "docs": 1, "run": 1}, W.SOON), (
+                    {"n": 0, "of": "", "docs": 1, "run": 1}, W.UP_TO_DATE):
+                with mock.patch.object(SC, "files_left", lambda _eff: left):
+                    self.assertEqual(W.now(W.look())["text"], says)
+
+    def test_after_an_upgrade_the_next_run_is_named_until_one_has_started(self):
+        """Nothing is known to wait then, but what this version reads that the older one didn't isn't known either."""
+        self.coverage(9, 0, completed="2026-12-23T10:00:00+01:00")
+        db = sqlite3.connect(str(self.state / "index.db"))
+        self.addCleanup(db.close)
+        db.execute("CREATE TABLE IF NOT EXISTS runs(run_id TEXT PRIMARY KEY, kind TEXT NOT NULL, started TEXT NOT NULL,"
+                   " ended TEXT, ok INTEGER, stats TEXT)")
+        since = datetime(2026, 12, 23, 11, 0, 0, tzinfo=timezone.utc).timestamp() + 0.7
+        folder = self.state / "state"
+        folder.mkdir(exist_ok=True)
+
+        def says(**kept):
+            (folder / "whats-new.json").write_text(json.dumps(dict(
+                {"shown": "0.1.7", "before": "0.1.7", "version": "0.2.0", "since": since, "told": None}, **kept)))
+            return self.now()
+
+        def run(n, kind, started):
+            db.execute("INSERT INTO runs(run_id, kind, started, ok) VALUES (?,?,?,1)", (n, kind, started))
+            db.commit()
+
+        self.assertEqual(self.now(), W.UP_TO_DATE)                           # nothing kept: no upgrade
+        run("a", "collect", "2026-12-23T11:59:59+01:00")
+        run("b", "collect-folder", "2026-12-23T12:05:00+01:00")
+        self.assertEqual(says(), W.SOON)
+        self.assertEqual(says(shown="0.2.0"), W.SOON)                        # seeing the news starts no run
+        self.assertEqual(says(before="0.2.0", shown="0.2.0"), W.UP_TO_DATE)  # a Mac first set up with it
+        run("c", "collect", "2026-12-23T12:00:00+01:00")                     # the same second
+        self.assertEqual(says(), W.UP_TO_DATE)
+        (folder / "whats-new.json").write_text("{")
+        self.assertEqual(self.now(), W.UP_TO_DATE)
+
     def test_a_build_asked_for_ends_with_another_time_for_big_jobs(self):
         self.coverage(3, 6, completed=None)
         with self.person(NIGHT, HAYFIND_FAKE_IDLE=1):
@@ -499,8 +539,9 @@ class WhenChecks(object):
 
     def test_ctrl_c_takes_the_request_back(self):
         self.coverage(9, 0, completed="x")
-        with self.person(), mock.patch.object(SC, "start_run", side_effect=KeyboardInterrupt):
-            self.assertEqual(self.call(SC.cmd_run_now, path=None)[0], 130)
+        with self.person(), mock.patch.object(SC, "start_run", side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            self.call(SC.cmd_run_now, path=None)
         self.assertFalse((self.state / "run" / W.RUN_NOW).exists())
 
     def test_a_request_whose_asker_is_gone_counts_for_nothing(self):

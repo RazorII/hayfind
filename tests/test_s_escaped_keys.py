@@ -36,7 +36,9 @@ require_temp_home("test_s_escaped_keys")
 from hayfind import common as C            # noqa: E402
 from hayfind import redact as X            # noqa: E402
 
-REAL = X.GITLEAKS                          # what the package runs, resolved before any test patches it
+import _scanners as SC                     # noqa: E402
+
+REAL = SC.SCANNER.path                     # what the package runs, resolved before any test patches it
 HAVE_GITLEAKS = os.path.isabs(REAL) and os.path.isfile(REAL) and os.access(REAL, os.X_OK)
 ALNUM = string.ascii_letters.replace("l", "").replace("L", "") + string.digits      # never "false" or "null"
 B = "\\"
@@ -223,12 +225,12 @@ class TestKeys(Scans):
     def test_what_isnt_read_or_not_clean_is_withheld(self):
         k = "ghp" + "_" + rnd(36)
         texts = ["a" + B + "_b", "nothing", "x" + B + "_y " + k]
-        real = X._gitleaks
+        real = X._run_scanner
 
         def lost(work, d, canary=None, timeout=None):    # the canary of every text without its escapes is missing
             found = real(work, d, canary, timeout)
             return {i: [f for f in fs if i < 3 or i == max(found)] for i, fs in found.items()}
-        with mock.patch.object(X, "_gitleaks", lost):
+        with mock.patch.object(X, "_run_scanner", lost):
             got = self.scan(texts)
         self.assertEqual([g[0] for g in got], [None, "nothing", None])
         self.assertIn(X.UNSCANNED, got[0][2])

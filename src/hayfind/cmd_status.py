@@ -4,11 +4,13 @@ stdlib only; runs on /usr/bin/python3 3.9.
 """
 from __future__ import annotations
 
+import contextlib
 import json
+import sqlite3
 from pathlib import Path
 
 from hayfind import common as C
-from hayfind.cli import EXIT_OK
+from hayfind.cli import EXIT_OK, json_text, term_text
 from hayfind import cmd_search
 
 def _selection():
@@ -129,7 +131,7 @@ def gather_status(scan=True, server=True):
     if C.P.index_db.exists():
         db = C.open_index(readonly=True)
         try:
-            from hayfind import schema
+            from hayfind import members, schema
             version = schema.version(db)
             per = {}
             for src, state, n in db.execute("SELECT source, state, COUNT(*) FROM documents GROUP BY source, state"):
@@ -137,6 +139,12 @@ def gather_status(scan=True, server=True):
             st["index"] = {"documents": per, "chunks": db.execute("SELECT COUNT(*) FROM chunks").fetchone()[0],
                            "index_gen": C.meta_get(db, "index_gen"), "size_mb": round(C.P.index_db.stat().st_size / 1e6, 1)}
             st["index"]["not_installed"] = _not_installed(set(per) | set(_recorded(db)))
+            with contextlib.suppress(sqlite3.Error):     # an index no run has opened yet has no such table
+                inside = members.counted(db)[1]
+                if inside:
+                    st["index"]["in_archives"] = inside
+                    st["index"]["files"] = dict(db.execute("SELECT state, COUNT(*) FROM documents WHERE source='file' "
+                                                           "AND instr(doc_id, '//')=0 GROUP BY state"))
             hidden = _hidden_pages(db)
             if hidden:
                 st["index"]["hidden_pages"] = hidden
@@ -223,6 +231,7 @@ def gather_status(scan=True, server=True):
     if server:
         st["schedule"] = _schedule()
         _gather_folders(st, scan)
+        _gather_files(st, scan)
         from hayfind import client
         st["server"]["launchd"] = client.agent_info() if client.is_real_home() else None
         st["server"]["direct_socket"] = C.P.sock_direct.exists()
@@ -233,19 +242,10 @@ def gather_status(scan=True, server=True):
                 st["server"]["direct"] = {"ok": False, "error": str(e)}
     st["gpu"] = cmd_search.gpu_holder()
     if C.P.log_db.exists():
-        from hayfind import searchlog
-        db = searchlog.open_log(readonly=True)
         try:
-            n = db.execute("SELECT COUNT(*) FROM searches").fetchone()[0]
-            marked = db.execute("SELECT COUNT(DISTINCT search_id) FROM outcomes WHERE inferred=0").fetchone()[0]
-            inferred = db.execute("SELECT COUNT(*) FROM outcomes WHERE inferred=1").fetchone()[0]
-            found = len(searchlog.found_searches(modes=("full", "fast", "exact"), db=db))
-            pending = db.execute("SELECT COUNT(*) FROM searches s WHERE NOT EXISTS (SELECT 1 FROM outcomes o "
-                                 "WHERE o.search_id=s.search_id)").fetchone()[0]
-            st["log"] = {"searches": n, "marked": marked, "found": found, "pending": pending, "inferred_rewords": inferred,
-                         "by_initiator": dict(db.execute("SELECT initiator, COUNT(*) FROM searches GROUP BY initiator"))}
-        finally:
-            db.close()
+            st["log"] = _gather_log()
+        except (sqlite3.Error, RuntimeError, OSError) as e:      # damaged, busy, or a newer version's
+            st.setdefault("warnings", []).append(LOG_UNREAD % e)
     if st["index"] and st["index"].get("needs_migrate"):
         st.setdefault("warnings", []).append("the index is schema version %s and this code writes version %s: run "
                                              "`hayfind migrate` before the next collect"
@@ -260,6 +260,26 @@ def gather_status(scan=True, server=True):
         st.setdefault("warnings", []).append(w)
     _gather_hooks(st, scan)
     return st
+
+
+LOG_UNREAD = "the search log can't be read (%s), so its counts are missing here"
+
+
+def _gather_log():
+    """The search log's counts, for status."""
+    from hayfind import searchlog
+    db = searchlog.open_log(readonly=True)
+    try:
+        n = db.execute("SELECT COUNT(*) FROM searches").fetchone()[0]
+        marked = db.execute("SELECT COUNT(DISTINCT search_id) FROM outcomes WHERE inferred=0").fetchone()[0]
+        inferred = db.execute("SELECT COUNT(*) FROM outcomes WHERE inferred=1").fetchone()[0]
+        found = len(searchlog.found_searches(modes=("full", "fast", "exact"), db=db))
+        pending = db.execute("SELECT COUNT(*) FROM searches s WHERE NOT EXISTS (SELECT 1 FROM outcomes o "
+                             "WHERE o.search_id=s.search_id)").fetchone()[0]
+        return {"searches": n, "marked": marked, "found": found, "pending": pending, "inferred_rewords": inferred,
+                "by_initiator": dict(db.execute("SELECT initiator, COUNT(*) FROM searches GROUP BY initiator"))}
+    finally:
+        db.close()
 
 
 def _gather_progress(st, cov):
@@ -304,6 +324,26 @@ def _gather_folders(st, scan):
         st["scan_left"] = left
 
 
+def _gather_files(st, scan):
+    """files: how many files of each kind are searchable, and what became of the others (file_counts.gather);
+    unwalled: the programs that read files without the wall, when there are any. It goes
+    through every file in the index, so not with --no-scan."""
+    from hayfind import file_counts
+    if not scan or not st["index"]:
+        return
+    try:
+        db = C.open_index(readonly=True)
+        try:
+            st["files"] = file_counts.gather(db)
+            bare = file_counts.unwalled(db)
+            if bare:
+                st["unwalled"] = bare
+        finally:
+            db.close()
+    except Exception:                                # noqa: BLE001 — status still answers without it
+        return
+
+
 def _status_hooks():
     """(the status hooks the profile's plug-in folders declare, problems): hooks.collect("status", …)."""
     from hayfind import hooks
@@ -318,7 +358,7 @@ def _status_hooks():
 # The keys status sets only when there is something to say, two of them after the hooks have run: never a hook's, even
 # while st doesn't hold them yet.
 HOOK_RESERVED = ("warnings", "hook_problems", "no_answer", "left_out_gone", "to_be_removed", "held_back",
-                 "clean_up_due", "scan_left", "by_meaning")
+                 "clean_up_due", "scan_left", "by_meaning", "files", "unwalled")
 
 
 def _gather_hooks(st, scan):
@@ -450,15 +490,24 @@ def render_status(st):
         for src in _listing(ix):
             states = ix["documents"].get(src, {})
             if states:
-                out.append("  %-9s %s%s" % (src, " · ".join("%s %d" % (k, v) for k, v in sorted(states.items())),
+                told = ix.get("files") or states if src == "file" else states
+                out.append("  %-9s %s%s" % (src, " · ".join("%s %d" % (k, v) for k, v in sorted(told.items())),
                                             O.off_words(src, sum(states.values())) if src in rd_off else
                                             "   (reader not installed: still searchable)" if src in gone else
                                             HIDDEN_PAGES % ix["hidden_pages"]
-                                            if src == "page" and ix.get("hidden_pages") else ""))
+                                            if src == "page" and ix.get("hidden_pages") else
+                                            "   (with %s)" % O.in_archives(ix["in_archives"])
+                                            if src == "file" and ix.get("in_archives") else ""))
             elif src in gone:
                 out.append("  %-9s none left   (reader not installed)" % src)
             elif src in rd_off:
                 out.append("  %-9s%s" % (src, O.off_words(src, 0)))
+    if st.get("files"):
+        from hayfind import file_counts
+        out += file_counts.lines(st["files"])
+    if st.get("unwalled"):
+        from hayfind import file_counts
+        out += file_counts.unwalled_lines(st["unwalled"])
     if st.get("held_back"):                          # what the next run of the index job doesn't take either
         out += O.held_words(st["held_back"])
     elif st.get("to_be_removed"):
@@ -544,7 +593,27 @@ def render_status(st):
     return "\n".join(out)
 
 
+def _file_names(a):
+    """`status --files`: the names of the files that aren't searchable whole. No other command or answer has them."""
+    from hayfind import file_counts
+    from hayfind import overview as O
+    if not C.P.index_db.exists():
+        found = {}
+    else:
+        db = C.open_index(readonly=True)
+        try:
+            found = file_counts.names(db)
+        finally:
+            db.close()
+    # term_text turns what json_text leaves, the characters that turn a line around, into escapes JSON reads back
+    print(term_text(json_text(json.dumps(found, ensure_ascii=False, indent=1))) if a.json else
+          "\n".join(file_counts.name_lines(found, O.held_words(O.held_back()))))
+    return EXIT_OK
+
+
 def cmd_status(a):
+    if a.files:
+        return _file_names(a)
     st = gather_status(scan=not a.no_scan)
     print(json.dumps(st, ensure_ascii=False, indent=1, default=str) if a.json else render_status(st))
     return EXIT_OK
@@ -555,5 +624,6 @@ def cmd_status(a):
 def register(sub):
     s = sub.add_parser("status")
     s.add_argument("--json", action="store_true")
+    s.add_argument("--files", action="store_true", help="the names of the files that aren't searchable whole, and why")
     s.add_argument("--no-scan", action="store_true", help="skip the plug-ins' slow status checks (their status hooks get scan=false)")
     return {"status": cmd_status}

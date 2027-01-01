@@ -250,9 +250,37 @@ class TestTheModelsStep(unittest.TestCase):
         rc, c, out = w.doctor(HF_HOME=hf, STUB_LOADED="1")
         for kind in labels.KINDS:
             self.assertEqual(c["job." + kind]["level"], "ok", c["job." + kind])
-        rc, c, out = w.doctor(STUB_LOADED="1")                  # a caller without HF_HOME: the jobs differ
+        rc, c, out = w.doctor(STUB_LOADED="1")                  # a caller without either variable: nothing to say
+        self.assertEqual(c["job.index"]["level"], "ok", c["job.index"])
+        other = os.path.join(w.root, "other")
+        rc, c, out = w.doctor(STUB_LOADED="1", HF_HOME=other)
         self.assertEqual(c["job.index"]["level"], "warn", c["job.index"])
         self.assertIn("its HF_HOME isn't this one's", c["job.index"]["message"])
+
+    def test_a_shell_that_names_no_model_folder_keeps_the_jobs_one(self):
+        w = HubDoctor(self)
+        hf, line = os.path.join(w.root, "hf-home"), "model folder %s: kept as it was set up before"
+        has = lambda: {(j["EnvironmentVariables"].get("HF_HOME"), j["EnvironmentVariables"].get("HF_HUB_CACHE"))
+                       for j in w.plists().values()}
+        r = w.setup("--models", "--load", "all", HAYFIND_FAKE_MEMSIZE_GB="16", HF_HOME=hf)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("kept as it was set up before", r.stdout)
+        for args in (("--plan",), ("--no-deploy", "--load", "server"), ("--no-deploy", "--models", "--load", "all")):
+            with self.subTest(args=args):
+                r = w.setup(*args)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn(line % os.path.join(hf, "hub"), r.stdout)
+                self.assertEqual(has(), {(hf, None)})
+        self.assertFalse(os.path.exists(os.path.join(w.home, ".cache")), "the models are looked for there, too")
+        hub = os.path.join(w.root, "hub")
+        r = w.setup("--no-deploy", "--load", "all", HF_HUB_CACHE=hub)            # a shell that names one decides
+        self.assertNotIn("kept as it was set up before", r.stdout)
+        self.assertEqual(has(), {(None, hub)})
+        state = os.path.join(w.root, "another")                                   # the jobs of another state folder
+        r = w.setup("--no-deploy", HAYFIND_HOME=state)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        for job in w.plists(state).values():
+            self.assertNotIn("HF_HUB_CACHE", job["EnvironmentVariables"])
 
     def test_hf_hub_cache_wins_and_goes_into_the_jobs(self):
         w = self.w

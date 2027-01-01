@@ -856,7 +856,7 @@ made.Made.undo = undo
 
 
 class TestTheEnd(Base):
-    """The last sentence is true: when the index job isn't loaded, without gitleaks, and after a Ctrl-C once hayfind
+    """The last sentence is true: when the index job isn't loaded, without a scanner, and after a Ctrl-C once hayfind
     runs."""
 
     def test_the_index_job_isnt_loaded(self):
@@ -875,11 +875,21 @@ class TestTheEnd(Base):
         self.assertEqual(rc, S.EXIT_FAILED, text)
         self.assertIn("The first index starts when you're away", text)
 
-    def test_without_gitleaks(self):
+    def test_without_a_scanner(self):
+        """Either is enough; without both, Betterleaks is the one to install, unless the profile names gitleaks."""
+        for here, named, want in (((), None, "betterleaks"), ((), "gitleaks", "gitleaks"), (("gitleaks",), None, ""),
+                                  (("betterleaks",), None, ""), (("betterleaks",), "gitleaks", "gitleaks")):
+            run = mock.Mock(prof=config.Profile({"tools": {named: "/x/" + named} if named else {}}),
+                            env=dict(os.environ))
+            with self.subTest(here=here, named=named), \
+                    mock.patch.object(guided, "_tool_there", lambda _d, t, _e, _v: t == "pdftotext" or t in here):
+                found, missing = guided._tools(run)
+                self.assertEqual((found, missing), ((["poppler"], {want: guided.MISSING_TOOLS[want]}) if want else
+                                                    ([here[0], "poppler"], {})))
         rc, text = self.w.ask(*first() + NO_GRANT, patch="from hayfind import guided\nguided._tools = lambda run: "
-                              "([], {'gitleaks': guided.MISSING_TOOLS['gitleaks']})\n")
+                              "([], {'betterleaks': guided.MISSING_TOOLS['betterleaks']})\n")
         self.assertEqual(rc, 0, text)
-        self.assertIn(guided.END_NO_SCAN, text)
+        self.assertIn(guided.END_NO_SCAN % (("betterleaks",) * 2), text)
         self.assertNotIn("The first index starts when", text)
 
     def test_ctrl_c_at_the_permission_leaves_only_that_out(self):
@@ -1010,6 +1020,23 @@ class TestAMacThatIsSetUp(Base):
         self.assertRegex(text, r"\[x\] ~/Evil\S*\[2K\S* ?\S*Ticked: about")
         self.assertRegex(text, r"~/Half +1 document, 2 folders in it not counted ")
         self.assertRegex(text, r"\nTicked: about .*\. That's without what isn't counted above\.\n")
+
+    def test_archives_are_told_apart_and_what_is_in_them_is_not_in_the_time(self):
+        for i in range(3):
+            self.w.write("Half/x%d.zip" % i, "PK")
+        self.w.write("Half/x.md", TEXT % (1, "x", 0))
+        self.w.write("Full/y.zip", "PK")
+        d = old_profile(self.w)
+        d["roots"] = [os.path.join(self.w.home, n) for n in ("Half", "Full")]
+        self.w.set_up(d)
+        from hayfind import estimate
+        kinds = {"md": {"files": 2, "pieces": 4, "chars": 4000, "read_s": 0.1, "bytes": 4000}}
+        estimate.keep_pace(dict(estimate._none(None), kinds=kinds, chars_per_s=2000.0), self.w.env())
+        rc, text = self.w.ask(*self.ENTERS + [(guided.ENTER, "")])
+        self.assertEqual(rc, 0, text)
+        self.assertRegex(text, r"~/Half +4 documents, 3 of them archives ")
+        self.assertRegex(text, r"~/Full +1 document, an archive ")
+        self.assertRegex(text, r"\nTicked: about .*\. That's without the files in archives\.\n")
 
     def test_another_time_for_big_jobs_takes_build_it_now_back(self):
         from hayfind import scheduler

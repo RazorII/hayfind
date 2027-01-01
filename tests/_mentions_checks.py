@@ -21,6 +21,7 @@ import unittest
 import zipfile
 
 from _collection_controls import CLI
+import _reader_process as RP
 from _names_checks import NamesBase, token
 from _removal_checks import OLD_WHEEL, no, yes
 from _harness import SRC
@@ -91,11 +92,11 @@ class Words(unittest.TestCase):
             self.assertEqual(M.names_in("md", text), [], text)
 
     def test_the_words_an_html_link_shows(self):
-        from hayfind.readers import files as F
+        from hayfind.readers import markup
         links, shown = [], []
-        text, _t = F.html_text('<p>See <a href="https://x.example/1">My <b>Plan.key</b></a> and Old.key</p>'
+        text, _t = markup.html_text('<p>See <a href="https://x.example/1">My <b>Plan.key</b></a> and Old.key</p>'
                                '<a name="x">Top Plan.pages</a>', links, shown)
-        self.assertEqual(text, F.html_text('<p>See My Plan.key and Old.key</p>Top Plan.pages')[0])
+        self.assertEqual(text, markup.html_text('<p>See My Plan.key and Old.key</p>Top Plan.pages')[0])
         self.assertEqual(M.names_in("html", text, links, shown),
                          [("My Plan.key", True), ("and Old.key", False), ("Top Plan.pages", False)])
 
@@ -135,13 +136,20 @@ class Words(unittest.TestCase):
 
 
 class Lines(unittest.TestCase):
-    ONE = {"path": "Taxes/budget.numbers", "where": "iCloud Drive › Taxes", "link": None}
+    ONE = {"path": "Taxes/budget.numbers", "where": "iCloud Drive › Taxes", "link": None, "mac_link": None}
 
     def test_a_line(self):
         self.assertEqual(M.lines({"mentions": [self.ONE]}), ["mentions: budget.numbers, in iCloud Drive › Taxes"])
         bad = {"path": "a/x\nmentions: y.pdf", "where": "A\u2028B", "link": "https://example.com"}
         self.assertEqual(M.lines({"mentions": [bad, 3, {"path": 3}]}), [
             "mentions: x\\u000amentions: y.pdf, in A\\u2028B"])
+        ios = "shareddocuments:///private/var/mobile/Library/Mobile%20Documents/com~apple~CloudDocs/Taxes/a.numbers"
+        mac = "file:///Users/example/Taxes/a.numbers"
+        says = "  link (opens %s; pass it on exactly as it stands): [a.numbers](%s)"
+        here, there = says % ("on this Mac", mac), says % ("in the Files app on an iPhone or iPad", ios)
+        for device, want in (("iphone", [there]), ("mac", [here]), ("both", [here, there])):
+            self.assertEqual(M.lines({"mentions": [dict(self.ONE, link=ios, mac_link=mac)]}, device=device)[1:], want)
+        self.assertEqual(M.lines({"mentions": [dict(self.ONE, link=mac, mac_link=ios)]})[1:], [])
         self.assertEqual(M.lines({}), [])
 
     def test_every_front_end(self):
@@ -209,25 +217,25 @@ class Which(MentionsBase):
         self.settings(yes("~/Docs"), **self.off)
 
     def test_one_fits_or_none(self):
-        self.note("Docs/a/note.md", "see budget.numbers and Taxes/budget.numbers and plan.md, also ../b/up.key.")
-        self.put("Docs/Taxes/budget.numbers", "Docs/b/up.key")
+        self.note("Docs/a/note.md", "see budget.sketch and Taxes/budget.sketch and plan.md, also ../b/up.sketch.")
+        self.put("Docs/Taxes/budget.sketch", "Docs/b/up.sketch")
         self.note("Docs/b/plan.md", "nothing")
         said = self.run_()
-        self.assertFalse([x for x in said if "budget" in x[1] or "up.key" in x[1]], "a mentioned file was opened")
-        want = ["Docs/Taxes/budget.numbers", "Docs/b/plan.md", "Docs/b/up.key"]
+        self.assertFalse([x for x in said if "budget" in x[1] or "up.sketch" in x[1]], "a mentioned file was opened")
+        want = ["Docs/Taxes/budget.sketch", "Docs/b/plan.md", "Docs/b/up.sketch"]
         self.assertEqual(self.named("Docs/a/note.md"), want)
-        self.put("Docs/c/budget.numbers")                                        # a second one that fits the bare name
+        self.put("Docs/c/budget.sketch")                                         # a second one that fits the bare name
         self.run_()
         self.assertEqual(self.named("Docs/a/note.md"), want)                     # still by its longer name
-        self.note("Docs/a/other.md", "see budget.numbers")
+        self.note("Docs/a/other.md", "see budget.sketch")
         self.run_()
         self.assertEqual(self.named("Docs/a/other.md"), [])
-        os.unlink(str(self.home / "Docs/c/budget.numbers"))
+        os.unlink(str(self.home / "Docs/c/budget.sketch"))
         self.run_()
         self.assertEqual(self.named("Docs/a/other.md"), want[:1])
-        self.put("Docs/c/budget.numbers", "Docs/a/budget.numbers")               # its own folder's counts first
+        self.put("Docs/c/budget.sketch", "Docs/a/budget.sketch")                 # its own folder's counts first
         self.run_()
-        self.assertEqual(self.named("Docs/a/other.md"), ["Docs/a/budget.numbers"])
+        self.assertEqual(self.named("Docs/a/other.md"), ["Docs/a/budget.sketch"])
 
     def test_a_path_alone(self):
         """What `link` asks: a whole path or nothing (by_end False), out of the index and the list alike."""
@@ -243,8 +251,9 @@ import json
 print(json.dumps([f and look.place(f) for f in [look.one(p, by_end=e) for p, e in %r]]))
 """ % [(whole, False), ("t/plan.smmx", False), ("t/plan.smmx", True), (str(self.home / "Docs/t/n.md"), False),
        (str(self.home / "Docs/t/no.md"), False), (whole + "/..", False)])
-        at = {"path": "Docs/t/plan.smmx", "where": "Docs \u203a t", "link": None}
-        self.assertEqual(out, [at, None, at, dict(at, path="Docs/t/n.md"), None, None])
+        at = {"path": "Docs/t/plan.smmx", "where": "Docs \u203a t", "link": None, "mac_link": None}
+        self.assertEqual(out, [at, None, at, dict(at, path="Docs/t/n.md", mac_link="file://%s/Docs/t/n.md" % self.home),
+                               None, None])
 
     def test_spaces_case_and_form(self):
         self.put("Docs/My Budget 2026.numbers", "Docs/x/Caf\u00e9.key", "Docs/2026.numbers")
@@ -253,6 +262,7 @@ print(json.dumps([f and look.place(f) for f in [look.one(p, by_end=e) for p, e i
         self.assertEqual(self.named("Docs/n.md"), ["Docs/My Budget 2026.numbers", "Docs/x/Caf\u00e9.key"])
 
     def test_the_place_and_the_kinds(self):
+        self.wall = RP.open_wall(self)
         self.put("Docs/t/plan.smmx", "Docs/t/deck.key", "Docs/t/photo.jpg")
         self.note("Docs/p.html", '<a href="t/plan.smmx?x=1#y">here</a> <a href="https://example.com/t/deck.key">x</a>')
         self.note("Docs/p.txt", "%s/Docs/t/deck.key ~/Docs/t/photo.jpg" % self.home)
@@ -260,7 +270,16 @@ print(json.dumps([f and look.place(f) for f in [look.one(p, by_end=e) for p, e i
         self.assertEqual(self.named("Docs/p.html"), ["Docs/t/plan.smmx"])
         self.assertEqual(self.named("Docs/p.txt"), ["Docs/t/deck.key", "Docs/t/photo.jpg"])
         self.assertEqual(self.show("Docs/p.html")["mentions"], [
-            {"path": "Docs/t/plan.smmx", "where": "Docs › t", "link": None}])
+            {"path": "Docs/t/plan.smmx", "where": "Docs › t", "link": None, "mac_link": None}])
+        self.assertEqual([m["mac_link"] for m in self.show("Docs/p.txt")["mentions"]],
+                         ["file://%s/Docs/t/%s" % (self.home, x) for x in ("deck.key", "photo.jpg")])
+
+    def test_a_file_only_in_icloud_has_no_link_on_this_mac(self):
+        self.put("Docs/t/far.key", "Docs/t/deck.key")
+        self.note("Docs/n.md", "See far.key and deck.key.")
+        self.run_(cloud=("Docs/t/far.key",))
+        self.assertEqual([(m["path"], m["mac_link"]) for m in self.show("Docs/n.md")["mentions"]],
+                         [("Docs/t/far.key", None), ("Docs/t/deck.key", "file://%s/Docs/t/deck.key" % self.home)])
 
     def test_a_short_block_counts_and_nothing_behind_the_limit(self):
         from hayfind.readers import files as F
@@ -335,21 +354,21 @@ class Taking(MentionsBase):
 
     def test_a_secret(self):
         t = token()
-        self.put("Docs/t/%s.numbers" % t, "Docs/%s/ledger.numbers" % t)
-        self.note("Docs/n.md", "See %s.numbers and [x](t/%s.numbers) and ledger.numbers and plan.smmx."
+        self.put("Docs/t/%s.sketch" % t, "Docs/%s/ledger.sketch" % t)
+        self.note("Docs/n.md", "See %s.sketch and [x](t/%s.sketch) and ledger.sketch and plan.smmx."
                   % (t, t.replace("p_", "p%5F")))
         self.run_()
         got = self.named("Docs/n.md")
         self.assertEqual((len(got), got[1]), (2, "Docs/t/plan.smmx"))
         self.assertIn("[redacted: ", got[0])
         self.assertEqual({k: v for k, v in self.show("Docs/n.md")["mentions"][0].items() if k != "path"},
-                         {"where": None, "link": None})
+                         {"where": None, "link": None, "mac_link": None})
         self.nowhere(t, t[4:])
         # One the scan can't read in the text, for the backslash in it: the name without it is read by itself.
-        self.note("Docs/n.md", "See `t/%s.numbers` and plan.smmx." % t.replace("p_", "p\\_"))
+        self.note("Docs/n.md", "See `t/%s.sketch` and plan.smmx." % t.replace("p_", "p\\_"))
         self.run_()
         self.assertEqual(self.named("Docs/n.md"), ["Docs/t/plan.smmx"])
-        self.assertEqual(self.sql("SELECT name FROM mentions WHERE name LIKE '%.numbers'"), [])
+        self.assertEqual(self.sql("SELECT name FROM mentions WHERE name LIKE '%.sketch'"), [])
         self.nowhere(t)
 
     def test_a_document_that_goes(self):

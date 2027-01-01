@@ -16,9 +16,10 @@ Exit codes: 0 done, or stopped at the deadline or --max-minutes · 75 yielded to
 
 Shared with the server and replay: open_vec(key) and load_matrix(key, index_db) -> Matrix (below).
 Stdlib code never opens vec.db; it reads coverage.json, which every commit rewrites:
-{key, lock8, index_gen, vec_gen, covered, missing, built} (covered/missing count chunks), completed (when every chunk
-first had its vector), last_chunk (the index's newest chunk_id counted here), once a run is over missing_docs (the
-documents those missing chunks are in), and while chunks are missing `order`, what is ready so far (order.Plan.facts).
+{key, lock8, index_gen, vec_gen, covered, missing, built} (covered/missing count chunks), resting (the chunks that got
+no usable vector and wait for none any more: resting()), completed (when no chunk was missing first), last_chunk (the
+index's newest chunk_id counted here), once a run is over missing_docs (the documents those missing chunks are in), and
+while chunks are missing `order`, what is ready so far (order.Plan.facts).
 
 Which texts go first is hayfind.order's: what is new or changed since this backlog began, what the profile's order.first
 names, then by kind, the newest first. The day the backlog began is `backlog` in vec.db's state, from the run that finds
@@ -40,6 +41,7 @@ from datetime import datetime, timedelta
 
 from hayfind import common as C  # noqa: E402
 from hayfind import gpu as gpu_lock  # noqa: E402
+from hayfind import members  # noqa: E402
 from hayfind import models as M  # noqa: E402
 from hayfind import order  # noqa: E402
 from hayfind import schema  # noqa: E402
@@ -49,6 +51,7 @@ EXIT_OK, EXIT_OTHER, EXIT_LOCK, EXIT_SANITY, EXIT_BUSY = 0, 1, 3, 4, 5
 GC_VID_DAYS = 30            # a vid no live chunk referenced for this long is deleted
 GC_FOLDER_DAYS = 7          # a folder no MODELS row names, untouched this long, is deleted
 VACUUM_DAYS = 30
+UNUSABLE_RUNS = 3           # after so many runs without a usable vector the model isn't loaded for a text any more
 VEC_GEN_EVERY_S = 1800      # during a long run, bump vec_gen this often so the server reloads now and then
 
 
@@ -135,6 +138,7 @@ def open_vec(key, create=False, readonly=False):
                                            created TEXT NOT NULL, last_ref TEXT NOT NULL);
             CREATE VIRTUAL TABLE IF NOT EXISTS v USING vec0(vid INTEGER PRIMARY KEY,
                                                             embedding float[%d] distance_metric=cosine);
+            CREATE TABLE IF NOT EXISTS unusable(text_hash TEXT PRIMARY KEY, runs INTEGER NOT NULL);
             """ % int(lock["dim"]))
     return db
 
@@ -195,9 +199,20 @@ def have_hashes(vdb):
     return {r[0] for r in vdb.execute("SELECT text_hash FROM vid")}
 
 
+def resting(vdb):
+    """The texts the model gave no usable vector for in UNUSABLE_RUNS runs. They wait no more: no run loads the model for
+    them, and a space is whole without them. A changed text has another hash and another model another vec.db, so both
+    are tried anew; `--full` tries them all."""
+    try:
+        return {h for (h,) in vdb.execute("SELECT text_hash FROM unusable WHERE runs >= ?", (UNUSABLE_RUNS,))}
+    except sqlite3.OperationalError:                  # hayfind 0.1.7 made this vec.db, and nothing has embedded since
+        return set()
+
+
 def work_list(ix, vdb, ref, have):
     """The order.Plan of the missing texts: its `hashes` in the order they get their vectors."""
-    missing = {h: ln for h, (_n, ln) in ref.items() if h not in have}
+    rest = resting(vdb)
+    missing = {h: ln for h, (_n, ln) in ref.items() if h not in have and h not in rest}
     if not missing:
         return order.Plan([], [], {}, (order.digest([]), 0), 0)
     today = order.day(datetime.now(C.ZONE).strftime("%Y-%m-%d"))
@@ -236,24 +251,35 @@ def touch_refs(vdb, ref, now):
     vdb.execute("DELETE FROM temp.r")
 
 
-def commit_vectors(vdb, hashes, vecs, now):
-    """One transaction: a vid row and its vector per text. Returns how many were stored."""
+def commit_vectors(vdb, hashes, vecs, now, unusable=None):
+    """One transaction: a vid row and its vector per text. Returns how many were stored. A vector with a value that is
+    no finite number isn't: no search could rank it. Its hash goes into the set `unusable`, and the run is counted
+    (resting)."""
+    import numpy as np
     n = 0
     with vdb:
         for h, v in zip(hashes, vecs):
+            v = v.astype("float32")
+            if not np.isfinite(v).all():
+                if unusable is not None:
+                    unusable.add(h)
+                vdb.execute("INSERT INTO unusable(text_hash, runs) VALUES (?, 1) "
+                            "ON CONFLICT(text_hash) DO UPDATE SET runs=runs+1", (h,))
+                continue
+            vdb.execute("DELETE FROM unusable WHERE text_hash=?", (h,))
             try:
                 cur = vdb.execute("INSERT INTO vid(text_hash, created, last_ref) VALUES (?, ?, ?)", (h, now, now))
             except sqlite3.IntegrityError:            # already there (another run got it): keep the first
                 continue
-            vdb.execute("INSERT INTO v(vid, embedding) VALUES (?, ?)", (cur.lastrowid, v.astype("float32").tobytes()))
+            vdb.execute("INSERT INTO v(vid, embedding) VALUES (?, ?)", (cur.lastrowid, v.tobytes()))
             n += 1
     return n
 
 
-def coverage(ref, have):
+def coverage(ref, have, rest=()):
+    """(chunks with a vector, chunks that wait for one). Those of the texts in `rest` (resting) are neither."""
     covered = sum(n for h, (n, ln) in ref.items() if h in have)
-    total = sum(n for n, ln in ref.values())
-    return covered, total - covered
+    return covered, sum(n for h, (n, ln) in ref.items() if h not in have and h not in rest)
 
 
 def _completed(path, covered, missing, now):
@@ -274,8 +300,8 @@ def _completed(path, covered, missing, now):
 
 
 def _missing_docs(ix, have):
-    """How many documents hold a chunk without a vector."""
-    return len({d for d, h in ix.execute("SELECT doc_id, text_hash FROM chunks") if h not in have})
+    """How many documents hold a chunk without a vector, an archive and the files in it as one."""
+    return len({members.archive_of(d) for d, h in ix.execute("SELECT doc_id, text_hash FROM chunks") if h not in have})
 
 
 def write_coverage(key, ix, vdb, ref, have=None, gen=None, last=None, docs=False, plan=None, done=0):
@@ -284,16 +310,19 @@ def write_coverage(key, ix, vdb, ref, have=None, gen=None, last=None, docs=False
     reads every chunk's row: once at the end of a run. `plan` and `done`: the run's list and how much of it has its
     vector; with `docs` it's made anew, for what is missing now."""
     have = have_hashes(vdb) if have is None else have
-    covered, missing = coverage(ref, have)
+    rest = resting(vdb)
+    covered, missing = coverage(ref, have, rest)
     gen = index_gen_now(ix) if gen is None else gen
     data = {"key": key, "lock8": M.lock8(key), "index_gen": gen, "vec_gen": state_get(vdb, "vec_gen", "0"),
             "covered": covered, "missing": missing, "built": C.now_iso()}
     path = M.vec_folder(key) / "coverage.json"
     data.update(_completed(path, covered, missing, data["built"]))
+    if rest:
+        data["resting"] = sum(ref[h][0] for h in rest if h in ref and h not in have)
     if last is not None:
         data["last_chunk"] = last
     if docs or not missing:
-        data["missing_docs"] = _missing_docs(ix, have) if missing else 0
+        data["missing_docs"] = _missing_docs(ix, have | rest) if missing else 0
     if missing and docs:
         plan, done = work_list(ix, vdb, ref, have), 0
     if missing and plan is not None:
@@ -400,13 +429,18 @@ def _embed_locked(r, gpu, full, time_cap, deadline):
     ref = referenced(r.ix)
     with r.vdb:
         touch_refs(r.vdb, ref, C.now_iso())
+        if full:                                                  # asked for by hand: resting texts are tried anew
+            r.vdb.execute("DELETE FROM unusable")
     have = have_hashes(r.vdb)
     plan = work_list(r.ix, r.vdb, ref, have)
     todo = plan.hashes
     _backlog(r.vdb, bool(todo))
     if not todo:
         write_coverage(key, r.ix, r.vdb, ref, have, gen=gen, last=last)
-        _say("%s: every chunk has a vector; nothing to embed" % key)
+        without = len(resting(r.vdb) & set(ref))
+        _say("%s: nothing to embed; 1 text has no usable vector and is found by its words only" % key if without == 1 else
+             "%s: nothing to embed; %d texts have no usable vector and are found by their words only" % (key, without)
+             if without else "%s: every chunk has a vector; nothing to embed" % key)
         return EXIT_OK
 
     def check(n_done=None):
@@ -433,8 +467,8 @@ def _embed_locked(r, gpu, full, time_cap, deadline):
         return EXIT_SANITY
     if not check():
         return _code_for(r.reason)
-    _say("%s: %d texts to embed (%d chunks without a vector)" % (key, len(todo), coverage(ref, have)[1]))
-    t0, embed_s, last_gen, committed = time.time(), 0.0, time.time(), 0
+    _say("%s: %d texts to embed (%d chunks without a vector)" % (key, len(todo), coverage(ref, have, resting(r.vdb))[1]))
+    t0, embed_s, last_gen, committed, unusable = time.time(), 0.0, time.time(), 0, set()
     while todo and r.reason is None:
         for s in range(0, len(todo), C.SLICE):
             hashes = todo[s:s + C.SLICE]
@@ -446,10 +480,10 @@ def _embed_locked(r, gpu, full, time_cap, deadline):
             embed_s += time.time() - t1
             M.mps_flush()                                         # after every slice (the 46.6 GB lesson)
             n = len(vecs)
-            committed += commit_vectors(r.vdb, hashes[:n], vecs, C.now_iso())
+            committed += commit_vectors(r.vdb, hashes[:n], vecs, C.now_iso(), unusable)
             r.perf["chunks"] += n
             r.perf["tokens"] += r.emb.count_tokens(texts[:n])
-            have.update(hashes[:n])
+            have.update(h for h in hashes[:n] if h not in unusable)
             if time.time() - last_gen >= VEC_GEN_EVERY_S:
                 with r.vdb:
                     state_set(r.vdb, "vec_gen", int(state_get(r.vdb, "vec_gen", "0")) + 1)
@@ -465,9 +499,13 @@ def _embed_locked(r, gpu, full, time_cap, deadline):
             gen, last = index_gen_now(r.ix), last_chunk(r.ix)
             ref = referenced(r.ix)
             plan = work_list(r.ix, r.vdb, ref, have)
-            todo = plan.hashes
+            todo = [h for h in plan.hashes if h not in unusable]  # those wait for the next run
         else:
             todo = []
+    if unusable:
+        C.log_event("vectors-not-finite", key=key, n=len(unusable))
+        _say("%s: the model gave no usable vector for %d text%s; after %d such runs a text isn't tried again and is "
+             "found by its words only" % (key, len(unusable), "" if len(unusable) == 1 else "s", UNUSABLE_RUNS))
     if committed:
         with r.vdb:
             state_set(r.vdb, "vec_gen", int(state_get(r.vdb, "vec_gen", "0")) + 1)
@@ -596,7 +634,9 @@ def gc_run(now=None):
                     first = [vid for h in now_too for (vid,) in vdb.execute("SELECT vid FROM vid WHERE text_hash=?",
                                                                             (h,))]
                     old = sorted(set(old) | set(first))
-                    if first:
+                    gone = {h for (h,) in vdb.execute("SELECT text_hash FROM unusable")} - set(ref)
+                    vdb.executemany("DELETE FROM unusable WHERE text_hash=?", [(h,) for h in gone])
+                    if first or gone & now_too:
                         state_set(vdb, "vacuum_due", "1")
                     for part in C._batched(old, 500):
                         marks = ",".join("?" * len(part))
@@ -647,7 +687,7 @@ def check(keys=None):
                 try:
                     row["vec_gen"] = state_get(vdb, "vec_gen", "0")
                     if ref is not None:
-                        row["covered"], row["missing"] = coverage(ref, have_hashes(vdb))
+                        row["covered"], row["missing"] = coverage(ref, have_hashes(vdb), resting(vdb))
                         row["complete"] = row["missing"] == 0 and row["covered"] > 0
                 finally:
                     vdb.close()
@@ -689,9 +729,11 @@ class Matrix(object):
                  doc's born), +inf when unknown. Replay's cutoff
     doc_paths    list[str|None]: a files document's path (documents.path), else None; for --in
     doc_ids      list[str]; doc_ws bool (n_docs, n_ws) over ws_tags
+    doc_table    bool (n_docs): it's a table (order.mark), so it gets few of a search's places. None: no table at all
     total_chunks every chunk in the index (with or without a vector), for coverage
     index_gen, vec_gen, key, tag ("key@lock8")
     """
+    doc_table = None
 
     def mask(self, scope=None, cutoff=None):
         """Boolean mask over the chunks for a Scope (or its dict/JSON); cutoff (datetime or epoch) keeps only
@@ -742,7 +784,8 @@ class Matrix(object):
         return m
 
     def top(self, qvec, mask=None, pool=C.POOL):
-        """The best `pool` chunks for a query vector under a mask: ([chunk_id …], {chunk_id: cosine})."""
+        """The best `pool` chunks for a query vector under a mask, best first, tables held to their places
+        (order.places): ([chunk_id …], {chunk_id: cosine})."""
         import numpy as np
         if not len(self.chunk_ids):
             return [], {}
@@ -758,6 +801,7 @@ class Matrix(object):
             return [], {}
         idx = np.argpartition(-cs, k - 1)[:k] if k < len(cs) else np.arange(len(cs))
         idx = idx[np.argsort(-cs[idx], kind="stable")]
+        idx = with_room(cs, self.chunk_doc, self.doc_table, idx, pool)
         idx = [i for i in idx if np.isfinite(cs[i])]
         ids = [int(self.chunk_ids[i]) for i in idx]
         return ids, {int(self.chunk_ids[i]): float(cs[i]) for i in idx}
@@ -765,6 +809,35 @@ class Matrix(object):
     @property
     def coverage(self):
         return (len(self.chunk_ids) / float(self.total_chunks)) if self.total_chunks else 0.0
+
+
+def with_room(cs, docs, tables, idx, pool):
+    """`idx`, the best `pool` places in the scores `cs`, best first, as it is, or picked again when tables hold more of
+    them than order.places lets them. `docs` is each place's document, `tables` says of each document whether it's a
+    table. No loop in Python over all of them."""
+    import numpy as np
+    if tables is None:
+        return idx
+    held = docs[idx[np.isfinite(cs[idx])]]
+    held = held[tables[held]]
+    if len(held) <= order.OF_ALL_TABLES and (
+            not len(held) or np.unique(held, return_counts=True)[1].max() <= order.OF_ONE_TABLE):
+        return idx
+
+    def best(of):
+        return of if len(of) <= pool else of[np.argpartition(-cs[of], pool - 1)[:pool]]
+    table = tables[docs]
+    there = np.isfinite(cs)
+    rows = np.flatnonzero(table & there)
+    rows = rows[np.lexsort((-cs[rows], docs[rows]))]         # a table after the other, the best row of each first
+    of = docs[rows]
+    begins = np.flatnonzero(np.r_[True, of[1:] != of[:-1]])
+    nth = np.arange(len(rows)) - np.repeat(begins, np.diff(np.r_[begins, len(rows)]))
+    few = nth < order.OF_ONE_TABLE
+    # the few that can be picked: the best of everything else, of each table's first rows, and of the tables' other rows
+    some = np.concatenate([best(np.flatnonzero(~table & there)), best(rows[few]), best(rows[~few])])
+    some = some[np.argsort(-cs[some], kind="stable")]
+    return order.places(((i, docs[i], table[i]) for i in some), pool)
 
 
 def _read_vectors_fast(vdb, dim):
@@ -858,17 +931,17 @@ def load_matrix(key, index_db=None):
                 vid_row[vid] = i
                 i += 1
             V = np.vstack([V[:i]] + [x[None, :] for x in extra]) if (extra or i < len(V)) else V
-        docs, doc_index, doc_paths = [], {}, []
+        docs, doc_index, doc_paths, doc_table = [], {}, [], []
         ids, rws, dcs, srcs, dates, cuts = [], [], [], [], [], []
         total = 0
-        q = ("SELECT c.chunk_id, c.text_hash, c.doc_id, c.date, c.ts, d.source, d.date, d.born, d.path "
+        q = ("SELECT c.chunk_id, c.text_hash, c.doc_id, c.date, c.ts, d.source, d.date, d.born, d.path, d.extra "
              "FROM chunks c JOIN documents d ON d.doc_id = c.doc_id "
              "WHERE d.state IN ('live','evicted','missing') ORDER BY c.chunk_id")
         codes = S.code_order(r[0] for r in ix.execute("SELECT DISTINCT source FROM documents"))
         if len(codes) > 127:
             raise RuntimeError("%d sources: more than an int8 source code holds" % len(codes))
         code_of = {s: i for i, s in enumerate(codes)}
-        for cid, h, doc, cdate, ts, src, ddate, born, dpath in ix.execute(q):
+        for cid, h, doc, cdate, ts, src, ddate, born, dpath, extra in ix.execute(q):
             total += 1
             vid = hash_vid.get(h)
             row = vid_row.get(vid) if vid is not None else None
@@ -879,6 +952,7 @@ def load_matrix(key, index_db=None):
                 di = doc_index[doc] = len(docs)
                 docs.append(doc)
                 doc_paths.append(dpath if src == "file" and dpath else None)    # --in judges files documents only
+                doc_table.append(order.mark(src, extra) == order.TABLE)
             ids.append(cid)
             rws.append(row)
             dcs.append(di)
@@ -903,6 +977,7 @@ def load_matrix(key, index_db=None):
     mx.chunk_ids = np.array(ids, dtype=np.int64)
     mx.chunk_row = np.array(rws, dtype=np.int32)
     mx.chunk_doc = np.array(dcs, dtype=np.int32)
+    mx.doc_table = np.array(doc_table, dtype=bool) if any(doc_table) else None
     mx.chunk_src = np.array(srcs, dtype=np.int8)
     mx.sources, mx.source_code = tuple(codes), code_of
     mx.chunk_date = np.array(dates, dtype=np.int32)

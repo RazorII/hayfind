@@ -185,9 +185,10 @@ def _enough(rule, n, of):
 
 def _code(c, documents):
     """Is most of it no document, most of that source code, and are there few notes and papers beside it? Photos say
-    nothing either way: notes with pictures are no code, nor are notes with recordings."""
+    nothing either way: notes with pictures are no code, nor are notes with recordings. A .csv or an archive beside
+    source code is no paper."""
     files = c["files"] - c["photos"]
-    papers = sum(c["kinds"].get(k, 0) for k in ("pdf", "office", "eml")) + c["not_downloaded"]
+    papers = sum(n for k, n in c["kinds"].items() if k not in ("md", "txt", "html", "csv", "archive")) + c["not_downloaded"]
     least, share = RULES["repository"]
     return (files >= least and files - documents >= share * files and c["code"] >= SOURCE * (files - c["documents"])
             and documents <= NOTES and papers <= PAPERS)

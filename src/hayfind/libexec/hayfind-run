@@ -6,7 +6,8 @@
 
 NAME is one of the names below, nothing else. The module runs as __main__ (runpy, alter_sys), so its own
 `if __name__ == "__main__":` block runs as it would for the file itself. The package is imported from the
-folder three levels above this file's real path, as the hayfind shim does. Safe under -I. stdlib only.
+folder three levels above this file's real path, as the hayfind shim does. Ctrl-C ends it as stopped.py
+says. Safe under -I. stdlib only.
 """
 import os
 import runpy
@@ -29,7 +30,12 @@ def main():
         sys.path.insert(0, ROOT)
     name = sys.argv[1]
     sys.argv = [sys.argv[0]] + sys.argv[2:]
-    runpy.run_module("hayfind." + name, run_name="__main__", alter_sys=True)
+    try:
+        runpy.run_module("hayfind." + name, run_name="__main__", alter_sys=True)
+    except KeyboardInterrupt:                            # `hayfind embed` and `hayfind replay` become this process
+        from hayfind import stopped                      # here, so that an alert of the jobs needs notify.py alone
+        stopped.quietly()
+        raise
     return 0
 
 

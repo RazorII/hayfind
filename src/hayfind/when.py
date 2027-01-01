@@ -240,7 +240,28 @@ def now(k):
             return say("never", NEVER_NOW, documents(w["docs"]))
     if why in UNKNOWNS:
         return say("unknown", CANT_TELL, UNKNOWNS[why])
-    return say("soon", SOON) if w["what"] is not None or w["unread"] else say("up_to_date", UP_TO_DATE)
+    if w["what"] is not None or w["unread"] or res["reading"] or _not_run_yet(k):
+        return say("soon", SOON)
+    return say("up_to_date", UP_TO_DATE)
+
+
+def _not_run_yet(k):
+    """Has no run over the folders started since this version came after an older one? Until one has, nothing knows what
+    this version reads that the older one didn't."""
+    from hayfind import whats_new
+    since = whats_new.upgraded_at(k["env"])
+    if since is None:
+        return False
+    try:
+        db = sqlite3.connect("file:%s?mode=ro" % urllib.parse.quote(os.path.join(k["eff"]["state_home"], "index.db")),
+                             uri=True, timeout=5)
+        try:                                             # `started` has whole seconds
+            return not db.execute("SELECT COUNT(*) FROM runs WHERE kind='collect' AND "
+                                  "strftime('%s', started) + 0 >= ?", (int(since),)).fetchone()[0]
+        finally:
+            db.close()
+    except (sqlite3.Error, OverflowError, ValueError):
+        return False
 
 
 def _hot_or_short(sched, snap):
@@ -409,7 +430,8 @@ def no_model(k):
 
 
 def build_now(env=None):
-    """`Build it now`: the job builds at its next run and goes on until the build is done, whatever schedule.big says.
+    """`Build it now`: the job builds at its next run and goes on until the build is done and no file is left to read,
+    whatever schedule.big says.
     None, or the sentence why there is nothing to build with. scheduler.stop_build() ends it."""
     k = look(env)
     text = no_model(k)
@@ -702,9 +724,7 @@ def run_now(a):
                     SC.start_run(k["eff"])
                 waited += LOOK_S
             time.sleep(LOOK_S)
-    except KeyboardInterrupt:
-        return 130                                                # the run sees that this process is gone and stops
-    finally:
+    finally:                                                      # after Ctrl-C the run sees that this process is gone
         if SC._read_json(marker) == me:
             SC._unlink(marker)
     said = now(look())["text"]

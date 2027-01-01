@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 from hayfind import sources as _sources
+from hayfind.places import Place, checked
 
 
 def _all_sources():
@@ -87,6 +88,10 @@ class ChunkIn:
     date: str | None
     ts: str | None = None                     # convo only: ISO time of the exchange's first message (chunks.ts)
     redactions: int = 0                       # set by redact.redact_docs (chunks.redactions)
+    place: Place | None = None                # where in its file it is, None for a file without such places
+
+    def __post_init__(self):
+        self.place = checked(self.place)
 
 
 @dataclass
@@ -134,6 +139,12 @@ class Seen:
 class EvictedDoc:
     doc_id: str
     path: str
+
+
+@dataclass
+class Written:
+    """From the files reader alone, between the files of an archive and what is said of the archive: everything it gave so
+    far is to be scanned and stored now, and then ctx.members says what was."""
 
 
 @dataclass

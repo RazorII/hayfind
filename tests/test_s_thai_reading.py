@@ -25,6 +25,7 @@ from __future__ import annotations
 import base64
 import os
 import sqlite3
+import tempfile
 import time
 import unicodedata
 import unittest
@@ -38,8 +39,9 @@ os.environ.setdefault("HAYFIND_DRY_MAIL", "1")
 require_temp_home("test_s_thai_reading")
 
 from hayfind import common as C            # noqa: E402
-from hayfind import exact, fetch, replay   # noqa: E402
-from hayfind.readers import files as F     # noqa: E402
+from hayfind import exact, replay          # noqa: E402
+from hayfind.readers import fetched, files as F, markup  # noqa: E402
+import _reader_process as RP               # noqa: E402
 
 LEASE = "\u0e2a\u0e31\u0e0d\u0e0d\u0e32\u0e40\u0e0a\u0e48\u0e32"      # "lease contract"
 BOOK = "\u0e2b\u0e19\u0e31\u0e07\u0e2a\u0e37\u0e2d"                    # "book"
@@ -59,17 +61,26 @@ def mail(charset, body, subject=None, kind="plain"):
     return head.encode("ascii") + body
 
 
+def read_mail(raw):
+    """(the text, {"from", "to", "subject"}) a mail's reader makes of these bytes."""
+    with tempfile.NamedTemporaryFile(suffix=".eml") as f:
+        f.write(raw)
+        f.flush()
+        t = RP.here("eml", f.name)
+    return t.text, dict(zip(("from", "to", "subject"), t.heads))
+
+
 class TestCharsets(unittest.TestCase):
     def read(self, charset, raw):
         """`raw` read as a mail body, an HTML body, a subject, a sender's name and a web page under one label."""
-        text, meta = F.eml_text(mail(charset, raw, subject=raw))
-        html, _ = F.eml_text(mail(charset, b"<p>" + raw + b"</p>", kind="html"))
+        text, meta = read_mail(mail(charset, raw, subject=raw))
+        html, _ = read_mail(mail(charset, b"<p>" + raw + b"</p>", kind="html"))
         self.assertEqual(meta["subject"][:4], "Re: ")
         self.assertTrue(meta["from"].endswith(" <a@example.com>"), ascii(meta["from"]))
         return {"body": text.split("\n\n", 1)[1], "html body": html.split("\n\n",
                                                                           1)[1], "subject": meta["subject"][4:],
                 "sender": meta["from"][:-len(" <a@example.com>")],
-                "page": fetch._decode(raw, "text/html; charset=" + charset)}
+                "page": fetched.decode(raw, "text/html; charset=" + charset)}
 
     def check(self, charset, raw, want):
         with self.subTest(charset=charset, text=ascii(want)):
@@ -153,7 +164,7 @@ class TestCharsets(unittest.TestCase):
 
     def test_the_page_names_its_charset_itself(self):
         page = b"<meta charset=windows-874>" + LEASE.encode("cp874")
-        self.assertTrue(fetch._decode(page, "text/html").endswith(LEASE))
+        self.assertTrue(fetched.decode(page, "text/html").endswith(LEASE))
 
     def test_a_name_nobody_knows(self):
         for name in ("no-such-charset", "hex", "x-user-defined"):
@@ -176,7 +187,7 @@ class TestCharsets(unittest.TestCase):
 
 class TestHeaders(unittest.TestCase):
     def read(self, sender="", subject=""):
-        return F.eml_text(("From: %s\r\nSubject: %s\r\n\r\nbody" % (sender, subject)).encode("ascii"))[1]
+        return read_mail(("From: %s\r\nSubject: %s\r\n\r\nbody" % (sender, subject)).encode("ascii"))[1]
 
     def words(self, charset, *parts):
         return " ".join("=?%s?B?%s?=" % (charset, base64.b64encode(p).decode("ascii")) for p in parts)
@@ -199,8 +210,9 @@ class TestHeaders(unittest.TestCase):
 
     def test_what_stays_as_the_email_package_reads_it(self):
         word = self.words("x-windows-874", LEASE.encode("cp874"))
-        with mock.patch.object(F, "MAX_HEADER", len(word) - 1):
-            self.assertNotEqual(self.read(subject=word)["subject"], LEASE)
+        raw = ("Subject: %s\n\n" % word).encode("ascii")
+        self.assertNotEqual(markup.eml_text(raw, longest=len(word) - 1)[1]["subject"], LEASE)
+        self.assertEqual(markup.eml_text(raw, longest=len(word))[1]["subject"], LEASE)
         name = "=?iso-8859-1?Q?J=FCrgen?= =?iso-8859-1?Q?M=FCller?= <a@example.com>"
         msg = F.email.message_from_string("From: %s\n\n" % name, policy=F.email.policy.default)
         self.assertEqual(self.read(name)["from"], str(msg["From"]))
@@ -340,18 +352,18 @@ class TestPdfText(unittest.TestCase):
         self.assertEqual(got, ((BOOK + "\n") * 5, {"Title": BOOK, "Subject": "office", "Keywords": "caf\u00e9, " + BOOK}))
 
     def test_a_run_of_combining_marks_takes_no_time(self):
-        # 300,000 marks as one run took Python 3.9 over 8 seconds, as pieces about 0.1; 3.14 is fast either way.
+        # As they stand, 300,000 marks take Python 3.9 over 8 seconds, in order 0.1; 3.14 is fast either way.
         marks = "\u0301\u0323" * 150_000
         start = time.perf_counter()
-        C.pdf_clean(marks)
+        self.assertEqual(C.pdf_clean(marks), "\u0323" * 150_000 + "\u0301" * 150_000)
         self.assertLess(time.perf_counter() - start, 3)
 
     def test_nothing_past_the_cap_is_cleaned(self):
-        ran = ["x" * 50, "Title: %s\n" % ("t" * 50)]
+        ran = ["xx " * 20, "Title: %s\n" % ("tt " * 20)]
         with mock.patch.object(F, "MAX_CHARS", 10), mock.patch.object(F, "_run", side_effect=ran):
             text, info = F.pdf_text("/nonexistent/x.pdf")
-        self.assertEqual(text, "x" * 10)
-        self.assertRegex(info["Title"], r"\At{1,10}\Z")
+        self.assertEqual(text, "xx xx xx x")
+        self.assertRegex(info["Title"], r"\A[t ]{1,10}\Z")
 
 
 class TestExactQuery(unittest.TestCase):

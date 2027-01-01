@@ -46,7 +46,9 @@ from hayfind import common as C            # noqa: E402
 from hayfind import redact as X            # noqa: E402
 from _collection_controls import TEXT, TOOLS, World   # noqa: E402
 
-REAL = X.GITLEAKS                          # what the package runs, resolved before any test patches it
+import _scanners as SC                     # noqa: E402
+
+REAL = SC.GITLEAKS.path                    # the gitleaks on this Mac
 HAVE_GITLEAKS = os.path.isabs(REAL) and os.path.isfile(REAL) and os.access(REAL, os.X_OK)
 UNREAD = "reports positions this hayfind doesn't read"
 ALNUM = string.ascii_letters + string.digits
@@ -162,6 +164,9 @@ POSITION_MODES = {"shift": "an item's canary", "shift-back": "an item's canary",
 
 class Staging(object):
     def setUp(self):
+        real = SC.use(SC.GITLEAKS)
+        real.start()
+        self.addCleanup(real.stop)
         self.staging = mkdtemp("hf-gs-st-")
         self.addCleanup(shutil.rmtree, str(self.staging), True)
 
@@ -196,9 +201,9 @@ class TestRealGitleaks(Staging, unittest.TestCase):
             probe, items = os.path.join(work, "p"), os.path.join(work, "i")
             os.makedirs(probe, mode=0o700)
             X._stage_probe(probe, 0, canary)
-            got = X._gitleaks(work, probe, canary)
+            got = X._run_scanner(work, probe, canary)
             X._stage(items, [(0, "abc"), (1, "")], canary)
-            got_items = X._gitleaks(work, items, canary)
+            got_items = X._run_scanner(work, items, canary)
         finally:
             shutil.rmtree(work)
         at = sorted((f["sl"], f["sc"], f["el"], f["ec"]) for f in got[0] if f["rule"] == X.CANARY_RULE)
@@ -235,7 +240,7 @@ class TestRealGitleaks(Staging, unittest.TestCase):
         work = tempfile.mkdtemp(prefix="scan-gs-", dir=str(self.staging))
         try:
             X._stage(os.path.join(work, "i"), [(0, text)], canary)
-            found = X._gitleaks(work, os.path.join(work, "i"), canary)
+            found = X._run_scanner(work, os.path.join(work, "i"), canary)
         finally:
             shutil.rmtree(work)
         self.assertEqual([(f["sl"], f["sc"], f["el"], f["ec"]) for f in found[0] if f["rule"] == X.CANARY_RULE],
@@ -260,12 +265,13 @@ class TestStandIns(Staging, unittest.TestCase):
         self.addCleanup(shutil.rmtree, str(self.bin), True)
 
     def scan(self, mode, items):
-        """scan_and_redact with a stand-in in `mode` named in the profile's tools.gitleaks."""
+        """scan_and_redact with a stand-in in `mode` named in the profile's tools.gitleaks, and no Betterleaks."""
         path = write_standin(self.bin, mode)
-        with mock.patch.dict(C.SETTINGS, {"tools.gitleaks": path}):
+        with mock.patch.dict(C.SETTINGS, {"tools.gitleaks": path, "tools.betterleaks": None}):
             resolved = C.tool("gitleaks")
             self.assertEqual(resolved, path)
-            with mock.patch.object(X, "GITLEAKS", resolved):
+            with SC.use(X.scanner.pick()):
+                self.assertEqual((X.SCANNER.name, X.SCANNER.path), ("gitleaks", path))
                 return X.scan_and_redact(items, self.staging)
 
     def items(self, pat):
@@ -308,7 +314,7 @@ class TestStandIns(Staging, unittest.TestCase):
         """The check pass rescans the redacted items with the same canary: a stand-in that moves an item's
         canary only then still raises."""
         pat = fake_pat()
-        real = X._gitleaks
+        real = X._run_scanner
         calls = []
 
         def second_moved(work, src, *canary):
@@ -321,7 +327,7 @@ class TestStandIns(Staging, unittest.TestCase):
                             f["sc"] += 1
                             f["ec"] += 1
             return found
-        with mock.patch.object(X, "_gitleaks", second_moved):
+        with mock.patch.object(X, "_run_scanner", second_moved):
             with self.assertRaises(X.SecretScanError) as cm:
                 X.scan_and_redact(self.items(pat), self.staging)
         self.assertEqual(len(calls), 2)
@@ -372,7 +378,8 @@ class TestStandIns(Staging, unittest.TestCase):
         pat = fake_pat()
         root = w.root("notes", {"garden/compost.md": "# Compost\n\n" + TEXT,
                                 "keys/token.txt": "the deploy token is %s for now\n" % pat})
-        w.profile({"roots": [str(root)], "tools": dict(TOOLS, gitleaks=write_standin(self.bin, mode))})
+        tools = {k: p for k, p in TOOLS.items() if k != "betterleaks"}
+        w.profile({"roots": [str(root)], "tools": dict(tools, gitleaks=write_standin(self.bin, mode))})
         return w, pat
 
     def rows(self, w, sql):

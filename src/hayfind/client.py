@@ -15,7 +15,8 @@ answers say so.
 A server answers `restarting` (with "retry": true) when it leaves rather than answer from settings that moved
 since it started (the profile, the space searches use) or, started on /usr/bin/python3, when a venv exists now.
 request() then waits for it to let go of run/server.lock and asks once more, of a server started afresh (or,
-under launchd, the job launchd starts again).
+under launchd, the job launchd starts again). It asks once more, too, when the connection ends without an answer, as
+one does that reaches a server right after `hayfind server stop`: only what changes nothing (ASKED_AGAIN).
 
 One JSON object per line each way; protocol version 1. stdlib only; runs on /usr/bin/python3 3.9.6.
 
@@ -39,13 +40,17 @@ from pathlib import Path
 
 from hayfind import common as C
 from hayfind import file_links as FL
-from hayfind import found_names, mentions
+from hayfind import found_names, mentions, places, reopen
 from hayfind import statefolder as SF
 
 HERE = Path(__file__).resolve().parent
 PROTOCOL = 1
 POLL_S = 0.25
 RETRY_WAIT_S = 30                    # how long a retry waits for the server that answered `restarting` to leave
+CLOSED_WAIT_S = 10                   # the same for one that closed the connection, which may be staying
+# The requests that change nothing in what hayfind keeps of the user's things (a search or a read is logged): asked once
+# more when the server closed the connection before it answered. Whether it did a `mark` or a `forget` can't be told.
+ASKED_AGAIN = ("ping", "status", "search", "show", "link", "history")
 NOTE_DIRECT = "server not under launchd: running at the caller's priority"
 OFFLINE_ENV = {"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "TOKENIZERS_PARALLELISM": "false",
                "HF_HUB_DISABLE_TELEMETRY": "1", "DO_NOT_TRACK": "1", "ORT_DISABLE_TELEMETRY": "1"}
@@ -67,6 +72,10 @@ LABEL_SERVER = _server_label()
 
 class ServerError(RuntimeError):
     """The server can't be reached, didn't answer, or answered something unreadable."""
+
+
+class ClosedError(ServerError):
+    """The server ended the connection before it answered: it was leaving, or it failed."""
 
 
 class ProtocolError(ServerError):
@@ -358,7 +367,7 @@ def _read_line(s, timeout_s):
                 said = True
             continue
         if not part:
-            raise ServerError("the server closed the connection without answering")
+            raise ClosedError("the server closed the connection without answering")
         buf += part
     return buf.split(b"\n", 1)[0]
 
@@ -380,8 +389,15 @@ def request(op, timeout_s=150, spawn=True, **fields):
     error, results …), with `via` saying how it was reached. A search answered by a direct server gets its
     note saying so, unless it was answered in exact mode, which loads no model. An answer with "retry" (the
     server left without answering: `restarting`) is asked once more, of a server started afresh, once the old
-    one has let go of run/server.lock; with spawn False it is returned as it is."""
-    resp = _request_once(op, timeout_s, spawn, fields)
+    one has let go of run/server.lock; with spawn False it is returned as it is. So is a request of ASKED_AGAIN when
+    the server closed the connection without an answer; any other, or one with spawn False, raises ClosedError."""
+    try:
+        resp = _request_once(op, timeout_s, spawn, fields)
+    except ClosedError:
+        if not spawn or op not in ASKED_AGAIN:
+            raise
+        wait_server_gone(CLOSED_WAIT_S)
+        return _request_once(op, timeout_s, spawn, fields)
     if spawn and not resp.get("ok") and resp.get("retry") is True:
         wait_server_gone()
         resp = _request_once(op, timeout_s, spawn, fields)
@@ -398,7 +414,7 @@ def _request_once(op, timeout_s, spawn, fields):
         s.sendall(json.dumps(msg, ensure_ascii=False).encode("utf-8") + b"\n")
         line = _read_line(s, timeout_s)
     except OSError as e:
-        raise ServerError("talking to the server failed: %s" % e)
+        raise (ClosedError if isinstance(e, ConnectionError) else ServerError)("talking to the server failed: %s" % e)
     finally:
         s.close()
     try:
@@ -527,9 +543,13 @@ def format_results(resp, as_json=False):
         if state:
             line += "   (%s)" % state
         lines.append(line)
-        where = FL.checked(r)["where"]                   # not the links: nothing on a Mac opens them
+        where = FL.checked(r)["where"]                   # not the links: `hayfind show` has them
         if where:
             lines.append("   where: " + where)
+        lines += ["   " + x for x in reopen.lines(r)]
+        place = places.line(r)
+        if place:
+            lines.append("   " + place)
         if r.get("source") != "reminder" and r.get("snippet"):
             lines.append("   snippet: " + _one_line(r["snippet"]))
         lines += ["   " + x for x in mentions.lines(r, link=False)]

@@ -2,15 +2,17 @@
 
     scripts/run-tests.sh test_s_third_party
 
-THIRD-PARTY.md, which the wheel carries beside LICENSE, holds two other projects' licences, and each is pinned
-here by its bytes, so an edit can't change a licence text by accident:
+THIRD-PARTY.md, which the wheel carries beside LICENSE, holds two other projects' licences in full, and each is
+pinned here by its bytes, so an edit can't change a licence text by accident:
 
-* gitleaks' MIT licence, for the rules ``redact_rules.py`` adapts;
+* gitleaks' MIT licence, for the rules ``gitleaks_rules.py`` and ``redact_rules.py`` adapt;
 * voyage-4-nano's NOTICE file and its Apache License 2.0 (LICENSE.txt), as its model repository has them at the
   revision ``voyage_model.py`` was copied from: the git blob ids are the repository's own, and the licence is
   followed only by the file's last newline.
 
-The package's licence expression names both licences, pyproject.toml's license-files names both files, and every
+The licences of the two libraries in _vendor are files of their own beside them; test_s_vendored.py pins those.
+
+The package's licence expression names every licence, pyproject.toml's license-files names every file, and every
 source file whose SPDX line names a licence other than MIT is named in THIRD-PARTY.md and in README.md's Licence
 section, at the revision its own header gives.
 
@@ -41,6 +43,11 @@ NOTICE_BLOB = "d45215e2db34e34fe6a0ff607b6c54a8e401ae62"
 NOTICE_SHA256 = "f30cf8ced2476cbd4ddea495156f33deaf1c2245c5bed0ea46dab895c3aa59d5"
 LICENSE_BLOB = "e0f17ca09f4932d4372b310126f4e2159d8c89a9"
 LICENSE_SHA256 = "6128fb091df68c86035ebf80fde97956e9126c47ad90c19631f34cd98afbfe6c"
+# xlrd: BSD-3-Clause, and David Giffin's, which the SPDX list has no identifier for. olefile: BSD-2-Clause, and the
+# Python Imaging Library's, which is MIT-CMU.
+LICENCES = "MIT AND Apache-2.0 AND BSD-3-Clause AND BSD-2-Clause AND MIT-CMU AND LicenseRef-xlrd-Giffin"
+LICENCE_FILES = ["LICENSE", "THIRD-PARTY.md", "src/hayfind/_vendor/xlrd/LICENSE",
+                 "src/hayfind/_vendor/olefile/LICENSE.txt"]
 SPDX = re.compile(r"^# SPDX-License-Identifier: (\S+)$", re.M)
 
 
@@ -76,8 +83,9 @@ class TestThirdParty(unittest.TestCase):
         self.assertEqual(part.count("MIT License\n"), 1)
         licence = part[part.index("MIT License\n"):]
         self.assertEqual(sha256(licence.encode("ascii")), GITLEAKS_SHA256)
-        self.assertIn("`src/hayfind/redact_rules.py`", part)
-        self.assertTrue((PKG / "redact_rules.py").is_file())
+        for name in ("gitleaks_rules.py", "redact_rules.py"):
+            self.assertIn("`src/hayfind/%s`" % name, part)
+            self.assertTrue((PKG / name).is_file())
 
     def test_voyage_notice_is_the_repositorys_own(self):
         part = section(self.text, VOYAGE_HEADING)
@@ -96,14 +104,15 @@ class TestThirdParty(unittest.TestCase):
         self.assertEqual(sha256(data), LICENSE_SHA256)
         self.assertIn("Apache License\n                           Version 2.0, January 2004", licence)
 
-    def test_the_package_names_both_licences_and_carries_both_files(self):
+    def test_the_package_names_every_licence_and_carries_every_file(self):
         text = PYPROJECT.read_text(encoding="utf-8")
         project = section(text, "[project]\n", "\n[")
-        self.assertEqual(re.findall(r"^license = .*$", project, re.M), ['license = "MIT AND Apache-2.0"'])
+        self.assertEqual(re.findall(r"^license = .*$", project, re.M), ['license = "%s"' % LICENCES])
         files = re.findall(r"^license-files = \[(.*)\]$", project, re.M)
         self.assertEqual(len(files), 1)
-        self.assertEqual(re.findall(r'"([^"]*)"', files[0]), ["LICENSE", "THIRD-PARTY.md"])
-        self.assertTrue((ROOT / "LICENSE").is_file())
+        self.assertEqual(re.findall(r'"([^"]*)"', files[0]), LICENCE_FILES)
+        for name in LICENCE_FILES:
+            self.assertTrue((ROOT / name).is_file(), name)
 
     def test_a_source_file_under_another_licence_is_named_with_its_revision(self):
         licence_section = section(README.read_text(encoding="utf-8"), "## Licence\n")

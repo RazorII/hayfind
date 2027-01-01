@@ -75,7 +75,9 @@ from hayfind import redact as X            # noqa: E402
 from hayfind.readers import files as F     # noqa: E402
 from hayfind.readers import pages as P     # noqa: E402
 
-REAL = X.GITLEAKS                          # what the package runs, resolved before any test patches it
+import _scanners as SC                     # noqa: E402
+
+REAL = SC.GITLEAKS.path                    # the gitleaks on this Mac
 HAVE_GITLEAKS = os.path.isabs(REAL) and os.path.isfile(REAL) and os.access(REAL, os.X_OK)
 DATE = "2026-10-01"
 # No word of four letters or sixteen, no digit and no card word: a planted run is the only match the app-password
@@ -204,7 +206,7 @@ class TestJoinWindows(unittest.TestCase):
     def seams(self, doc):
         texts = [X._clean(ch.text) for ch in doc.chunks]
         gaps = {p: [X._clean(g) for g in gs] for p, gs in X._gap_map(doc).items()}
-        with mock.patch.object(X, "_gitleaks_version", lambda: X.BOUNDS_GITLEAKS):
+        with mock.patch.object(X, "_scanner_version", lambda: X.SCANNER.measured):
             seams, unpinned = X._doc_seams(texts, list(range(len(texts))), gaps)
         whole = X._doc_text(texts, list(range(len(texts))), gaps)
         self.assertEqual(unpinned, 0)

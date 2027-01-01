@@ -31,6 +31,7 @@ With a profile it can't use (one written for a newer hayfind, say), only --versi
 reason (exit 1).
 
 Exit codes: 0 results / done · 1 no results · 2 usage · 3 index missing · 4 server failed · 5 refused.
+Ctrl-C ends a command by the signal itself, which a shell shows as 130 (stopped.py).
 
 stdlib only; runs on /usr/bin/python3 3.9.6. Venv work goes through os.execv on the deployed copy.
 """
@@ -47,6 +48,7 @@ HERE = Path(__file__).resolve().parent
 LIBEXEC = HERE / "libexec"
 ROOT = HERE.parent                                       # the folder holding the package: src/ or code-<stamp>/
 
+from hayfind import stopped              # noqa: E402
 try:
     from hayfind import common as C      # noqa: E402
     PROFILE_ERROR = None
@@ -290,6 +292,16 @@ def parser(handlers=None):
 
 
 def main(argv=None):
+    """The command's exit code. Ctrl-C in a command that has no words of its own for it ends the program as
+    stopped.py says."""
+    try:
+        return _main(argv)
+    except KeyboardInterrupt:
+        stopped.quietly()                                # for a start without libexec/hayfind, which has done it
+        raise
+
+
+def _main(argv):
     argv = list(sys.argv[1:] if argv is None else argv)
     # --version first: before the profile is needed, a deploy or the venv, so an install whose profile it can't
     # use (one written for a newer hayfind) still tells its number.

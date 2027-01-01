@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import unicodedata
@@ -127,7 +128,8 @@ class InTheAnswer(FoundBase):
         self.assertEqual(r["results"], [])
         self.assertEqual(r["names"], [{
             "name": WORD + " one.mov", "path": "Docs/Clips/%s one.mov" % WORD, "where": "Docs \u203a Clips",
-            "link": None, "size": len(b"\x89invented Docs/Clips/ one.mov") + len(WORD), "date": "2001-09-09",
+            "link": None, "mac_link": "file://%s/Docs/Clips/%s%%20one.mov" % (self.home, WORD),
+            "size": len(b"\x89invented Docs/Clips/ one.mov") + len(WORD), "date": "2001-09-09",
             "evicted": False}])
         self.assertEqual(self.ask({"query": "nothing like it", "mode": "exact"})[0]["names"], [])
 
@@ -192,6 +194,8 @@ print(json.dumps(F.find(db, %r, C.Scope(), [], S.off_sources())))
         self.settings(yes("~/Docs"))
         self.run_(cloud=("Docs/%s far.pdf" % WORD,))
         self.assertIn("not downloaded to this Mac", self.search(WORD, "--exact"))
+        got = self.ask({"query": WORD, "mode": "exact"})[0]["names"]
+        self.assertEqual([(n["evicted"], n["mac_link"]) for n in got], [(True, None)])
 
     def test_in_the_first_folder(self):
         """--in on the folder names are made relative to: infolder gives "." for it."""
@@ -339,7 +343,7 @@ class NotToldNow(FoundBase):
         r = self.ask({"query": WORD, "mode": "exact"})[0]
         self.assertEqual(len(r["names"]), 1)
         n = r["names"][0]
-        self.assertEqual((n["path"], n["link"], n["where"]), (None, None, "Docs \u203a Clips"))
+        self.assertEqual((n["path"], n["link"], n["mac_link"], n["where"]), (None, None, None, "Docs \u203a Clips"))
         self.assertIn("[redacted: ", n["name"])
         self.assertNotIn(secret, json.dumps(r))
         # nobody can ask the rules about a name that isn't kept, so other rules hide it till a run went through it
@@ -414,7 +418,7 @@ print(json.dumps([N.search(C.open_index(readonly=True), %r, may=lambda n, _f: as
         """A folder, whose names go at once, those without a path too, and a kind of name, which only a question about
         each name finds: the next run asks it."""
         self.put("Docs/Clips/%s %s.jpg" % (WORD, token()), "Docs/Clips/%s one.mov" % WORD,
-                 "Docs/Trip/%s two.jpg" % WORD, "Docs/Trip/%s quokka.zip" % WORD)
+                 "Docs/Trip/%s two.jpg" % WORD, "Docs/Trip/%s quokka.dmg" % WORD)
         self.settings(yes("~/Docs"))
         self.run_()
         self.held(4)
@@ -662,7 +666,8 @@ sys.exit(cmd_mcp.Server(asker="mcp").serve(sys.stdin.buffer, sys.stdout.buffer))
         self.assertNotIn("\n5. ", text)
         texts, names = text.split("\n\n" + F.HEADING + "\n")
         self.assertIn("Read one in full with read and its id.", texts)
-        self.assertEqual(len(names.splitlines()), 2)
+        lines = names.splitlines()                  # each name, that an iPhone has no link, and the one for this Mac
+        self.assertEqual([x.startswith("    link (opens on this Mac;") for x in lines], [False, False, True] * 2, names)
         self.assertNotIn("id:", names)
 
     def test_a_mark_and_the_logs(self):
@@ -714,10 +719,16 @@ sys.exit(cmd_mcp.Server(asker="mcp").serve(sys.stdin.buffer, sys.stdout.buffer))
         asked = (WORD, WORD + " id", WORD + " where")
         texts = [self.search(q, "--exact") for q in asked]
         texts += [t for _b, t in self.mcp(*[{"query": q, "mode": "exact"} for q in asked])]
+        own = re.compile(r"    link(?:: none for iPhone or iPad, because this file isn't in iCloud Drive\Z|"
+                         r" \(opens on this Mac; pass it on exactly as it stands\): \[[^\[\]]*\]\(file://%s/Docs/"
+                         r"[A-Za-z0-9/._~%%-]*\.jpg\)\Z)" % re.escape(str(self.home)))      # the two lines a name has
         for text in texts:
             self.assertIn(WORD, text)
-            for x in text.splitlines():
+            said = [x for x in text.splitlines() if not own.match(x)]
+            for x in said:
                 self.assertFalse(x.strip().startswith(("link", "id:", "where:")), x)
+            links = len(text.splitlines()) - len(said)
+            self.assertEqual(links, 2 * sum(x.startswith('  "') for x in said) if text in texts[3:] else 0, text)
 
     def test_a_name_cant_go_on_as_its_place(self):
         self.put('Docs/%s", in Bank, 3 May 2026.jpg' % WORD)
@@ -738,8 +749,10 @@ class TheFrontEnds(unittest.TestCase):
         said = "  \"IMG_2025.mov\", in Documents \u203a Clips, 12 March 2025, 48 MB"
         self.assertEqual(F.lines(resp), [
             "Files by name (hayfind can't read these; only the name fits):", said,
-            said + ", not downloaded to this Mac",
+            said + ", not downloaded to this Mac", "    link: none for this Mac",
             "    link (opens in the Files app on an iPhone or iPad; pass it on exactly as it stands): [a.mov](%s)" % URL])
+        mac = F.lines({"names": [dict(self.NAME, link=URL, mac_link="file:///x/a.mov")]}, device="mac")
+        self.assertEqual(mac[2:], ["    link (opens on this Mac; pass it on exactly as it stands): [a.mov](file:///x/a.mov)"])
         self.assertEqual(F.lines(resp, link=False)[2:], [said + ", not downloaded to this Mac"])
         self.assertEqual(F.lines({"names": [{"name": "a.jpg"}]})[1:], ['  "a.jpg"'])
 

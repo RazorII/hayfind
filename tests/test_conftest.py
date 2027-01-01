@@ -113,7 +113,7 @@ def test_dump_the_profile_tools():
     with open(os.environ["HAYFIND_PROFILE"], encoding="utf-8") as f:
         tools = json.load(f).get("tools") or {}
     with open(os.environ["PROBE_OUT"], "w") as f:
-        json.dump(tools, f)
+        json.dump(dict(tools, named=os.environ.get("_HAYFIND_TEST_SCANNER")), f)
 '''
 
 ZONE_PROBE = '''
@@ -221,24 +221,51 @@ class TestTools(unittest.TestCase):
     def test_a_program_on_the_path_comes_before_the_package_manager_folders(self):
         bin_dir = self.m.d / "bin"
         bin_dir.mkdir()
-        fake = bin_dir / "gitleaks"
-        fake.write_text("#!/bin/sh\necho 8.30.1\n", encoding="utf-8")
-        fake.chmod(0o755)
+        fakes = {n: bin_dir / n for n in ("betterleaks", "gitleaks")}
+        for fake in fakes.values():
+            fake.write_text("#!/bin/sh\necho 1.0\n", encoding="utf-8")
+            fake.chmod(0o755)
         self.m.write("test_s_tools.py", TOOLS_PROBE)
-        r = self.m.pytest("-q", "tests/test_s_tools.py", PATH="%s:/usr/bin:/bin" % bin_dir)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        tools = json.loads(self.m.out.read_text(encoding="utf-8"))
-        self.assertEqual(tools.get("gitleaks"), str(fake))
-        self.assertEqual(tools.get("textutil"), "/usr/bin/textutil", "what the overlay names stays")
+        for named, want in (("", "betterleaks"), ("betterleaks", "betterleaks"), ("gitleaks", "gitleaks")):
+            with self.subTest(named=named):
+                r = self.m.pytest("-q", "tests/test_s_tools.py", PATH="%s:/usr/bin:/bin" % bin_dir,
+                                  _HAYFIND_TEST_SCANNER=named)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                tools = json.loads(self.m.out.read_text(encoding="utf-8"))
+                self.assertEqual({n: tools[n] for n in fakes if n in tools}, {want: str(fakes[want])})
+                self.assertEqual(tools.get("textutil"), "/usr/bin/textutil", "what the overlay names stays")
+                self.assertEqual(tools["named"], named, "tests/_scanners.py reads it too")
+
+    def test_the_scanner_named_for_the_run_comes_before_the_overlays(self):
+        overlay = self.m.d / "overlay.json"
+        self.m.write("test_s_tools.py", TOOLS_PROBE)
+        for there, named in (("gitleaks", "betterleaks"), ("betterleaks", "gitleaks")):
+            with self.subTest(there=there):
+                overlay.write_text(json.dumps({"tools": {there: "/usr/bin/true"}}), encoding="utf-8")
+                for name, kept in (("", True), (there, True), (named, False)):
+                    r = self.m.pytest("-q", "tests/test_s_tools.py", HAYFIND_TEST_OVERLAY=str(overlay),
+                                      _HAYFIND_TEST_SCANNER=name)
+                    self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                    tools = json.loads(self.m.out.read_text(encoding="utf-8"))
+                    self.assertEqual(tools.get(there), "/usr/bin/true" if kept else None)
+                    self.assertNotIn(named if kept else there, tools)
+
+    def test_a_scanner_that_is_none_is_a_usage_error(self):
+        self.m.write("test_s_tools.py", TOOLS_PROBE)
+        r = self.m.pytest("tests/test_s_tools.py", _HAYFIND_TEST_SCANNER="trufflehog")
+        self.assertEqual(r.returncode, 4, r.stdout + r.stderr)
+        self.assertIn("_HAYFIND_TEST_SCANNER is betterleaks or gitleaks, not 'trufflehog'", r.stdout + r.stderr)
 
     def test_a_missing_program_is_named_in_the_header(self):
         overlay = self.m.d / "overlay.json"
-        overlay.write_text(json.dumps({"tools": {"gitleaks": "/nonexistent/gitleaks"}}), encoding="utf-8")
         self.m.write("test_s_tools.py", TOOLS_PROBE)
-        r = self.m.pytest("tests/test_s_tools.py", HAYFIND_TEST_OVERLAY=str(overlay))
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("gitleaks MISSING", r.stdout)
-        self.assertIn("gitleaks is missing: install gitleaks 8.30.1", r.stdout)
+        for name, version in (("betterleaks", "2.0.3"), ("gitleaks", "8.30.1")):
+            with self.subTest(name=name):
+                overlay.write_text(json.dumps({"tools": {name: "/nonexistent/" + name}}), encoding="utf-8")
+                r = self.m.pytest("tests/test_s_tools.py", HAYFIND_TEST_OVERLAY=str(overlay))
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn("%s MISSING" % name, r.stdout)
+                self.assertIn("%s is missing: install %s %s" % (name, name, version), r.stdout)
 
 
 @needs_pytest

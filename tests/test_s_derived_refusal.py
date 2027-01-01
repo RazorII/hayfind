@@ -274,8 +274,8 @@ class TestDerivedRefusal(unittest.TestCase):
                 self.assertNotIn("refused", r.stderr)
                 self.assertNotIn("Traceback", r.stderr)
                 read = [c for c in self.w.converted() if c.startswith("pdftotext ") and not c.endswith(" -v")]
-                self.assertEqual(len(read), 1, self.w.converted())
-                self.assertTrue(read[0].endswith(".pdf -"), read)
+                self.assertEqual(len(read), 2, self.w.converted())       # runner.py's known file, then the original
+                self.assertTrue(read[1].endswith(".pdf -"), read)
 
     def test_the_index_job_judges_gate_and_apply_failed(self):
         with open(str(PKG / "libexec" / "job_steps.sh"), encoding="utf-8") as f:

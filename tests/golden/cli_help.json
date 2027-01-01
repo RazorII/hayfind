@@ -439,6 +439,17 @@
     },
     {
      "opts": [
+      "--files"
+     ],
+     "dest": "files",
+     "nargs": "0",
+     "required": false,
+     "action": "_StoreTrueAction",
+     "type": null,
+     "detail": "fab4fb54efdd"
+    },
+    {
+     "opts": [
       "--no-scan"
      ],
      "dest": "no_scan",
@@ -1552,7 +1563,7 @@
    "search": "8ee5050d3977",
    "mark": "2060456ab4f8",
    "show": "933fa1413a06",
-   "status": "cfe9739e6928",
+   "status": "761cca2a0ea5",
    "selftest": "a895fbeca533",
    "collect": "2ba4afdb22e1",
    "pages": "d76b93a69533",
@@ -1589,7 +1600,7 @@
    "search": "1fe380561ff8",
    "mark": "1cff3c544522",
    "show": "6a53929dfe47",
-   "status": "76aeac18bffa",
+   "status": "175e4419cb00",
    "selftest": "597281174c07",
    "collect": "2ba4afdb22e1",
    "pages": "d76b93a69533",

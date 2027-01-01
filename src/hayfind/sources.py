@@ -70,7 +70,11 @@ STAT_KEYS = {
                 "cant_tell", "docs_kept_left_out",              # files the disk doesn't say it of; left out, kept
                 "docs_removed", "pages_removed", "docs_refused",      # taken out (left out, an app's); of those, refused
                 "chats_kept_left_out", "clean_up_due",          # their transcript is gone; the files still hold text
-                "names_added", "names_removed", "names_withheld"),    # the list of names (readers.names)
+                "names_added", "names_removed", "names_withheld",     # the list of names (readers.names)
+                # documents a limit left a part of out; those the secret scan couldn't finish (collect._Left); files there
+                # was no time for, and those whose reader doesn't work now (readers.files): the last three wait for the
+                # next run
+                "truncated", "put_aside", "left", "not_looked"),
     "pages": ("queued", "fetched_ok", "thin", "blocked", "dead", "routed", "skipped", "wayback_ok",
               "wayback_retry", "errors"),
     "job": ("steps_ok", "steps_failed", "embed_exit", "challenger_exit", "replay_exit", "deferred_battery",

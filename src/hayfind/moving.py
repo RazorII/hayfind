@@ -28,7 +28,7 @@ import sys
 import uuid
 
 from hayfind import common as C
-from hayfind import config, denylist, profile_store
+from hayfind import config, denylist, members, profile_store
 
 JOURNAL, MOVES, ASIDE = "move.json", "moves.json", "move-set-aside.json"               # in settings/
 MARK = "moved"                                           # meta: the journal whose names the index has
@@ -131,8 +131,9 @@ class Names(object):
         return C.nfc(p)
 
     def doc(self, doc_id):
-        """The id of a document after the move; any other text comes back as it is."""
-        return "file:" + self(doc_id[len("file:"):]) if doc_id.startswith("file:") else doc_id
+        """The id of a document after the move, a file in an archive going with it; any other text comes back as it is."""
+        whole = members.archive_of(doc_id)
+        return "file:" + self(whole[len("file:"):]) + doc_id[len(whole):] if doc_id.startswith("file:") else doc_id
 
 
 def back(j):
@@ -144,9 +145,10 @@ def back(j):
 def now_called(j, name):
     """What a path or a document's id of before the move `j` is called after it: [names], none when it stays."""
     name = C.nfc(name.strip())
-    p = name[len("file:"):] if name.startswith("file:") else os.path.expanduser(name)
+    whole = members.archive_of(name)
+    p = whole[len("file:"):] if name.startswith("file:") else os.path.expanduser(name)
     to = Names(j)
-    return [x for x in collections.OrderedDict.fromkeys((to(p), to.path(p))) if x != p]
+    return [x + name[len(whole):] for x in collections.OrderedDict.fromkeys((to(p), to.path(p))) if x != p]
 
 
 def _shut(to, forgotten):
@@ -164,22 +166,30 @@ def _shut(to, forgotten):
     return shut
 
 
-Held = collections.namedtuple("Held", "places again more known shut")
+Held = collections.namedtuple("Held", "places again more known shut inside")
 
 
 def holds(j):
     """What the index has of the moved folder, as Held. places: the whole paths of its documents after the move, without
     the `shut` ones, which go because the person had hayfind forget something at that place. again: whether any gets
     another name. more: whether anything else is stored under a name that changes. known: whether there is anything at
-    all. Reads the index only."""
+    all. inside: {a place: how many files of the archive there are documents of their own}. Reads the index only."""
     if not C.P.index_db.exists():
-        return Held([], False, False, False, 0)
+        return Held([], False, False, False, 0, {})
     from hayfind.readers import names as N
     to = Names(j)
     with contextlib.closing(C.open_index(readonly=True)) as db:
-        names = [p for (p,) in db.execute("SELECT path FROM documents WHERE source='file'") if p]
-        was = {p for (p,) in db.execute("SELECT path FROM forgotten") if p}
-        listed = []
+        names = [p for (p,) in db.execute("SELECT DISTINCT path FROM documents WHERE source='file'") if p]
+        was, apart = set(), set()                        # `apart`: archives with a file in them that was forgotten
+        for p, d in db.execute("SELECT path, doc_id FROM forgotten"):
+            if p:
+                was.add(p)
+            elif members.is_member(d or ""):
+                apart.add(members.archive_of(d)[len("file:"):])
+        inside, listed = {}, []
+        with contextlib.suppress(sqlite3.Error):         # an index no run has opened yet has no such table
+            inside = dict(db.execute("SELECT d.path, count(*) FROM members m JOIN documents d ON d.doc_id=m.archive "
+                                     "GROUP BY m.archive"))
         with contextlib.suppress(sqlite3.Error):         # a list nobody can read is made again by the next run
             listed = [N._told(x) for x in (N.Row(*r) for r in (db.execute("SELECT %s FROM names n" % N._COLS)
                                                               if N._there(db) else ())) if x.withheld != N.KEY_ONLY]
@@ -190,8 +200,9 @@ def holds(j):
     places = collections.OrderedDict.fromkeys(to.whole(p) for p in stay)       # once for a file read at both places
     return Held(list(places), any(to(p) != p for p in stay),
                 any(to(p) != p and to(p) not in was for p in news) or any(to(p) != p for p in listed) or any(
-                    shut(p) or to(p) != p for p in mine),
-                bool(mine or news) or any(to.whole(p) is not None for p in listed), len(mine) - len(stay))
+                    shut(p) or to(p) != p for p in mine) or any(to(p) != p for p in apart),
+                bool(mine or news) or any(to.whole(p) is not None for p in list(apart) + list(listed)),
+                len(mine) - len(stay), {to.whole(p): inside[p] for p in stay if p in inside})
 
 
 def journal(old, new, before, after, fold, old_fold, skip, was, now, rows=(), drives=()):
@@ -487,14 +498,15 @@ def _index(j):
             # already read at the new place, or a name no document may have
             out, taken = [], set()
             for d, _p, q in go:
-                if "file:" + q in there or q not in clean or q in taken:
+                new = to.doc(d)
+                if new in there or q not in clean or new in taken:
                     out.append(d)
-                taken.add(q)
+                taken.add(new)
             if out:
                 removal.remove(db, out)
-            skip = set(out)
+            skip = set(out)                              # an archive took the files in it along
             for d, p, q in go:
-                if d not in skip:
+                if d not in skip and members.archive_of(d) not in skip:
                     _rename(db, d, q)
             _forgotten(db, j, to)
             _paths(db, to)
@@ -518,7 +530,8 @@ def _index(j):
 def _rename(db, old, name):
     """One document gets its new id. It is read again by the next run (no file has an empty key), since the first line
     of each piece of its text names its folder; one that is only in iCloud keeps its text until it's here again."""
-    new = "file:" + name
+    whole = members.archive_of(old)
+    new = "file:" + name + old[len(whole):]
     try:
         extra = json.loads(db.execute("SELECT extra FROM documents WHERE doc_id=?", (old,)).fetchone()[0] or "{}")
     except (TypeError, ValueError, RecursionError):
@@ -530,9 +543,12 @@ def _rename(db, old, name):
     db.execute("UPDATE documents SET doc_id=?, path=?, source_key='', content_hash=?, extra=? WHERE doc_id=?",
                (new, name, C.sha256_bytes(("moved:" + new).encode("utf-8", "surrogatepass")),
                 json.dumps(extra, ensure_ascii=False), old))
-    for table in ("chunks", "doc_tags", "doc_producer", "link_targets", "mentions", "mention_marks", "scan_again"):
+    for table in ("chunks", "doc_tags", "doc_producer", "link_targets", "mentions", "mention_marks", "scan_again",
+                  "members"):
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
             db.execute("UPDATE %s SET doc_id=? WHERE doc_id=?" % table, (new, old))
+            if table == "members" and new != "file:" + name:
+                db.execute("UPDATE members SET archive=? WHERE doc_id=?", ("file:" + name, new))
     db.execute("DELETE FROM doc_tags WHERE doc_id=? AND kind='ws'", (new,))
     db.executemany("INSERT OR IGNORE INTO doc_tags(doc_id, kind, value) VALUES (?, 'ws', ?)",
                    [(new, w) for w in ([] if name.startswith("/") else C.ws_tags_for(name))])
@@ -544,7 +560,16 @@ def _forgotten(db, j, to):
     back without a word to hayfind would else bring back what the person had it forget."""
     from hayfind import removal
     was, hidden = [], False
-    for path, doc_id, at in db.execute("SELECT path, doc_id, at FROM forgotten").fetchall():
+    had = db.execute("SELECT path, doc_id, at FROM forgotten").fetchall()
+    apart = {d for p, d, _at in had if p is None and members.is_member(d or "")}
+    for path, doc_id, at in had:
+        if path is None and doc_id in apart:
+            a, _sep, rest = doc_id[len("file:"):].partition(members.SEP)
+            for name in {to(a), to.old_place(a)} - {a, None}:
+                new = "file:" + name + members.SEP + rest
+                if new not in apart:
+                    apart.add(new)
+                    db.execute("INSERT INTO forgotten(path, doc_id, at) VALUES (NULL, ?, ?)", (new, at))
         hidden = hidden or bool(path is None and doc_id and doc_id.startswith("name:"))
         if path is None or doc_id and not doc_id.startswith("file:") or to.whole(path) is None:
             continue
@@ -552,10 +577,11 @@ def _forgotten(db, j, to):
         for name in {to(path), to.old_place(path)} - {path, None}:
             db.execute("INSERT INTO forgotten(path, doc_id, at) VALUES (?, ?, ?) ON CONFLICT(path) DO NOTHING",
                        (name, "file:" + name if doc_id else None, at))
-    if was:
+    if was or apart:
         shut = _shut(to, was)
-        docs = db.execute("SELECT doc_id, path FROM documents WHERE source='file'")
-        gone = [d for d, p in docs if p and shut(p)]
+        docs = db.execute("SELECT doc_id, path FROM documents WHERE source='file'").fetchall()
+        gone = [d for d, p in docs if p and shut(p) or apart and members.is_member(d) and (
+            any(members.forgotten_id(x) in apart for x in members.around(d)))]
         if gone:
             removal.remove(db, gone, vectors=True)
     if hidden:                                           # those have a hash of the old path and nothing else

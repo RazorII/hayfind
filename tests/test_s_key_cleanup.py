@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
+import sqlite3
 import string
 import subprocess
 import unittest
@@ -51,7 +53,7 @@ if req["old"]:
     collect._marks_again = lambda db, stop: None
 from hayfind.readers import files as F
 if req["broken"] == "scan":
-    X.GITLEAKS = "/usr/bin/false"
+    X.SCANNER = X.scanner.Scanner(X.SCANNER.name, "/usr/bin/false")
 if req["broken"].startswith(("one", "first")):            # the scan can't finish any text with this word
                                                          # ("first": only the first time)
     whole, missed = X.scan_and_redact, []
@@ -70,8 +72,8 @@ def timed(items, *a, **kw):
 X.scan_and_redact = timed
 if "stop" in req["broken"]:                              # the run has to end when it comes to the unchanged files
     init = collect._Left.__init__
-    def ends(self, ctx, staging, stop):
-        init(self, ctx, staging, lambda: req["broken"] == "stop" or bool(missed))
+    def ends(self, ctx, staging, stop, *more):
+        init(self, ctx, staging, lambda: req["broken"] == "stop" or bool(missed), *more)
     collect._Left.__init__ = ends
 if req["broken"] == "html":
     scan = X.redact_docs
@@ -85,8 +87,8 @@ if req["broken"] == "html":
     X.redact_docs = forgets
 if req["broken"] == "half":                             # the run has to end after one document that is cleaned in place
     collect.BATCH_DOCS, rest, asked = 1, collect._clean_again, []
-    collect._clean_again = lambda db, staging, stats, stop: rest(
-        db, staging, stats, lambda: bool(asked) or bool(asked.append(1)))
+    collect._clean_again = lambda db, staging, stats, stop, *more: rest(
+        db, staging, stats, lambda: bool(asked) or bool(asked.append(1)), *more)
 if req["broken"] == "looking":                          # the run has to end while the texts are looked through
     look = collect._marks_again
     class Many(object):
@@ -119,19 +121,18 @@ if req["broken"] == "meanwhile":                        # another program writes
         db.close()
         return before(*a, **kw)
     X.scan_and_redact = slowly
-made, make, html, left = [], F.read_doc, F.html_text, [2 if req["broken"] == "html" else 1000]
+from hayfind.readers import child, mail, page            # they read here: no wall can stand in the suite's own
+made, make, left = [], F.read_doc, [2 if req["broken"] == "html" else 1000]
 def noted_doc(p, rel, *a):
     made.append(rel)
     d = make(p, rel, *a)
     if req["broken"] == "late":                             # the file went away when its text and names were read
         raise FileNotFoundError(p)
     return d
-def slow(*a, **kw):
+def slow(kind, copy):
     left[0] -= 1
-    if not left[0]:
-        raise TimeoutError("no")
-    return html(*a, **kw)
-F.read_doc, F.html_text = noted_doc, slow
+    return {"eml": mail, "html": page}[kind].text(copy) if left[0] else child.Text(late=True)
+F.read_doc, F.walled_text = noted_doc, slow
 real, cloud = C.is_dataless, {os.stat(p).st_ino for p in req["cloud"]}
 C.is_dataless = lambda st: real(st) or st.st_ino in cloud
 seen, clean = [], removal.clean
@@ -319,7 +320,7 @@ class KeyCleanUp(Base):
         afterwards, one with a key of no kind, and one that only has a date and a link there."""
         k = [ended(), ended()]
         self.write("Docs/a.md", words="The robot's word is %s. See photo.jpg." % k[0])
-        self.write("Docs/away.md", words="Its other word (%s), he said." % k[1])
+        self.write("Docs/away.md", words="Its other word, %s, he said." % k[1])
         self.write("Docs/plain.md", words="On 2026-10-01, see https://example.com/robot-2026-10-01.html. No word.")
         self.rows(yes(self.home / "Docs"))
         self.run_(old=True)
@@ -414,8 +415,9 @@ class KeyCleanUp(Base):
         self.assertEqual(docs, ["n%d.md" % i for i in range(7)] + ["plain.md"])
         self.assertEqual((got["stats"].get("docs_changed"), got["stats"].get("docs_unchanged")), (6, 2), got["stats"])
         self.assertEqual(self.said("secret-scan-left"), [{"files": 2}])
-        self.assertEqual(self.told(), (2, ["2 indexed documents couldn't be scanned again for keys and passwords, so their old "
-                                           "text stays searchable. hayfind tries again once a day."]))
+        self.assertEqual(self.told(), (2, ["2 documents couldn't be scanned for keys and passwords. What hayfind had of them "
+                                           "stays searchable; of new ones that's only the name. hayfind may try "
+                                           "again by itself; `hayfind collect --all` tries again at once."]))
         self.left_since(25)
         self.more()
         self.assertEqual(self.indexed(k[3][1]), [])
@@ -428,7 +430,7 @@ class KeyCleanUp(Base):
         got = json.loads(self.w.run(CLI, "status", "--no-scan", "--json")[1]).get("scan_left")
         if got:
             self.assertEqual((sorted(got), [got["since"]]), (["documents", "since"], self.left_since()))
-        return got and got["documents"], [x for x in out.splitlines() if "scanned again" in x]
+        return got and got["documents"], [x for x in out.splitlines() if "be scanned for keys" in x]
 
     def test_when_the_time_for_failing_scans_is_over(self):
         """Two batches of two: the one the scan can't finish is left whole, without halves; the other still has its turn."""
@@ -510,8 +512,9 @@ class KeyCleanUp(Base):
         self.more(broken="first")
         self.assertEqual((len(self.indexed(k[1])), self.marked()), (1, []))
         self.assertEqual(self.said("secret-scan-left"), [{"files": 1}])
-        self.assertEqual(self.told(), (1, ["1 indexed document couldn't be scanned again for keys and passwords, so its old "
-                                           "text stays searchable. hayfind tries again once a day."]))
+        self.assertEqual(self.told(), (1, ["1 document couldn't be scanned for keys and passwords. What hayfind had of it stays "
+                                           "searchable; if it's new, that's only its name. hayfind may try again by itself; "
+                                           "`hayfind collect --all` tries again at once."]))
 
     def test_a_file_that_goes_away_while_its_made_anew_gets_no_mark(self):
         """What the index holds of it is cleaned where it lies all the same."""
@@ -559,19 +562,33 @@ class KeyCleanUp(Base):
         self.assertEqual(self.files_with(k[1]), [])
         self.assertEqual(self.sql("SELECT path FROM session_files"), [("/somewhere/[redacted: github-pat].md",)])
 
-    def test_a_new_file_the_scan_cant_finish_ends_the_run(self):
-        """As before, also beside unchanged files that are read again: nothing of its batch is stored."""
+    def test_a_new_file_the_scan_cant_finish_is_put_aside(self):
+        """Also beside unchanged files that are read again: those are cleaned, and the next run tries it again."""
         old = key()
         self.write("Docs/a.md", words="The robot's word is %s." % old[0])
         self.rows(yes(self.home / "Docs"))
         self.run_(old=True)
         self.upgraded()
         self.write("Docs/new.md", words="quokkalantern")
-        self.more(broken="one", rc_=1)
-        self.assertEqual([d for d, in self.sql("SELECT doc_id FROM documents")], ["file:Docs/a.md"])
-        self.assertEqual((len(self.indexed(old[1])), self.marked()), (1, []))
+        self.assertEqual(self.more(broken="one")["stats"]["put_aside"], 1)
+        self.assertEqual(self.sql("SELECT text FROM chunks WHERE doc_id='file:Docs/new.md'"), [("File: Docs/new.md",)])
+        self.assertEqual(self.indexed(old[1]), [])
         self.more()
         self.assertEqual((self.indexed(old[1]), self.marked()), ([], ["a.md", "new.md"]))
+
+    def test_the_old_text_of_a_file_put_aside(self):
+        """What the index keeps of it is cleaned where it lies, before the file's new text can be read."""
+        k = key()
+        self.write("Docs/a.md", words="The robot's word is %s." % k[0])
+        self.rows(yes(self.home / "Docs"))
+        self.run_(old=True)
+        self.last_clean_up(25)
+        self.assertEqual(len(self.indexed(k[1])), 1)
+        self.write("Docs/a.md", words="Now it says quokkalantern and %s." % k[0])
+        got = self.more(broken="one")
+        self.assertEqual((got["stats"]["put_aside"], got["clean"]), (1, [["full", "done"]]))
+        self.assertEqual((self.indexed(k[1]), self.files_with(k[1])), ([], []))
+        self.assertEqual(len(self.sql("SELECT 1 FROM chunks WHERE text LIKE '%word is%'")), 1)
 
     def test_an_edit_that_takes_out_what_the_index_still_held(self):
         """A plain key was taken out when the file was indexed, one written with a backslash wasn't. The edit deletes
@@ -600,7 +617,8 @@ class KeyCleanUp(Base):
         self.last_clean_up(25)
         self.write("Docs/a.md", words="The robot said nothing.")
         got = self.more(broken="one")
-        self.assertEqual((got["clean"], got["limits"][:2]), ([["full", "done"]], [900, 120]))
+        self.assertEqual((got["clean"], got["limits"][1]), ([["full", "done"]], 120))
+        self.assertLess(got["limits"][0], 41)            # the file as it is now, by itself
         self.assertEqual(self.files_with(k[1]), [])
 
     def test_an_edit_of_a_harmless_escape_makes_nothing_due(self):
@@ -743,16 +761,25 @@ class KeyCleanUp(Base):
         self.assertEqual(len(self.said("secret-scan-again")), 1)         # looked through once
 
     def test_what_the_scan_cant_finish_stays_and_is_counted(self):
-        """One conversation: the others are cleaned, status counts it, and it's tried again a day later."""
+        """One conversation: the others are cleaned, status counts it, and it's tried again a day later, or at once by
+        `collect --all`."""
         self.sources(words="%s quokkalantern")
         self.more(broken="one")
         self.assertEqual((self.still(), self.said("secret-scan-left")), (["convo"], [{"documents": 1}]))
         left = json.loads(self.w.run(CLI, "status", "--no-scan", "--json")[1])["scan_left"]
         self.assertEqual((left["documents"], sorted(left)), (1, ["documents", "since"]))
         self.assertEqual((self.more()["limits"], self.still()), ([], ["convo"]))
-        self.sql("UPDATE scan_again SET tried=tried-?", 25 * 3600)
-        self.more()
-        self.assertEqual((self.still(), self.told()), ([], (None, [])))
+        self.more("--all", broken="one")
+        self.assertEqual((self.still(), len(self.said("secret-scan-left"))), (["convo"], 2))
+        db = self.w.state / "index.db"
+        with sqlite3.connect(str(db)) as was, sqlite3.connect(":memory:") as kept:
+            was.backup(kept)
+            for how in ("later", "all"):
+                kept.backup(was)
+                if how == "later":
+                    self.sql("UPDATE scan_again SET tried=tried-?", 25 * 3600)
+                self.more(*["--all"] * (how == "all"))
+                self.assertEqual((self.still(), self.told()), ([], (None, [])), how)
 
     def test_a_text_the_scan_gives_back_unread(self):
         """That text stays as it is, and its document is counted and tried again; the other documents are cleaned."""
@@ -824,9 +851,9 @@ class KeyCleanUp(Base):
             self.assertNotIn(line[-20:], a + b)
         self.assertTrue(b.endswith("\nIt was said."), b)
 
-    def test_a_fetched_page_stays_found(self):
-        """A page whose address holds a key: its link and its address stay, so its words find it after the clean-up and
-        after the next run, also when the conversation that named it is gone. The link of a page without a text goes."""
+    def pages_with_keys(self):
+        """Two keys the scan doesn't know yet, each in the address of a page: (the keys, the addresses as they are stored).
+        Two conversations link to the first page, one of them to the second."""
         k = [ended(), ended()]
         urls = ["https://example.com/a?page=%s&x=1" % x for x in k]
         for i, more in enumerate(("See %s and %s for a robot" % tuple(urls), "Also %s" % urls[0])):
@@ -834,38 +861,74 @@ class KeyCleanUp(Base):
         self.write("Docs/plan.md", words="A robot.")
         self.rows(yes(self.home / "Docs"), sources={"page": True})
         self.run_(old=True)
-        rows = sorted(u for u, in self.sql("SELECT DISTINCT url_norm FROM links"))
-        kept = next(u for u in rows if k[0] in u)
+        rows = [u for u, in self.sql("SELECT DISTINCT url_norm FROM links")]
         self.assertEqual(len(rows), 2)
-        for u in rows:
-            self.sql("INSERT OR IGNORE INTO pages(url_norm, url, status, attempts) VALUES (?, ?, 'pending', 0)", u, u)
-        self.page(kept, "quokkalantern", "p0.md")
+        return k, [next(u for u in rows if x in u) for x in k]
+
+    def no_page_left(self, k):
+        """Nothing of the pages is there, nor queued to be fetched, and the conversations are whole but for the keys."""
+        self.assertEqual(self.files_with(*k), [])
+        self.assertEqual(self.sql("SELECT doc_id FROM documents WHERE source='page'"), [])
+        self.assertEqual(os.listdir(str(self.w.state / "pages/snap")), [])
+        self.assertEqual((self.w.state / "pages/manifest.jsonl").read_text(encoding="utf-8"), "")
+        links = [u for u, in self.sql("SELECT url_norm FROM links")]
+        self.assertTrue(links and all("[redacted" in u for u in links), links)
+        texts = " ".join(t for t, in self.sql("SELECT text FROM chunks WHERE doc_id LIKE 'convo:%' ORDER BY doc_id, seq"))
+        for words in ("See https://example.com/a?page=", "for a robot", "Also https://example.com/a?page="):
+            self.assertIn(words, texts)
+        rc, _out, err = self.w.run(CLI, "pages", "sync")
+        self.assertEqual(rc, 0, err[-2000:])
+        self.assertEqual({r for r in self.sql("SELECT status, reason FROM pages")}, {("skipped", "credentials")})
+
+    def test_a_fetched_page_with_a_key_in_its_address(self):
+        """It goes, with its copy, its row and the links to it, also when a conversation that named it is gone, and stays
+        gone; nothing is fetched again."""
+        k, urls = self.pages_with_keys()
+        self.sql("INSERT INTO pages(url_norm, url, status, attempts) VALUES (?, ?, 'pending', 0)", urls[1], urls[1])
+        self.page(urls[0], "quokkalantern", "p0.md")
         self.run_(old=True)
-        found = lambda: self.sql("SELECT d.doc_id, d.state FROM fts JOIN chunks c ON c.chunk_id=fts.rowid JOIN documents d "
-                                 "USING(doc_id) WHERE fts MATCH 'quokkalantern'")
-        self.assertEqual(found(), [("page:" + kept, "live")])
+        self.assertEqual(self.sql("SELECT d.doc_id, d.state FROM fts JOIN chunks c ON c.chunk_id=fts.rowid JOIN documents d "
+                                  "USING(doc_id) WHERE fts MATCH 'quokkalantern'"), [("page:" + urls[0], "live")])
         (self.projects / "-garden" / (SIDS[0] + ".jsonl")).unlink()
         for _i in range(2):
             self.last_clean_up(25)
             self.run_()
-            self.assertEqual(found(), [("page:" + kept, "live")])
-            self.assertEqual(self.sql("SELECT url_norm FROM pages"), [(kept,)])
-            now = {u for u, in self.sql("SELECT url_norm FROM links")}
-            self.assertEqual((kept in now, len(now), [u for u in now if k[1] in u]), (True, 2, []))
-        self.assertEqual(self.indexed(k[0]) + self.indexed(k[1]), [])
+            self.no_page_left(k)
 
-    def test_either_a_page_or_its_file_keeps_an_address(self):
-        p = self.w.base / "fetched.py"
-        p.write_text("""import sqlite3, sys
-sys.path.insert(0, %r)
-from hayfind import collect
-db = sqlite3.connect(":memory:")
-db.executescript("CREATE TABLE documents(doc_id); CREATE TABLE pages(url_norm, snapshot);"
-                 "INSERT INTO documents VALUES ('page:a'); INSERT INTO pages VALUES ('b', 'b.md'), ('c', NULL)")
-print([collect._fetched(db, u) for u in "abcd"])
-""" % str(SRC), encoding="utf-8")
-        rc, out, err = self.w.run(str(p))
-        self.assertEqual((rc, out.strip()), (0, "[True, True, False, False]"), err)
+    def test_a_copy_of_a_page_that_was_never_indexed(self):
+        """Its address has a key in it, so it isn't taken into the index, and the copy goes with the link."""
+        k, urls = self.pages_with_keys()
+        for i, u in enumerate(urls):
+            self.page(u, "quokkalantern", "p%d.md" % i)
+        for _i in range(2):
+            self.last_clean_up(25)
+            self.run_()
+            self.no_page_left(k)
+
+    def test_a_page_whose_address_has_a_word_of_the_conversation(self):
+        """The scan finds nothing in the address by itself, where the key goes on from another word, but it finds the key in
+        the conversation: the page stays, and so does its link, by which it's found. A link to a page that isn't in the
+        index is cleaned."""
+        word = ended()
+        urls = ["https://example.com/%s%s" % (n, word) for n in ("beds", "sheds")]
+        transcript(self.projects, "-garden", SIDS[0], "The robot's word is %s. See https://example.com/lamp" % word)
+        self.write("Docs/plan.md", words="A robot.")
+        self.rows(yes(self.home / "Docs"), sources={"page": True})
+        self.more()
+        self.assertEqual(self.indexed(word), [])
+        text, = self.sql("SELECT chunk_id, text FROM chunks WHERE doc_id LIKE 'convo:%'")
+        for u in urls:
+            self.sql("INSERT INTO links SELECT ?, session_id, kind, first_ts FROM links LIMIT 1", u)
+        self.page(urls[0], "quokkalantern", "beds.md")
+        self.more()
+        was = re.sub(r"\[redacted[^\]]*\]", word, text[1])
+        self.sql("UPDATE chunks SET text=?, text_hash='h' WHERE chunk_id=?", was, text[0])
+        self.assertEqual(len(self.indexed(word)), 2, was.replace(word, "KEY"))  # as if no scan had known it
+        self.sql("INSERT INTO scan_again(doc_id) SELECT doc_id FROM documents")
+        self.more()
+        self.assertEqual(self.sql("SELECT doc_id FROM documents WHERE source='page'"), [("page:" + urls[0],)])
+        links = [u for u, in self.sql("SELECT url_norm FROM links ORDER BY 1")]
+        self.assertEqual([u for u in links if word in u], [urls[0]], links)
 
     def test_the_address_of_a_forgotten_page_stays(self):
         """Or it would be fetched again; another one goes with its link."""
@@ -916,7 +979,7 @@ print([collect._fetched(db, u) for u in "abcd"])
         self.assertEqual(len(self.said("secret-scan-again")), said)      # once
 
     def test_what_counts_as_a_row_of_an_earlier_version(self):
-        """The newest collect row alone, whatever is in it; a run that failed says how it read as well."""
+        """The newest collect row alone, whatever is in it; a run that put a file aside says how it read as well."""
         self.write("Docs/plan.md", words="A robot.")
         self.rows(yes(self.home / "Docs"))
         gone = lambda: self.sql("SELECT value FROM meta WHERE key='scan_readings'") == []
@@ -934,10 +997,10 @@ print([collect._fetched(db, u) for u in "abcd"])
         self.more("--limit", "1")
         self.assertFalse(gone())
         self.write("Docs/new.md", words="quokkalantern")
-        self.more(broken="one", rc_=1)
+        self.more(broken="one")
         self.assertEqual(json.loads(self.last_row()[1])["scan_readings"], "2")
         self.sql("UPDATE runs SET stats='{}' WHERE rowid=?", self.last_row()[0])
-        self.more("--limit", "5", broken="one", rc_=1)   # what it took back when it failed isn't this
+        self.more("--limit", "5", broken="one")
         self.assertEqual((json.loads(self.last_row()[1])["scan_readings"], gone()), ("2", True))
 
     def test_without_gitleaks_everything_stays(self):

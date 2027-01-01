@@ -61,6 +61,7 @@ import sys
 import tempfile
 import threading
 import time
+import tracemalloc
 import unicodedata
 from pathlib import Path
 from unittest import mock
@@ -234,6 +235,37 @@ def served(line, srv, wrap=None):
     if died:
         raise AssertionError("a thread died: %s" % died)
     return [json.loads(x) for x in out.getvalue().splitlines()]
+
+
+def piped(chunks, srv, wrap=None):
+    """(the answers to the bytes of `chunks` and to a ping after them, the most memory it took), read from a pipe as an
+    app's are."""
+    r, w = os.pipe()
+
+    def feed():
+        with os.fdopen(w, "wb") as f:
+            for c in chunks:
+                f.write(c)
+            f.write(b"\n" + lines(req("ping", 99)))
+    out, th = io.BytesIO(), threading.Thread(target=feed)
+    with os.fdopen(r, "rb") as inp:
+        tracemalloc.start()
+        try:
+            th.start()
+            srv.serve(wrap(inp, srv) if wrap else inp, out)
+            most = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+            th.join(20)
+    return [json.loads(x) for x in out.getvalue().splitlines()], most
+
+
+def long_line(mb):
+    """A message of `mb` megabytes, in parts, whose last part alone would be a request."""
+    yield b'{"jsonrpc":"2.0","id":5,"method":"ping","x":"'
+    for _n in range(mb):
+        yield b"a" * 1000000
+    yield b'"}'
 
 
 def call_around(value):
@@ -456,6 +488,12 @@ class ProtocolChecks(_Base):
         for line in (call_around(deep()), b"[" + call_around(deep()) + b"]", deep()):
             with self.subTest(start=line[:9]):
                 self.assertEqual(served(line, new_server()), [NOT_READ, PONG])
+
+    def test_a_long_line_takes_little_memory_and_ends_alone(self):
+        got, most = piped(long_line(20), new_server())
+        self.assertEqual(got, [NOT_READ, PONG])
+        self.assertLess(most, 6000000)
+        self.assertEqual(piped([b" " * 1000000 + lines(req("ping", 5)).strip()], new_server())[0], [dict(PONG, id=5), PONG])
 
     def test_a_failure_while_a_line_is_taken_ends_that_line_alone(self):
         """And the message it had counted is given back, so the process counts as idle again and can switch."""
@@ -742,16 +780,16 @@ class ToolListChecks(_Base):
                 self.assertTrue(t["description"])
         search, read, link = tools
         p = search["inputSchema"]["properties"]
-        self.assertEqual(search["inputSchema"]["required"], ["query"])
+        self.assertEqual(search["inputSchema"]["required"], ["query", "links"])
         self.assertEqual((p["query"]["minLength"], p["query"]["maxLength"]), (1, 500))
         self.assertEqual((p["mode"]["enum"], p["mode"]["default"]), (["fast", "full", "exact"], "fast"))
         self.assertEqual((p["limit"]["minimum"], p["limit"]["maximum"], p["limit"]["default"]), (1, 15, 8))
         self.assertEqual(p["sources"]["items"], {"type": "string"})          # the server checks, never an enum
-        self.assertEqual(set(p), {"query", "mode", "limit", "sources", "folders"})
-        self.assertEqual(read["inputSchema"]["required"], ["id"])
-        self.assertEqual(set(read["inputSchema"]["properties"]), {"id", "from_chunk", "offset"})
-        self.assertEqual(link["inputSchema"]["required"], ["path"])
-        self.assertEqual(set(link["inputSchema"]["properties"]), {"path"})
+        self.assertEqual(set(p), {"query", "mode", "limit", "sources", "folders", "links"})
+        self.assertEqual(read["inputSchema"]["required"], ["id", "links"])
+        self.assertEqual(set(read["inputSchema"]["properties"]), {"id", "from_chunk", "offset", "links"})
+        self.assertEqual(link["inputSchema"]["required"], ["path", "links"])
+        self.assertEqual(set(link["inputSchema"]["properties"]), {"path", "links"})
 
     def test_the_search_tool_lists_this_installs_sources(self):
         names = S.names()
@@ -980,6 +1018,23 @@ class SearchChecks(_Base):
         self.assertTrue(r["result"]["isError"])
         self.assertIn("restarting", text_of(r))
         self.assertIn("why=restarting", srv.err.getvalue())
+
+    def test_a_closed_connection_is_asked_once_more(self):
+        closed = client.ClosedError("the server closed the connection without answering")
+        srv = new_server()
+        with fake_server(closed, found(hit(1, SHED))) as f, \
+                mock.patch.object(client, "wait_server_gone", return_value=True) as gone:
+            r = call(srv, "search", {"query": "lantern"})
+        self.assertFalse(r["result"]["isError"], r)
+        self.assertEqual((len(f.calls), f.calls[0]), (2, dict(f.calls[1], timeout_s=f.calls[0]["timeout_s"])))
+        gone.assert_called_once()
+        srv = new_server()
+        with fake_server(closed) as f, mock.patch.object(client, "wait_server_gone", return_value=True):
+            r = call(srv, "search", {"query": "lantern"})
+        self.assertEqual((len(f.calls), r["result"]["isError"]), (2, True))
+        with fake_server(closed) as f, self.assertRaises(MCP.ToolError):
+            MCP.ask("mark", time.monotonic() + 30, search_id="x")
+        self.assertEqual(len(f.calls), 1)
 
     def test_a_server_that_isnt_there_or_runs_other_code(self):
         for exc, words, kind in ((client.ServerError("no server is running"), MCP.SETUP_HINT, "no-server"),
@@ -1522,8 +1577,8 @@ class ConnectChecks(_Base):
                         json.loads(v)
         self.assertIn('system_prompt: %s' % json.dumps(MCP.AGENT_PROMPT), text)
 
-    def test_osaurus_needs_a_model(self):
-        for args in ((), ("--model", ""), ("--model", "   "), ("--model", "a\nb"), ("--model", "Ollama/ ")):
+    def test_osaurus_takes_no_empty_model(self):
+        for args in (("--model", ""), ("--model", "   "), ("--model", "a\nb"), ("--model", "Ollama/ ")):
             with self.subTest(args=args):
                 rc, out, err = self.connect("osaurus", *args)
                 self.assertEqual((rc, out), (2, b""))
@@ -1747,7 +1802,7 @@ class ConnectChecks(_Base):
         blob = b'{"contract": "profile", "contract_version": 1}\n'
         path.write_bytes(blob)
         with mock.patch.dict(os.environ, {"HAYFIND_PROFILE": str(path)}):
-            rc, out, err = self.connect("osaurus")
+            rc, out, err = self.connect("osaurus", "--model", "example-model:cloud")
         self.assertEqual((rc, out), (2, b""))
         self.assertNotIn("owner_askers", err)
         self.assertEqual(path.read_bytes(), blob)

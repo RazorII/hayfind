@@ -1095,9 +1095,10 @@ RESULT_SCHEMA_2 = """result.json (contract "hayfind-bench-belebele", version 2):
 An exact or fused rank is null for a passage outside that list."""
 
 
-def gitleaks():
-    return shutil.which("gitleaks", path=os.pathsep.join([os.environ.get("PATH", ""), "/opt/homebrew/bin",
-                                                          "/usr/local/bin"]))
+def scanner():
+    """The program collect looks for secrets with here: Betterleaks, else gitleaks, else None."""
+    path = os.pathsep.join([os.environ.get("PATH", ""), "/opt/homebrew/bin", "/usr/local/bin"])
+    return shutil.which("betterleaks", path=path) or shutil.which("gitleaks", path=path)
 
 
 # An invented vocabulary; every passage is 12 words long as the index counts them (index_length), so all have one
@@ -1190,7 +1191,7 @@ with open(cfg["out"], "w", encoding="utf-8") as f:
 
 
 @needs_script
-@unittest.skipUnless(gitleaks(), "collect needs gitleaks")
+@unittest.skipUnless(scanner(), "collect needs Betterleaks or gitleaks")
 class TestTheExactSideIsHayfindsOwn(Temp):
     """The bench's exact lists against hayfind's own: the 30 passages collected as files by hayfind's collect and
     searched through its server's exact mode, and the same passages in the bench's own index, give each question
@@ -1215,7 +1216,7 @@ class TestTheExactSideIsHayfindsOwn(Temp):
             "contract": "profile", "contract_version": 1, "tier": "small", "roots": [str(corpus)],
             "sources": {"claude_transcripts": False, "apple_notes": False, "apple_reminders": False},
             "notify": {"backend": "log"}, "launchd": {"label_prefix": B.LABEL_PREFIX}, "schedule": {"policy": "off"},
-            "timezone": "UTC", "tools": {"gitleaks": gitleaks()}, "pages": {"fetch": False}}), encoding="utf-8")
+            "timezone": "UTC", "tools": {os.path.basename(scanner()): scanner()}, "pages": {"fetch": False}}), encoding="utf-8")
         cfg = self.tmp / "cfg.json"
         cfg.write_text(json.dumps({"src": str(PKG.parent), "script": str(SCRIPT), "questions": questions,
                                    "passages": passages, "work": str(self.tmp / "work"),

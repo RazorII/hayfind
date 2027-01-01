@@ -104,7 +104,7 @@ FULL = {
     "model": {"name": "Model-A", "peak_gib": 3.2, "next": "Model-B"}, "answers": "Answerer",
     "by_meaning": {"texts": 5000, "older": True, "to_do": ["page", "Oldjobs", "/Volumes/x/Divorce/old"], "ready": [
         {"what": ["note", "/Volumes/x/Divorce"], "back_to": None}, {"what": ["file", "convo"], "back_to": "2026-06"}]},
-    "scans": {"answer": "index"},
+    "scans": {"answer": "index"}, "archives": {"on": True, "archives": 21, "documents": 22},
     "schedule": {"lines": ["Big jobs            at night, 01:00 to 06:00"], "now": {"code": "up_to_date",
                                                                                      "text": "up to date"},
                  "sleep": "this Mac sleeps at night"},
@@ -220,7 +220,8 @@ class RenderChecks(object):
 
     def test_a_fact_that_is_not_there_yet_has_no_line(self):
         none = dict(copy.deepcopy(FULL), answers=None, names=None, access=None, last_change=None, model=None,
-                    schedule=None, apps=None, not_downloaded=None, by_meaning=None, scans=None)
+                    schedule=None, apps=None, not_downloaded=None, by_meaning=None, scans=None,
+                    archives=None)
         none["folders"] = [dict(FULL["folders"][0], scans=None, not_downloaded=None)]
         none["patterns"] = []
         none["mac"] = {"model": "Mac", "chip": None, "memory_gb": None, "free_disk_gb": None}
@@ -394,8 +395,8 @@ class CommandChecks(object):
                      "  left out    ~/Documents/Taxes", "  indexed     ~/Documents/Taxes/2026    1 document",
                      "  not found   ~/Gone                    1 document kept in the index",
                      "  by name     *.log                     left out everywhere",
-                     "  password managers, browser profiles and cookies, keychains, locked notes, files that hold keys "
-                     "or passwords, and login folders such as .ssh and .aws",
+                     "  password managers, browser profiles and cookies, keychains, locked notes, Apple Mail's own "
+                     "mail folder, files that hold keys or passwords, and login folders such as .ssh and .aws",
                      "  ~/Library, apps, photo and music libraries, hidden folders, .git, node_modules, .Trash, "
                      "text files over 2 MB",
                      "  on    Claude Code chats   0 conversations", "  off   Apple Notes",
@@ -661,6 +662,37 @@ print(json.dumps(r.read(p.rstrip("/"), is_dir=p.endswith("/")).rule))
         self.assertEqual((chat[1]["rule"], chat[1]["app"], chat[1]["answer"]), ("app", "convo", "indexed"))
         w.rows("~/Documents", sources={"claude_transcripts": False})
         self.assertIn("not indexed. Claude Code chats: switched off.", self.why(".claude/projects/x/s.jsonl")[0])
+
+    def test_why_a_folder_of_the_list_that_is_a_link(self):
+        w = self.w
+        names = {"Linked": "a", "x.kdbx": "b", "Out": "c", "Away": "d"}
+        for name, to in names.items():
+            w.file("store/%s/x.md" % to)
+            (w.home / name).symlink_to(w.home / "store" / to)
+        w.rows("~/Linked", "~/x.kdbx", "-~/Out")
+        for name in ("Linked", "x.kdbx"):
+            self.assertEqual(self.why(name)[0], "~/%s: indexed.\nIt's one of the folders you index." % name)
+        self.assertEqual(self.why("Out")[1]["rule"], "left_out")
+        self.assertEqual(self.why("Away")[1]["rule"], "no_row")             # not in the list: a link like any other
+        w.rows("~/Documents")
+        self.assertEqual(self.why("x.kdbx")[1]["rule"], "denied")
+
+    def test_why_names_no_command_that_would_be_refused(self):
+        w = self.w
+        w.file("Secretplan/x.md")
+        w.rows("~/Documents")
+        for rel, near in (("Secretplan", "Secretplan"), ("Secretplan/x.md", "Secretplan")):
+            text, facts = self.why(rel)
+            self.assertEqual(text, "~/%s: not indexed. It isn't in a folder you index, and ~/%s can't be added by itself: "
+                             "passwords or keys may be kept there." % (rel, near))
+            self.assertEqual((facts["rule"], facts["can_add"]), ("no_row", False))
+        self.assertEqual(w.hf("locations", "add", str(w.home / "Secretplan"), "--plan")[0], 5)
+        w.rows("~")
+        for rel, said in (("Documents/.secrets/x.md", "hidden folders, here ~/Documents/.secrets."),
+                          ("Library/Secretplan/x.md", "~/Library.")):
+            text, facts = self.why(rel)
+            self.assertEqual((text, facts["can_add"]), ("~/%s: not indexed. hayfind leaves out %s" % (rel, said), False))
+        self.assertIs(self.why("Library/Logs/build.txt")[1]["can_add"], True)
 
     # ------------------------------------------------------------------ status, and what the page may cost
 

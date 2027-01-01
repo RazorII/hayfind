@@ -51,7 +51,9 @@ from hayfind.readers import convo as V     # noqa: E402
 from hayfind.readers import files as F     # noqa: E402
 from hayfind.readers import pages as P     # noqa: E402
 
-REAL = X.GITLEAKS                          # what the package runs, resolved before any test patches it
+import _scanners as SC                     # noqa: E402
+
+REAL = SC.SCANNER.path                     # what the package runs, resolved before any test patches it
 HAVE_GITLEAKS = os.path.isabs(REAL) and os.path.isfile(REAL) and os.access(REAL, os.X_OK)
 # Random secrets leave out l and L, so none can hold "false" or "null", which gitleaks' global allowlist lets
 # through: a test's key is then always reported.
@@ -247,8 +249,8 @@ class TestSeams(unittest.TestCase):
         doc = page_doc(prose(20000, 12), "whole")
         (run, h), = self.runs(doc)
         texts = [ch.text for ch in doc.chunks]
-        for version in (X.BOUNDS_GITLEAKS, "8.0.0"):
-            with mock.patch.object(X, "_gitleaks_version", lambda v=version: v):
+        for version in (X.SCANNER.measured, "8.0.0"):
+            with mock.patch.object(X, "_scanner_version", lambda v=version: v):
                 self.assertEqual(X._run_seams(texts, run, h)[1:], ([], 0), version)
         (seam,), _w, _u = X._run_seams(texts, run, h)
         body = window_body(doc)
@@ -258,9 +260,9 @@ class TestSeams(unittest.TestCase):
         step = C.WINDOW - C.OVERLAP
         self.assertEqual(seam.own, tuple(sorted(x for m in range(1, len(texts)) for x in (m * step, m * step + C.OVERLAP))))
 
-    def seams(self, doc, version=X.BOUNDS_GITLEAKS):
+    def seams(self, doc, version=X.SCANNER.measured):
         (run, h), = self.runs(doc)
-        with mock.patch.object(X, "_gitleaks_version", lambda: version):
+        with mock.patch.object(X, "_scanner_version", lambda: version):
             seams, withheld, unpinned = X._run_seams([ch.text for ch in doc.chunks], run, h)
         body = window_body(doc)
         owners = {}
@@ -283,13 +285,13 @@ class TestSeams(unittest.TestCase):
         with this gitleaks and with another (whose seams are counted, so the scan can log them); nothing withheld."""
         doc = file_doc(prose(300000, 13), "long")
         lb = 3 * X.LONGEST_BOUNDED_MATCH
-        for version in (X.BOUNDS_GITLEAKS, "8.0.0"):
+        for version in (X.SCANNER.measured, "8.0.0"):
             with self.subTest(gitleaks=version):
                 run, body, seams, owners, withheld, unpinned = self.seams(doc, version)
                 self.assertGreater(len(seams), 3)
                 self.assertEqual(sorted(owners), list(range(1, len(run))))      # every cut, by one seam
                 self.assertEqual(withheld, [])
-                self.assertEqual(unpinned, 0 if version == X.BOUNDS_GITLEAKS else len(seams))
+                self.assertEqual(unpinned, 0 if version == X.SCANNER.measured else len(seams))
                 for m, s in owners.items():
                     self.assertTrue(s.g0 == 0 or s.g0 < m * STEP - lb, m)
                     self.assertTrue(s.g1 == len(body) or s.g1 > m * STEP + C.OVERLAP + lb, m)
@@ -466,7 +468,7 @@ class TestSecretsAcrossChunkCuts(Staging, unittest.TestCase):
 
     def check_withheld(self, docs, stats_rule, wrap=None):
         if wrap:
-            with mock.patch.object(X, "_gitleaks", wrap):
+            with mock.patch.object(X, "_run_scanner", wrap):
                 kept, stats = X.redact_docs(docs, self.staging)
         else:
             kept, stats = X.redact_docs(docs, self.staging)
@@ -534,7 +536,7 @@ class TestSecretsAcrossChunkCuts(Staging, unittest.TestCase):
         doc = file_doc(text_with(token, at, 150000, 14), "other")
         self.assertGreater(len(window_body(doc).encode("utf-8")), X.SLICE_BYTES)
         seen = []
-        with mock.patch.object(X, "_gitleaks_version", lambda: "8.31.0"), \
+        with mock.patch.object(X, "_scanner_version", lambda: "8.31.0"), \
                 mock.patch.object(C, "log_event", lambda kind, **f: seen.append((kind, f))):
             kept, stats = X.redact_docs([doc], self.staging)
         self.assertEqual(stats["chunks_withheld"], 0)
@@ -543,7 +545,7 @@ class TestSecretsAcrossChunkCuts(Staging, unittest.TestCase):
         logged = [f for kind, f in seen if kind == "scan-bounds-unpinned"]
         self.assertEqual(len(logged), 1)
         self.assertGreater(logged[0]["seams"], 1)
-        self.assertEqual(logged[0]["gitleaks"], "8.31.0")
+        self.assertEqual(logged[0]["version"], "8.31.0")
         self.assert_nothing_staged()
 
     def test_a_password_whose_words_stay_in_the_chunk_before(self):
@@ -606,13 +608,13 @@ class TestSecretsAcrossChunkCuts(Staging, unittest.TestCase):
         token = signed_token()
         doc = note_doc(text_with(token, 2300), "time")
         short = note_doc(prose(1000, 29), "short")
-        real = X._gitleaks
+        real = X._run_scanner
         given = []
 
         def wrap(work, in_dir, *rest):
             given.append((os.path.basename(in_dir), rest[1]))
             return real(work, in_dir, *rest)
-        with mock.patch.object(X, "_gitleaks", wrap):
+        with mock.patch.object(X, "_run_scanner", wrap):
             X.redact_docs([doc], self.staging)
             first = given[0]
             self.assertEqual(first[0], "chunks")
@@ -630,13 +632,13 @@ class TestSecretsAcrossChunkCuts(Staging, unittest.TestCase):
         """Another gitleaks withholds every item of FRAGMENT_MIN_BYTES or more, so a batch of one such item stages
         nothing but the probe: gitleaks still gets TIMEOUT_S, and the item comes back withheld."""
         big = prose(X.FRAGMENT_MIN_BYTES + 5000, 30)
-        real = X._gitleaks
+        real = X._run_scanner
         given = []
 
         def wrap(work, in_dir, *rest):
             given.append(rest[1])
             return real(work, in_dir, *rest)
-        with mock.patch.object(X, "_gitleaks_version", lambda: "8.31.0"), mock.patch.object(X, "_gitleaks", wrap):
+        with mock.patch.object(X, "_scanner_version", lambda: "8.31.0"), mock.patch.object(X, "_run_scanner", wrap):
             out = X.scan_and_redact([("big", big)], self.staging)
         self.assertEqual(out["big"], (None, 0, [X.UNSLICEABLE]))
         self.assertEqual(given, [X.TIMEOUT_S])
@@ -648,7 +650,7 @@ class TestSecretsAcrossChunkCuts(Staging, unittest.TestCase):
         token = signed_token()
         doc = page_doc(text_with(token, 1700), "residual")
         n = len(doc.chunks) + 1
-        real = X._gitleaks
+        real = X._run_scanner
 
         def seam_still_finds(work, in_dir, *rest):
             found = real(work, in_dir, *rest)
@@ -659,7 +661,7 @@ class TestSecretsAcrossChunkCuts(Staging, unittest.TestCase):
                 self.assertGreater(len(lines[at - 1]), 10)
                 found[n] = found.get(n, []) + [{"rule": "jwt", "sl": at, "sc": 2, "el": at, "ec": 6}]
             return found
-        with mock.patch.object(X, "_gitleaks", seam_still_finds):
+        with mock.patch.object(X, "_run_scanner", seam_still_finds):
             kept, stats = X.redact_docs([doc], self.staging)
         (got,) = kept
         line = X.withheld_line(doc)
@@ -672,7 +674,7 @@ class TestSecretsAcrossChunkCuts(Staging, unittest.TestCase):
         token = signed_token()
         doc = note_doc(text_with(token, 2300), "unread")
         seam_file = "%d.txt" % (len(doc.chunks) + 1)      # its chunks, its meta item, then the seam
-        real = X._gitleaks
+        real = X._run_scanner
 
         def drop_seam_canary(work, in_dir, *canary):
             found = real(work, in_dir, *canary)
@@ -687,7 +689,7 @@ class TestSecretsAcrossChunkCuts(Staging, unittest.TestCase):
         token = signed_token()
         doc = page_doc(text_with(token, 1700), "still")
         n = len(doc.chunks) + 1
-        real = X._gitleaks
+        real = X._run_scanner
 
         def seam_still_finds(work, in_dir, *canary):
             found = real(work, in_dir, *canary)

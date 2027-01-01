@@ -35,6 +35,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from datetime import datetime
 from pathlib import Path
@@ -260,10 +261,14 @@ class World(object):
 
     def stop_server(self):
         """Stop the direct server a search here started (its pid is in run/server.json), so it doesn't wait out
-        its idle time after the test."""
+        its idle time after the test, and wait until it's gone: the next command would reach one that is leaving."""
         try:
             pid = int(json.loads((self.state / "run" / "server.json").read_text()).get("pid"))
             os.kill(pid, signal.SIGTERM)
+            end = time.monotonic() + 30
+            while time.monotonic() < end:
+                os.kill(pid, 0)                          # raises once it's gone
+                time.sleep(0.02)
         except (OSError, ValueError, TypeError, AttributeError):
             pass
 

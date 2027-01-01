@@ -60,7 +60,9 @@ from hayfind import common as C            # noqa: E402
 from hayfind import redact as X            # noqa: E402
 from hayfind import redact_rules as R      # noqa: E402
 
-REAL = X.GITLEAKS                          # what the package runs, resolved before any test patches it
+import _scanners as SC                     # noqa: E402
+
+REAL = SC.GITLEAKS.path                    # the gitleaks on this Mac
 HAVE_GITLEAKS = os.path.isabs(REAL) and os.path.isfile(REAL) and os.access(REAL, os.X_OK)
 # Random secrets leave out l and L, so none can hold "false" or "null", which gitleaks' global allowlist lets
 # through: a test's key is then always reported.
@@ -205,7 +207,7 @@ def whole_file_findings(test, text, rule=None):
     canary = "lscanary" + os.urandom(16).hex()
     try:
         X._stage(os.path.join(work, "i"), [(0, text)], canary)
-        found = X._gitleaks(work, os.path.join(work, "i"), canary)
+        found = X._run_scanner(work, os.path.join(work, "i"), canary)
     finally:
         shutil.rmtree(work)
     own, _seen = X._own_findings(text, found.get(0, []))
@@ -321,8 +323,8 @@ class TestSlices(unittest.TestCase):
         self.assertEqual(w0, max(3 * X.LONGEST_BOUNDED_MATCH, X.ONE_LINE_REST + 999))
         run = put(base, 5000, "A" * 30000)                     # one run of RUN_CHARS 30,999 long, z included
         self.assertEqual(X._window_bound(run), X.ONE_LINE_REST + 30999)
-        kelvin = put(base, 5000, chr(0x212A) * 999)            # read as three run letters each: its UTF-8 length
-        self.assertEqual(X._window_bound(kelvin), X.ONE_LINE_REST + 3 * 999)
+        kelvin = put(base, 5000, chr(0x212A) * 4999)           # read as three run letters each: its UTF-8 length
+        self.assertEqual(X._window_bound(kelvin), X.ONE_LINE_REST + 3 * 4999)
         far_quote = put(base, 50000, "curl https://example.com -u 'alice:p")
         far_quote = put(far_quote, 120000, "'")
         self.assertGreater(X._window_bound(far_quote), 70000)
@@ -439,8 +441,8 @@ class TestSecretsAcrossCuts(Staging, unittest.TestCase):
         self.assert_nothing_staged()
 
     def capture(self):
-        """A wrapper for X._gitleaks that keeps every staged folder's files (name -> bytes) and canary."""
-        real = X._gitleaks
+        """A wrapper for X._run_scanner that keeps every staged folder's files (name -> bytes) and canary."""
+        real = X._run_scanner
         calls = []
 
         def wrap(work, in_dir, *canary):
@@ -457,7 +459,7 @@ class TestSecretsAcrossCuts(Staging, unittest.TestCase):
         small = [("a", "my token is %s ok\n" % pat), ("b", "plain words\n"), ("c", ""),
                  ("edge", z_lines(X.FRAGMENT_MIN_BYTES - 1))]
         wrap, calls = self.capture()
-        with mock.patch.object(X, "_gitleaks", wrap):
+        with mock.patch.object(X, "_run_scanner", wrap):
             alone = X.scan_and_redact(small, self.staging)
         self.assertEqual([c[0] for c in calls], ["chunks", "check"])
         files, canary = calls[0][1], calls[0][2]
@@ -472,7 +474,7 @@ class TestSecretsAcrossCuts(Staging, unittest.TestCase):
         big_pat, big = self.across(125000)
         calls[:] = []
         mixed_items = [small[0], ("big", big)] + small[1:]
-        with mock.patch.object(X, "_gitleaks", wrap):
+        with mock.patch.object(X, "_run_scanner", wrap):
             mixed = X.scan_and_redact(mixed_items, self.staging)
         self.assertEqual({k: mixed[k] for k, _ in small}, alone)
         self.assertEqual(mixed["big"], (big.replace(big_pat, MARK), 1, ["github-pat"]))
@@ -497,7 +499,7 @@ class TestSecretsAcrossCuts(Staging, unittest.TestCase):
         self.assertGreaterEqual(len(red.encode("utf-8")), X.FRAGMENT_MIN_BYTES)
         self.assertIs(X._slice_plan(red), X.UNSLICEABLE)
         calls[:] = []
-        with mock.patch.object(X, "_gitleaks", wrap):
+        with mock.patch.object(X, "_run_scanner", wrap):
             got = X.scan_and_redact([("grows", grows)], self.staging)
         self.assertEqual(got["grows"], (red, 1, ["ls-google-app-password"]))
         tail = b"\n#\n" + calls[0][2].encode("ascii")
@@ -626,11 +628,11 @@ class TestSecretsAcrossCuts(Staging, unittest.TestCase):
         self.assert_nothing_staged()
 
     def test_a_private_key_in_a_base64_attachment_across_a_cut_withholds_its_item(self):
-        """A private key carried as a mail attachment is: base64 in 76-character lines, 13 KB, the BEGIN and END
+        """A private key carried as a mail attachment is: base64 in 76-character lines, 23 KB, the BEGIN and END
         markers only in the decoded text. Where the second slice holds the block whole, the key is found and
         redacted, no encoded line left; where the block starts in the first slice and ends past its end, no slice
         holds it, each reports a part at its cut, and the item is withheld."""
-        pem = (pem_marker("BEGIN") + "\n" + "\n".join(rnd(64, ALNUM + "+/") for _ in range(150))
+        pem = (pem_marker("BEGIN") + "\n" + "\n".join(rnd(64, ALNUM + "+/") for _ in range(260))
                + "\n" + pem_marker("END") + "\n")
         enc = base64.b64encode(pem.encode("ascii")).decode("ascii")
         block = "\n".join(enc[i:i + 76] for i in range(0, len(enc), 76))
@@ -638,7 +640,7 @@ class TestSecretsAcrossCuts(Staging, unittest.TestCase):
         self.assertGreater(len(lines), 150)
         base = word_lines(200000)
         e0 = X._slice_plan(base)[0][1]
-        for back, whole in ((6000, True), (9000, False)):
+        for back, whole in ((6000, True), (20000, False)):
             with self.subTest(starts_before_the_first_slices_end=back):
                 x = e0 - back
                 t = base[:x - 1] + "\n" + block + "\n" + base[x + len(block) + 1:]
@@ -679,7 +681,7 @@ class TestSecretsAcrossCuts(Staging, unittest.TestCase):
         self.assert_nothing_staged()
 
     def test_another_gitleaks_slices_nothing(self):
-        """The bounds come from BOUNDS_GITLEAKS's config: a gitleaks that says it is another version, or won't
+        """The bounds come from one version's config: a gitleaks that says it is another version, or won't
         say, slices nothing, and an item of the size or more is withheld; a small one is scanned as always."""
         work = mkdtemp("hf-fc-ver-")
         self.addCleanup(shutil.rmtree, str(work), True)
@@ -691,12 +693,11 @@ class TestSecretsAcrossCuts(Staging, unittest.TestCase):
                 sh.write_text('#!/bin/bash\nif [ "$1" = version ]; then %s; fi\nexec %s "$@"\n'
                               % (answer, shlex.quote(REAL)), encoding="utf-8")
                 sh.chmod(0o700)
-                with mock.patch.object(X, "GITLEAKS", str(sh)), mock.patch.dict(X._VERSIONS, clear=True):
+                with SC.use(X.scanner.Scanner("gitleaks", str(sh))):
                     out = X.scan_and_redact([("big", big), ("small", "my token is %s ok\n" % small)], self.staging)
                 self.assertEqual(out["big"], (None, 0, [X.UNSLICEABLE]))
                 self.assertEqual(out["small"], ("my token is %s ok\n" % MARK, 1, ["github-pat"]))
-        with mock.patch.dict(X._VERSIONS, clear=True):
-            self.assertEqual(X._gitleaks_version(), X.BOUNDS_GITLEAKS)
+        self.assertEqual(X._scanner_version(), X.SCANNER.measured)
         self.assert_nothing_staged()
 
     def test_a_far_keyword_reaches_every_slice(self):
@@ -724,14 +725,14 @@ class TestSecretsAcrossCuts(Staging, unittest.TestCase):
 
     def test_a_slice_whose_canary_is_missing_withholds_its_item_alone(self):
         pat, big = self.across(153672)
-        real = X._gitleaks
+        real = X._run_scanner
 
         def drop_first_slice_canary(work, in_dir, *canary):
             found = real(work, in_dir, *canary)                 # two items: 0.txt, 1.txt, the probe 2.txt, slices on
             found[3] = [f for f in found.get(3, []) if f["rule"] != X.CANARY_RULE]
             return found
         small = ("small", "plain words\n")
-        with mock.patch.object(X, "_gitleaks", drop_first_slice_canary):
+        with mock.patch.object(X, "_run_scanner", drop_first_slice_canary):
             out = X.scan_and_redact([("big", big), small], self.staging)
         self.assertEqual(out["big"][0], None)
         self.assertEqual(out["big"][2][-1], X.UNSCANNED)
@@ -741,7 +742,7 @@ class TestSecretsAcrossCuts(Staging, unittest.TestCase):
     def test_the_second_pass_rescans_the_slices(self):
         """The check pass slices the redacted item again; a finding it reports inside any slice withholds it."""
         pat, big = self.across(125000)
-        real = X._gitleaks
+        real = X._run_scanner
         calls = []
 
         def second_finds(work, in_dir, *canary):
@@ -750,7 +751,7 @@ class TestSecretsAcrossCuts(Staging, unittest.TestCase):
             if len(calls) == 2:                                 # one item: its slices from 1.txt on
                 found[1] = list(found.get(1, [])) + [{"rule": "fake", "sl": 40, "sc": 5, "el": 40, "ec": 20}]
             return found
-        with mock.patch.object(X, "_gitleaks", second_finds):
+        with mock.patch.object(X, "_run_scanner", second_finds):
             out = X.scan_and_redact([("big", big)], self.staging)
         self.assertEqual(out["big"], (None, 1, ["github-pat", "fake"]))
         self.assertGreaterEqual(calls[1], 2, "the check pass staged the redacted item as slices")
@@ -759,7 +760,8 @@ class TestSecretsAcrossCuts(Staging, unittest.TestCase):
     def test_a_documents_big_meta_item_keeps_its_links(self):
         """A conversation with 3,000 links: its meta item is over 200 KB. The link whose line runs across the first
         slice's end carries a token; the document is kept, that link redacted, the others as they were."""
-        links = [C.Link("https://example.com/%s/%s" % (WORDS[i % len(WORDS)], rnd(30)), "cited", None)
+        plain = ALNUM.replace("B", "").replace("b", "")          # no address begins like a key of a kind the scan knows
+        links = [C.Link("https://example.com/%s/%s" % (WORDS[i % len(WORDS)], rnd(30, plain)), "cited", None)
                  for i in range(3000)]
         doc = C.Doc(doc_id="convo:22222222-2222-4759-893f-13945942549b", source="convo", title="Links",
                     date="2026-10-01", date_last="2026-10-01", path="-p/22222222-2222-4759-893f-13945942549b.jsonl",
@@ -1027,6 +1029,9 @@ def keyword_in_match(seq, kws):
 class TestTheBoundsComeFromThePinnedConfig(Staging, unittest.TestCase):
     def setUp(self):
         super(TestTheBoundsComeFromThePinnedConfig, self).setUp()
+        put = SC.use(SC.GITLEAKS)
+        put.start()
+        self.addCleanup(put.stop)
         rules = default_rules()
         if rules is None:
             self.skipTest("this gitleaks holds no default config this test can read")
@@ -1037,13 +1042,13 @@ class TestTheBoundsComeFromThePinnedConfig(Staging, unittest.TestCase):
         self.parsed = {rid: parse(rx) for rid, rx, _k, _o in self.rules if rx is not None and rid not in self.paths}
 
     def test_the_config_is_the_pinned_one(self):
-        """The gitleaks the package runs is the one the bounds come from, and the one redact.py names."""
+        """The gitleaks on this Mac is the one the bounds come from, and the one the package names."""
         r = subprocess.run([REAL, "version"], capture_output=True, text=True, timeout=60)
         self.assertEqual(r.stdout.strip(), "8.30.1")
-        self.assertEqual(X.BOUNDS_GITLEAKS, "8.30.1")
+        self.assertEqual(X.scanner.MEASURED["gitleaks"], "8.30.1")
         self.assertEqual(sum(1 for r in self.rules if r[3] == "default"), 222)
-        self.assertEqual(len(self.rules), 232)
-        self.assertEqual(len(self.parsed), 227)
+        self.assertEqual(len(self.rules), 233)
+        self.assertEqual(len(self.parsed), 228)
 
     def test_the_rules_with_a_path_never_run_on_a_staged_file(self):
         """A rule with a path applies only to a file whose path matches it; every staged file is named N.txt."""
@@ -1067,9 +1072,9 @@ class TestTheBoundsComeFromThePinnedConfig(Staging, unittest.TestCase):
     def test_the_longest_bounded_match_and_the_unbounded_rules(self):
         widths = {rid: width(p, ci) for rid, (p, ci) in self.parsed.items()}
         bounded = {rid: w for rid, w in widths.items() if w != INF}
-        self.assertEqual(len(bounded), 207)
-        self.assertEqual(max(bounded.values()), X.LONGEST_BOUNDED_MATCH)
-        self.assertEqual(max(bounded, key=bounded.get), "grafana-api-key")
+        self.assertEqual(len(bounded), 208)
+        self.assertEqual((max(bounded, key=bounded.get), max(bounded.values())), ("grafana-api-key", 1213))
+        self.assertLessEqual(1213, X.LONGEST_BOUNDED_MATCH)              # a rule of Betterleaks' own is longer
         self.assertEqual(sorted(rid for rid, w in widths.items() if w == INF),
                          sorted(X.ONE_LINE_RULES + X.MEASURED_RULES))
 
@@ -1170,11 +1175,11 @@ class TestTheBoundsComeFromThePinnedConfig(Staging, unittest.TestCase):
         self.assert_nothing_staged()
 
     def test_a_decoded_finding_is_reported_as_its_whole_segment(self):
-        """A key that exists only after percent decoding, on a 6,000-byte line with escapes at both ends: gitleaks
+        """A key that exists only after percent decoding, on a 12,000-byte line with escapes at both ends: gitleaks
         reports it as the whole segment, longer than _window_bound, which bounds the stretch a match needs and not
         that span. So a finding longer than the bound at a cut can't be a cut-off copy (_item_findings)."""
         p = percent_pat()
-        text = "%20 " + words(2800) + p + " " + words(2800) + " %20 end\n"
+        text = "%20 " + words(5800) + p + " " + words(5800) + " %20 end\n"
         found = whole_file_findings(self, text)
         self.assertEqual([r for _s, _e, r in found], ["github-pat"])
         (s, e, _r), = found

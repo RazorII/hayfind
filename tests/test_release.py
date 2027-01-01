@@ -4,15 +4,15 @@
   and refuses to tag unless, cheapest check first: HEAD says the version everywhere it writes it (the package, the
   plugin and every install pin), the wheel is exactly HEAD's src/hayfind/ at that version with the dist-info
   hatchling writes from HEAD's pyproject.toml, the notes are there and hold no placeholder, the tree is clean on
-  main, the tag will carry RazorII's name and noreply address, immutable releases are on, HEAD is GitHub's main
+  main, the benchmark history has this release and its chart and table are up to date, the tag will carry RazorII's name and noreply address, immutable releases are on, HEAD is GitHub's main
   (whose commits were checked where they were pushed) and ci-ok passed on it, the strict repo-level tests ran with
-  nothing skipped, the real-model gate passed, voyage-4-nano gave the same Belebele vectors with this release's
+  nothing skipped, the maintainer's release scan passed the wheel and the notes, the real-model gate passed, voyage-4-nano gave the same Belebele vectors with this release's
   code as with the last release's on that gate's venv (Gate 2b, last), and the wheel and the notes are still the
   files checked. It pushes main and the tag in one ``--atomic`` push, creates the release as a draft with the notes
   file, uploads the wheel as its one asset, reads the draft back, publishes it with the approved title and notes,
   not as a pre-release, and checks it again; a rerun takes the release as it finds it. These are run here, in a
-  scratch repository with stand-ins for the remote, GitHub's command line, pytest, the real-model gate and the
-  Belebele benchmark: nothing here reaches the network, a real remote or a real model.
+  scratch repository with stand-ins for the remote, GitHub's command line, pytest, the release scan, the real-model
+  gate and the Belebele benchmark: nothing here reaches the network, a real remote or a real model.
 * **The documents a stranger reads** are there (README, PRIVACY, SECURITY, CONTRIBUTING, SUPPORT, AGENTS.md,
   CLAUDE.md, LICENSE, the benchmark page and the other-apps page) and say what they must: how to install and upgrade
   (from PyPI by name with uv, or this release's wheel, the PATH step, then setup; never a checkout), the same uv
@@ -51,7 +51,8 @@ STRICT = os.environ.get("HAYFIND_RELEASE_STRICT") == "1"
 PUBLISHER = "RazorII"
 NOREPLY = "1577315+RazorII@users.noreply.github.com"
 DOCS = ("README.md", "PRIVACY.md", "SECURITY.md", "CONTRIBUTING.md", "SUPPORT.md", "AGENTS.md", "CLAUDE.md", "LICENSE",
-        "THIRD-PARTY.md", "docs/benchmarks.md", "docs/other-apps.md")
+        "THIRD-PARTY.md", "docs/benchmarks.md", "docs/other-apps.md", "docs/usage.md", "docs/models.md",
+        "docs/upgrading.md", "docs/planned.md")
 # A marker that says a document isn't finished: a word, the benchmark page's placeholder for a measured value, or a
 # review mark ("[to confirm in the acceptance run]", "[needs your OK]"), which is never part of an approved text.
 UNFINISHED = ((re.compile(r"\bTBD\b"), "TBD"), (re.compile(r"\bTODO\b"), "TODO"), (re.compile(r"\bFIXME\b"), "FIXME"),
@@ -233,7 +234,7 @@ fail("unexpected gh call", 3)
 
 PY_STUB = r"""#!/bin/bash
 # The release's Python: pytest is played here (its exit and its report); anything else is the real Python, and a
-# call of the release script's helper is logged by its command.
+# call of the release script's helper or of scripts/bench_history.py is logged by its command.
 log="$STUB_DIR/calls.log"
 if [[ " $* " == *" -m pytest "* ]]; then
   echo "pytest strict=${HAYFIND_RELEASE_STRICT:-0} $*" >> "$log"
@@ -249,6 +250,10 @@ if [[ " $* " == *" -m pytest "* ]]; then
 fi
 prev=""
 for a in "$@"; do
+  if [[ "$a" == */bench_history.py ]]; then
+    echo "bench-history ${*##*/}" >> "$log"
+    break
+  fi
   if [[ "$prev" == */helper.py ]]; then
     echo "helper $a" >> "$log"
     break
@@ -256,6 +261,15 @@ for a in "$@"; do
   prev="$a"
 done
 exec "$REAL_PYTHON" "$@"
+"""
+
+# The maintainer's release scan as release.sh meets it: it logs its arguments and exits STUB_SCAN_RC.
+SCAN_STUB = """#!/bin/bash
+printf 'scan' >> "$STUB_DIR/calls.log"
+printf ' [%s]' "$@" >> "$STUB_DIR/calls.log"
+printf '\\n' >> "$STUB_DIR/calls.log"
+[ "${STUB_SCAN_RC:-0}" = 0 ] || echo "a finding in the notes" >&2
+exit "${STUB_SCAN_RC:-0}"
 """
 
 MODELS_STUB = """#!/bin/bash
@@ -463,6 +477,9 @@ def write_wheel(path, version, files, metadata=None, extra=(), dist=None):
 CONDITIONS_TEXT = '"""bench_conditions.py, as shared."""\nVERSION = "0.1.4"\n'
 
 
+HISTORY_PAGE = "# Benchmarks\n\n<!-- bench-history:start -->\n<!-- bench-history:end -->\n"
+
+
 class Repo(object):
     """A scratch repository holding the release script, a package at `version` with its plugin and install pins,
     stand-ins on PATH, GitHub's main at HEAD, a wheel built from HEAD and approved notes. The last release, v<prev>,
@@ -483,6 +500,10 @@ class Repo(object):
         (self.base / "belebele").mkdir()
         (self.base / "bench_conditions.py").write_text(CONDITIONS_TEXT, encoding="utf-8")   # the shared copy
         (self.repo / "scripts" / "bench_conditions.py").write_text(CONDITIONS_TEXT, encoding="utf-8")
+        shutil.copyfile(str(ROOT / "scripts" / "bench_history.py"), str(self.repo / "scripts" / "bench_history.py"))
+        (self.repo / "docs" / "benchmarks").mkdir(parents=True)
+        (self.repo / "docs" / "benchmarks.md").write_text(HISTORY_PAGE, encoding="utf-8")
+        self.write_history(version)
         pkg = self.repo / "src" / "hayfind"
         pkg.mkdir(parents=True)
         (pkg / "__init__.py").write_text('"""x"""\n__version__ = "%s"\n' % version)
@@ -500,6 +521,7 @@ class Repo(object):
         write_exec(self.stubs / "gh", GH_STUB)
         (self.stubs / "gh.py").write_text(GH_PY, encoding="utf-8")
         write_exec(self.stubs / "python", PY_STUB)
+        write_exec(self.stubs / "release-scan", SCAN_STUB)
         (self.base / "home").mkdir()
         self.g("init", "-q", "-b", "main")
         self.g("config", "user.name", PUBLISHER)
@@ -515,13 +537,25 @@ class Repo(object):
         self.notes = self.base / "notes.md"
         self.notes.write_text("hayfind %s\n\nThe first release: search the Mac from Claude.\n" % version)
 
-    def write_pins(self, v, readme=None, plugin_readme=None, skill=None, plugin_version=None):
+    def write_history(self, *versions, **kw):
+        """The releases' benchmark history with an entry for each version, and unless draw=False its chart and
+        table, uncommitted."""
+        data = {"schema": 1, "tool": "hayfind",
+                "entries": [{"version": v, "date": "2026-12-01", "no_run": "a stand-in"} for v in versions]}
+        (self.repo / "docs" / "benchmarks" / "history.json").write_text(json.dumps(data), encoding="utf-8")
+        if kw.get("draw", True):
+            subprocess.run([sys.executable, "-I", "-B", str(self.repo / "scripts" / "bench_history.py"), "render",
+                            "--root", str(self.repo)], check=True, capture_output=True, timeout=60)
+
+    def write_pins(self, v, readme=None, plugin_readme=None, skill=None, plugin_version=None, entry=None):
         urls = {"v": v, "wheel": wheel_url(v), "archive": archive_url(v)}
         (self.repo / "README.md").write_text((README_TEXT if readme is None else readme).format(**urls))
         plugin = self.repo / "claude-plugin"
         (plugin / ".claude-plugin").mkdir(parents=True, exist_ok=True)
         (plugin / ".claude-plugin" / "plugin.json").write_text(
             json.dumps({"name": "hayfind", "version": plugin_version or v}, indent=2) + "\n")
+        (self.repo / "server.json").write_text(json.dumps(
+            {"version": v, "packages": [{"version": v}]} if entry is None else entry) + "\n")
         (plugin / "README.md").write_text((PLUGIN_README_TEXT if plugin_readme is None else plugin_readme).format(**urls))
         (plugin / "skills" / "hayfind").mkdir(parents=True, exist_ok=True)
         (plugin / "skills" / "hayfind" / "SKILL.md").write_text((SKILL_TEXT if skill is None else skill).format(**urls))
@@ -541,7 +575,8 @@ class Repo(object):
              "GIT_CONFIG_NOSYSTEM": "1", "STUB_DIR": str(self.base), "REAL_GIT": self.git,
              "REAL_PYTHON": sys.executable, "PYTHON": str(self.stubs / "python"), "TMPDIR": str(self.base),
              "HAYFIND_RELEASE_BELEBELE_DIR": str(self.base / "belebele"),
-             "HAYFIND_RELEASE_BENCH_CONDITIONS": str(self.base / "bench_conditions.py")}
+             "HAYFIND_RELEASE_BENCH_CONDITIONS": str(self.base / "bench_conditions.py"),
+             "RELEASE_SCAN": "release-scan"}
         e.update({k: str(v) for k, v in kw.items()})
         return e
 
@@ -683,7 +718,9 @@ class TestTheScript(unittest.TestCase):
         order = ['top="$(git -C "$here" rev-parse --show-toplevel 2>/dev/null)" ||', '-ef "$0" ]', 'cd "$top"',
                  'helper pins "$v"', 'helper wheel "$v" "$wheel"', 'helper notes "$notes"',
                  "[ -x scripts/models-local.sh ]", "git status --porcelain", "symbolic-ref",
+                 'scripts/bench_history.py check --version "$v"', "scripts/bench_history.py render --check",
                  "git log --format='%an%n%cn'", "/immutable-releases", "/check-runs", "HAYFIND_RELEASE_STRICT=1",
+                 '"${scan[@]}" "$wheel" "$notes"',
                  "scripts/models-local.sh --wheel", 'helper unchanged "$wheel" "$wheel_sha"',
                  'helper unchanged "$notes" "$notes_sha"', "git tag -a", "git push --atomic", "gh release create",
                  "gh release upload", "gh release edit"]
@@ -713,8 +750,17 @@ class TestTheVersion(unittest.TestCase):
 
     def test_pyproject_reads_it_from_the_package(self):
         text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-        self.assertIn('dynamic = ["version"]', text)
+        self.assertIn('dynamic = ["version", "readme"]', text)
         self.assertRegex(text, r'\[tool\.hatch\.version\]\npath = "src/hayfind/__init__\.py"')
+
+    def test_the_registry_entry_is_this_package_at_this_version(self):
+        entry = json.loads((ROOT / "server.json").read_text(encoding="utf-8"))
+        version = VERSION_LINE.findall((ROOT / "src" / "hayfind" / "__init__.py").read_text(encoding="utf-8"))[0]
+        self.assertEqual([entry["version"]] + [p["version"] for p in entry["packages"]], [version] * 2)
+        self.assertEqual(entry["packages"][0]["identifier"], "hayfind")
+        self.assertLessEqual(len(entry["description"]), 100)                         # the registry's limit
+        # what proves to the registry that the package is this repository's
+        self.assertIn("\n<!-- mcp-name: %s -->\n" % entry["name"], (ROOT / "pyproject.toml").read_text(encoding="utf-8"))
 
     def test_the_plugin_says_the_same_version_when_it_is_here(self):
         pj = ROOT / "claude-plugin" / ".claude-plugin" / "plugin.json"
@@ -806,18 +852,30 @@ class TestTheDocuments(unittest.TestCase):
         self.assertTrue(lines[0].startswith("# "), "the README opens with its title")
         row = lines[1]
         self.assertEqual(re.findall(r"!\[([^\]]+)\]\(", row),
-                         ["release", "license", "test", "platform", "Agent Skills", "MCP"])
+                         ["PyPI", "Python", "platform", "test", "license", "Claude plugin", "MCP"])
         self.assertEqual(lines[2], "", "the badges are one row")
         self.assertIn("[![test](%s/actions/workflows/test.yml/badge.svg)](%s/actions/workflows/test.yml)"
                       % (REPO_URL, REPO_URL), row)
         self.assertTrue((ROOT / ".github" / "workflows" / "test.yml").is_file())
-        # the MCP badge leads to the section that introduces `hayfind mcp`
-        anchors = re.findall(r"\]\(#([^)\s]+)\)", row)
-        self.assertEqual(len(anchors), 1)
+        # a badge that leads into the page leads to a section it has, the MCP one to where `hayfind mcp` is introduced
+        anchors = dict(re.findall(r"\[!\[([^\]]+)\]\([^)\s]*(?:\([^)\s]*\)[^)\s]*)*\)\]\(#([^)\s]+)\)", row))
+        self.assertEqual(sorted(anchors), ["Claude plugin", "MCP", "Python"])
         sections = {D.slug(m.group(1)): m.group(2) for m in
                     re.finditer(r"^## ([^\n]+)\n(.*?)(?=^## |\Z)", text, flags=re.S | re.M)}
-        self.assertIn(anchors[0], sections)
-        self.assertIn("`hayfind mcp` is the MCP server", sections[anchors[0]])
+        for anchor in anchors.values():
+            self.assertIn(anchor, sections)
+        self.assertIn("`hayfind mcp` is the MCP server", sections[anchors["MCP"]])
+
+    def test_pypis_page_is_made_of_the_readmes_marked_parts_and_names_the_registry_entry_once(self):
+        readme, project = self.read("README.md"), self.read("pyproject.toml")
+        marks = re.findall(r"^<!-- (/?pypi:\d+) -->$", readme, flags=re.M)
+        self.assertEqual(marks, [m for n in range(1, len(marks) // 2 + 1) for m in ("pypi:%d" % n, "/pypi:%d" % n)])
+        starts = re.findall(r'^start-after = "<!-- (pypi:\d+) -->\\n"$', project, flags=re.M)
+        ends = re.findall(r'^end-before = "<!-- (/pypi:\d+) -->"$', project, flags=re.M)
+        self.assertEqual([starts, ends], [marks[::2], marks[1::2]])
+        name = "<!-- mcp-name: io.github.RazorII/hayfind -->"
+        self.assertEqual([project.count(name), readme.count("mcp-name")], [1, 0])
+        self.assertIn("\nThis product includes software developed by David Giffin <david@giffin.org>.\n", project)   # xlrd's licence
 
     def version(self):
         return VERSION_LINE.findall(self.read("src/hayfind/__init__.py"))[0]
@@ -826,11 +884,15 @@ class TestTheDocuments(unittest.TestCase):
         import _plugin_checks as P       # the README's install rule, kept with the plugin's checks
         text, version = self.read("README.md"), self.version()
         self.assertEqual(P.install_problems(text, version, "README.md"), [])
+        guide = self.read("docs/upgrading.md")
+        back = [ln for ln in P.fenced_lines(guide) if ln.startswith("uv ")]
+        self.assertEqual(back, [P.BACK_TO_017, P.GOING_BACK])        # the ways back, on the page the README links
+        self.assertIn("](docs/upgrading.md)", text)
         lines = [re.sub(r"\s+#.*$", "", ln) for ln in P.fenced_lines(text)]
         for line in P.uv_lines(version):              # Install's two ways, the PATH step, Upgrade's, the uninstall
-            self.assertEqual(lines.count(line), 1, line)
+            self.assertEqual(lines.count(line), int(line not in back), line)
         blocks = re.findall(r"^```\n(.*?)^```", text, flags=re.S | re.M)
-        self.assertIn("brew install uv gitleaks poppler\n%s\nuv tool update-shell\n~/.local/bin/hayfind setup\n"
+        self.assertIn("brew install uv betterleaks poppler\n%s\nuv tool update-shell\n~/.local/bin/hayfind setup\n"
                       % P.BY_NAME, blocks)
         for line in (P.MOVE_TO_PYPI, P.UPGRADE):      # setup --load all copies the code to where the jobs run it
             self.assertIn("%s\nhayfind setup --load all\nhayfind doctor\n" % line, blocks)
@@ -846,8 +908,11 @@ class TestTheDocuments(unittest.TestCase):
         wheel = P.wheel_url(version)
         bad = [(wheel, "https://github.com/RazorII/hayfind/archive/refs/tags/v%s.tar.gz" % version),
                (wheel, "https://github.com/RazorII/hayfind/releases/latest/download/hayfind-%s-py3-none-any.whl" % version),
-               (wheel, P.wheel_url("9.9.9")), ("--python 3.14 " + wheel, wheel), (wheel, wheel + " --index https://x.test"),
-               (P.GOING_BACK, P.GOING_BACK.replace("0.1.6", "0.1.5"))]
+               (wheel, P.wheel_url("9.9.9")), ("--python 3.14 " + wheel, wheel),
+               (wheel, wheel + " --index https://x.test")]
+        guide = self.read("docs/upgrading.md")
+        other = guide.replace(P.GOING_BACK, P.GOING_BACK.replace("0.1.6", "0.1.5"))
+        self.assertNotEqual(P.uv_tool_problems(other, version, "docs/upgrading.md"), [])
         for line in (P.BY_NAME, P.MOVE_TO_PYPI):
             line += "\n"
             bad += [(line, line.replace("hayfind\n", new + "\n")) for new in
@@ -970,10 +1035,10 @@ class TestARelease(Checks):
         res = self.r.release()
         self.assertEqual(res.returncode, 0, res.stderr)
         calls = self.r.calls()
-        steps = ["helper pins", "helper wheel", "helper notes", "git status --porcelain",
+        steps = ["helper pins", "helper wheel", "helper notes", "git status --porcelain", "bench-history ",
                  "git ls-remote --exit-code --heads origin main", "gh api %s/immutable-releases" % ("repos/" + SLUG),
                  "gh api repos/%s/commits/%s/check-runs" % (SLUG, self.r.g("rev-parse", "HEAD")),
-                 "pytest strict=1", "models-local --wheel", "git tag -a v1.2.3", "git push --atomic",
+                 "pytest strict=1", "scan ", "models-local --wheel", "git tag -a v1.2.3", "git push --atomic",
                  "gh release create v1.2.3", "gh release upload v1.2.3 %s " % self.r.wheel, "helper release",
                  "gh release edit v1.2.3", "helper release"]
         at = -1
@@ -1051,6 +1116,32 @@ class TestARelease(Checks):
         res = self.r.release()
         self.assertIn("is never replaced", res.stderr)
         self.assertEqual([c for c in self.r.calls() if c.startswith("git push")], [])
+
+    def test_it_refuses_without_the_releases_benchmarks_or_with_a_stale_chart(self):
+        def committed(what, *versions, **kw):
+            self.r.write_history(*versions, **kw)
+            self.r.commit(what)
+            return self.r.release()
+
+        def stale():
+            page = self.r.repo / "docs" / "benchmarks.md"
+            page.write_text(page.read_text(encoding="utf-8").replace("a stand-in", "another reason"), encoding="utf-8")
+            self.r.commit("stale")
+            return self.r.release()
+
+        cases = [
+            ("no entry", lambda: committed("none", "1.2.2"), "has no entry for 1.2.3"),
+            ("not drawn", lambda: committed("undrawn", "1.2.2", "1.2.3", draw=False), "out of date"),
+            ("a broken file", lambda: committed("broken", "1.2.3", "x", draw=False), "must be X.Y.Z"),
+            ("a stale table", lambda: (self.r.write_history("1.2.3"), stale())[1], "out of date"),
+        ]
+        for what, run, said in cases:
+            with self.subTest(what):
+                self.r.forget_calls()
+                self.assertRefused(self.r, run(), said, not_reached=("gh ", "pytest", "scan", "models-local"))
+        self.r.write_history("1.2.2", "1.2.3")
+        self.r.commit("drawn")
+        self.assertEqual(self.r.release().returncode, 0)
 
     def test_it_needs_the_real_model_gate(self):
         r = Repo(models=False)
@@ -1315,6 +1406,11 @@ class TestThePins(Checks):
             ("a stale pin in bold in the skill", "SKILL.md installs from %s," % wheel_url("1.2.2"),
              {"skill": SKILL_TEXT + "Or **%s**.\n" % wheel_url("1.2.2")}),
             ("the plugin's version", "plugin.json is not at 1.2.3", {"plugin_version": "1.2.2"}),
+            ("the registry entry's version", "server.json is not at 1.2.3",
+             {"entry": {"version": "1.2.2", "packages": [{"version": "1.2.3"}]}}),
+            ("its package's version", "server.json is not at 1.2.3",
+             {"entry": {"version": "1.2.3", "packages": [{"version": "1.2.2"}]}}),
+            ("an entry without a package", "server.json is not at 1.2.3", {"entry": {"version": "1.2.3"}}),
         ]
         for what, said, pins in cases:
             with self.subTest(what):
@@ -1388,6 +1484,64 @@ class TestTheGates(Checks):
         self.assertEqual([c for c in self.r.calls() if c.startswith("models-local")], [
             "models-local --wheel %s --tier small --keep --home %s --gpu-lock-dir %s --share-gpu-lock PYTHON=%s"
             % (self.r.wheel, self.r.gate_home(), self.r.repo / "gpu-lock", self.r.stubs / "python")])
+
+
+class TestTheReleaseScan(Checks):
+    """RELEASE_SCAN, the maintainer's scan of what becomes public: it must be there, it gets the wheel and the notes
+    before the costly gates, and a finding stops the release with nothing tagged, pushed or released."""
+
+    def setUp(self):
+        self.r = Repo()
+        self.addCleanup(self.r.close)
+
+    def scans(self):
+        return [c for c in self.r.calls() if c.startswith("scan")]
+
+    def test_without_a_command_it_refuses_before_any_check(self):
+        star = self.r.base / "release-scan"
+        cases = [("empty", "", "RELEASE_SCAN is unset or empty."),
+                 ("only spaces", "  \t ", "RELEASE_SCAN holds no command."),
+                 ("two lines", "release-scan\nrelease-scan", "RELEASE_SCAN holds more than one line."),
+                 ("not there", "no-such-scan --all", "RELEASE_SCAN's command isn't found: no-such-scan."),
+                 ("a path that isn't there", star, "RELEASE_SCAN's command isn't found: %s." % star),
+                 ("a pattern, never globbed", str(self.r.stubs / "release-sca*"), "RELEASE_SCAN's command isn't found")]
+        for what, value, said in cases:
+            with self.subTest(what):
+                self.r.forget_calls()
+                res = self.r.release(RELEASE_SCAN=value)
+                self.assertRefused(self.r, res, said, not_reached=("helper", "git ", "gh ", "pytest", "scan", "models"))
+                self.assertIn("refusing to release", res.stderr)
+
+    def test_unset_is_refused_too(self):
+        env = self.r.env()
+        del env["RELEASE_SCAN"]
+        res = subprocess.run(["/bin/bash", "scripts/release.sh", "1.2.3", "--wheel", str(self.r.wheel), "--notes-file",
+                              str(self.r.notes)], cwd=str(self.r.repo), capture_output=True, text=True, env=env, timeout=120)
+        self.assertRefused(self.r, res, "RELEASE_SCAN is unset or empty.", not_reached=("helper", "gh ", "models"))
+
+    def test_it_gets_its_own_arguments_then_the_wheel_and_the_notes_once(self):
+        res = self.r.release(RELEASE_SCAN="release-scan  --for  *.md")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.scans(), ["scan [--for] [*.md] [%s] [%s]" % (self.r.wheel, self.r.notes)])
+
+    def test_a_finding_stops_the_release_before_the_real_models(self):
+        for rc in (1, 2, 75):
+            with self.subTest(rc):
+                self.r.forget_calls()
+                res = self.r.release(STUB_SCAN_RC=rc)
+                self.assertRefused(self.r, res, "the release scan stopped the release (exit %d)" % rc,
+                                   not_reached=("models-local", "bench run", "git tag -a"))
+                self.assertIn("a finding in the notes", res.stderr)
+                self.assertEqual(len(self.scans()), 1)
+
+    def test_relative_paths_are_taken_from_the_starting_folder(self):
+        elsewhere = self.r.base / "elsewhere"
+        elsewhere.mkdir()
+        res = self.r.run([self.r.repo / "scripts" / "release.sh", "1.2.3", "--wheel", "../dist/" + self.r.wheel.name,
+                          "--notes-file", "../notes.md"], cwd=elsewhere, RELEASE_SCAN="../stubs/release-scan --all")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(self.scans(), ["scan [--all] [%s/../dist/%s] [%s/../notes.md]"
+                                        % (elsewhere, self.r.wheel.name, elsewhere)])
 
 
 class TestGate2b(Checks):

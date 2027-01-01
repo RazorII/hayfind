@@ -993,6 +993,25 @@ class TestReader(PagesTest):
         self.assertEqual(ctx.stats["errors"], 1)
         self.assertEqual([x for x in S.scan(self.ctx()) if x.doc_id == "page:" + a], [])
 
+    def test_whatever_one_page_does_the_others_are_read(self):
+        self.page("https://a.example/")
+        self.page("https://b.example/")
+        self.fetch()
+        ids = sorted(d.doc_id for d in S.scan(self.ctx()))
+        self.assertEqual(len(ids), 2)
+        chunks, bad = S.page_chunks, "https://a.example/"
+
+        def one_fails(title, url, body, date):
+            if url == bad:
+                raise KeyError("an invented error")
+            return chunks(title, url, body, date)
+        with mock.patch.object(S, "page_chunks", one_fails):
+            ctx = self.ctx()
+            self.assertEqual([d.doc_id for d in S.scan(ctx)], ids[1:])
+            self.assertEqual(ctx.stats["errors"], 1)
+            got = list(S.scan(self.ctx(known={ids[0]: "an older key"})))
+        self.assertEqual(got[0], C.Seen(ids[0]), "the index keeps what it holds of it")
+
     @_owner.needs_owner
     def test_a_tiny_page_is_still_findable_and_the_routes_snapshots_read(self):
         self.session("s1")

@@ -25,7 +25,7 @@ from hayfind import file_links as FL
 MOST = 3
 HEADING = "Files by name (hayfind can't read these; only the name fits):"
 NOT_HERE = "not downloaded to this Mac"
-FIELDS = ("name", "path", "where", "link", "size", "date", "evicted")
+FIELDS = ("name", "path", "where", "link", "mac_link", "size", "date", "evicted")
 _DAY = re.compile(r"(\d{4})-(\d\d)-(\d\d)\Z")
 _UNITS = ("KB", "MB", "GB", "TB")
 
@@ -54,11 +54,12 @@ def find(db, query, scope, forms, off):
 
 def _entry(n, whole, facts):
     """A readers.names.Name as an answer gives it. One whose name or folder held a secret has its folder, as the scan
-    left it, and neither path nor link."""
+    left it, and neither path nor links."""
     folder = whole(n.where) if n.where else whole("").rstrip("/")
-    place = FL.of(folder.rstrip("/") + "/" + n.name, facts)
+    path = folder.rstrip("/") + "/" + n.name
+    place = FL.of(path, facts)
     return {"name": n.name, "path": n.path, "where": place["where"], "link": place["link"] if n.path else None,
-            "size": n.size, "date": n.date or None, "evicted": n.evicted}
+            "mac_link": FL.named_on_mac(n, path), "size": n.size, "date": n.date or None, "evicted": n.evicted}
 
 # ------------------------------------------------------------------ the front ends' part
 
@@ -71,7 +72,7 @@ def checked(resp):
         if not isinstance(n, dict) or not isinstance(n.get("name"), str) or not n["name"]:
             continue
         f, size, date = FL.checked(n), n.get("size"), n.get("date")
-        out.append({"name": n["name"], "where": f["where"], "link": f["link"],
+        out.append({"name": n["name"], "where": f["where"], "link": f["link"], "mac_link": f["mac_link"],
                     "size": size if type(size) is int and size >= 0 else None,
                     "date": date if isinstance(date, str) and _day(date) else None,
                     "evicted": n.get("evicted") is True})
@@ -100,9 +101,9 @@ def _size(n):
     return "%s %s" % (tenths if v < 9.95 and not tenths.endswith(".0") else "%d" % round(v), unit)
 
 
-def lines(resp, link=True, pass_on=True):
-    """The lines for the answer's names (MCP-6), [] without any. `link`: whether each has its link below it; `pass_on`
-    asks a model to hand the link on."""
+def lines(resp, link=True, pass_on=True, device="both"):
+    """The lines for the answer's names (MCP-6), [] without any. `link`: whether each has its links below it; `pass_on`
+    asks a model to hand them on."""
     out = []
     for n in checked(resp):
         # in quotation marks: a name neither begins a line as hayfind's own do nor goes on as its place
@@ -111,7 +112,6 @@ def lines(resp, link=True, pass_on=True):
         said += [_size(n["size"])] if n["size"] is not None else []
         said += [NOT_HERE] if n["evicted"] else []
         out.append(", ".join(said))
-        if link and n["link"]:
-            out.append("    link (%s%s): %s" % (FL.opens(n["link"]), FL.PASS_ON if pass_on else "",
-                                                FL.markdown(n["link"]) if pass_on else n["link"]))
+        if link:
+            out += FL.link_lines(n, "    ", pass_on, device)
     return [HEADING] + out if out else []

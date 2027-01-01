@@ -30,10 +30,12 @@
 * **The store check.** A venv test skips when the store extension can't load, and the runner counts a skip as a
   pass, so the ``venv`` and ``offline`` jobs prove right after their install that the venv loads sqlite-vec into
   SQLite, and on the exact version, before any test runs; the step is the two lines pinned here and nothing else.
-* **The collector's programs come first, pinned.** Every job that runs a suite installs gitleaks (its release
-  archive, checked against the SHA-256 the workflow pins, at the version tests/conftest.py expects) and poppler
-  (pdftotext, pdfinfo) before its tests, both in Homebrew's own folder, where hayfind finds them on a bare PATH too;
-  the test profile's overlay names none of the three, so tests/conftest.py writes in the ones the job installed.
+* **The collector's programs come first, pinned.** Every job that runs tests installs Betterleaks and gitleaks (their
+  release archives, checked against the SHA-256s the workflow pins, at the versions tests/conftest.py expects) and
+  poppler (pdftotext, pdfinfo) before its tests, all in Homebrew's own folder, where hayfind finds them on a bare PATH
+  too; the test profile's overlay names none of them, so tests/conftest.py writes in the ones the job installed.
+* **gitleaks once more.** The ``gitleaks`` job runs every test file that takes its scanner from ``tests/_scanners.py``
+  with gitleaks in Betterleaks' place (``_HAYFIND_TEST_SCANNER``), and only those; ``ci-ok`` waits for it too.
 * **Every test file is in a suite**, by its name or its ``SUITE`` line, so a CI job runs it.
 * **Exact versions.** ``scripts/test-constraints.txt`` pins every package the jobs install, exactly, and its pins
   for hayfind's own extras are ``pyproject.toml``'s.
@@ -45,8 +47,8 @@
   from Homebrew included, then all take uv's PATH step (``uv tool update-shell``) as a new Terminal
   window would, check ``hayfind --version`` from a new login shell, then set up a temp home on the exact tier,
   run ``doctor``, collect one invented note and find it with an exact search, the same steps in all three. ``pinned``
-  takes gitleaks as the test jobs do (the same version and SHA-256) and their uv; ``homebrew`` takes
-  ``brew install gitleaks poppler`` with Homebrew's formulae brought up to date, unpinned on purpose, and runs no
+  takes Betterleaks as the test jobs do (the same version and SHA-256) and their uv; ``homebrew`` takes
+  ``brew install betterleaks poppler`` with Homebrew's formulae brought up to date, unpinned on purpose, and runs no
   test suite. The tag step, the version check and the two Python checks of doctor's and the search's output are
   pinned here by their exact text, and the tests run that text (never the workflow's) in a temp folder to show
   each one fails what it should.
@@ -102,7 +104,8 @@ RUNNER = ROOT / "scripts" / "run-tests.sh"
 USES_LINE = re.compile(r"^\s*(?:-\s+)?uses:\s*(?P<ref>\S+)(?P<rest>.*)$")
 PINNED = re.compile(r"^(?P<action>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_./-]+)?)@(?P<sha>[0-9a-f]{40})$")
 TAG_COMMENT = re.compile(r"^\s+#\s*(?P<tag>v\d+(?:\.\d+){0,2})\s*$")
-EXPECTED_JOBS = {"stdlib", "venv", "offline", "ci-ok"}
+EXPECTED_JOBS = {"stdlib", "venv", "offline", "gitleaks", "ci-ok"}
+SUITE_JOBS = ("stdlib", "venv", "offline")
 VENV_JOBS = ("venv", "offline")
 SMOKE = WORKFLOWS / "install-smoke.yml"
 SMOKE_JOBS = {"pinned", "homebrew", "pypi"}
@@ -124,9 +127,9 @@ TAG_LINE = (r'''[[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || '''
 # the PATH step's version check, on what a new login shell printed for `hayfind --version`:
 PATH_CHECK = (r'''[ "$(printf '%s\n' "$out" | tail -n 1)" = "hayfind ${TAG#v}" ] || '''
               r'''{ echo "a new login shell doesn't run hayfind ${TAG#v}" >&2; exit 1; }''')
-# the Python documents that judge doctor's output (argv: the JSON, the job's gitleaks, doctor's exit code) and the
+# the Python documents that judge doctor's output (argv: the JSON, the job's secret scanner, doctor's exit code) and the
 # search's (argv: the JSON, the notes root, the note, the search's exit code):
-DOCTOR_CHECK = '''import json, sys
+DOCTOR_CHECK = '''import json, os, sys
 d = json.load(open(sys.argv[1], encoding="utf-8"))
 rows = d.get("checks") or []
 for r in rows:
@@ -135,10 +138,10 @@ for r in rows:
 failing = [str(r.get("id")) for r in rows if r.get("level") == "fail"]
 if sys.argv[3] != "0" or d.get("ok") is not True or failing:
     sys.exit("doctor exited %s, ok %r, failing: %s" % (sys.argv[3], d.get("ok"), ", ".join(failing) or "none"))
-tool = [r for r in rows if r.get("id") == "tool.gitleaks"]
+tool = [r for r in rows if r.get("id") == "tool." + os.path.basename(sys.argv[2])]
 if [(r.get("level"), r.get("message")) for r in tool] != [("ok", sys.argv[2])]:
-    sys.exit("doctor's gitleaks isn't %s: %r" % (sys.argv[2], tool))
-print("doctor: %d checks, none failing; gitleaks %s" % (len(rows), sys.argv[2]))
+    sys.exit("doctor's scanner isn't %s: %r" % (sys.argv[2], tool))
+print("doctor: %d checks, none failing; %s" % (len(rows), sys.argv[2]))
 '''
 SEARCH_CHECK = '''import json, os, sys
 d = json.load(open(sys.argv[1], encoding="utf-8"))
@@ -272,11 +275,10 @@ HANDLED = {
     '[ "$rc" = 0 ] || cat "$SMOKE/search.json"',
     # stopping a server that isn't running is not a failure; the search's own check comes after it
     "hayfind server stop || true",
-    # Homebrew's gitleaks is unpinned on purpose: another version is a notice, and the smoke after it is its check
-    '[ "$v" = "$GITLEAKS_VERSION" ] || echo "::notice::Homebrew\'s gitleaks is $v, not the $GITLEAKS_VERSION the '
-    'tests pin: this run is its check"',
+    # which of the two programs the job installed; none is an empty name, which the next line fails on
+    'scanner="$(command -v betterleaks || command -v gitleaks)"',
     # ci-ok's verdict, its script's last line, so its status is the step's
-    '[ "$STDLIB" = success ] && [ "$VENV" = success ] && [ "$OFFLINE" = success ]',
+    '[ "$STDLIB" = success ] && [ "$VENV" = success ] && [ "$OFFLINE" = success ] && [ "$GITLEAKS" = success ]',
 }
 MASKING = re.compile(r"\|\||&&|(?:^|[;{(]\s*)(?:if|while|until|set|exit|return|trap|!)(?:\s|$)")
 FAILS_STEP = re.compile(r'^\{ echo "[^"]*" >&2; exit 1; \}$')
@@ -285,12 +287,17 @@ CONFIG_PY = ROOT / "src" / "hayfind" / "config.py"
 CONFTEST = TESTS / "conftest.py"
 OVERLAY = TESTS / "fixtures" / "profile-test-overlay.json"
 # What the step that installs the collector's programs must do, in its script's own words.
-TOOL_STEP = ('gitleaks_${GITLEAKS_VERSION}_darwin_arm64.tar.gz', 'echo "$GITLEAKS_SHA256  $archive" | shasum -a 256 -c -',
-             "brew install poppler")
-# the test jobs put gitleaks where Homebrew does; install-smoke.yml's pinned job where only the PATH leads to it
-IN_HOMEBREW = ('install -m 0755 "$TOOLS/unpack/gitleaks" /opt/homebrew/bin/gitleaks\n',
-               '[ "$(/opt/homebrew/bin/gitleaks version)" = "$GITLEAKS_VERSION" ]')
-ON_THE_PATH = ('[ "$("$TOOLS/bin/gitleaks" version)" = "$GITLEAKS_VERSION" ]', '>> "$GITHUB_PATH"')
+TOOL_STEP = ("https://github.com/$1/$1/releases/download/v$2/$1_$2_darwin_arm64.tar.gz",
+             'echo "$3  $TOOLS/$1.tar.gz" | shasum -a 256 -c -',
+             # where Homebrew puts them
+             'install -m 0755 "$TOOLS/$1/$1" "/opt/homebrew/bin/$1"\n', '[ "$("/opt/homebrew/bin/$1" version)" = "$2" ]',
+             'take betterleaks "$BETTERLEAKS_VERSION" "$BETTERLEAKS_SHA256"\n',
+             'take gitleaks "$GITLEAKS_VERSION" "$GITLEAKS_SHA256"\n', "brew install poppler")
+# install-smoke.yml's pinned job puts Betterleaks where only the PATH leads to it
+SMOKE_TOOL_STEP = ('betterleaks_${BETTERLEAKS_VERSION}_darwin_arm64.tar.gz',
+                   'echo "$BETTERLEAKS_SHA256  $archive" | shasum -a 256 -c -',
+                   '[ "$("$TOOLS/bin/betterleaks" version)" = "$BETTERLEAKS_VERSION" ]', '>> "$GITHUB_PATH"',
+                   "brew install poppler")
 
 
 # --------------------------------------------------------------------------- a reader for the YAML written here
@@ -769,7 +776,7 @@ class TestJobs(unittest.TestCase):
             self.assertTrue(str(job.get("timeout-minutes", "")).isdigit(), "%s has no timeout" % job_id)
 
     def test_the_suite_jobs_run_every_part_and_none_stops_another(self):
-        for job in sorted(EXPECTED_JOBS - {"ci-ok"}):
+        for job in SUITE_JOBS:
             st = self.jobs[job].get("strategy") or {}
             self.assertEqual(sorted(st), ["fail-fast", "matrix"], job)
             self.assertEqual(str(st["fail-fast"]).lower(), "false", job)
@@ -854,10 +861,21 @@ class TestJobs(unittest.TestCase):
         self.assertIn('/usr/bin/sandbox-exec -p "$offline_rules"', rules)
 
     def test_every_install_takes_the_constraints(self):
-        for job_id in ("stdlib", "venv", "offline"):
+        for job_id in EXPECTED_JOBS - {"ci-ok"}:
             for ln in self.run_lines(job_id).splitlines():
                 if " pip install" in ln:
                     self.assertIn("-c scripts/test-constraints.txt", ln, job_id)
+
+    def test_the_gitleaks_job_runs_the_redactions_tests_with_gitleaks(self):
+        steps_ = self.jobs["gitleaks"]["steps"]
+        words = shlex.split(str(steps_[-1]["run"]).replace("\\\n", " "))
+        self.assertEqual(words[:4], ["bash", "scripts/run-tests.sh", "--suite", "stdlib"])
+        # with no name _scanners.SCANNER is Betterleaks everywhere, so a file left out would never see gitleaks
+        self.assertEqual(words[4:], sorted(p.stem for p in TESTS.glob("test_*.py")
+                                           if re.search(r"^import _scanners\b", p.read_text(encoding="utf-8"), re.M)))
+        self.assertEqual(steps_[-1].get("env"), {"STDLIB_PYTHON": "${{ runner.temp }}/stdlib/bin/python",
+                                                 "_HAYFIND_TEST_SCANNER": "gitleaks"})
+        self.assertIn("/usr/bin/python3 -m venv", self.run_lines("gitleaks"))
 
     def test_ci_ok_passes_only_when_every_other_job_passed(self):
         ok = self.jobs["ci-ok"]
@@ -981,7 +999,7 @@ class TestInstallSmoke(unittest.TestCase):
         self.assertEqual(install["run"].strip(), P.BY_NAME)
         first = str(tools["run"]).splitlines()[0]
         at = readme.index(first)
-        self.assertEqual((first, readme[at + 1]), ("brew install uv gitleaks poppler", P.BY_NAME))
+        self.assertEqual((first, readme[at + 1]), ("brew install uv betterleaks poppler", P.BY_NAME))
         self.assertEqual(self.after_tools(PYPI_JOB)[1:], self.after_tools("pinned")[1:])
         self.assertEqual(len(self.steps(PYPI_JOB)), 5, "the tag, the tools, the install, the PATH step and the smoke")
 
@@ -1021,9 +1039,9 @@ class TestInstallSmoke(unittest.TestCase):
                            env={"PATH": "/usr/bin:/bin", "HOME": d}, capture_output=True, text=True, timeout=60)
         return r.returncode, r.stdout + r.stderr
 
-    def test_the_doctor_check_fails_anything_but_a_clean_doctor_with_the_jobs_gitleaks(self):
-        g = "/opt/tools/bin/gitleaks"
-        ok = {"id": "tool.gitleaks", "level": "ok", "message": g}
+    def test_the_doctor_check_fails_anything_but_a_clean_doctor_with_the_jobs_scanner(self):
+        g = "/opt/tools/bin/betterleaks"
+        ok = {"id": "tool.betterleaks", "level": "ok", "message": g}
         good = {"ok": True, "checks": [ok, {"id": "a", "level": "warn", "message": ""}, {"id": "b", "level": "ok"}]}
         with tempfile.TemporaryDirectory(prefix="hf-wf-") as d:
             for why, data, rc, want in (
@@ -1032,10 +1050,11 @@ class TestInstallSmoke(unittest.TestCase):
                     ("ok is false", dict(good, ok=False), "0", 1),
                     ("ok is missing", {"checks": good["checks"]}, "0", 1),
                     ("a failing check", dict(good, checks=good["checks"] + [{"id": "c", "level": "fail"}]), "0", 1),
-                    ("another gitleaks", dict(good, checks=[dict(ok, message="/usr/local/bin/gitleaks")]), "0", 1),
-                    ("gitleaks not ok", dict(good, checks=[dict(ok, level="warn")]), "0", 1),
-                    ("no gitleaks row", dict(good, checks=[]), "0", 1),
-                    ("two gitleaks rows", dict(good, checks=[ok, ok]), "0", 1)):
+                    ("another one", dict(good, checks=[dict(ok, message="/usr/local/bin/betterleaks")]), "0", 1),
+                    ("it isn't ok", dict(good, checks=[dict(ok, level="warn")]), "0", 1),
+                    ("no row", dict(good, checks=[]), "0", 1),
+                    ("gitleaks' row", dict(good, checks=[dict(ok, id="tool.gitleaks")]), "0", 1),
+                    ("two rows", dict(good, checks=[ok, ok]), "0", 1)):
                 with self.subTest(why=why):
                     got, text = self.check(d, DOCTOR_CHECK, data, g, rc)
                     self.assertEqual(got, want, text)
@@ -1059,25 +1078,26 @@ class TestInstallSmoke(unittest.TestCase):
                     got, text = self.check(d, SEARCH_CHECK, data, str(notes), str(note), rc)
                     self.assertEqual(got, want, text)
 
-    def test_the_pinned_job_takes_gitleaks_and_uv_as_the_test_jobs_do(self):
+    def test_the_pinned_job_takes_betterleaks_and_uv_as_the_test_jobs_do(self):
         env, tenv = self.wf.get("env") or {}, self.tests_wf.get("env") or {}
-        for k in ("GITLEAKS_VERSION", "GITLEAKS_SHA256"):
+        for k in ("BETTERLEAKS_VERSION", "BETTERLEAKS_SHA256"):
             self.assertEqual(env.get(k), tenv.get(k), k)
         runs = [str(s.get("run", "")) for s in self.steps("pinned")]
-        self.assertEqual(len([r for r in runs if all(part in r for part in TOOL_STEP + ON_THE_PATH)]), 1)
+        self.assertEqual(len([r for r in runs if all(part in r for part in SMOKE_TOOL_STEP)]), 1)
         want = {v for j in VENV_JOBS for v in uv_versions(self.tests_wf["jobs"][j]["steps"])}
         self.assertEqual(len(want), 1, "the test jobs agree on uv's version")
         self.assertEqual(set(uv_versions(self.steps("pinned"))), want)
         self.assertEqual((self.jobs["pinned"].get("env") or {}).get("HOMEBREW_NO_AUTO_UPDATE"), "1")
 
     def test_the_homebrew_and_pypi_jobs_take_homebrews_current_tools_and_run_no_suite(self):
-        for job, line in (("homebrew", "brew install gitleaks poppler"), (PYPI_JOB, "brew install uv gitleaks poppler")):
+        for job, line in (("homebrew", "brew install betterleaks poppler"),
+                          (PYPI_JOB, "brew install uv betterleaks poppler")):
             runs = [str(s.get("run", "")) for s in self.steps(job)]
             self.assertEqual(len([r for r in runs if line in r.splitlines()]), 1, job)
             for r in runs:
-                for word in ("run-tests.sh", "pytest", "shasum", "GITLEAKS_SHA256", "releases/download/v$GITLEAKS"):
+                for word in ("run-tests.sh", "pytest", "shasum", "LEAKS_SHA256", "releases/download/v$BETTERLEAKS"):
                     self.assertNotIn(word, r)
-            # Homebrew brings its formulae up to date before it installs: the gitleaks a stranger gets today.
+            # Homebrew brings its formulae up to date before it installs: the Betterleaks a stranger gets today.
             for where in (self.wf.get("env") or {}, self.jobs[job].get("env") or {}):
                 self.assertNotIn("HOMEBREW_NO_AUTO_UPDATE", where)
             for s in self.steps(job):
@@ -1473,12 +1493,13 @@ class TestTools(unittest.TestCase):
     def setUp(self):
         self.wf = workflow(WORKFLOWS / "test.yml")
 
-    def test_gitleaks_is_pinned_to_the_version_the_tests_expect(self):
+    def test_the_scanners_are_pinned_to_the_versions_the_tests_expect(self):
         env = self.wf.get("env") or {}
-        want = re.search(r'^GITLEAKS_VERSION = "([0-9.]+)"', CONFTEST.read_text(encoding="utf-8"), re.M)
-        self.assertIsNotNone(want, "tests/conftest.py names no GITLEAKS_VERSION")
-        self.assertEqual(env.get("GITLEAKS_VERSION"), want.group(1))
-        self.assertRegex(str(env.get("GITLEAKS_SHA256")), r"^[0-9a-f]{64}$")
+        for name in ("BETTERLEAKS", "GITLEAKS"):
+            want = re.search(r'^%s_VERSION = "([0-9.]+)"' % name, CONFTEST.read_text(encoding="utf-8"), re.M)
+            self.assertIsNotNone(want, "tests/conftest.py names no %s_VERSION" % name)
+            self.assertEqual(env.get(name + "_VERSION"), want.group(1))
+            self.assertRegex(str(env.get(name + "_SHA256")), r"^[0-9a-f]{64}$")
         self.assertEqual(env.get("HOMEBREW_NO_ANALYTICS"), "1")
 
     def test_every_suite_job_installs_the_collectors_programs_before_its_tests(self):
@@ -1489,15 +1510,15 @@ class TestTools(unittest.TestCase):
             if not tests:
                 continue
             suite_jobs.append(job_id)
-            tools = [i for i, r in enumerate(runs) if all(part in r for part in TOOL_STEP + IN_HOMEBREW)]
-            self.assertEqual(len(tools), 1, "%s installs gitleaks and poppler in one step" % job_id)
+            tools = [i for i, r in enumerate(runs) if all(part in r for part in TOOL_STEP)]
+            self.assertEqual(len(tools), 1, "%s installs the scanners and poppler in one step" % job_id)
             self.assertLess(tools[0], min(tests), "%s installs them before its tests" % job_id)
-        self.assertEqual(sorted(suite_jobs), ["offline", "stdlib", "venv"])
+        self.assertEqual(sorted(suite_jobs), ["gitleaks", "offline", "stdlib", "venv"])
 
     def test_the_test_overlay_leaves_the_programs_to_the_conftest(self):
         import json
         tools = json.loads(OVERLAY.read_text(encoding="utf-8")).get("tools") or {}
-        self.assertEqual(sorted(set(tools) & {"gitleaks", "pdftotext", "pdfinfo", "extra_path"}), [])
+        self.assertEqual(sorted(set(tools) & {"betterleaks", "gitleaks", "pdftotext", "pdfinfo", "extra_path"}), [])
         self.assertEqual({k: v for k, v in tools.items() if not str(v).startswith("/usr/bin/")}, {},
                          "the overlay names only programs every Mac has")
 

@@ -15,6 +15,7 @@ import re
 import shutil
 import stat
 import tempfile
+import time
 import unicodedata
 import unittest
 import urllib.parse
@@ -81,6 +82,7 @@ def leaks(text, secrets=SECRETS):
 def plan_lines(home):
     """One line of every kind a plan has, about folders the settings hold."""
     a, b, new = home + "/Secretplan", home + "/Documents", home + "/Documents/Divorce"
+    this_year = "%d-12-20T10:00:00+0200" % time.localtime().tm_year         # of another year a date says the year too
     return [
         {"what": "leaves_out", "path": a, "n": 12}, {"what": "only_here", "n": 3}, {"what": "conversations", "n": 4},
         {"what": "indexes", "path": a, "n": 40, "time": "5 minutes", "when": "tonight"},
@@ -92,9 +94,9 @@ def plan_lines(home):
         {"what": "moved_again", "old": a, "path": new, "n": 5}, {"what": "by_hand", "path": a, "n": 6},
         {"what": "schedule", "text": "Big jobs: at night."}, {"what": "model", "model": "Ownmodel", "download": 2.5,
                                                               "time": "3 hours"},
-        {"what": "undoes", "date": "2026-12-20T10:00:00+0200", "changes": [
+        {"what": "undoes", "date": this_year, "changes": [
             {"what": "left_out", "path": home + "/Gonefolder", "name": None, "key": None, "value": None}]},
-        {"what": "lost", "n": 3}, {"what": "undoes_hand", "date": "2026-12-20T10:00:00+0200", "changes": [
+        {"what": "lost", "n": 3}, {"what": "undoes_hand", "date": this_year, "changes": [
             {"what": "name_out", "path": None, "name": "salary*", "key": None, "value": None}]},
         {"what": "leads_to", "path": a, "target": "/Volumes/Blackmail"}]
 
@@ -125,7 +127,9 @@ def new_plan_lines(home):
         {"what": "not_there", "path": a, "n": 7}, {"what": "cannot_look", "path": a, "n": 7},
         {"what": "place_gone", "path": a, "old": home + "/Layoffs"}, {"what": "drive_gone", "path": a},
         {"what": "forgotten_go", "path": a, "n": 7},
-        {"what": "order_moved", "path": a}]
+        {"what": "order_moved", "path": a}, {"what": "archives_on"}, {"what": "archives_off", "n": 27, "in_archives": 57},
+        {"what": "archives_shut"}, {"what": "archives_kept", "n": 25, "in_archives": 25},
+        {"what": "indexes", "path": a, "n": 7}, {"what": "holds_archives", "archives": 7}]
 
 
 class RenderChecks(object):
@@ -322,7 +326,7 @@ class RenderChecks(object):
         text = text.replace(" (its name isn't shared with this app)", "")                          # once for each folder
         secret, inside = [re.search(p, text).group(1) for p in (r"Leaves out (F\d+):", r"(Documents/F\d+) is inside it")]
         self.assertEqual(text.split("\n"), [x % {"s": secret, "i": inside} for x in """\
-This is the first change to your folders with 0.1.7. hayfind puts your folders and what you leave out into one list. \
+This is the first change to your folders since the upgrade. hayfind puts your folders and what you leave out into one list. \
 That list does some things differently.
 %(s)s: 7 documents can't be found any more once this is applied, left out by default from now on.
 apps, in every folder: 7 documents can't be found any more once this is applied, left out by default from now on.
@@ -356,8 +360,51 @@ hayfind can't look at the place of 7 documents now. They stay, and what is left 
 The index can't be read now, so hayfind can't say how many documents go, or how many of them exist only there.
 Leaves out files and folders named a name pattern, in Documents: hayfind counts it in Terminal, before you say yes.
 Reads files and folders named a name pattern in every folder again. You had left them out by name.
+Looks into the archives in your folders. The documents inside them become searchable too; hayfind hasn't counted those.
+Stops looking into archives: 27 archives and 57 files in them can't be found any more once this is applied. Nothing on \
+your disk changes.
+Stops looking into archives.
+You had switched off looking into archives, and hayfind had kept 25 archives and 25 files in them. They go with this \
+change.
+Indexes %(s)s: about 7 documents.
+It holds 7 archives. The documents inside them become searchable too; hayfind hasn't counted those.
 hayfind can't show everything this plan does in the chat. To see all of it and apply it, run `hayfind config apply \
 p` in Terminal.""".split("\n")])
+        for line, want in ((dict(what="archives_off", n=1, in_archives=3),
+                            "Stops looking into archives: 1 archive and 3 files in it can't be found any more once this is "
+                            "applied. Nothing on your disk changes."),
+                           (dict(what="archives_off", n=3, in_archives=12, names=True),
+                            "Stops looking into archives: 12 files in 3 archives can't be found any more once this is applied. "
+                            "The archives themselves can be found by their names after the next index run. Nothing on your disk "
+                            "changes."),
+                           (dict(what="archives_off", n=1, in_archives=1, names=True),
+                            "Stops looking into archives: 1 file in 1 archive can't be found any more once this is applied. The "
+                            "archive itself can be found by its name after the next index run. Nothing on your disk changes."),
+                           (dict(what="archives_off", n=2, names=True),
+                            "Stops looking into archives: 2 archives can't be found any more once this is applied, until the "
+                            "next index run lists their names. Nothing on your disk changes."),
+                           (dict(what="archives_kept", n=1), "You had switched off looking into archives, and hayfind had "
+                                                             "kept 1 archive. It goes with this change."),
+                           (dict(what="archives_kept", n=0, in_archives=1),
+                            "You had switched off looking into archives, and hayfind had kept 1 file in an archive. It goes "
+                            "with this change."),
+                           (dict(what="holds_archives", archives=1), "It holds 1 archive. The documents inside it become "
+                                                                     "searchable too; hayfind hasn't counted those.")):
+            self.assertEqual(self.F.render("plan", {"id": "p", "rows": rows, "asked": [], "lines": [line]},
+                                           "counts").split("\n")[0], want)
+        from hayfind import plan                             # and a line about one, as Terminal writes it
+        docs = home + "/Documents"
+        for line in [{"what": w, "path": docs, "n": 1} for w in ("by_hand", "earlier_rule", "goes_too", "second_entries")] + [
+                {"what": "earlier_rule", "path": docs, "n": 0, "in_archives": 1},
+                {"what": "moved_stays", "old": docs, "path": home + "/Docs", "n": 1}] + [
+                {"what": w, "n": 1} for w in ("conversations", "only_here", "lost", "pages_too", "chats_stay", "held", "unsure")]:
+            with self.subTest(line=line):
+                self.assertEqual(self.F.for_person({"id": "p", "rows": [], "lines": [line]})[0], plan.words(line))
+        line = {"what": "held_until_now", "path": docs, "n": 1, "rule": "left_out"}
+        self.assertIn("1 document can't be found any more once this is applied. You had left it out before, and hayfind had "
+                      "kept it to be safe.", self.F.for_person({"id": "p", "rows": [], "lines": [line]})[0])
+        for n, kept in ((1, "kept it to be safe"), (2, "kept them to be safe")):
+            self.assertIn(kept, "\n".join(plan._move_lines([dict(line, n=n)])))
         for line in ({"what": "reads_folders", "pattern": "salary*"}, {"what": "reads_marked", "pattern": "salary*"},
                      {"what": "held_until_now", "path": home + "/Documents", "n": 7, "rule": "left_out", "file": True}):
             for level in ("counts", "names"):                    # a real name isn't told, and it's said that one is missing

@@ -1052,7 +1052,8 @@ CONNECT_ONLY = {"open_extension", "_find_osaurus", "_run_osaurus", "_apply_once"
                 "_first_look", "needs_provider", "_add_ollama", "_document_file", "_read_export", "_export_list", "agents_model",
                 "_agent_with_model", "settings_with_thinking",
                 "_providers", "on_this_mac", "_choose", "_in_osaurus", "_osaurus_path",
-                "osaurus_started", "_wait_for_osaurus", "_hand_over", "cmd_connect_osaurus_apply"}
+                "osaurus_started", "_wait_for_osaurus", "_hand_over", "cmd_connect_osaurus_apply",
+                "_osaurus_preview"}
 
 
 class ImportChecks(object):
@@ -1096,10 +1097,15 @@ class ImportChecks(object):
                     with open(path, encoding="utf-8") as f:
                         text = f.read()
                     found[rel] = self.named(ast.parse(text))
+                    if rel == "cmd_mcp.py":
+                        mcp = ast.parse(text)
                     if rel == "cmd_mcp_setup.py":
                         setup = text
         self.assertTrue({"cmd_mcp.py", "server.py", "guided.py"} <= set(found), sorted(found))
         self.assertEqual([name for _line, name in found.pop("guided.py")], ["open_extension"])
+        connect = next(fn for fn in mcp.body if getattr(fn, "name", None) == "cmd_connect")      # it ends, too
+        self.assertEqual([name for _line, name in self.named(connect)], ["_osaurus_preview"])
+        self.assertEqual([name for _line, name in found.pop("cmd_mcp.py")], ["_osaurus_preview"])
         self.assertEqual({k: v for k, v in found.items() if v}, {}, "used outside the connect commands")
         for line in ("cmd_mcp.open_extension(1)", "from hayfind.cmd_mcp import open_extension",
                      "from hayfind.cmd_mcp import open_extension as x", "getattr(cmd_mcp, 'open_extension')"):

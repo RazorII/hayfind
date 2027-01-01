@@ -844,7 +844,7 @@ class TestGoingBack(Case):
         """A new key is compared until it's put into NO_PLACES, which is right only for one that locations.settings(),
         locations.old_keys() and the readers' places don't read."""
         self.assertEqual({k.split(".")[0] for k in config.SCHEMA} - set(S.NO_PLACES),
-                         {"locations", "id_roots", "roots", "exclude", "readers", "plugin_paths"})
+                         {"locations", "id_roots", "roots", "exclude", "readers", "plugin_paths", "archives"})
 
     def test_an_error_while_it_is_worked_out_stops_no_write(self):
         for err in (PermissionError(13, "x"), KeyError("k"), TypeError("t"), RecursionError()):

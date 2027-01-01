@@ -1,13 +1,14 @@
-"""redact_rules.py: the gitleaks rules hayfind adds to gitleaks' own defaults.
+"""redact_rules.py: the rules hayfind adds to the scanner's own defaults.
 
-Data, plus render_toml(), which writes the config redact hands to gitleaks for one scan:
-`[extend] useDefault = true` followed by these rules. It's a .py rather
+Data, plus the config redact hands to the scanner for one scan, `[extend] useDefault = true` followed by these rules:
+render_toml() writes gitleaks', render_betterleaks() Betterleaks', which says the same rules another way and has
+gitleaks' own that Betterleaks lacks after them (gitleaks_rules). It's a .py rather
 than a .toml because the repo's default-deny .gitignore would leave a .toml with no history.
 
 No allowlist, on purpose: over-redacting a git SHA next to the word "key" costs a little recall, a
 leaked token costs much more. `hayfind status` shows the counts per rule, so over-redaction
-can be seen. Two rules carry one: ls-curl-user, to narrow an allowlist of gitleaks' own, and
-ls-url-userinfo, for the placeholders a URL's password is written as. gitleaks'
+can be seen. Three rules carry one: ls-curl-user, to narrow an allowlist of gitleaks' own,
+ls-url-userinfo, for the placeholders a URL's password is written as, and ls-url-user-token, for names. gitleaks'
 curl-auth-user takes a whole curl command up to its last -u or --user flag and matches its allowlist
 anywhere in that value, so it lets through every curl password that merely starts with x, test, pwd,
 token or pass or with a placeholder's form, and every password on a command whose last -u value is a
@@ -37,7 +38,11 @@ fixed UUID.
 ls-url-userinfo's secret is the password with the colon before it and the @ after it, so of these only
 false and the stopwords reach it, and none of the global allowlist's whole-value forms ($NAME, %NAME%,
 {{name}}), which it matches in any case: its own allowlist carries the placeholder forms among them,
-each anchored to that secret.
+each anchored to that secret. A password in which a / or a quote stands as it is isn't known as one: the
+address ends there. ls-url-user-token reports a URL's login where its user is
+what gitleaks' generic-api-key takes for a key: 10 to 150 of its characters, an entropy over 3.5, and
+not letters alone. With a password another rule reports, that one stands alone (redact.TWINS): what is
+left to it is no password, an empty or a very short one and a placeholder (TOKEN:@, TOKEN:x@).
 
 Every regex is Go RE2 (gitleaks is Go): no lookarounds, no backreferences, no possessive quantifiers.
 render_toml() refuses one that uses them, because a rule RE2 can't compile makes every scan fail.
@@ -46,7 +51,13 @@ stdlib only; runs on /usr/bin/python3 3.9.
 """
 from __future__ import annotations
 
+import json
 import re
+
+from hayfind import gitleaks_rules
+
+CANARY_RULE = "ls-scan-canary"          # the per-scan token every staged file ends with (redact._stage)
+KEPT = "gl-"                            # before the name of a rule of gitleaks' in Betterleaks' config
 
 # A line break as text holds it: a real one, or the two characters "\n" inside a JSON or code string, which may have a
 # space after it (redact's meta item writes one after every line break it escapes).
@@ -145,21 +156,22 @@ _CURL_USER_ALLOW = [
 # first colon; the password from there to the last @ the run reaches, so a password may hold @ and : written as they
 # are (Python's urlsplit reads a netloc the same way). Both are runs of printable ASCII but a blank, the / ? and # that
 # end a URL's authority, a quote, a backtick or a backslash (so a run never crosses a JSON string's \n); the user also
-# never holds a colon. Where what follows the @ is sha256: and 9 hex digits, the head of an image digest
+# never holds a colon. Where what follows the @ is sha256: or sha512: and 9 hex digits, the head of an image digest
 # (docker://alpine:3.19@sha256:..., as skopeo, podman and buildx write an image), the match takes them too: no host and
 # port has that form, and the allowlist keeps an image tag before one. The classes are positive and ASCII and every
 # repeat has a bound (a user of at most 200 characters, a password of 1 to 990, the digest's head 16), so its longest
 # match is 1,211 bytes, under redact.LONGEST_BOUNDED_MATCH: it is one of the bounded rules. Its one group, the secret
-# gitleaks measures and matches the allowlists against, is the password with the colon before it and the @ after it
-# (and a digest's head), never the user: gitleaks' global allowlist matches the whole secret, its one-case forms in
-# any case, so a bare password of $ and letters, %word%, @word@, one starting with true or ending in null would be let
-# through; with the colon and the @ inside the secret none of its anchored forms can match, and the allowlist below
-# carries its placeholder forms anchored to this secret instead. The match from :// to @ is what it redacts, so the
-# scheme and host stay. On a line with percent escapes gitleaks reports the rule again in the decoded text, as the
-# match joined with the line's whole escaped stretch; redact drops that copy where the raw finding stands beside it
+# gitleaks measures and matches the allowlists against, is the password with the colon before it and the @ after it (and
+# a digest's head), never the user: gitleaks' global allowlist matches the whole secret, its one-case forms in any case,
+# so a bare password of $ and letters, %word%, @word@, one starting with true or ending in null would be let through;
+# with the colon and the @ inside the secret none of its anchored forms can match, and the allowlist below carries its
+# placeholder forms anchored to this secret instead. The match from :// to @ is what it redacts, so the scheme and host
+# stay. On a line with percent escapes gitleaks reports the rule again in the decoded text, as the match joined with the
+# line's whole escaped stretch; redact drops that copy where the raw finding stands beside it
 # (redact._drop_decoded_copies).
 _URL_CHARS = r"!$%&()+*,.0-9;<=>@A-Z\[\]^_a-z{|}~"       # + before *: render_toml's RE2 check reads *+ as possessive
-_URL_USERINFO = r"://[" + _URL_CHARS + r"-]{0,200}(:[" + _URL_CHARS + r":-]{1,990}@(?:sha256:[0-9a-f]{9})?)"
+_DIGEST = r"sha(?:256|512):[0-9a-f]{9}"
+_URL_USERINFO = r"://[" + _URL_CHARS + r"-]{0,200}(:[" + _URL_CHARS + r":-]{1,990}@(?:" + _DIGEST + ")?)"
 # A placeholder variable's name: in one case, or a number of one or two digits ($1, $12); and a name in one case.
 _URL_VAR = r"(?:\d{1,2}|[A-Z_][A-Z0-9_]*|[a-z_][a-z0-9_]*)"
 _URL_NAME = r"(?:[A-Z_][A-Z0-9_]*|[a-z_][a-z0-9_]*)"
@@ -186,7 +198,7 @@ _URL_PASS_ALLOW = [
     r"^:%[+#0-]?[bcdeEfFgGoOpqstTUvxX]@$",
     r"^:\{(?:\d{0,2}|" + _URL_NAME + r"(?:\." + _URL_NAME + r")*)\}@$",
     r"^:\$\{[a-z_][A-Za-z0-9_]*(?:[.(][A-Za-z_][A-Za-z0-9_]*)*\)*\}@$",
-    r"^:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}@sha256:[0-9a-f]{9}$",
+    r"^:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}@" + _DIGEST + "$",
 ]
 
 
@@ -243,6 +255,14 @@ RULES = [
          entropy=2,                        # on the secret: the password with its colon and its @
          keywords=["://"],                 # in every match, so a slice runs it as the item does
          allowlist=_URL_PASS_ALLOW),
+    dict(id="ls-url-user-token",
+         description="A URL's user that is a key by generic-api-key's measures (https://TOKEN@host, TOKEN:@host)",
+         # The one group that matched is measured: an image before its digest, or the user and the sign after it.
+         regex=(r"://(?:([\w.=-]{10,150}(?::[\w.-]{1,128})?@" + _DIGEST + r")|([\w.=-]{10,150}@)|"
+                r"([\w.=-]{10,150}:)[" + _URL_CHARS + r":-]{0,990}@)"),
+         entropy=3.5,
+         keywords=["://"],
+         allowlist=["^[a-zA-Z_.-]+[@:]$", "^[^@]+@" + _DIGEST + "$"]),        # a name; an image's digest
 ]
 
 # Go RE2 rejects these; Python's re accepts them, so a rule could pass a Python test and still
@@ -286,25 +306,35 @@ def _toml_str(s):
     return "'''" + s + "'''"
 
 
+def _checked(r):
+    """A rule's regex and allowlist, looked over: one RE2 can't compile makes every scan fail."""
+    allow = list(r.get("allowlist") or ())
+    for rx in [r["regex"]] + allow:
+        if _RE2_UNSUPPORTED.search(rx):
+            raise ValueError("rule %s uses regex syntax Go's RE2 can't compile" % r["id"])
+        re.compile(rx)                                 # at least well-formed
+    for rx in allow:
+        if not _anchored(rx):
+            raise ValueError("rule %s has an allowlist regex not anchored to the whole secret" % r["id"])
+    return allow
+
+
+def _rule_ids(rules):
+    seen = set()
+    for r in rules:
+        if r["id"] in seen:
+            raise ValueError("duplicate rule id %s" % r["id"])
+        seen.add(r["id"])
+        yield r
+
+
 def render_toml() -> str:
     """The gitleaks config for one scan: the defaults plus RULES. A rule's `allowlist`, when it has one, is a list
     of regexes gitleaks matches against the secret: each must be anchored at both ends (^ ... $), since gitleaks
     allows a secret one of them matches anywhere in."""
     out = ["[extend]", "useDefault = true", ""]
-    seen = set()
-    for r in RULES:
-        rid = r["id"]
-        if rid in seen:
-            raise ValueError("duplicate rule id %s" % rid)
-        seen.add(rid)
-        allow = list(r.get("allowlist") or ())
-        for rx in [r["regex"]] + allow:
-            if _RE2_UNSUPPORTED.search(rx):
-                raise ValueError("rule %s uses regex syntax Go's RE2 can't compile" % rid)
-            re.compile(rx)                             # at least well-formed
-        for rx in allow:
-            if not _anchored(rx):
-                raise ValueError("rule %s has an allowlist regex not anchored to the whole secret" % rid)
+    for r in _rule_ids(RULES):
+        rid, allow = r["id"], _checked(r)
         out += ["[[rules]]", "id = %s" % _toml_str(rid),
                 "description = %s" % _toml_str(r["description"]),
                 "regex = %s" % _toml_str(r["regex"])]
@@ -314,5 +344,59 @@ def render_toml() -> str:
             out.append("keywords = [%s]" % ", ".join(_toml_str(k.lower()) for k in r["keywords"]))
         if allow:
             out += ["[[rules.allowlists]]", "regexes = [%s]" % ", ".join(_toml_str(rx) for rx in allow)]
+        out.append("")
+    return "\n".join(out)
+
+
+def public_name(rule):
+    """The name a finding is marked and counted by: gitleaks' name for a rule kept from it, and Betterleaks' own without
+    the number it gives a rule of several parts (dropbox-short-lived-api-token.2)."""
+    rule = rule[len(KEPT):] if rule.startswith(KEPT) else rule
+    return re.sub(r"\.[0-9]+$", "", rule)
+
+
+# A mark is never a secret. Betterleaks' generic-password reads one between quotes as a password, which would withhold
+# every chunk with `password = "..."` in it when redacted text is scanned again. This filter counts for every rule,
+# beside those Betterleaks has for every rule itself. A mark holds rules' names only: what else a person wrote so is
+# read.
+_MARK_ID = "(?:jwt|[a-z0-9]+(?:-[a-z0-9]+)+)"
+_MARK_FILTER = r"""matchesAny(finding["secret"], [`^["']?\[redacted: %s(?:\+%s)*\]["']?$`])""" % (_MARK_ID, _MARK_ID)
+
+
+def _any_of(call, texts):
+    return "%s, [%s])" % (call, ", ".join(json.dumps(x) for x in texts))
+
+
+def _filter(r):
+    """An entropy floor, allowlists and stopwords as the one expression Betterleaks has for all: true for a find that is
+    none. gitleaks drops a secret whose entropy is the floor or less, one an allowlist's regex is found in, and one that
+    holds a stopword, in any case."""
+    f = ["entropy(finding[\"secret\"]) <= %s" % float(r["entropy"])] if r.get("entropy") else []
+    for key, part in (("allowlist", "secret"), ("match_allowlist", "match"), ("line_allowlist", "line")):
+        if r.get(key):
+            f.append(_any_of("matchesAny(finding[\"%s\"]" % part, r[key]))
+    if r.get("stopwords"):
+        f.append(_any_of("containsAny(lower(finding[\"secret\"])", r["stopwords"]))
+    return " || ".join(f)
+
+
+def render_betterleaks() -> str:
+    """The Betterleaks config for one scan: its defaults, RULES as render_toml() has them, and gitleaks_rules.RULES,
+    whose names begin with KEPT so that none takes the place of a rule of Betterleaks' own."""
+    out = ["filter = %s" % _toml_str(_MARK_FILTER), "", "[extend]", "useDefault = true", ""]
+    for r in _rule_ids(RULES):
+        _checked(r)
+    kept = [dict(r, id=KEPT + r["id"], description="%s, as gitleaks has it" % r["id"]) for r in gitleaks_rules.RULES]
+    for r in RULES + list(_rule_ids(kept)):
+        out += ["[[rules]]", "id = %s" % _toml_str(r["id"]), "description = %s" % _toml_str(r["description"]),
+                "regex = %s" % _toml_str(r["regex"])]
+        if r.get("group"):
+            out.append("valueGroup = %d" % r["group"])
+        if r.get("specificity"):
+            out.append("specificity = %d" % r["specificity"])
+        if r.get("keywords"):
+            out.append("keywords = [%s]" % ", ".join(_toml_str(k.lower()) for k in r["keywords"]))
+        if _filter(r):
+            out.append("filter = %s" % _toml_str(_filter(r)))
         out.append("")
     return "\n".join(out)

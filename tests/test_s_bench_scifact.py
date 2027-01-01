@@ -612,13 +612,14 @@ class TestResult(Temp):
                                                            "nemotron35-rerank-8b | - | - | - | - | - | - | - | - |")
 
 
-def gitleaks():
-    return shutil.which("gitleaks", path=os.pathsep.join([os.environ.get("PATH", ""), "/opt/homebrew/bin",
-                                                          "/usr/local/bin"]))
+def scanner():
+    """The program collect looks for secrets with here: Betterleaks, else gitleaks, else None."""
+    path = os.pathsep.join([os.environ.get("PATH", ""), "/opt/homebrew/bin", "/usr/local/bin"])
+    return shutil.which("betterleaks", path=path) or shutil.which("gitleaks", path=path)
 
 
 @needs_script
-@unittest.skipUnless(gitleaks(), "collect needs gitleaks")
+@unittest.skipUnless(scanner(), "collect needs Betterleaks or gitleaks")
 class TestCollectWithFakeModels(Temp):
     """The run's collect step through the real command line, HAYFIND_FAKE_MODELS=1, on the stand-in corpus."""
 
@@ -670,6 +671,24 @@ class TestCollectWithFakeModels(Temp):
         self.assertIn("embed exited", failed["failed"])
         self.assertEqual(failed["install"], {"measured": None, "reported": None, "sizes_kib": None})
         self.assertNotIn(str(self.tmp), json.dumps(failed))
+
+    def test_the_result_says_which_scanner_collect_ran(self):
+        self.run_main(self.tmp / "out")
+        failed = json.loads((self.tmp / "out" / "result-failed.json").read_text(encoding="utf-8"))
+        name = os.path.basename(scanner())
+        self.assertRegex(failed["tools"]["scanner"], r"^%s [0-9]+\.[0-9]+" % name)
+        prof = json.loads((self.tmp / "th" / ".config" / "hayfind" / "profile.json").read_text(encoding="utf-8"))
+        self.assertEqual(prof["tools"][name], scanner())
+
+    def test_a_hayfind_before_betterleaks_is_said_to_run_gitleaks(self):
+        r = self.runner(self.tmp / "th")
+        r.scanners = lambda: {"betterleaks": "/bin/echo", "gitleaks": "/bin/echo"}
+        self.assertEqual(r.scanner_said(), "betterleaks version")
+        r.a.hayfind_src = str(self.tmp / "src")         # the installed package, as 0.1.7 has it: no scanner.py
+        (self.tmp / "src" / "hayfind").mkdir(parents=True)
+        self.assertEqual(r.scanner_said(), "gitleaks version")
+        r.scanners = lambda: {"betterleaks": "/bin/echo"}
+        self.assertIsNone(r.scanner_said())
 
     def test_a_used_out_folder_is_refused(self):
         out = self.tmp / "out"

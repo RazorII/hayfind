@@ -52,7 +52,9 @@ from hayfind import redact as X            # noqa: E402
 from hayfind import redact_rules as R      # noqa: E402
 from hayfind.readers import files as F     # noqa: E402
 
-REAL = X.GITLEAKS                          # what the package runs, resolved before any test patches it
+import _scanners as SC                     # noqa: E402
+
+REAL = SC.SCANNER.path                     # what the package runs, resolved before any test patches it
 HAVE_GITLEAKS = os.path.isabs(REAL) and os.path.isfile(REAL) and os.access(REAL, os.X_OK)
 ALNUM = string.ascii_letters.replace("l", "").replace("L", "") + string.digits
 DATE = "2026-10-01"

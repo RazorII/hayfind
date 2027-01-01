@@ -72,6 +72,8 @@ class RuleChecks(object):
                      dict(kinds={"pdf": 3, "office": 2, "eml": 1})):
             self.assertEqual(self.rules(row(**dict(REPOSITORY, **miss))), [], miss)
         self.assertEqual(self.rules(row(**dict(REPOSITORY, kinds={"pdf": 3, "office": 2}))), ["repository"])
+        self.assertEqual(self.rules(row(**dict(REPOSITORY, kinds={"pdf": 3, "slides": 3}))), [])
+        self.assertEqual(self.rules(row(**dict(REPOSITORY, kinds={"csv": 30, "archive": 30}))), ["repository"])
         for known in ("above", "Downloads"):                                         # one in Documents is no reason
             self.assertEqual(self.rules(row(known, **REPOSITORY)), [])
         self.assertEqual(self.rules(row(state="left_out", **REPOSITORY)), [])

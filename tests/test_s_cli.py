@@ -259,6 +259,43 @@ class TestCli(_owner.cases("Cli"), Base):
         self.assertEqual(rc, 1)
         self.assertIn("no results", out)
 
+    def test_ctrl_c_ends_any_command_with_one_line_and_the_signal(self):
+        """Wherever it comes: before the command line is there, in a command, and in a module that runs on its own. The
+        signal ends it, not an exit code, so that a shell ends the loop it ran in, and what it leaves tidied up is."""
+        tmp = tempfile.TemporaryDirectory(prefix="ls-e-stop-")
+        self.addCleanup(tmp.cleanup)
+        site = Path(tmp.name) / "stop.py"
+        for name, start, stops in (
+                ("in a command", LIBEXEC / "hayfind", "from hayfind import cmd_status\n"
+                 "cmd_status.cmd_status = stop\n"),
+                ("while it loads", LIBEXEC / "hayfind", "sys.meta_path.insert(0, Early())\n"),
+                ("on its own", LIBEXEC / "hayfind-run", "import argparse\nargparse.ArgumentParser = stop\n")):
+            with self.subTest(name):
+                site.write_text(textwrap.dedent("""\
+                    import atexit, os, runpy, signal, sys
+                    signal.signal(signal.SIGINT, signal.default_int_handler)     # it may be ignored in a suite
+                    atexit.register(print, "tidied up")
+                    sys.path.insert(0, %r)
+                    def stop(*a, **kw):
+                        os.kill(os.getpid(), signal.SIGINT)
+                    class Early:
+                        def find_spec(self, name, *a):
+                            if name == "hayfind.cli":
+                                stop()
+                    """ % str(PKG.parent)) + stops + "sys.argv = sys.argv[1:]\n"
+                    "runpy.run_path(sys.argv[0], run_name='__main__')\n", encoding="utf-8")
+                args = ["report"] if name == "on its own" else ["status"]
+                r = subprocess.run([sys.executable, "-B", str(site), str(start)] + args, capture_output=True, text=True,
+                                   timeout=120, stdin=subprocess.DEVNULL)
+                self.assertEqual((r.returncode, r.stdout, r.stderr), (-2, "tidied up\n", "hayfind: stopped.\n"))
+
+    def test_ctrl_c_reaches_whoever_calls_the_command_from_python(self):
+        err = io.StringIO()
+        with mock.patch.object(sys, "excepthook"), mock.patch.object(LS, "_main", side_effect=KeyboardInterrupt), \
+                contextlib.redirect_stderr(err), self.assertRaises(KeyboardInterrupt):
+            LS.main(["status"])
+        self.assertEqual(err.getvalue(), "")
+
     def test_server_failure_exits_4_and_fallback_exact_answers(self):
         build_index()
         with mock.patch.object(client, "request", side_effect=client.ServerError("no venv")):

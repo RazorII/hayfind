@@ -15,6 +15,7 @@ iCloud is stood in for by the dataless flag on its inode, in the child. stdlib o
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -23,6 +24,7 @@ import secrets
 import shutil
 import sqlite3
 import string
+import subprocess
 import unicodedata
 import unittest
 import zipfile
@@ -54,10 +56,14 @@ cloud = {os.lstat(p).st_ino for p in req.get("cloud", ())}
 from hayfind import common as C
 real = C.is_dataless
 C.is_dataless = lambda st: st.st_ino in cloud or real(st)
+if req.get("wall"):                                                      # _reader_process.OPEN
+    from hayfind.readers import runner
+    runner.SANDBOX_EXEC = req["wall"]
 sys.addaudithook(hook)
 from hayfind import collect
+from hayfind.readers import names
+names.SQLITE3 = req.get("sqlite3") or names.SQLITE3
 if "calls" in req:
-    from hayfind.readers import names
     db = C.open_index(readonly=True)
     out = []
     for fn, args, kw in req["calls"]:
@@ -66,7 +72,6 @@ if "calls" in req:
                    dict(got._asdict()) if hasattr(got, "_asdict") else got)
     print(json.dumps(out)); sys.exit(0)
 from hayfind import locations as L
-from hayfind.readers import names
 asked, sql = [0], []
 child, opened = L.Rules.child, C.open_index
 def counted(self, folder, name, st=None):
@@ -114,6 +119,8 @@ def token():
 
 class NamesBase(Base):
     on = {"names": {"search": True}}
+    wall = None                                          # in the place of sandbox-exec: _reader_process.open_wall
+    sqlite3 = None                                       # in the place of /usr/bin/sqlite3
 
     def setUp(self):
         Base.setUp(self)
@@ -134,7 +141,7 @@ class NamesBase(Base):
         """One collect; what it opened and listed."""
         got, out, err = self.w.run(str(self.runner), json.dumps(
             {"cloud": [str(self.home / c) for c in cloud], "args": list(args), "log": str(self.log),
-             "swap": [str(self.home / s) for s in swap or ()]}))
+             "swap": [str(self.home / s) for s in swap or ()], "wall": self.wall, "sqlite3": self.sqlite3}))
         self.assertEqual(got, rc, (out[-1500:], err[-2500:]))
         self.res = json.loads([x for x in out.splitlines() if x.startswith("{")][-1])
         got = json.loads(self.log.read_text())
@@ -168,9 +175,10 @@ class NamesBase(Base):
         self.assertEqual(words, sum(1 for r in rows if r[2] != 2), "the word index and the list differ")
         return sorted((os.path.join(f, n) if not w else (f, n) for f, n, w in rows), key=str)
 
-    def forget(self, ref, rc=0):
+    def forget(self, ref, rc=0, said=""):
         got, out, err = self.w.run(str(CLI), "forget", ref, "--json")
         self.assertEqual(got, rc, err[-2000:])
+        self.assertIn(said, err)
         return json.loads(out) if out.strip() else None
 
     def nowhere(self, *words):
@@ -191,27 +199,27 @@ class NamesBase(Base):
 
 class TheList(NamesBase):
     def test_what_is_listed_and_nothing_opened(self):
-        self.write("Docs/plan.md", "Docs/Notes.rtfd/TXT.rtf")
-        self.put("Docs/garland.jpg", "Docs/sub/walk.m4a", "Docs/Notes.rtfd/inside.png", "Docs/Plan.pages/Index.zip",
-                 "Docs/Plan.pages/Data/deep.jpg", "Docs/Tool.app/Contents/icon.icns", "Docs/away.pdf",
-                 "Docs/deck.key", "Docs/cloudy/unseen.jpg", "Docs/~$plan.docx", "Docs/.hidden.jpg",
+        self.write("Docs/plan.md", "Docs/Notes.textbundle/text.md")
+        self.put("Docs/garland.jpg", "Docs/sub/walk.m4a", "Docs/Notes.textbundle/inside.png",
+                 "Docs/Plan.graffle/data.plist", "Docs/Plan.graffle/Data/deep.jpg", "Docs/Tool.app/Contents/icon.icns", "Docs/away.pdf",
+                 "Docs/deck.sketch", "Docs/cloudy/unseen.jpg", "Docs/~$plan.docx", "Docs/.hidden.jpg",
                  "Docs/Far.logicx/song")
         os.symlink(str(self.home / "Docs/garland.jpg"), str(self.home / "Docs/link.jpg"))
         self.settings(yes("~/Docs"))
         cloud = ("Docs/away.pdf", "Docs/garland.jpg", "Docs/cloudy", "Docs/Far.logicx")
         said = self.run_(cloud=cloud)
-        want = ["Docs/Far.logicx", "Docs/Notes.rtfd", "Docs/Plan.pages", "Docs/away.pdf", "Docs/deck.key",
+        want = ["Docs/Far.logicx", "Docs/Notes.textbundle", "Docs/Plan.graffle", "Docs/away.pdf", "Docs/deck.sketch",
                 "Docs/garland.jpg", "Docs/sub/walk.m4a"]
         self.assertEqual(self.listed(), want)
-        self.assertEqual(self.files(), ["Docs/Notes.rtfd/TXT.rtf", "Docs/plan.md"])
+        self.assertEqual(self.files(), ["Docs/Notes.textbundle/text.md", "Docs/plan.md"])
         self.assertIn(str(self.home / "Docs/plan.md"), [p for _e, p in said], "the recorder hears nothing")
         bad = [x for x in said for r in want[:1] + want[3:] + ["Docs/cloudy", "Docs/link.jpg"]
                if str(self.home / r) in x[1]]
         self.assertEqual(bad, [])
         got = dict((r[0], r[1:]) for r in self.sql("SELECT name, kind, type, size, evicted FROM names"))
         self.assertEqual(got["garland.jpg"], ("file", "image", len(b"\x89invented Docs/garland.jpg"), 1))
-        self.assertEqual(got["Plan.pages"], ("package", "document", None, 0))
-        self.assertEqual((got["Far.logicx"][3], got["deck.key"][0]), (1, "file"))
+        self.assertEqual(got["Plan.graffle"], ("package", None, None, 0))
+        self.assertEqual((got["Far.logicx"][3], got["deck.sketch"][0]), (1, "file"))
         for rows in ("documents", "chunks"):
             self.assertFalse([r for r in self.sql("SELECT * FROM " + rows) if "garland" in repr(r)])
         # nothing new: nothing written
@@ -220,9 +228,39 @@ class TheList(NamesBase):
         self.assertEqual((self.res.get("names_added", 0), self.res.get("names_removed", 0)), (0, 0))
         self.assertEqual(self.sql("SELECT * FROM names"), before)
 
+    def test_a_package_that_is_one_document(self):
+        """An .rtfd is listed, as a package, only while the index has no document of it."""
+        self.write("Docs/Notes.rtfd/TXT.rtf", "Docs/plan.md")
+        self.put("Docs/Notes.rtfd/inside.png")
+        self.settings(yes("~/Docs"))
+        for cloud in ("Docs/Notes.rtfd", "Docs/Notes.rtfd/TXT.rtf"):
+            self.run_(cloud=(cloud,))
+            self.assertEqual((self.listed(), self.files()), (["Docs/Notes.rtfd"], ["Docs/plan.md"]))
+            self.assertEqual(self.sql("SELECT kind, type, evicted FROM names"), [("package", "document", 1)])
+        self.run_()                                      # read now, where textutil may start
+        self.assertEqual(len(self.listed()) + len(self.files()), 2)
+        self.assertNotIn("Docs/Notes.rtfd/TXT.rtf", self.files())
+
+    def test_a_kind_of_file_is_asked_for_in_norwegian_and_german_too(self):
+        self.put("Docs/ferie 2025.jpg", "Docs/bryllup.mov", "Docs/bryllup.jpg", "Docs/bilder ferie.dmg",
+                 "Docs/Urlaub.heic", "Docs/lesson.m4a", "Docs/lesson.mov", "Docs/lesson.jpg", "Docs/vorlage.jpg")
+        self.settings(yes("~/Docs"))
+        self.run_()
+        for words, found in (("ferie bilder", ["bilder ferie.dmg", "ferie 2025.jpg"]),
+                             ("feriebilder", ["ferie 2025.jpg"]),
+                             ("bryllupsvideo", ["bryllup.mov"]),
+                             ("Urlaubsbilder", ["Urlaub.heic"]),
+                             ("lesson lydopptak", ["lesson.m4a"]),
+                             ("lesson innspilling", ["lesson.m4a", "lesson.mov"]),
+                             ("lesson Bildschirmaufnahme", ["lesson.mov"]),
+                             ("lesson opptak", []), ("lesson film", []),        # both often mean something else
+                             ("vorbild", [])):
+            with self.subTest(words=words):
+                self.assertEqual(sorted(self.finds(words)), found)
+
     def test_search_and_look_up(self):
-        self.put("Docs/Trip/BoardingPass2026.jpg", "Docs/Trip/garland.jpg", "Docs/garland.mov", "Docs/w.zip")
-        os.utime(str(self.home / "Docs/w.zip"), (1000000000, 1000000000))
+        self.put("Docs/Trip/BoardingPass2026.jpg", "Docs/Trip/garland.jpg", "Docs/garland.mov", "Docs/w.dmg")
+        os.utime(str(self.home / "Docs/w.dmg"), (1000000000, 1000000000))
         self.settings(yes("~/Docs"))
         self.run_()
         self.assertEqual(self.finds("garland"), ["garland.jpg", "garland.mov"])
@@ -231,7 +269,7 @@ class TheList(NamesBase):
         self.assertEqual(self.finds("boardingpass2026"), ["BoardingPass2026.jpg"])
         self.assertEqual(self.finds("garland", paths=["Docs/Trip"]), ["garland.jpg"])
         self.assertEqual(self.finds("garland", paths=["Docs/Tri"]), [])
-        self.assertEqual(self.finds("docs", before="2001-12-31"), ["w.zip"])
+        self.assertEqual(self.finds("docs", before="2001-12-31"), ["w.dmg"])
         self.assertEqual(self.finds("docs", after="2001-12-31", paths=["Docs"]),
                          ["BoardingPass2026.jpg", "garland.jpg", "garland.mov"])
         self.assertEqual(self.finds('" OR NOT ('), [])
@@ -413,6 +451,35 @@ class Damaged(NamesBase):
         self.assertEqual(len(new), size)
         p.write_bytes(d[:(root - 1) * size] + new + d[root * size:])
 
+    def test_a_damaged_page(self):
+        """Nothing of the list can be changed then: a run goes on to its end all the same, and what is forgotten goes and
+        stays away."""
+        whole = (self.w.state / "index.db").read_bytes()
+        for table in ("names", "names_fts_data", "names_fts_content", "names_fts_docsize", "names_fts_idx",
+                      "names_fts_config"):
+            with self.subTest(table):
+                self.w.stop_server()
+                for end in ("-wal", "-shm"):
+                    with contextlib.suppress(OSError):
+                        os.unlink(str(self.w.state / ("index.db" + end)))
+                (self.w.state / "index.db").write_bytes(whole)
+                self.write("Docs/later.md")
+                self.spoil(table, lambda page: b"\0" * len(page))
+                self.run_()
+                self.assertEqual(self.files(), ["Docs/" + x for x in ("Private/secret.md", "later.md", "other.md",
+                                                                      "plan.md")])
+                damaged = "The list of file names is damaged and couldn't be changed."
+                self.forget("Docs/plan.md", said=damaged if table == "names" else "")    # it's in no list
+                self.forget("Docs/%s.jpg" % WORD, rc=1 if table == "names" else 0, said="" if table == "names" else damaged)
+                for _i in range(2):
+                    self.assertNotIn("Docs/plan.md", self.files())
+                    self.assertEqual((self.finds("plan"), self.finds(WORD)), ([], []))
+                    self.run_()
+                self.leave_out(yes("~/Docs"), no("~/Docs/Private"))
+                self.assertEqual(self.files(), ["Docs/later.md", "Docs/other.md"])
+                self.settings(yes("~/Docs"))
+        self.assertEqual(self.vacuums, 0)
+
     def words(self, first=0):
         """The word index's blocks, not the list itself: from the id `first` on (above 10 are only words)."""
         db = self.w.db()
@@ -425,35 +492,25 @@ class Damaged(NamesBase):
                 page = page.replace(b, b"\xff" * len(b))
             return page
         self.spoil("names_fts_data", change)
-        return self.can_go()
 
     def can_go(self):
-        """Whether this Mac's SQLite can drop the word index as it is now, tried on a copy. An older one, such as macOS
-        15's, can't even open it; the list then stays empty, as in test_one_that_cant_be_made_anew_counts_as_empty."""
+        """Whether this Mac's SQLite can drop the word index as it is now, tried on a copy."""
         copy = str(self.w.state / "copy.db")
         shutil.copyfile(str(self.w.state / "index.db"), copy)
         db = sqlite3.connect(copy)
         try:
             db.execute("DROP TABLE names_fts")
             return True
-        except sqlite3.DatabaseError as e:
-            self.assertIn("constructor failed", str(e))
+        except sqlite3.DatabaseError:
             return False
         finally:
             db.close()
             os.unlink(copy)
 
-    def is_empty(self):
-        self.assertEqual(self.sql("SELECT COUNT(*) FROM names"), [(0,)])
-        self.assertEqual((self.finds("garland"), self.finds(WORD)), ([], []), "a search ends without an error")
-        self.assertIn("names-unreadable", self.log_text())
-
     def test_a_run_makes_it_anew(self):
-        can_go = self.words()
+        self.words()
         self.assertEqual(self.finds("garland"), [], "a search ends without an error")
         self.run_()                                      # nothing on the disk has changed
-        if not can_go:
-            return self.is_empty()
         self.assertEqual((self.listed(), self.finds("garland")), (self.all, ["garland.jpg"]))
         self.assertIn("names-anew", self.log_text())
 
@@ -466,23 +523,19 @@ class Damaged(NamesBase):
         return "".join(p.read_text() for p in (self.w.state / "logs").glob("*") if p.is_file())
 
     def test_leaving_out_takes_the_documents_all_the_same(self):
-        can_go = self.words()
+        self.words()
         self.leave_out(yes("~/Docs"), no("~/Docs/Private"), no("~/Docs/%s.jpg" % WORD))
         self.assertEqual(self.files(), ["Docs/other.md", "Docs/plan.md"])
         self.assertEqual(self.finds(WORD), [])
         self.run_()
-        if not can_go:
-            return self.is_empty()
         self.assertEqual(self.listed(), self.all[:1])
         self.assertNotIn("index.db", [f for f, _w in self.holding(WORD)])
 
     def test_forgetting_works_all_the_same(self):
-        can_go = self.words()
+        self.words()
         self.forget("Docs/plan.md")
         self.assertEqual(self.files(), ["Docs/Private/secret.md", "Docs/other.md"])
         self.run_()
-        if not can_go:
-            return self.is_empty()
         self.assertEqual(self.listed(), self.all)
         self.w.stop_server()
         self.words()
@@ -498,13 +551,47 @@ class Damaged(NamesBase):
             self.run_()
             self.assertEqual(self.listed(), self.all, spoil)
 
-    def test_one_that_cant_be_made_anew_counts_as_empty(self):
-        """macOS's own SQLite keeps a virtual table whose settings are spoiled: it can't be dropped either."""
+    def shut(self):
+        """No SQLite opens or drops the word index now, whatever its version (macOS 15's one with lost words neither)."""
         self.spoil("names_fts_config", lambda page: page.replace(b"version\x04", b"version\x09"))
+        self.assertFalse(self.can_go())
+
+    def test_one_that_cant_be_dropped_is_taken_out(self):
+        self.shut()
         self.assertEqual(self.finds("garland"), [])
+        self.leave_out(yes("~/Docs"), no("~/Docs/%s.jpg" % WORD))
+        self.run_()
+        self.assertEqual((self.listed(), self.finds("garland")), (self.all[:1], ["garland.jpg"]))
+        self.assertEqual([f for f, _w in self.holding(WORD) if f.startswith("index.db")], [])
+        self.assertEqual(self.sql("PRAGMA integrity_check"), [("ok",)])
+        self.shut()
         self.forget("Docs/garland.jpg")
-        self.forget("Docs/plan.md")
-        self.assertNotIn("Docs/plan.md", self.files())
+        self.run_()
+        self.assertEqual((self.listed(), self.files()), ([], ["Docs/Private/secret.md", "Docs/other.md", "Docs/plan.md"]))
+
+    def test_one_with_a_table_missing_is_taken_out(self):
+        """Without `config` nothing opens the index; without another one, once its settings are spoiled too."""
+        whole = (self.w.state / "index.db").read_bytes()
+        for table in ("config", "data", "idx", "content", "docsize"):
+            with self.subTest(table):
+                self.w.stop_server()
+                for end in ("-wal", "-shm"):
+                    with contextlib.suppress(OSError):
+                        os.unlink(str(self.w.state / ("index.db" + end)))
+                (self.w.state / "index.db").write_bytes(whole)
+                if table != "config":
+                    self.shut()
+                subprocess.run(["/usr/bin/sqlite3", "-init", "/dev/null", "-batch", str(self.w.state / "index.db"),
+                                ".dbconfig defensive off", "DROP TABLE names_fts_" + table], check=True,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+                self.run_()
+                self.assertEqual((self.listed(), self.finds("garland")), (self.all, ["garland.jpg"]))
+                self.assertEqual(self.sql("PRAGMA integrity_check"), [("ok",)])
+
+    def test_one_that_cant_be_made_anew_counts_as_empty(self):
+        self.sqlite3 = "/usr/bin/false"
+        self.shut()
+        self.assertEqual(self.finds("garland"), [])
         self.write("Docs/later.md")
         for _i in range(2):
             self.run_()
@@ -512,8 +599,18 @@ class Damaged(NamesBase):
             self.assertEqual(self.sql("SELECT COUNT(*) FROM names"), [(0,)])
         self.assertEqual(self.vacuums, 0, "the whole index is written anew with every run")
         self.leave_out(yes("~/Docs"), no("~/Docs/Private"))
-        self.assertEqual(self.files(), ["Docs/later.md", "Docs/other.md"])
+        self.assertEqual(self.files(), ["Docs/later.md", "Docs/other.md", "Docs/plan.md"])
         self.assertEqual(self.calls(("count", [], {}), ("by_path", ["Docs/garland.jpg"], {}))[0], 0)
+
+    def test_forgetting_makes_it_anew(self):
+        """The search server does what a run would."""
+        self.sqlite3 = "/usr/bin/false"
+        self.shut()
+        self.forget("Docs/garland.jpg")
+        self.forget("Docs/plan.md")
+        self.run_()
+        self.assertEqual((self.listed(), self.files()), (["Docs/%s.jpg" % WORD],
+                                                         ["Docs/Private/secret.md", "Docs/other.md"]))
 
 
 class Asked(NamesBase):
@@ -1015,31 +1112,32 @@ class NotInTheList(NamesBase):
         self.assertEqual(self.listed(), ["Docs/open.jpg"])
 
     def test_a_package_with_a_forgotten_file(self):
-        self.write("Docs/%s.rtfd/TXT.rtf" % WORD, "Docs/Second.rtfd/TXT.rtf", "Docs/Third.rtfd/TXT.rtf")
+        self.write("Docs/%s.textbundle/text.md" % WORD, "Docs/Second.textbundle/text.md",
+                   "Docs/Third.textbundle/text.md")
         self.settings(yes("~/Docs"))
         self.run_()
         self.assertEqual(len(self.listed()), 3)
-        self.forget("Docs/%s.rtfd/TXT.rtf" % WORD)       # after it was listed
-        self.assertEqual(self.listed(), ["Docs/Second.rtfd", "Docs/Third.rtfd"])
+        self.forget("Docs/%s.textbundle/text.md" % WORD)       # after it was listed
+        self.assertEqual(self.listed(), ["Docs/Second.textbundle", "Docs/Third.textbundle"])
         self.run_()
-        self.assertEqual(self.listed(), ["Docs/Second.rtfd", "Docs/Third.rtfd"])
-        self.forget("Docs/Second.rtfd")                  # the package itself: its text goes too
-        self.assertEqual((self.listed(), self.files()), (["Docs/Third.rtfd"], ["Docs/Third.rtfd/TXT.rtf"]))
+        self.assertEqual(self.listed(), ["Docs/Second.textbundle", "Docs/Third.textbundle"])
+        self.forget("Docs/Second.textbundle")                  # the package itself: its text goes too
+        self.assertEqual((self.listed(), self.files()), (["Docs/Third.textbundle"], ["Docs/Third.textbundle/text.md"]))
         self.settings(yes("~/Docs"), names={"search": False})
         self.run_()
         self.settings(yes("~/Docs"))
-        self.forget("Docs/Third.rtfd/TXT.rtf")           # before it is listed
+        self.forget("Docs/Third.textbundle/text.md")           # before it is listed
         self.run_()
         self.assertEqual((self.listed(), self.files()), ([], []))
 
     def test_a_forget_while_the_names_are_scanned(self):
         """The scan of many names takes a while, and the index isn't locked meanwhile."""
-        self.write("Docs/%s.rtfd/TXT.rtf" % WORD)
+        self.write("Docs/%s.textbundle/text.md" % WORD)
         self.put("Docs/open.jpg")
         self.settings(yes("~/Docs"))
         script = self.w.base / "race.py"
         script.write_text(RACE, encoding="utf-8")
-        rc, out, err = self.w.run(str(script), "Docs/%s.rtfd/TXT.rtf" % WORD)
+        rc, out, err = self.w.run(str(script), "Docs/%s.textbundle/text.md" % WORD)
         self.assertEqual(rc, 0, err[-2500:])
         self.assertIn("forgot meanwhile", out)
         self.assertEqual(self.listed(), ["Docs/open.jpg"])

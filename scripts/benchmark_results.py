@@ -76,6 +76,7 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FOLDER = "docs/benchmarks"
 PAGE = "docs/benchmarks.md"
+HISTORY = ("history.json", "history.svg")                # scripts/bench_history.py's files in FOLDER, no run of their own
 CONTRACT, VERSION = "hayfind-bench-result", 1            # the envelope's own shape
 BEGIN = ("<!-- Written by scripts/benchmark_results.py page from the files in docs/benchmarks/. Edit those, not this "
          "part. -->")
@@ -592,11 +593,11 @@ BENCHMARKS = {
         "readers": {("hayfind-bench-scifact", 1): (scifact_facts, scifact_rows, scifact_points),
                     ("hayfind-bench-scifact", 2): (scifact_facts, scifact_rows_2, scifact_points)},
         "tables": {
-            1: (["Each row is one search mode of one run. Index time is the first build's collect and embed."],
-                SCIFACT_HEAD),
-            2: (["Each row is one search mode of one run. Index time is the first build's collect and embed. The "
-                 "fused rows fuse the fast and exact lists, as Fused with exact search says; hayfind's searches don't "
-                 "fuse."], SCIFACT_HEAD_2)},
+            1: (["Each row is one search mode of one run. Index time is the first build's collect and embed. Search "
+                 "times up to hayfind 0.1.7 are rounded up, as Across releases says."], SCIFACT_HEAD),
+            2: (["Each row is one search mode of one run. Index time is the first build's collect and embed. Search "
+                 "times up to hayfind 0.1.7 are rounded up, as Across releases says. The fused rows fuse the fast "
+                 "and exact lists, as Fused with exact search says; hayfind's searches don't fuse."], SCIFACT_HEAD_2)},
         "chart": {"caption": "nDCG@10 for each tier's models, from the runs below: the median where the same models "
                              "ran more than once.",
                   "axis": "nDCG@10", "top": lambda bars, lines: 1000, "median": True, "most": 1}},
@@ -826,6 +827,8 @@ def accepted(root):
     for entry in sorted(os.listdir(top)):
         path = os.path.join(top, entry)
         rel = "%s/%s" % (FOLDER, entry)
+        if entry in HISTORY and os.path.isfile(path) and not os.path.islink(path):
+            continue
         if entry not in BENCHMARKS or not os.path.isdir(path) or os.path.islink(path):
             raise failed("%s isn't a benchmark's file" % rel)
         for name in sorted(os.listdir(path)):

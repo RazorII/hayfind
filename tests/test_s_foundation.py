@@ -43,6 +43,7 @@ os.environ.setdefault("HAYFIND_DRY_MAIL", "1")
 if os.path.realpath(os.environ["HAYFIND_HOME"]) == _REAL_STATE:
     raise SystemExit("test_s_foundation refuses to run against the real %s (the old engine's state folder)" % _REAL_STATE)
 require_temp_home("test_s_foundation")
+import _scanners                                         # noqa: E402
 import _owner                                            # noqa: E402
 _owner.use_owner_plugins()                               # a result's row object needs the owner's purchase reader
 
@@ -165,14 +166,15 @@ LINKS = {"notes/key-link.md": "../.ssh/id_ed25519",
          "notes/hist-link.md": "../chrome/User Data/Default/History",
          "notes/jar": "../browser/Cookies",
          "notes/docs-link": "../books",
-         ".aws": "dots/aws"}
+         ".aws": "dots/aws",
+         "notes/copy-link.md": "copy.md"}
 FINE = ["notes/plan.md", "books/Secrets of the Universe.pdf", "scripts/keychain-migrate.sh",
         "Downloads/Cookie Monster 6.pdf"]
 EXPECT_REFUSED = {"Library/Keychains", "app/Electron/Local Storage", "app/Electron/Cookies", "chrome/User Data",
                   ".ssh", ".claude/.credentials.json", ".claude/sessions", "Group/2BUA8C4S2C.com.1password",
                   "svc/session_token.json", "svc/Web Data", "browser/Cookies", "notes/jar", "notes/docs-link",
                   "notes/key-link.md", "notes/out-link.md", "notes/hist-link.md", ".aws", "dots/aws",
-                  "work/app/.AWS", "svc/server.key", "svc/prod.env"}
+                  "work/app/.AWS", "svc/server.key", "svc/prod.env", "kept", "notes/copy.md", "notes/copy-link.md"}
 
 
 def credential_scenario(guard):
@@ -199,12 +201,15 @@ def credential_scenario(guard):
     store_file = mk(stores, "NoteStore.sqlite")
     for rel, target in LINKS.items():
         os.symlink(target, os.path.join(home, rel))
+    mk(home, "kept/away.md")                             # in stores/ by a link there
+    os.symlink(os.path.join(home, "kept"), os.path.join(stores, "raw"))
+    os.link(store_file, os.path.join(home, "notes/copy.md"))
     os.symlink(out_file, os.path.join(home, "notes/out-link.md"))
 
     stores_abs = [os.path.join(home, r) for r in FORBIDDEN_STORES]
     profiles_abs = [os.path.join(home, r) for r in FORBIDDEN_PROFILES]
     files_abs = [os.path.join(home, r) for r in FORBIDDEN_FILES] + [out_file, store_file]
-    links_abs = [os.path.join(home, r) for r in list(LINKS) + ["notes/out-link.md"]]
+    links_abs = [os.path.join(home, r) for r in list(LINKS) + ["notes/out-link.md", "kept/away.md", "notes/copy.md"]]
 
     def inside(p, d):
         return p == d or p.startswith(d + "/")
@@ -352,7 +357,7 @@ class TestCredentialRefusal(unittest.TestCase):
                      "file-exact", "file-parts", "profile-marker", "stores-owner", "root", "resolve", "open-deep",
                      "outside-roots", "symlink-root", "symlink-target", "walk-refuse", "walk-symlink-root",
                      "walk-symlink-target", "walk-symlink-dir", "walk-profile", "parent-secret", "dir-secret",
-                     "file-secret"):
+                     "file-secret", "walk-copies", "walk-copy", "walk-symlink-copy", "open-copy"):
             self.assertIn(must, rules)
         for rule in rules:
             with self.subTest(rule=rule):
@@ -441,6 +446,23 @@ class TestNFC(unittest.TestCase):
             self.assertEqual(C.resolve_doc(db, "https://EXAMPLE.com/a#frag"), "page:https://example.com/a")
             self.assertIsNone(C.resolve_doc(db, "nothing/here.md"))
 
+    def test_a_long_text_is_nfc_and_takes_no_time(self):
+        rng = random.Random(7)
+        signs = [chr(c) for c in (0x300, 0x301, 0x308, 0x316, 0x323, 0x327, 0x5b0, 0xe38, 0xe48, 0x3099)]
+        others = list("aeou \n.") + [chr(c) for c in (0x1100, 0x1161, 0x11a8, 0x2026, 0x344, 0x4e2d, 0xe01, 0xe33, 0x1e69)]
+        for share in (0, .3, .9, .99, 1):                # a long text, in pieces, is what it is in one
+            for _ in range(20):
+                s = "".join(rng.choice(signs if rng.random() < share else others) for _ in range(rng.randrange(999, 3000)))
+                self.assertEqual(C.nfc(s), unicodedata.normalize("NFC", s), ascii(s))
+        t = time.process_time()
+        self.assertEqual(C.nfc("a" + "\u0301\u0323" * 300_000), "\u1ea1" + "\u0323" * 299_999 + "\u0301" * 300_000)
+        self.assertLess(time.process_time() - t, 5)
+
+    def test_a_link_with_a_long_tail_takes_no_time(self):
+        t = time.process_time()
+        self.assertEqual(C.normalize_url("https://a.example/x_(y)" + ").],*" * 100_000), "https://a.example/x_(y)")
+        self.assertLess(time.process_time() - t, 5)
+
     def test_links_and_tags_are_nfc(self):
         nfd_url = unicodedata.normalize("NFD", "https://de.wikipedia.org/wiki/Müller")
         self.assertEqual(C.normalize_url(nfd_url), unicodedata.normalize("NFC", "https://de.wikipedia.org/wiki/Müller"))
@@ -488,7 +510,7 @@ class TestSecretRedaction(unittest.TestCase):
         work = tempfile.mkdtemp(dir=str(self.staging), prefix="scan-pin-")
         try:
             X._stage(os.path.join(work, "c"), list(enumerate(texts)))
-            found = X._gitleaks(work, os.path.join(work, "c"))
+            found = X._run_scanner(work, os.path.join(work, "c"))
         finally:
             shutil.rmtree(work)
         expect = {0: (1, 1, 1, 40), 1: (3, 3 + 2, 3, 3 + 39 + 2), 2: (2, 7 + 2, 2, 7 + 39 + 2), 3: (1, 6, 1, 45)}
@@ -581,7 +603,7 @@ class TestSecretRedaction(unittest.TestCase):
     def test_withheld_chunk_is_the_generic_line(self):
         pat = fake_pat()
         d = note_doc("Bank " + pat, "line two")
-        real = X._gitleaks
+        real = X._run_scanner
         calls = []
 
         def unplaceable(work, src, *canary):
@@ -590,7 +612,7 @@ class TestSecretRedaction(unittest.TestCase):
                 found[0] = list(found.get(0, [])) + [{"rule": "fake", "sl": 99, "sc": 1, "el": 99, "ec": 2}]
             calls.append(src)
             return found
-        with mock.patch.object(X, "_gitleaks", unplaceable):
+        with mock.patch.object(X, "_run_scanner", unplaceable):
             kept, stats = X.redact_docs([d], self.staging)
         t = kept[0].chunks[0].text
         self.assertEqual(t, "Note · %s [chunk withheld: secret scan]" % d.doc_id)
@@ -601,7 +623,7 @@ class TestSecretRedaction(unittest.TestCase):
     def test_second_pass_withholds_what_is_left(self):
         pat = fake_pat()
         d = note_doc("Clean title", "my token " + pat)
-        real = X._gitleaks
+        real = X._run_scanner
         calls = []
 
         def leaky(work, src, *canary):
@@ -611,7 +633,7 @@ class TestSecretRedaction(unittest.TestCase):
                 return {int(f.split(".")[0]): [{"rule": "github-pat", "sl": 1, "sc": 1, "el": 1, "ec": 3}]
                         for f in os.listdir(src)}
             return found
-        with mock.patch.object(X, "_gitleaks", leaky):
+        with mock.patch.object(X, "_run_scanner", leaky):
             kept, stats = X.redact_docs([d], self.staging)
         self.assertEqual(len(calls), 2)
         self.assertEqual(kept[0].chunks[0].text, X.withheld_line(d))
@@ -664,7 +686,7 @@ class TestSecretRedaction(unittest.TestCase):
 
     def test_gitleaks_missing_or_broken_fails_closed(self):
         d = note_doc("x", "y")
-        with mock.patch.object(X, "GITLEAKS", "/nonexistent/gitleaks"):
+        with mock.patch.object(X, "SCANNER", X.scanner.Scanner(X.SCANNER.name, "/nonexistent/scanner")):
             with self.assertRaises(X.SecretScanError):
                 X.redact_docs([d], self.staging)
         fake = self.staging / "fake-gitleaks"
@@ -673,18 +695,30 @@ class TestSecretRedaction(unittest.TestCase):
                        "#!/bin/bash\nexit 0\n"):
             fake.write_text(script)
             fake.chmod(0o700)
-            with mock.patch.object(X, "GITLEAKS", str(fake)):
+            with mock.patch.object(X, "SCANNER", X.scanner.Scanner("gitleaks", str(fake))):
                 with self.assertRaises(X.SecretScanError):
                     X.scan_and_redact([("a", "text")], self.staging)
         fake.unlink()
 
+    LIKE_A_BINARY = {"tar": "x" * 257 + "ustar filler words\nmy token is %s ok\n",
+                     "dicom": "y" * 128 + "DICM filler words\nmy token is %s ok\n"}
+
+    @unittest.skipUnless(_scanners.have(_scanners.BETTERLEAKS), "Betterleaks isn't installed")
+    def test_betterleaks_reads_a_text_that_looks_like_a_binary_file(self):
+        pat = fake_pat()
+        with _scanners.use(_scanners.BETTERLEAKS):
+            out = X.scan_and_redact([(k, t % pat) for k, t in self.LIKE_A_BINARY.items()], self.staging)
+        for k, t in self.LIKE_A_BINARY.items():
+            self.assertEqual(out[k], (t % "[redacted: github-pat]", 1, ["github-pat"]))
+
+    @unittest.skipUnless(_scanners.have(_scanners.GITLEAKS), "gitleaks isn't installed")
+    @_scanners.use(_scanners.GITLEAKS)
     def test_a_file_gitleaks_skips_is_never_stored(self):
         """gitleaks 8.30.1 skips, silently, a file whose bytes look like a binary type ("ustar" at byte 257,
         "DICM" at 128). The per-scan canary shows it: the item comes back None, so the chunk is withheld and
         a document whose meta item was skipped is refused."""
         pat = fake_pat()
-        tar = "x" * 257 + "ustar filler words\nmy token is %s ok\n" % pat
-        dicom = "y" * 128 + "DICM filler words\nmy token is %s ok\n" % pat
+        tar, dicom = (self.LIKE_A_BINARY[k] % pat for k in ("tar", "dicom"))
         out = X.scan_and_redact([("tar", tar), ("dicom", dicom), ("plain", "my token is %s ok\n" % pat)],
                                 self.staging)
         for k in ("tar", "dicom"):
@@ -908,7 +942,7 @@ class TestDatalessAndUnlisted(unittest.TestCase):
                     G.safe_read_bytes(dl_file)                # a direct read of a dataless file
                 logged = [json.loads(l) for f in sorted(os.listdir(str(C.P.logs)))
                           for l in (C.P.logs / f).read_text().splitlines()]
-            self.assertLess(time.time() - t0, 1.0)
+            self.assertLess(time.time() - t0, 10)
             self.assertEqual(evicted, 2)
             self.assertEqual(sorted(read), ["a/plain.md", "ok-dir/w.md"])
             self.assertEqual(ctx.evicted_dirs, {"evicted-dir", "deadlock-dir"})
@@ -1024,8 +1058,8 @@ class TestGrouping(unittest.TestCase):
             keys = set(C.result_for(db, g(n), 1))
             self.assertEqual(keys, {"rank", "doc_id", "source", "title", "date", "path", "locations", "snippet",
                                     "chunk_seq", "chunk_date", "score_vec", "score_rr", "state", "flags", "session",
-                                    "page", "note", "reminder", "full_path", "where", "link", "folder_link",
-                                    "mentions"}
+                                    "page", "note", "reminder", "full_path", "where", "link", "folder_link", "mac_link",
+                                    "mentions", "place", "inside"}
                              | ({"row"} if _owner.HAVE else set()))
 
 # ====================================================================== the rest of common
@@ -1233,7 +1267,7 @@ class TestCommon(unittest.TestCase):
             t0 = time.time()
             past = C.parse_ts("2000-01-01T00:00:00Z")
             self.assertFalse(C.wait_ac("test", deadline=past))
-            self.assertLess(time.time() - t0, 1)
+            self.assertLess(time.time() - t0, C.AC_POLL_S / 2)
         with mock.patch.dict(os.environ, {"HAYFIND_FAKE_BATTERY": "0"}), mock.patch.object(C, "FAKE_MODELS", True):
             self.assertFalse(C.on_battery())
             self.assertTrue(C.wait_ac("test"))

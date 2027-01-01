@@ -54,7 +54,9 @@ STOPPED = ("Stopped. No settings were written. Removed what this run had downloa
            "before are still there.")
 OWN_FACT = "Nothing leaves this Mac when you index or search."
 SET_UP = "hayfind is already set up on this Mac. The screens show your settings. Enter keeps them."
-MISSING_TOOLS = {"gitleaks": ("gitleaks", "doesn't index anything, because it can't check texts for secrets"),
+SCANNERS = ("betterleaks", "gitleaks")        # one of them is enough, the first the better (scanner.pick)
+NO_SCANNER = "doesn't index anything, because it can't check texts for secrets"
+MISSING_TOOLS = {"betterleaks": ("betterleaks", NO_SCANNER), "gitleaks": ("gitleaks", NO_SCANNER),
                  "pdftotext": ("poppler", "can't read PDFs")}
 NOT_INSTALLED = "%s isn't installed. Without it, hayfind %s. To add it: brew install %s"
 NO_DISK = "The download is %s GB and this disk has %s GB free. Free up space, or choose a smaller model."
@@ -153,8 +155,8 @@ STAY_OUT = "Not loaded, and stays that way: %s. To load %s: hayfind setup --load
 JOB_WORDS = {"index": "the index job", "server": "the search server", "freshness": "the daily check"}
 END_NO_JOB = ("hayfind is set up, but its index job isn't loaded, so nothing is indexed yet. To load it: hayfind setup "
               "--load all")
-END_NO_SCAN = ("hayfind is set up. The first index starts once gitleaks is there, which checks texts for secrets: brew "
-               "install gitleaks")
+END_NO_SCAN = ("hayfind is set up. The first index starts once %s is there, which checks texts for secrets: brew "
+               "install %s")
 
 STAYS = ("Still there, because another program may use it or setup can't tell that this run made it: %s")
 NONE_WRITTEN = "Stopped. No settings were written."
@@ -505,7 +507,11 @@ def _tools(run):
     from hayfind import doctor
     found, missing = [], {}
     eff = config.effective(run.prof, env=run.env)
+    scanners = [t for t in SCANNERS if eff.get("tools." + t)][:1] or SCANNERS
+    one = next((t for t in scanners if _tool_there(doctor, t, eff, run.env)), scanners[0])
     for tool, words in MISSING_TOOLS.items():
+        if tool in SCANNERS and tool != one:
+            continue
         if _tool_there(doctor, tool, eff, run.env):
             found.append(words[0])
         else:
@@ -885,6 +891,10 @@ def folder_lines(run):
         what, how_long = E.said(c), ""
         if what is None:
             what = "{:,} document{}".format(c["documents"], "" if c["documents"] == 1 else "s")
+            packed = E.archives(c)
+            if packed:
+                what += ", an archive" if c["documents"] == 1 else ", {:,} of them {}".format(
+                    packed, "an archive" if packed == 1 else "archives")
             if c["not_downloaded"]:
                 what += ", {:,} not downloaded".format(c["not_downloaded"])
             shut = _shut(c)
@@ -908,8 +918,11 @@ def ticked_line(run):
         line = "Ticked: about %s pieces of text." % E.about(g["pieces"])
     else:
         return None
-    if any(r["ticked"] and (_shut(c) or E.said(c)) for r, c in zip(run.rows, run.counts["folders"])):
-        line += " That's without what isn't counted above."
+    ticked = [c for r, c in zip(run.rows, run.counts["folders"]) if r["ticked"]]
+    without = ["what isn't counted above"] * any(_shut(c) or E.said(c) for c in ticked) + [
+        "the files in archives"] * any(E.archives(c) for c in ticked)
+    if without:
+        line += " That's without %s." % " and ".join(without)
     return line
 
 
@@ -1443,7 +1456,8 @@ def end_line(run):
     """The sentence hayfind is set up with: when the first index starts, or what it waits for."""
     if not run.started:
         return END_NO_JOB
-    return END_NO_SCAN if "gitleaks" in _tools(run)[1] else END % starts(run)
+    gone = [t for t in SCANNERS if t in _tools(run)[1]]
+    return END_NO_SCAN % (gone[0], gone[0]) if gone else END % starts(run)
 
 
 def finish(run):
@@ -1634,7 +1648,7 @@ def begin(tty, env=None):
     seen = store.read(env=env)
     if seen.profile is None:
         raise S.SetupError("the profile can't be used: %s" % seen.error, S.EXIT_REFUSED)
-    return Run(tty, env, seen)
+    return Run(tty, S.jobs_env(env, seen.profile.get("launchd.label_prefix")), seen)
 
 
 def _new(run, ask):

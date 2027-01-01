@@ -420,6 +420,163 @@ class ScheduleChecks(object):
         self.coverage(3, 6, completed=None)
         self.assertEqual(self.decide(env)["state"], "light")
 
+    def files(self, left, docs, chats=0, kind="collect"):
+        """The index after one more run that left `left` files to read."""
+        db = sqlite3.connect(str(self.state / "index.db"))
+        with db:
+            db.execute("CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT)")
+            db.execute("CREATE TABLE IF NOT EXISTS documents(doc_id TEXT PRIMARY KEY, source TEXT)")
+            db.execute("CREATE TABLE IF NOT EXISTS runs(run_id TEXT PRIMARY KEY, kind TEXT)")
+            db.execute("INSERT OR REPLACE INTO meta VALUES ('file:left', ?)", (json.dumps(list(left)),))
+            db.execute("DELETE FROM documents")
+            db.executemany("INSERT INTO documents VALUES (?, ?)", [("d%d" % i, "file" if i < docs else "claude_transcripts")
+                                                                    for i in range(docs + chats)])
+            db.execute("INSERT INTO runs SELECT 'r' || COUNT(*), ? FROM runs", (kind,))
+        db.close()
+
+    def built(self):
+        """A build asked for, with an index that's whole: (what a tick said, whether the build goes on)."""
+        self.coverage(9, 0, completed="2026-12-23T10:00:00+01:00")
+        env = self.fakes(HAYFIND_FAKE_IDLE=1, HAYFIND_FAKE_NOW="12:00")
+        eff = self.eff(env, schedule={"big": "night", "new": "night", "night": "01:00-06:00"})
+        SC.start_build(eff)
+        return eff, lambda: (self.decide(env)["reason"], SC.build_now(eff))
+
+    def test_a_build_now_goes_on_until_no_file_is_left_to_read(self):
+        _eff, tick = self.built()
+        for left, docs in (("abcdef", 3), ("cdef", 5), ("cdefgh", 7), ("h", 9)):
+            self.files(left, docs)
+            self.assertEqual(tick(), ("build_now", True), left)
+        for docs in range(10, 11 + SC.LEFT_STILL):          # as many left each time, but others were read
+            self.files("h", docs)
+            self.assertEqual(tick(), ("build_now", True), docs)
+        self.files("", 10)
+        self.assertEqual(tick(), ("night_hours", False))
+
+    def test_a_build_now_ends_when_the_files_left_stay_the_same(self):
+        _eff, tick = self.built()
+        self.files("ab", 3)
+        self.assertEqual(tick(), ("build_now", True))
+        for _ in range(5):                                  # ticks in which no run over every folder came to its end
+            self.files("ab", 3, kind="collect-folder")
+            self.assertEqual(tick(), ("build_now", True))
+        for _ in range(SC.LEFT_STILL - 1):
+            self.files("ba", 3)
+            self.assertEqual(tick(), ("build_now", True))
+        self.files("b", 3)                                  # one of them was read: the count begins again
+        self.assertEqual(tick(), ("build_now", True))
+        for n in range(SC.LEFT_STILL - 1):
+            self.files("b", 3, chats=n)                     # new chats are no file that was read
+            self.assertEqual(tick(), ("build_now", True))
+        self.files("b", 3, chats=SC.LEFT_STILL)
+        self.assertEqual(tick(), ("night_hours", False))
+
+    def test_a_build_now_ends_a_week_after_it_was_asked_for(self):
+        """Whatever happened in between: another file read in every run, no run at all, a file it can't write, one that
+        holds nothing, a build that never gets done. It tries for one more hour then, and only once."""
+        day, eff, now = 86400, self.built()[0], time.time()
+        path = SC._run_file(eff, SC.BUILD_NOW)
+
+        def ends(step=lambda n: None, write=True, start=None):
+            """How many days it lasts, looked at every hour."""
+            SC._keep(eff, SC.BUILD_NOW, {"at": now}) if start is None else start()
+            for n in range(9 * 24):
+                step(n)
+                r = SC.build_goes_on(eff, now + n * 3600)
+                if r is None:
+                    return n / 24.0
+                if write:
+                    self.assertTrue(SC._renew_build(eff, r))
+
+        def unreadable():
+            with open(path, "w") as f:
+                f.write("[")
+            os.utime(path, (now, now))
+        self.files("a", 3)
+        self.assertEqual(ends(), 7 + 1 / 24.0)                      # no run
+        self.assertEqual(ends(start=unreadable), 7 + 1 / 24.0)
+        self.assertEqual(ends(lambda n: self.files("a", 3 + n)), 7 + 1 / 24.0)
+        self.assertEqual(ends(lambda n: self.files("a", 3)), SC.LEFT_STILL / 24.0)
+        with mock.patch.object(SC.sqlite3, "connect", side_effect=sqlite3.OperationalError("database is locked")):
+            self.assertEqual(ends(), 7 + 1 / 24.0)
+        SC._keep(eff, SC.BUILD_NOW, {"at": now})
+        os.chmod(path, 0o400)
+        self.assertEqual(ends(lambda n: self.files("a", 3), False, lambda: None), 7)
+        os.chmod(path, 0)
+        os.utime(path, (now, now))
+        self.assertEqual(ends(lambda n: self.files("a", 3), False, lambda: None), 7)
+        os.unlink(path)
+        (self.state / "index.db").write_text("no index")
+        SC._keep(eff, SC.BUILD_NOW, {"at": now})
+        self.assertIsNone(SC.build_goes_on(eff, now + 1))
+        self.coverage(3, 6, completed=None)                         # a first index that isn't done
+        env = self.fakes(HAYFIND_FAKE_IDLE=1, HAYFIND_FAKE_NOW="12:00")
+        self.eff(env, schedule={"big": "night", "new": "night", "night": "01:00-06:00"})
+        for back, said in ((0, ("build_now", True)), (7 * day + 5, ("build_now", True)), (0, ("build_now", True))):
+            if back:
+                SC._keep(eff, SC.BUILD_NOW, {"at": time.time() - back})
+            self.assertEqual((self.decide(env)["reason"], SC.build_now(eff)), said, back)
+        SC._keep(eff, SC.BUILD_NOW, dict(SC._read_json(path), last=time.time() - 3601))
+        self.assertEqual((self.decide(env)["reason"], os.path.exists(path)), ("night_hours", False))
+
+    def test_a_build_now_outlasts_a_sleep_and_a_clock_set_back(self):
+        """A Mac that slept for days, also for more than the week, tries before the build ends; and so it is when the
+        clock was wrong while somebody asked for it."""
+        eff, now, day = self.built()[0], time.time(), 86400
+        self.files("ab", 3)
+        for away in (2, 10):
+            SC._keep(eff, SC.BUILD_NOW, {"at": now})
+            self.assertTrue(SC._renew_build(eff, SC.build_goes_on(eff, now)))
+            woke = now + away * day
+            for minutes in (0, 15, 45):
+                r = SC.build_goes_on(eff, woke + minutes * 60)
+                self.assertTrue(r, (away, minutes))
+                self.assertTrue(SC._renew_build(eff, r))
+            self.assertEqual(SC.build_goes_on(eff, woke + 3600) is None, away == 10)
+        for back in (2 * 3600, 400 * day):
+            SC._keep(eff, SC.BUILD_NOW, {"at": now, "last": now})
+            then = now - back
+            self.assertTrue(SC.build_goes_on(eff, then), back)
+            self.assertTrue(SC.build_goes_on(eff, then + 7 * day - 60), back)
+            self.assertTrue(SC.build_goes_on(eff, then + 7 * day), back)
+            self.assertIsNone(SC.build_goes_on(eff, then + 7 * day + 3600), back)
+
+    def test_a_build_now_stopped_while_a_tick_looks_stays_stopped(self):
+        eff, _tick = self.built()
+        self.files("ab", 3)
+        env = self.fakes()
+        path = SC._run_file(eff, SC.BUILD_NOW)
+        chosen = mock.patch.object(SC.Probes, "selection", lambda *a: self.CHOSEN)
+        chosen.start()
+        self.addCleanup(chosen.stop)
+        for again in (False, True):                         # stopped, and stopped and asked for anew
+            SC.start_build(eff)
+            r = SC.tick(eff, SC.Probes(env), env)
+            self.assertEqual(r["reading"]["left"]["n"], 2)
+            SC.stop_build(eff)
+            if again:
+                SC._keep(eff, SC.BUILD_NOW, {"at": 5})
+            SC.note_waiting(eff, r["schedule"], r)
+            self.assertEqual(SC._read_json(path), {"at": 5} if again else None)
+        SC.start_build(eff)
+        r, was = SC.tick(eff, SC.Probes(env), env), os.stat(path).st_ino
+        SC.note_waiting(eff, r["schedule"], r)              # still there: written, into the same file
+        self.assertEqual((SC._read_json(path)["left"]["n"], os.stat(path).st_ino), (2, was))
+        r["reading"] = {"at": r["reading"]["at"]}
+        SC.note_waiting(eff, r["schedule"], r)
+        self.assertEqual(SC._read_json(path), r["reading"])     # nothing of the longer one is left behind
+
+    def test_more_files_left_than_are_noted(self):
+        """The list is full, so its length says nothing: other files in it mean that some were read."""
+        eff, _tick = self.built()
+        from hayfind.readers import files
+        self.assertEqual(SC.LEFT_MOST, files._Waits.MOST)
+        with mock.patch.object(SC, "LEFT_MOST", 3):
+            for left in ("abc", "bcd", "cde", "def", "efg", "fgh"):
+                self.files(left, 3)
+                SC._keep(eff, SC.BUILD_NOW, SC.build_goes_on(eff))
+                self.assertEqual(SC._read_json(SC._run_file(eff, SC.BUILD_NOW))["left"]["still"], 0)
+
     def test_a_build_now_stays_when_the_models_couldnt_be_read_once(self):
         """Then the tick doesn't know whether a new model's index waits, so it can't know that the build is done."""
         new = "bge-m3"
@@ -495,6 +652,9 @@ class ScheduleChecks(object):
         self.chunks(("c", 1))
         w = SC.tick(eff, SC.Probes(env), env)["waiting"]
         self.assertEqual((w["what"], w["missing"], w["docs"]), ("new", 3, 2))
+        self.chunks(("file:x.zip", 1), ("file:x.zip//a.md", 2), ("file:x.zip//in.zip//a.md", 2))
+        w = SC.tick(eff, SC.Probes(env), env)["waiting"]
+        self.assertEqual((w["what"], w["missing"], w["docs"]), ("new", 8, 3))        # an archive with all in it is one
 
     def test_the_coverage_of_016_still_says_how_much_is_missing(self):
         env = self.fakes()

@@ -79,6 +79,7 @@ from pathlib import Path
 
 from hayfind import common as C  # noqa: E402
 from hayfind import gpu as gpu_lock  # noqa: E402
+from hayfind import members  # noqa: E402
 from hayfind import models as M  # noqa: E402
 from hayfind import profile_store  # noqa: E402
 from hayfind import removal  # noqa: E402
@@ -105,6 +106,8 @@ SHOW_KEYS = ("doc_id", "source", "title", "date", "date_last", "path", "state", 
 FORGET_BY_PATH = ("file", "page", "convo")
 NO_ANSWER = "a drive isn't answering, so hayfind can't tell which document that path is"
 FORGET_NO_ANSWER = "a drive isn't answering. Nothing was forgotten: try again later"
+LIST_DAMAGED = ("The list of file names is damaged and couldn't be changed. A search doesn't show what you've forgotten, "
+                "but the file name may still be in the index.")
 FORGET_WAIT_S = 5.0       # how long forget waits for a run it asked to stop; searches wait meanwhile
 
 EXIT_OK, EXIT_USAGE, EXIT_NO_HOME, EXIT_SOCKET, EXIT_BUSY = 0, 2, 3, 4, 5
@@ -214,10 +217,19 @@ def is_owner(uid):
     return uid is not None and uid == os.geteuid()
 
 
+# What a peer who isn't the owner gets of a search result, of `show`'s document and of the source object in either.
+# Only what is named here: a key a reader adds later stays with the owner until it is named.
+RESULT_FOR_OTHERS = ("rank", "doc_id", "source", "title", "date", "path", "locations", "snippet", "chunk_seq",
+                     "chunk_date", "score_vec", "score_rr", "score_bm25", "matched", "state", "flags", "place", "inside")
+DOC_FOR_OTHERS = ("doc_id", "source", "title", "date", "date_last", "path", "state", "n_chunks", "chunks", "flags", "inside")
+SOURCE_FOR_OTHERS = {"session": ("id", "short"), "page": ("url", "fetched_at", "sessions"), "note": ("folder",),
+                     "reminder": ("list", "open", "due", "done")}
+
+
 def _for_others(op, resp):
     """What a peer who isn't the owner gets back: ping and status without detail, a search without its
-    timings and index block, an internal error without its detail, no GPU owner record, no place of a file and no
-    link to it (_unplaced), and no file by its name."""
+    timings and index block, an internal error without its detail, no GPU owner record, the named keys of each result
+    and document (_named), and no file by its name."""
     if not resp.get("ok"):
         drop = ("owner", "detail") if resp.get("error") == "internal" else ("owner",)
         return {k: v for k, v in resp.items() if k not in drop}
@@ -227,15 +239,23 @@ def _for_others(op, resp):
         return {"ok": True, "v": PROTO, "up": True}
     if op == "search":
         resp = {k: v for k, v in resp.items() if k not in ("timings", "index", "names")}
-        return dict(resp, results=[_unplaced(r) for r in resp.get("results") or []])
-    return dict(resp, doc=_unplaced(resp["doc"])) if isinstance(resp.get("doc"), dict) else resp
+        return dict(resp, results=[_named(r, RESULT_FOR_OTHERS) for r in resp.get("results") or []])
+    if isinstance(resp.get("doc"), dict):               # `extra` and `tags` stay, empty: a client reads them
+        return dict(resp, doc=dict(_named(resp["doc"], DOC_FOR_OTHERS), extra={}, tags=[]))
+    return resp
 
 
-def _unplaced(r):
-    """A result or document without its whole path, its place, its links and the files it mentions: they tell how the
-    owner's folders lie, and a link opens on the owner's own iPhone only."""
-    from hayfind.file_links import CALLED, FIELDS
-    return {k: v for k, v in r.items() if k not in FIELDS and k not in (CALLED, "mentions")}
+def _named(r, keys):
+    """The keys of a result or document that `keys` names, and of its source object those SOURCE_FOR_OTHERS names. A
+    conversation has no path and no locations: Claude Code names its folder after the one the owner worked in."""
+    out = {k: r[k] for k in keys if k in r}
+    for field, names in SOURCE_FOR_OTHERS.items():
+        if field in r:
+            obj = r[field]
+            out[field] = {k: obj[k] for k in names if k in obj} if isinstance(obj, dict) else None
+    if r.get("source") == "convo":
+        out.update({k: v for k, v in (("path", None), ("locations", [])) if k in out})
+    return out
 
 
 def restarting(why):
@@ -291,6 +311,19 @@ def exact_only_profile(models=None):
         return bool(fn()) if fn is not None else False
     except Exception:                                             # noqa: BLE001
         return False
+
+
+def _copies(db, gone):
+    """(the files in archives, the loose ones) that stay and are the same as one of `gone`, as they're shown. The loose
+    copies of a loose file aren't named."""
+    stay = {}
+    for doc_id in gone:
+        stay.update(db.execute("SELECT doc_id, path FROM documents WHERE source='file' AND content_hash="
+                               "(SELECT content_hash FROM documents WHERE doc_id=?)", (doc_id,)))
+    for doc_id in gone:
+        stay.pop(doc_id, None)
+    return (sorted(members.shown(d, p) for d, p in stay.items() if members.is_member(d)),
+            sorted(p for d, p in stay.items() if not members.is_member(d)) if members.is_member(gone[0]) else [])
 
 
 def _index_keeper():
@@ -505,6 +538,7 @@ class Server(object):
             req = json.loads(line.decode("utf-8"))
             if not isinstance(req, dict):
                 raise ValueError("not an object")
+            json.dumps(req, ensure_ascii=False).encode("utf-8")      # half a surrogate pair is no text
         except (ValueError, UnicodeDecodeError, RecursionError):
             resp = {"ok": False, "error": "bad-request"}
         else:
@@ -579,7 +613,7 @@ class Server(object):
         if err:
             return err
         missing = []                                  # infolder.ROOT_NOTE for each root the folders may lack
-        forms, err = self._resolve_folders(req, missing)
+        forms, err = self._resolve_folders(req, missing, owner)
         if err:
             return err
         if not owner and missing:                     # which folder it is, is the owner's to know
@@ -632,7 +666,9 @@ class Server(object):
                 return restarting(leaving)
             unable = self.no_vectors_why()                # op_search answers a bad mode or an empty query itself
         if unable:
-            resp = {"ok": False, "error": "no-vectors", "detail": unable}
+            resp = {"ok": False, "error": "no-vectors"}
+            if owner:                                     # it names the venv or the interpreter
+                resp["detail"] = unable
         else:
             try:
                 resp = self.op_search(req, notes=missing, forms=forms)
@@ -652,10 +688,11 @@ class Server(object):
         return self.op_search_exact(req, logged_mode=req.get("mode") or "full",
                                     notes=["%s; answered in exact mode" % why] + missing, forms=forms)
 
-    def _resolve_folders(self, req, notes=None):
+    def _resolve_folders(self, req, notes=None, owner=True):
         """(forms, None) for the scope's folders as documents.path spells them (infolder.resolve, against the paths
         the index and the list of names hold), ([], None) when there are none, or (None, a `refused` answer) for a
-        folder this server won't search. The detail says nothing the disk told the server (infolder.Refused).
+        folder this server won't search. The detail says nothing the disk told the server, and names
+        a root to the owner only (infolder.Refused).
         `notes` gets infolder.resolve's."""
         scope = req.get("scope")
         paths = scope.get("paths") if isinstance(scope, dict) else None
@@ -683,7 +720,7 @@ class Server(object):
             return infolder.resolve([infolder.normalise(p) for p in paths], known, notes=notes,
                                     leads=leads), None
         except infolder.Refused as e:
-            return None, {"ok": False, "error": "refused", "detail": str(e)}
+            return None, {"ok": False, "error": "refused", "detail": str(e) if owner else e.others}
         except ValueError as e:                           # _check_scope read them first: a backstop, said as there
             return None, {"ok": False, "error": "bad-request", "detail": str(e)}
 
@@ -996,7 +1033,7 @@ class Server(object):
         return {"status": st}
 
     def op_search(self, req, notes=(), forms=None):
-        from hayfind import sources as S
+        from hayfind import reopen, sources as S
         t_all = time.perf_counter()
         query = C.nfc(str(req.get("query") or "")).strip()
         if not query:
@@ -1056,7 +1093,9 @@ class Server(object):
                 else:
                     mode_used = "fast"
             shown_groups = groups[:k]
-            results = [C.result_for(ix, g, i + 1) for i, g in enumerate(shown_groups)]
+            where = C.places_for(ix, shown_groups)
+            results = [C.result_for(ix, g, i + 1, where=where) for i, g in enumerate(shown_groups)]
+            reopen.add(ix, results)
         finally:
             ix.close()
         moved = self._off_since(off)
@@ -1118,13 +1157,17 @@ class Server(object):
         mask_scope = dataclasses.replace(scope, paths=list(forms or []) if scope.paths else [])
         if not C.P.index_db.exists():
             return {"ok": False, "error": "no-vectors", "detail": "no index yet: run collect"}
-        from hayfind import exact, sources as S
+        from hayfind import exact, reopen, sources as S
         off = S.off_sources()
         db = C.open_index(readonly=True)
         try:
             groups, strings, how = exact.exact_groups(db, query, mask_scope, n=max(k, C.TOP_LOGGED))
             results = exact.results(db, groups, strings, k)
-            index_gen = C.meta_get(db, "index_gen")
+            reopen.add(db, results)
+            try:
+                index_gen = C.meta_get(db, "index_gen")
+            except sqlite3.Error:                         # a damaged table costs the number, not the answer
+                index_gen = None
         finally:
             db.close()
         moved = self._off_since(off)
@@ -1153,9 +1196,10 @@ class Server(object):
         return resp
 
     def op_show(self, req, owner=True):
-        """One document: the documents row (extra parsed), its tags, its chunks (one, with `chunk`), its quality
-        flags and its reader's source object. `doc_id` takes anything resolve_doc does (a doc id, a path, a URL, a
-        session or its prefix). A document that doesn't match, or that the asker may not see, is {"ok": true,
+        """One document: the documents row (extra parsed), its tags, its chunks (one, with `chunk`), each with
+        its place in the file, its quality flags and its reader's source object. `doc_id` takes anything resolve_doc
+        does (a doc id, a path, a URL, a session or its prefix). A document that doesn't match, or that the asker may not
+        see, is {"ok": true,
         "doc": null} alike. For the owner, unless `log` is false, the read is kept with the search of the same
         `asker` and `session_id` that showed the document (searchlog.record_open); a show that names no asker keeps
         none, and a log that can't take it never fails the read. A document of an app that's off, and a page only
@@ -1169,7 +1213,7 @@ class Server(object):
             return {"ok": False, "error": "bad-request", "detail": "chunk is a number"}
         if not C.P.index_db.exists():
             return {"ok": True, "doc": None}
-        from hayfind import file_links as FL, mentions, results as RS, sources as S
+        from hayfind import file_links as FL, mentions, places, reopen, results as RS, sources as S
         off = S.off_sources()
         db = C.open_index(readonly=True)
         try:
@@ -1182,7 +1226,8 @@ class Server(object):
             if row is None or not self.visible(row, owner) or S.hidden(db, row[0], off):
                 return {"ok": True, "doc": None}
             doc = row[0]
-            q = "SELECT seq, date, text, redactions FROM chunks WHERE doc_id=?" + (" AND seq=?" if chunk is not None else "")
+            q = "SELECT seq, date, text, redactions, chunk_id FROM chunks WHERE doc_id=?" + (
+                " AND seq=?" if chunk is not None else "")
             chunks = db.execute(q + " ORDER BY seq", (doc, chunk) if chunk is not None else (doc,)).fetchall()
             tags = db.execute("SELECT kind, value FROM doc_tags WHERE doc_id=? ORDER BY kind, value", (doc,)).fetchall()
             d = dict(zip(SHOW_KEYS, row))
@@ -1191,13 +1236,18 @@ class Server(object):
             except ValueError:
                 d["extra"] = {}
             d["tags"] = [list(t) for t in tags if t[0] != "session" or "convo" not in off]    # who linked a page
-            d["chunks"] = [{"seq": s, "date": dt_, "text": t, "redactions": n} for s, dt_, t, n in chunks]
+            where = places.of(db, [c[4] for c in chunks])
+            d["chunks"] = [{"seq": s, "date": dt_, "text": t, "redactions": n, "place": places.field(where.get(i))}
+                           for s, dt_, t, n, i in chunks]
             d["flags"] = RS.doc_flags(d["extra"])
             d.update(FL.fields(db, doc, d["source"], d["path"], d["state"]))
             d["mentions"] = mentions.of(db, doc, d["source"], d["path"], mentions.SHOWN_WHOLE)
+            d["inside"] = members.inner(doc) or None
             field, obj = RS.source_object(db, doc, d["source"], d["extra"])
             if field and field not in d:
                 d[field] = obj
+                if d["source"] == "convo" and S.is_builtin("convo"):
+                    obj.update(reopen.of(doc, d["path"], d["state"], d["extra"]))
         finally:
             db.close()
         moved = self._off_since(off)
@@ -1213,8 +1263,9 @@ class Server(object):
         return {"ok": True, "doc": d}
 
     def op_link(self, req, owner=True):
-        """The link to the file or folder whose full path is `path`, and where it is in words (hayfind.asked_link):
-        {"ok", "link", "where", "note", "file"}, or one refusal that says nothing of why. The disk isn't
+        """The links to the file or folder whose full path is `path`, or to the one file of that name, and where it is
+        in words (hayfind.asked_link):
+        {"ok", "link", "mac_link", "where", "note", "file"}, or one refusal that says nothing of why. The disk isn't
         asked about the path. Not a search and not a read: nothing is logged. Anyone but the owner is refused every
         path, as they get no link and no place from a search either."""
         from hayfind import asked_link, sources as S
@@ -1285,7 +1336,7 @@ class Server(object):
         names it) are removed once the transaction is in, with the manifest's lines. A collect, a re-read or, for a
         page, a page fetch that is running is asked to stop, since it would store the document again; refused (busy)
         when it hasn't within FORGET_WAIT_S. {"ok": true, "doc_id":
-        null} when nothing matches. An entry of the list of names goes the same way (_forget_name). When a drive that
+        null} when nothing matches, with the ids (several) when more than one file in an archive does. An entry of the list of names goes the same way (_forget_name). When a drive that
         doesn't answer would have to say which document is meant, nothing is forgotten: `busy`."""
         from hayfind import moving
         moving.said()
@@ -1295,7 +1346,7 @@ class Server(object):
             resp = {"ok": False, "error": "busy", "detail": FORGET_NO_ANSWER}
         if resp.get("doc_id"):
             self._renew_old_form()
-        said = moving.said()                              # it may have ended a folder's move that was cut off
+        said = moving.said() + resp.get("said", [])       # it may have ended a folder's move that was cut off
         if said:
             resp["said"] = said
         return resp
@@ -1334,40 +1385,15 @@ class Server(object):
                     came = infolder.in_time("what 0.1.6 forgot", profile_store.forgotten_in_016, FORGET_WAIT_S)
                     if came is not None:
                         removal.rename_forgotten(db, came)
-                    db.execute("BEGIN IMMEDIATE")
-                    doc = C.resolve_doc(db, ref)
-                    row = db.execute("SELECT doc_id, source, path FROM documents WHERE doc_id=?",
-                                     (doc,)).fetchone() if doc else None
-                    resp = self._forget_name(db, ref) if row is None else None
-                    if row is None and resp is None and waits is not None:
-                        row, resp = self._forget_moved(db, ref, *waits)
-                    if row is None:
-                        if resp is None:
-                            db.rollback()
-                            return {"ok": True, "doc_id": None}
-                        db.commit()
-                        return resp
-                    doc_id, source, path = row
-                    if source == "page" and not pages:   # it came meanwhile, and the page lock isn't held
-                        db.rollback()
-                        return {"ok": False, "error": "busy", "detail": "a page fetch is running: forget once it has "
-                                                                        "ended"}
-                    key = path if (path and source in FORGET_BY_PATH) else None
-                    now = C.now_iso()
-                    if key is not None:
-                        db.execute("INSERT INTO forgotten(path, doc_id, at) VALUES (?, ?, ?) ON CONFLICT(path) DO "
-                                   "UPDATE SET doc_id=excluded.doc_id, at=excluded.at", (key, doc_id, now))
-                    else:
-                        db.execute("INSERT INTO forgotten(path, doc_id, at) VALUES (NULL, ?, ?)", (doc_id, now))
-                    if source == "file" and path:         # a package that holds it isn't listed any more
-                        names.forget(db, path)
-                    if source == "page":
-                        removal.forget_page(db, doc_id.split(":", 1)[-1])
-                    n = removal.remove(db, [doc_id], vectors=True).chunks
-                    C.bump(db, "index_gen")
-                    db.commit()
-                    if source == "page":
-                        snaps = self._clean_pages(db)
+                    try:
+                        resp, listless = self._forget_all_of(db, ref, pages, waits), False
+                    except sqlite3.Error as e:           # a damaged list of names keeps nothing of it from going
+                        listed = self._listed(ref)
+                        if not names.mended(db, e):
+                            raise
+                        resp, listless = self._forget_all_of(db, ref, pages, waits, listed), names.given_up(db)
+                    if resp.get("source") == "page":
+                        resp["snapshots_deleted"] = self._clean_pages(db)
                 except profile_store.Busy:
                     return {"ok": False, "error": "busy", "detail": "another program is changing the settings: forget "
                                                                     "again in a moment"}
@@ -1380,14 +1406,80 @@ class Server(object):
             finally:
                 if keep is not None:
                     keep.close()
+        if resp.get("doc_id"):
+            source = "name" if resp["doc_id"].startswith("name:") else resp["source"]
+            at = "page" if source == "page" else members.archive_of(resp["doc_id"])      # no web address in a log, and
+            C.log_event("forget", doc_id=at,                                              # no name inside an archive
+                        source=source, by=resp["skipped_by"], chunks=resp["chunks_deleted"],
+                        snapshots=resp.get("snapshots_deleted"))
+            if listless:
+                resp["said"] = [LIST_DAMAGED]
+        return resp
+
+    def _forget_all_of(self, db, ref, pages, waits, listed=None):
+        """What goes from the index, in one transaction: the answer, without what follows it. `listed`: _listed(ref),
+        for a `db` that has given the list up."""
+        db.execute("BEGIN IMMEDIATE")
+        doc = C.resolve_doc(db, ref)
+        row = db.execute("SELECT doc_id, source, path FROM documents WHERE doc_id=?",
+                         (doc,)).fetchone() if doc else None
+        several = C.called_inside(db, ref) if row is None else []
+        if len(several) > 1:
+            db.rollback()
+            return {"ok": True, "doc_id": None, "several": several}
+        if several:                                      # an archive in one, which has no document
+            row = (several[0], "file", members.archive_of(several[0])[len("file:"):])
+        resp = self._forget_name(db, ref) if row is None else None
+        if row is None and resp is None and waits is not None:
+            row, resp = self._forget_moved(db, ref, *waits)
+        if row is None and resp is None and listed is not None:
+            resp = self._forget_entry(db, *listed)
+        if row is None:
+            if resp is None:
+                db.rollback()
+                return {"ok": True, "doc_id": None}
+            db.commit()
+            return resp
+        doc_id, source, path = row
+        if source == "page" and not pages:               # it came meanwhile, and the page lock isn't held
+            db.rollback()
+            return {"ok": False, "error": "busy", "detail": "a page fetch is running: forget once it has ended"}
+        inside = members.is_member(doc_id)               # its path is its archive's, and that one stays
+        key = path if path and source in FORGET_BY_PATH and not inside else None
+        now = C.now_iso()
+        if key is not None:
+            db.execute("INSERT INTO forgotten(path, doc_id, at) VALUES (?, ?, ?) ON CONFLICT(path) DO "
+                       "UPDATE SET doc_id=excluded.doc_id, at=excluded.at", (key, doc_id, now))
+        else:
+            db.execute("INSERT INTO forgotten(path, doc_id, at) VALUES (NULL, ?, ?)",
+                       (members.forgotten_id(doc_id) if inside else doc_id, now))
+        gone = members.namesakes(db, doc_id) if inside else [doc_id]
+        copies, loose = _copies(db, gone) if source == "file" else ([], [])
+        if source == "file" and key:                     # a package that holds it isn't listed any more
+            names.forget(db, path)
+        if source == "page":
+            removal.forget_page(db, doc_id.split(":", 1)[-1])
+        n = removal.remove(db, gone, vectors=True).chunks
+        C.bump(db, "index_gen")
+        db.commit()
         resp = {"ok": True, "doc_id": doc_id, "source": source, "path": path,
                 "skipped_by": "path" if key is not None else "doc_id", "chunks_deleted": n}
-        if source == "page":
-            resp["snapshots_deleted"] = snaps
-        C.log_event("forget", doc_id="page" if source == "page" else doc_id,      # no web address in a log
-                    source=source, by=resp["skipped_by"], chunks=n,
-                    snapshots=resp.get("snapshots_deleted"))
+        if len(gone) > 1:
+            resp["also"] = [d for d in gone if d != doc_id]
+        if copies:
+            resp["copies"] = copies
+        if loose:
+            resp["loose"] = loose
         return resp
+
+    @staticmethod
+    def _listed(ref):
+        """(key, path) of the entry `ref` of the list of names, or None; by a connection of its own, since an error on a
+        damaged page would end the caller's."""
+        with contextlib.suppress(OSError, sqlite3.Error), contextlib.closing(C.open_index(readonly=True)) as db:
+            r = Server._entry(db, ref)
+            return None if r is None else (r.key, None if r.withheld else os.path.join(r.folder, r.name))
+        return None
 
     @staticmethod
     def _waiting_move(ref):
@@ -1401,11 +1493,7 @@ class Server(object):
             return None
         if j is None:
             return None
-        listed = None
-        with contextlib.suppress(OSError, sqlite3.Error), contextlib.closing(C.open_index(readonly=True)) as db:
-            r = Server._entry(db, ref)
-            listed = None if r is None else (r.key, None if r.withheld else os.path.join(r.folder, r.name))
-        return j, listed
+        return j, Server._listed(ref)
 
     @staticmethod
     def _forget_moved(db, ref, j, listed):
@@ -1457,14 +1545,14 @@ class Server(object):
             names.forget(db, key=key)
         else:
             inside = [d for (d,) in db.execute("SELECT doc_id FROM documents WHERE source='file' AND "
-                                               "substr(path, 1, ?) = ?", (len(path) + 1, path + "/"))]
+                                               "substr(path, 1, ?) = ?", (len(path) + 1, path + "/"))
+                      if not members.is_member(d)]       # those go with their archive
             db.executemany("INSERT INTO forgotten(path, doc_id, at) VALUES (?, ?, ?) ON CONFLICT(path) DO UPDATE SET "
                            "doc_id=excluded.doc_id, at=excluded.at",
                            [(path, "file:" + path, now)] + [(d[len("file:"):], d, now) for d in inside])
             n = removal.remove(db, inside, vectors=True).chunks
             names.forget(db, path)
         C.bump(db, "index_gen")
-        C.log_event("forget", doc_id="name:" + key, source="name", by="path" if path else "doc_id", chunks=n)
         return {"ok": True, "doc_id": "name:" + key, "source": "file", "path": path,
                 "skipped_by": "path" if path else "doc_id", "chunks_deleted": n}
 

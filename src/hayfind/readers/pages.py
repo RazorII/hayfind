@@ -24,6 +24,7 @@ import os
 import re
 
 from hayfind import common as C
+from hayfind import cuts
 from hayfind import guard as G
 from hayfind.readers.files import heading_gaps
 
@@ -46,7 +47,7 @@ def front_matter(text):
         if v[:1] in ('"', "["):
             try:
                 v = json.loads(v)
-            except ValueError:
+            except (ValueError, RecursionError):
                 pass
         meta[k.strip()] = v
     return meta, text[m.end():]
@@ -119,7 +120,13 @@ def _scan(db, ctx):
             return
         if ctx.limit and made >= ctx.limit:
             return
-        item = _one(ctx, row, links, ws_of)
+        try:
+            item = _one(ctx, row, links, ws_of)
+        except Exception as e:                   # noqa: BLE001: a site wrote the text; the other pages are read
+            ctx.stats["errors"] += 1
+            C.log_event("read-error", source="page", path=str(row[2]), error=type(e).__name__)
+            doc_id = "page:" + C.nfc(row[0])
+            item = C.Seen(doc_id) if doc_id in ctx.known else None
         if item is None:
             continue
         if isinstance(item, C.Doc):
@@ -157,12 +164,12 @@ def _one(ctx, row, links, ws_of):
         return None
     except OSError as e:                         # a snapshot gone missing: keep what the index holds
         ctx.stats["errors"] += 1
-        C.log_event("read-error", source="page", path=snap, errno=e.errno, error=str(e))
+        C.log_event("read-error", source="page", path=snap, errno=e.errno, error=C.file_error(e))
         return C.Seen(doc_id) if doc_id in ctx.known else None
     text = C.nfc(data.decode("utf-8", "replace").replace("\r\n", "\n"))
     meta, body = front_matter(text)
     body = body.strip()
-    title = " ".join(str(meta.get("title") or "").split())[:150] or url
+    title = cuts.text(" ".join(str(meta.get("title") or "").split()), 150) or url
     date = C.zone_date(born)
     fetched = C.parse_ts(fetched_at)
     extra = {k: v for k, v in (("url", url), ("fetched_at", fetched.isoformat(timespec="seconds") if fetched

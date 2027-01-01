@@ -89,7 +89,7 @@ NAMED = (
     ("src/hayfind/guided.py", "add these lines to its settings file, then restart it (step 4 in %s)",
      ("claude desktop",)),
     ("src/hayfind/guided.py", "`hayfind mcp connect osaurus --apply` (steps 5 to 8 in %s)", ("osaurus", "check")),
-    ("src/hayfind/whats_new.py", "To add it, do steps 7 and 8 of docs/other-apps.md again", ("settings", "check")),
+    ("src/hayfind/whats_new.py", "do steps 7 and 8 of docs/other-apps.md again", ("settings", "check")),
 )
 
 

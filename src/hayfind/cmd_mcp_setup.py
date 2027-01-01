@@ -40,7 +40,7 @@ from hayfind import links as L
 from hayfind import setup_question as Q
 from hayfind.cli import EXIT_OK, EXIT_USAGE, die
 from hayfind.cmd_mcp import (ANNOTATIONS, ASKER, FULL_TEXT, READ_CHUNK, SWITCH_STATE, Server, ToolError, _descriptor,
-                             _Switch, preload, switch_times, take_over)
+                             _Switch, preload, started, switch_times, take_over)
 
 NAME, TITLE = "hayfind-setup", "hayfind setup"
 INSTRUCTIONS = (
@@ -385,7 +385,7 @@ class _Lines(object):
         self.over = not chunk
         self.buf.extend(chunk)
         lines = self.buf.split(b"\n")
-        self.buf = bytearray(b"" if self.over else lines.pop())
+        self.buf = started(b"" if self.over else lines.pop())
         self.ready += [bytes(x) for x in lines if x.strip()]
 
     def quiet(self):

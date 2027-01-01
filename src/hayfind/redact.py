@@ -1,8 +1,8 @@
 """redact.py: the secret scan every piece of text passes before the index stores it.
 
 gitleaks 8.30.1 (/opt/homebrew/bin/gitleaks) scans staged files: gitleaks' default rules plus
-redact_rules.RULES. Each finding's span is located from the report's positions alone (--redact keeps
-the secret itself out of the report) and replaced with `[redacted: <RuleID>]`. Then:
+redact_rules.RULES. Each finding's span is located from the report's positions alone (gitleaks'
+--redact keeps the secret itself out of its report) and replaced with `[redacted: <RuleID>]`. Then:
 
   * a chunk whose span can't be located is withheld whole: its text becomes
     `<Source> · <doc_id> [chunk withheld: secret scan]`, never its own header (the header can be where
@@ -12,8 +12,9 @@ the secret itself out of the report) and replaced with `[redacted: <RuleID>]`. T
   * every staged item ends with a per-scan canary token that only that scan's extra rule matches: gitleaks
     silently skips a file whose bytes look like a binary type, and an item whose canary isn't found was never
     read, so it is withheld like an unplaceable one (rule `ls-unscanned`);
-  * a document's non-chunk text (title, path, extra strings, links, session-file paths) is scanned as one
-    "meta item" of tagged lines; a finding in `path:` refuses the document (the path is also its id);
+  * a document's non-chunk text (title, path, extra strings, links, session-file paths, and the names in its places,
+    a sheet's or a slide's title) is scanned as one "meta item" of tagged lines; a finding in `path:` refuses the
+    document (the path is also its id);
   * the card rule, the one rule a TOML can't express (a card number that passes Luhn, has a card prefix and
     length, and a card word nearby; in a chunk, a line that starts with one of its reader's card_exempt_keys is
     left alone), runs in the scan over each chunk, over the text a reader's windows were cut from and over a
@@ -26,9 +27,9 @@ the secret itself out of the report) and replaced with `[redacted: <RuleID>]`. T
     lines and canary tail, slices overlap by more than twice the longest stretch any rule needs to see whole
     in that item (_window_bound), and each finding is mapped back to the item once; an item is withheld
     (rule `ls-unsliceable`) where no slicing is shown safe: no such overlap fits, a finding longer than that
-    stretch (a decoded one, reported as its whole encoded segment) meets a cut uncovered, or the gitleaks run
-    isn't BOUNDS_GITLEAKS. A document whose meta item is withheld so is kept with its meta withheld when its
-    path line, which redact_docs scans alone too, comes back clean.
+    stretch (a decoded one, reported as its whole encoded segment) meets a cut uncovered, or the scanner
+    isn't the version they hold for (SCANNER.measured). A document whose meta item is withheld so is kept with its
+    meta withheld when its path line, which redact_docs scans alone too, comes back clean.
   * a reader's windows (common.windows) can cut a secret so that no chunk holds all of it, or keep it from the
     words its rule needs: one document's chunks that are windows of one text are joined back and scanned again in
     seams around their cuts, and every finding of a seam is redacted in every chunk that holds a part of it, as
@@ -92,23 +93,28 @@ import bisect
 import collections
 import contextlib
 import dataclasses
+import hashlib
 import json
 import os
 import re
 import shutil
-import subprocess
 import tempfile
 import urllib.parse
 from pathlib import Path
 
 from hayfind import common as C
+from hayfind import members
+from hayfind import places
 from hayfind import redact_rules as R
+from hayfind import scanner
+from hayfind.readers import charset
+from hayfind.scanner import SecretScanError
 
-GITLEAKS = C.tool("gitleaks")           # the profile's tools.gitleaks, else found on PATH (common.tool)
+SCANNER = scanner.pick()                # Betterleaks, or gitleaks where that isn't installed
 TIMEOUT_S = 900
 MAX_ITEM_BYTES = 4 * 1024 * 1024        # gitleaks skips files over --max-target-megabytes 5: nothing may slip by
 CARD_RULE = "card-number"
-CANARY_RULE = "ls-scan-canary"          # the per-scan token every staged file ends with (_stage)
+CANARY_RULE = R.CANARY_RULE             # the per-scan token every staged file ends with (_stage)
 UNSCANNED = "ls-unscanned"              # the rule id an item gets when its canary didn't come back
 # The probe line's prefix: characters of 2, 3 and 4 UTF-8 bytes and a space (10 bytes, 4 characters, 5 UTF-16
 # units), so a gitleaks counting characters or UTF-16 units instead of bytes reports other columns (_probe_text).
@@ -120,10 +126,6 @@ PROBE_PREFIX = "".join(chr(c) for c in (0xE9, 0x20AC, 0x1D11E, 0x20))
 # reports a secret across a cut, so an item whose UTF-8 text is this long or longer is never staged whole:
 # scan_and_redact stages it as overlapping slices, each read as one fragment (_slice_plan).
 FRAGMENT_MIN_BYTES = 100000
-
-
-class SecretScanError(Exception):
-    pass
 
 
 class _Unmappable(Exception):
@@ -342,8 +344,9 @@ def _beside(spans, own):
 
 def _clean(text):
     """The text as it is staged and returned: lone surrogates (from JSON) become "?", NULs become spaces
-    (same byte length, and a NUL could make a scanner call the file binary)."""
-    return text.encode("utf-8", "replace").decode("utf-8").replace("\x00", " ")
+    (a NUL could make a scanner call the file binary). Where they stand between all letters, as in UTF-16 read as
+    UTF-8, they go, since no rule would know a secret there."""
+    return charset.together(text.encode("utf-8", "replace").decode("utf-8")).replace("\x00", " ")
 
 
 def _env():
@@ -363,56 +366,13 @@ def _canary_toml(canary):
                       "regex = %s" % R._toml_str(canary), "keywords = [%s]" % R._toml_str("lscanary"), ""])
 
 
-def _gitleaks(work, in_dir, canary=None, timeout=None):
-    """Run gitleaks over in_dir, for at most `timeout` seconds (TIMEOUT_S when None); return the findings by item index
-    (the staged file's number), the canary's among them (rule CANARY_RULE) when a canary is given; one whose match begins
-    with a line break is placed from the line's first character on; a finding gitleaks
-    made in decoded text (a decoded:* tag) carries "decoded": True (_drop_decoded_copies). Raises SecretScanError."""
-    if not (os.path.isfile(GITLEAKS) and os.access(GITLEAKS, os.X_OK)):
-        raise SecretScanError("gitleaks is missing at %s: refusing to store unscanned text" % GITLEAKS)
-    cfg = os.path.join(work, "rules.toml")
-    if not os.path.exists(cfg):
-        with open(cfg, "w", encoding="utf-8") as f:
-            f.write(R.render_toml() + ("\n" + _canary_toml(canary) if canary else ""))
-    rep = os.path.join(work, "gitleaks-%s.json" % os.path.basename(in_dir))
-    ign = os.path.join(work, "no-ignore")
-    os.makedirs(ign, exist_ok=True)
-    cmd = [GITLEAKS, "dir", in_dir, "--config", cfg, "--report-format", "json", "--report-path", rep,
-           "--redact=100", "--no-banner", "--exit-code", "0", "--max-target-megabytes", "5",
-           "--log-level", "error",
-           "--ignore-gitleaks-allow",          # a transcript that quotes "gitleaks:allow" must not silence a line
-           "--gitleaks-ignore-path", ign]      # and no .gitleaksignore from anywhere else
-    try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT_S if timeout is None else timeout,
-                           cwd=work, env=_env())
-    except (OSError, subprocess.SubprocessError) as e:
-        raise SecretScanError("gitleaks didn't run: %s" % e)
-    if r.returncode != 0:
-        raise SecretScanError("gitleaks failed (exit %d): %s" % (r.returncode, (r.stderr or r.stdout).strip()[:300]))
-    try:
-        with open(rep, encoding="utf-8") as f:
-            res = json.load(f)
-    except (OSError, ValueError) as e:
-        raise SecretScanError("gitleaks left no readable report: %s" % e)
-    if res is None:
-        res = []
-    if not isinstance(res, list):
-        raise SecretScanError("gitleaks' report isn't a list")
-    out = collections.defaultdict(list)
-    for g in res:
-        try:
-            idx = int(os.path.basename(g["File"]).split(".", 1)[0])
-            f = {"rule": str(g["RuleID"]), "sl": int(g["StartLine"]), "sc": int(g["StartColumn"]),
-                 "el": int(g["EndLine"]), "ec": int(g["EndColumn"])}
-            if f["sl"] > 1 and f["sc"] == 1 and f["rule"] != CANARY_RULE:
-                # Its match begins with the line break before this line, and gitleaks counts its end without that one.
-                f.update(sc=2, ec=f["ec"] + 1)
-            if any(str(x).startswith("decoded:") for x in (g.get("Tags") or [])):
-                f["decoded"] = True
-        except (KeyError, TypeError, ValueError):
-            raise SecretScanError("gitleaks' report has a finding this code can't read")
-        out[idx].append(f)
-    return out
+def _run_scanner(work, in_dir, canary=None, timeout=None):
+    """Run the scanner over in_dir, for at most `timeout` seconds (TIMEOUT_S when None); return the findings by item
+    index (the staged file's number), the canary's among them (rule CANARY_RULE) when a canary is given; one whose match
+    begins with a line break is placed from the line's first character on; a finding it made in decoded text carries
+    "decoded": True (_drop_decoded_copies). Raises SecretScanError."""
+    extra = _canary_toml(canary) if canary else ""
+    return SCANNER.run(work, in_dir, extra, TIMEOUT_S if timeout is None else timeout, _env())
 
 
 def _stage(d, texts, canary=None):
@@ -483,8 +443,9 @@ def _where(p):
 def _unread(what, got, want):
     """The error for positions this code can't read: what was looked at, where gitleaks put it (positions only,
     never text) and where 8.30.1 would have."""
-    return SecretScanError("gitleaks at %s reports positions this hayfind doesn't read: %s at %s, expected %s"
-                           % (GITLEAKS, what, "; ".join(_where(p) for p in got) or "no finding", want))
+    return SecretScanError("%s at %s reports positions this hayfind doesn't read: %s at %s, expected %s"
+                           % (SCANNER.name, SCANNER.path, what, "; ".join(_where(p) for p in got) or "no finding",
+                              want))
 
 
 def _check_probe(fs, canary):
@@ -582,18 +543,24 @@ SLICE_PREFIX_MAX = 512                  # SLICE_PREFIX_MAX bytes) and the canary
 SLICE_OVERLAP_MIN = 8192                # the least overlap between two slices
 SLICE_CUT_SEARCH = 4096                 # how far before its latest start a slice looks for a line start, then a space
 UNSLICEABLE = "ls-unsliceable"          # the rule id an item gets when no overlap a slice can hold is safe for it
-# The pinned config's bounds: gitleaks 8.30.1's default rules (embedded in its binary) and redact_rules.RULES, plus
-# the canary, 232 rules. Five apply only to a file path a staged file (N.txt) never has (PATH_RULES). Of the other
-# 227, 207 can't match more than LONGEST_BOUNDED_MATCH bytes (grafana-api-key: 400 case-folded characters of up to
-# 3 UTF-8 bytes each, and its fixed parts). In the last 20 every repeat without a bound is a run of RUN_CHARS inside
-# one line (ONE_LINE_RULES: a match is one such run plus at most ONE_LINE_REST bytes, three times generic-api-key's
-# 684-byte bounded rest, for a percent-encoded form), or the match has a form _window_bound measures one rule at a
-# time, from its anchors or its lines (MEASURED_RULES).
-# test_s_fragment_cuts derives every one of these from the gitleaks the package runs and fails when they change.
-# BOUNDS_GITLEAKS names that gitleaks: on any other, scan_and_redact slices nothing and withholds every item of
-# FRAGMENT_MIN_BYTES or more (_pinned).
-BOUNDS_GITLEAKS = "8.30.1"
-LONGEST_BOUNDED_MATCH = 1213
+# The bounds of both programs' rules, one set for both: the default rules of gitleaks 8.30.1 and of Betterleaks 2.0.3,
+# redact_rules.RULES, gitleaks_rules.RULES and the canary. Those that apply only to a file path a staged file (N.txt)
+# never has (PATH_RULES) don't count.
+#   * Most can't match more than LONGEST_BOUNDED_MATCH bytes (Betterleaks' alibaba-sts-security-token; gitleaks'
+#     longest, grafana-api-key, takes 1,213: 400 case-folded characters of up to 3 UTF-8 bytes each, and its fixed
+#     parts).
+#   * In others every repeat without a bound is a run of RUN_CHARS inside one line (ONE_LINE_RULES): a match is one such
+#     run plus at most ONE_LINE_REST bytes, three times generic-api-key's 684-byte bounded rest, for a percent-encoded
+#     form.
+#   * A match of MEASURED_RULES has a form _window_bound measures one rule at a time, from its anchors or its lines.
+#   * The rest, Betterleaks' alone, know a key by what stands around it: a setting's name some lines above, the call it
+#     is passed to. How far that can be from the key has no bound a text shows, so such a match is held whole up to
+#     three times LONGEST_BOUNDED_MATCH, 9,474 bytes. A longer one across a cut can be missed. Nothing gitleaks
+#     finds depends on them: the rules of gitleaks' that Betterleaks lacks are kept beside its own (gitleaks_rules).
+# test_s_fragment_cuts derives the bounds from the gitleaks on this Mac and test_s_betterleaks_rules from the
+# Betterleaks; both fail when they change. SCANNER.measured is the version they hold for: with any other,
+# scan_and_redact slices nothing and withholds every item of FRAGMENT_MIN_BYTES or more (_pinned).
+LONGEST_BOUNDED_MATCH = 3158
 ONE_LINE_REST = 2560
 ONE_LINE_RULES = ("1password-service-account-token", "facebook-page-access-token", "flyio-access-token",
                   "generic-api-key", "jwt", "microsoft-teams-webhook", "slack-app-token", "slack-bot-token",
@@ -640,7 +607,8 @@ _PEM_TAIL = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz01234
 # holds one itself; one of these needn't (the pinned config's airtable-personnal-access-token, facebook-access-token,
 # sidekiq-sensitive-url, slack-config-access-token, slack-webhook-url and sourcegraph-access-token, and
 # redact_rules' ls-google-app-password), so each slice starts with a line for every keyword of theirs the whole
-# item holds: such a rule runs on a slice when it would run on the item.
+# item holds: such a rule runs on a slice when it would run on the item. Betterleaks has 30 more of this kind, for keys
+# gitleaks doesn't know: their keywords would fill SLICE_PREFIX_MAX, so such a rule runs on the slices that hold one.
 _FAR_KEYWORDS = ("airtable", "enterprise.contribsys.com", "facebook", "gems.contribsys.com", "hooks.slack.com",
                  "sgp_", "sourcegraph", "xoxe.xoxb-", "xoxe.xoxp-")
 _FAR_OWN_RULES = ("ls-google-app-password",)
@@ -1133,16 +1101,91 @@ def _item_findings(t, plan, units, found):
 # up to its last one. A finding of the first that lies inside one of the second's is the same secret. Likewise
 # redact_rules' ls-url-userinfo reports any URL's user:password@ part, from its :// to its @; gitleaks'
 # sidekiq-sensitive-url, the one default rule that reads a URL's userinfo, reports a Sidekiq gems URL from its
-# scheme to past its host, so a finding of the first inside one of the second's is that URL's password.
-TWINS = (("ls-curl-user", "curl-auth-user"), ("ls-url-userinfo", "sidekiq-sensitive-url"))
+# scheme to past its host, so a finding of the first inside one of the second's is that URL's password. So is one
+# inside an address of LOGIN_RULES that _to_login leaves whole.
+TWINS = (("ls-curl-user", "curl-auth-user"), ("ls-url-userinfo", "sidekiq-sensitive-url"),
+         ("ls-url-userinfo", "generic-credential-uri"), ("ls-url-userinfo", "mongodb-connection-string"),
+         ("ls-url-user-token", "ls-url-userinfo"), ("ls-url-user-token", "sidekiq-sensitive-url"),
+         ("ls-url-user-token", "generic-credential-uri"), ("ls-url-user-token", "mongodb-connection-string"))
+
+# The rules, Betterleaks' alone, that report the whole address of a database or a server for the login in it. Only the
+# login goes (_to_login), as with ls-url-userinfo. generic-credential-uri is the one that knows a login by a plain
+# password (secret, 1234) or one with a character no address has unescaped (a # or a letter with an accent).
+LOGIN_RULES = ("generic-credential-uri", "mongodb-connection-string")
+_SCHEME = re.compile(rb"[A-Za-z][A-Za-z0-9+.-]*(?=://)")
+_LOGIN = re.compile(rb"://[^:/@\s]*:[^@\s]+@")                 # up to the first @
+_AT = re.compile(rb"@|%(?:25)*40")                           # an @, also escaped
+_OFF = re.compile(rb"[\s'\"`]|\\[nrt]")                     # what can't belong to an address any more
+_HOST_ON = re.compile(rb"[^/\s'\"`\\]*@")                     # up to the last @ before a slash
+
+
+def _to_login(t, fs):
+    """fs, t's findings in its own lines and columns, each of a LOGIN_RULES rule cut down to the login, from the :// to
+    the @ before the host, and dropped where ls-url-userinfo's finding is that login. That holds where no @ comes after
+    it in the address. With one, a password that holds an @ can't be told from a host: the finding stays whole, and
+    reaches to the last such @, since the rule may have taken a piece of the password for the host. One that doesn't
+    begin with its scheme is of a line's percent-decoded text, joined with the line's escaped stretch: dropped when
+    there's no @ in it but those of the logins found as they're written, else whole. ls-url-userinfo knows no # and no ?
+    in a password and stops at an @ before one: its login goes on to the last @ before a slash. fs unchanged when a
+    position can't be read (_apply then withholds the item)."""
+    if not any(f["rule"] in LOGIN_RULES or f["rule"] == "ls-url-userinfo" for f in fs):
+        return fs
+    b = t.encode("utf-8")
+    starts = _line_starts(b)
+    try:
+        spans = [_finding_span(b, starts, f) for f in fs]
+    except _Unmappable:
+        return fs
+    own, out, late = {}, [], []
+    for (s, e), f in zip(spans, fs):
+        if f["rule"] == "ls-url-userinfo" and b[s:s + 3] == b"://":
+            on = _HOST_ON.match(b, e)
+            own[s] = max(own.get(s, 0), on.end() if on else e)
+    logins, begin, end = sorted(own.items()), 0, -1
+    for (s, e), f in zip(spans, fs):
+        if f["rule"] == "ls-url-userinfo" and own.get(s, 0) > e:
+            f = _as_findings(b, [(s, own[s], f["rule"])])[0]
+        if f["rule"] not in LOGIN_RULES:
+            out.append(f)
+            continue
+        scheme = _SCHEME.match(b, s, e)
+        if scheme is None:
+            late.append((s, e, f))
+            continue
+        a = scheme.end()
+        login = _LOGIN.match(b, a, e)
+        z = max(login.end() if login else 0, own.get(a, 0))
+        if not z:
+            out.append(f)
+            continue
+        if not begin <= z <= end:                        # else the same run as the last find's
+            off = _OFF.search(b, z)
+            begin, end = z, off.start() if off else len(b)
+        other = b.find(b"://", max(z, e), end)               # the next address
+        ats = [m.end() for m in _AT.finditer(b, z, max(e, end if other < 0 else other))]
+        if ats:
+            out += _as_findings(b, [(s, max(e, ats[-1]), f["rule"])])
+        elif own.get(a, 0) < z:
+            out += _as_findings(b, [(a, z, f["rule"])])
+            logins.append((a, z))
+    for s, e, f in late:
+        inside = [x for x in sorted(logins) if x[0] < e and s < x[1]]
+        rest, pos = [], s
+        for a, z in inside:
+            rest.append(b[pos:max(a, pos)])
+            pos = max(pos, z)
+        if not inside or _AT.search(b" ".join(rest + [b[pos:e]])):
+            out.append(f)
+    return out
 
 
 def _drop_twins(t, fs):
-    """fs, t's findings in its own lines and columns, without each finding of a TWINS rule that lies inside one of its
-    twin's: the text redacted and the counts stay what the twin alone gives, and the own rule marks and counts only
-    what the twin lets through. The twin's spans sorted by start, with the furthest end any of them reaches so far, so
-    one lookup tells whether one holds a span. fs unchanged when a position can't be read (_apply then withholds the
-    item)."""
+    """fs, t's findings in its own lines and columns, an address cut down to its login (_to_login), without each finding
+    of a TWINS rule that lies inside one of its twin's: the text redacted and the counts stay what the twin alone gives,
+    and the own rule marks and counts only what the twin lets through. The twin's spans sorted by start, with the
+    furthest end any of them reaches so far, so one lookup tells whether one holds a span. fs unchanged when a position
+    can't be read (_apply then withholds the item)."""
+    fs = _to_login(t, fs)
     drop = set()
     for mine, theirs in TWINS:
         ks = [k for k, f in enumerate(fs) if f["rule"] == mine]
@@ -1249,13 +1292,14 @@ def _drop_far(t, fs, lo=0, near=False):
 
 # gitleaks 8.30.1 also scans a line's percent-decoded text and reports a rule again there (tagged decoded:percent), at
 # the match joined with the line's whole escaped stretch, from its first %XX to its last. redact_rules' ls-url-userinfo
-# reads a URL, where escapes are common, so on such a line that copy of the user:password@ part gitleaks reports raw
-# beside it would redact the host and the text up to the stretch's end and count the password twice.
-DECODED_COPY_RULES = ("ls-url-userinfo",)
+# and ls-url-user-token read a URL, where escapes are common, so on such a line that copy of the user:password@ part
+# gitleaks reports raw beside it would redact the host and the text up to the stretch's end and count the password
+# twice.
+DECODED_COPY_RULES = ("ls-url-userinfo", "ls-url-user-token")
 
 
 def _drop_decoded_copies(found):
-    """found (gitleaks' findings by staged file, _gitleaks) without each decoded finding of a DECODED_COPY_RULES rule
+    """found (_run_scanner's findings by staged file) without each decoded finding of a DECODED_COPY_RULES rule
     that overlaps a raw finding of the same rule in the same file: the raw one covers the user:password@ part. Both
     lie on one line (the rule's classes hold no line break, and an escaped stretch is one line's), so their lines
     and columns compare as they are, its end column inclusive. Should a dropped copy have held another password (a URL
@@ -1275,28 +1319,31 @@ def _drop_decoded_copies(found):
     return found
 
 
-_VERSIONS = {}                          # GITLEAKS -> what its `version` printed, once per process
+def _scanner_version():
+    """What the scanner's `version` prints, asked once per path and process; "" when it won't say."""
+    return SCANNER.version(_env())
 
 
-def _gitleaks_version():
-    """What `gitleaks version` prints for GITLEAKS (8.30.1 prints "8.30.1"), asked once per path and process; "" when
-    it won't say."""
-    if GITLEAKS not in _VERSIONS:
-        try:
-            r = subprocess.run([GITLEAKS, "version"], capture_output=True, text=True, timeout=60, env=_env())
-            _VERSIONS[GITLEAKS] = r.stdout.strip() if r.returncode == 0 else ""
-        except (OSError, subprocess.SubprocessError):
-            _VERSIONS[GITLEAKS] = ""
-    return _VERSIONS[GITLEAKS]
+def scan_state():
+    """What a text's scan depends on beside hayfind's own code (scanner.Scanner.state)."""
+    return SCANNER.state(_env())
+
+
+def scanned_by():
+    """The program, its version and its rules in one short text, "" when it won't say its version. What the index holds
+    was read by the one it names (collect._other_scanner)."""
+    if not _scanner_version():
+        return ""
+    return "%s %s" % (SCANNER.name, hashlib.sha256(json.dumps(scan_state()).encode()).hexdigest()[:16])
 
 
 def _pinned(plans):
-    """(plans, n): with every slicing among them made UNSLICEABLE (n of them) when the gitleaks this scan runs isn't
-    BOUNDS_GITLEAKS. The bounds a slicing rests on hold for that config only: another version may have a longer rule,
-    a rule whose keyword sits outside its match, or a smaller first fragment. gitleaks is asked only when there is a
-    slicing to keep."""
+    """(plans, n): with every slicing among them made UNSLICEABLE (n of them) when the scanner isn't the version
+    its bounds were read from (SCANNER.measured). The bounds a slicing rests on hold for that config only: another
+    version may have a longer rule, a rule whose keyword sits outside its match, or a smaller first fragment. The
+    scanner is asked only when there is a slicing to keep."""
     n = sum(1 for p in plans if isinstance(p, list))
-    if not n or _gitleaks_version() == BOUNDS_GITLEAKS:
+    if not n or _scanner_version() == SCANNER.measured:
         return plans, 0
     return [UNSLICEABLE if isinstance(p, list) else p for p in plans], n
 
@@ -1348,11 +1395,11 @@ def _stage_and_scan(work, name, items, canary, probe, spare, seams=()):
     _stage(d, staged, canary)
     if probe is not None:
         _stage_probe(d, probe, canary)
-    found = _gitleaks(work, d, canary, _timeout(staged, seams))
+    found = _run_scanner(work, d, canary, _timeout(staged, seams))
     if probe is not None:
         _check_probe(found.pop(probe, []), canary)
     if set(found) - set(u for u, _t in staged):
-        raise SecretScanError("gitleaks reported a file that wasn't staged")
+        raise SecretScanError("%s reported a file that wasn't staged" % SCANNER.name)
     _check_canaries(found, dict(staged), canary)
     return units, _drop_decoded_copies(found)
 
@@ -1372,7 +1419,7 @@ def _stage_and_scan(work, name, items, canary, probe, spare, seams=()):
 # text: a chunk's own scan finds most of them too, and adds nothing then. The seams are checked again after
 # redacting, like every item, and a finding left withholds the chunks holding it. Where a cut's stretch is over
 # SLICE_BYTES (a run of key characters or a long key around it), the two chunks beside it are withheld (UNSLICEABLE);
-# with a gitleaks other than BOUNDS_GITLEAKS, whose bounds aren't known, the seams are cut the same way, such a cut
+# with a scanner other than SCANNER.measured, whose bounds aren't known, the seams are cut the same way, such a cut
 # gets the bounded rules' reach instead, and the scan logs it. Where a seam's canary is missing, or one of its
 # findings can't be placed, or one longer than the bound meets the seam's own edge across one of its cuts, the chunks
 # it covers are withheld.
@@ -1401,18 +1448,24 @@ _Seam = collections.namedtuple("_Seam", "text pre g0 g1 n own members near", def
 def _cut_runs(texts, idxs):
     """[(run, h)] for idxs, one document's chunks in order (indexes into texts): each run two or more chunks in a row
     that are windows of one text as common.windows cuts it. Every chunk of a run is h characters of header, ending in
-    a line break, and then its window; each one but the last is WINDOW characters of window long; and each later one
-    has the same header and a window starting with the last OVERLAP characters of the one before."""
+    a line break, and then its window; each one but the last has a window of the same length; and each later one has the
+    same header and a window starting with the last OVERLAP characters of the one before. The header is a reader's
+    header line and, in the pieces of a table's long row (readers/sheets.py: _pieces), what stands in front of each
+    piece too, the sheet's name and the table's header: with them each of those is WINDOW characters long, and a row has
+    no line break, so they end at the last one (_repeated)."""
     w, o = C.WINDOW, C.OVERLAP
     out, k = [], 0
     while k < len(idxs) - 1:
         a = texts[idxs[k]]
         h, j = len(a) - w, k
         if h >= 1 and a[h - 1] == "\n":
+            long, first = len(a), texts[idxs[k + 1]]
+            if len(first) > h + o and first.startswith(a[:h]) and first[h:h + o] != a[-o:]:
+                h = _repeated(a, first, h)
             head = a[:h]
             while j + 1 < len(idxs):
                 prev, b = texts[idxs[j]], texts[idxs[j + 1]]
-                if len(prev) != h + w or len(b) <= h + o or not b.startswith(head) or b[h:h + o] != prev[-o:]:
+                if len(prev) != long or len(b) <= h + o or not b.startswith(head) or b[h:h + o] != prev[-o:]:
                     break
                 j += 1
         if j > k:
@@ -1421,6 +1474,13 @@ def _cut_runs(texts, idxs):
         else:
             k += 1
     return out
+
+
+def _repeated(a, b, h):
+    """Where the window starts if a and the next one b are two pieces of one row, whose header line has h characters:
+    behind the last line break of b. Else h. Whether they are, _cut_runs looks at next."""
+    at = b.rfind("\n", h, h + C.WINDOW - C.OVERLAP) + 1
+    return at if at > h and len(a) - at > C.OVERLAP else h
 
 
 def _byte_offsets(t, positions):
@@ -1488,11 +1548,11 @@ def _run_seams(texts, run, h):
     """(seams, withheld, unpinned) for one run (_cut_runs): its seams; the item indexes of the chunks no seam covers,
     the two beside each cut whose stretch (_cut_stretches) is over SLICE_BYTES; and how many seams were cut without
     the bounds. A run of SLICE_BYTES or less is one seam, the whole text. A longer one gets a seam for each cut's
-    stretch, the stretches of cuts in a row joined while they fit in SLICE_BYTES. When the gitleaks run isn't
-    BOUNDS_GITLEAKS the stretches rest on bounds that may not hold for it (_pinned): its seams are cut all the same
+    stretch, the stretches of cuts in a row joined while they fit in SLICE_BYTES. When the scanner isn't
+    SCANNER.measured the stretches rest on bounds that may not hold for it (_pinned): its seams are cut all the same
     and counted (scan_and_redact logs them), and a cut whose stretch is over SLICE_BYTES gets the bounded rules'
     reach around it instead of having its chunks withheld, so it is never read less than the chunks alone."""
-    w, o = C.WINDOW, C.OVERLAP
+    w, o = len(texts[run[0]]) - h, C.OVERLAP             # the first window's length: WINDOW, or a row's piece
     head = texts[run[0]][:h]
     body = texts[run[0]][h:] + "".join(texts[i][h + o:] for i in run[1:])
     n = len(body)
@@ -1508,7 +1568,7 @@ def _run_seams(texts, run, h):
 
     if len(body.encode("utf-8")) <= SLICE_BYTES:
         return [seam(0, n, range(1, len(run)))], [], 0
-    pinned = _gitleaks_version() == BOUNDS_GITLEAKS
+    pinned = _scanner_version() == SCANNER.measured
     lb = 3 * LONGEST_BOUNDED_MATCH
     cuts = range(1, len(run))
     stretch = dict(zip(cuts, _cut_stretches(body, [(starts[m], starts[m] + o) for m in cuts])))
@@ -1545,7 +1605,7 @@ def _plan_seams(texts, runs, gaps=None, owners=None):
     """(seams, withheld, unpinned) for runs, each one document's chunks in order (indexes into texts): every run's
     seams and every document's windows around the joins of its sections (_doc_seams; gaps: None, or one {position:
     [text]} for each run, its document's gaps), {item index: [UNSLICEABLE]} for the chunks no run's seam covers, and
-    how many seams were cut, or windows read, on a gitleaks other than BOUNDS_GITLEAKS (_run_seams, _doc_seams).
+    how many seams were cut, or windows read, on a scanner other than SCANNER.measured (_run_seams, _doc_seams).
     owners: None, or a list each seam's run (its index in runs) is appended to, in the seams' order."""
     seams, withheld, unpinned = [], {}, 0
     for r, idxs in enumerate(runs):
@@ -1638,7 +1698,7 @@ def _doc_seams(texts, idxs, gaps=None):
     every join (not at all) unless a window holds a far keyword. A window's text may start and end mid-line, and a
     NEAR_RULES finding in it is kept only near one of its keywords (near, _drop_far), never as alone on its line;
     own: every join in the window. A window the one before already is (a text shorter than a window) is read once.
-    unpinned: how many windows were read on a gitleaks other than BOUNDS_GITLEAKS, whose rules the far keywords may
+    unpinned: how many windows were read on a scanner other than SCANNER.measured, whose rules the far keywords may
     not cover."""
     got = _doc_text(texts, idxs, gaps)
     if got is None:
@@ -1661,7 +1721,7 @@ def _doc_seams(texts, idxs, gaps=None):
                          True))
     if not out:
         return [], 0
-    return out, 0 if _gitleaks_version() == BOUNDS_GITLEAKS else len(out)
+    return out, 0 if _scanner_version() == SCANNER.measured else len(out)
 
 
 def _char_spans(t, fs):
@@ -1736,7 +1796,7 @@ def _in_first_line(t, s, e):
 def _windows_of(texts, run, h):
     """(the text a run's windows were cut from, its members: (item index, the window's start in that text, its
     length, its chunk's header length) for each chunk in order, as _Seam.members holds them)."""
-    w, o = C.WINDOW, C.OVERLAP
+    w, o = len(texts[run[0]]) - h, C.OVERLAP             # as _run_seams
     body = texts[run[0]][h:] + "".join(texts[i][h + o:] for i in run[1:])
     return body, tuple((i, m * (w - o), len(texts[i]) - h, h) for m, i in enumerate(run))
 
@@ -1899,7 +1959,7 @@ def scan_and_redact(items, staging_dir, runs=(), cards=None):
     withheld (ls-unscanned). Its second pass slices the redacted text afresh. It comes back None with the rule id
     ls-unsliceable, since no slicing is shown safe for it, when its slices would need more overlap than half a slice,
     when a finding longer than its window bound meets a cut and no other slice's finding covers it (_item_findings),
-    or when the gitleaks run isn't BOUNDS_GITLEAKS (_pinned).
+    or when the scanner isn't SCANNER.measured (_pinned).
 
     An item that holds a Markdown escape, or punctuation after what may be a key, is scanned a second time without
     the one and with blanks for the other (_plain), and so is a seam: what is found only there is redacted where it stands
@@ -1944,8 +2004,8 @@ def scan_and_redact(items, staging_dir, runs=(), cards=None):
     try:
         plans, unpinned = _pinned([_slice_plan(t) for t in texts])
         if unpinned:
-            C.log_event("scan-bounds-unpinned", items=unpinned, gitleaks=_gitleaks_version()[:40],
-                        bounds=BOUNDS_GITLEAKS)
+            C.log_event("scan-bounds-unpinned", items=unpinned, version=_scanner_version()[:40],
+                        bounds=SCANNER.measured)
         run_idx, run_gaps = [], []
         for run in runs:                                 # a run's item keys, and its gaps by their place among them
             idxs, gaps = [], {}
@@ -1969,8 +2029,8 @@ def scan_and_redact(items, staging_dir, runs=(), cards=None):
                 if head is not None and rule in NEAR_RULES:
                     heads[r].setdefault(x, set()).add(keys[head])
         if loose:                                        # seams cut on bounds this gitleaks may not hold to
-            C.log_event("scan-bounds-unpinned", seams=loose, gitleaks=_gitleaks_version()[:40],
-                        bounds=BOUNDS_GITLEAKS)
+            C.log_event("scan-bounds-unpinned", seams=loose, version=_scanner_version()[:40],
+                        bounds=SCANNER.measured)
         n_items = len(texts)
         staged = list(zip(range(n_items), texts, plans)) + [(n_items + j, s.text, None) for j, s in enumerate(seams)]
         views = {}                                       # number of a text that is read twice -> (its _Plain, its own
@@ -2476,10 +2536,15 @@ def _unesc(s):
     return "".join(out)
 
 
+def _path(doc):
+    """What a finding refuses the document for: its path, and that of a file in an archive goes on inside."""
+    return members.shown(doc.doc_id, doc.path or "")
+
+
 def _meta_lines(doc):
     """[(kind, key, line)]: path first (a finding there refuses the document), then the title, every string
-    value in extra, every link and every session-file path. extra may carry only the keys its reader's spec
-    lists (extra_keys); a source no installed reader serves is refused."""
+    value in extra, every link and every session-file path, then every name in its places, once. extra may carry
+    only the keys its reader's spec lists (extra_keys); a source no installed reader serves is refused."""
     from hayfind import sources
     keys = sources.extra_keys(doc.source)
     if keys is None:
@@ -2487,7 +2552,7 @@ def _meta_lines(doc):
     unknown = sorted(set(doc.extra) - set(keys))
     if unknown:
         raise ValueError("%s extra carries keys outside its reader's extra_keys: %s" % (doc.source, unknown))
-    lines = [("path", None, "path: " + _esc(doc.path or "")), ("title", None, "title: " + _esc(doc.title or ""))]
+    lines = [("path", None, "path: " + _esc(_path(doc))), ("title", None, "title: " + _esc(doc.title or ""))]
     for k in keys:
         v = doc.extra.get(k)
         if isinstance(v, str):
@@ -2496,6 +2561,8 @@ def _meta_lines(doc):
         lines.append(("link", j, "link: " + _esc(l.url_norm)))
     for j, f in enumerate(doc.files):
         lines.append(("file", j, "file: " + _esc(f.path)))
+    for name in dict.fromkeys(places.names(ch.place for ch in doc.chunks)):
+        lines.append(("place", name, "place: " + _esc(name)))
     return lines
 
 
@@ -2516,15 +2583,25 @@ def _short(doc):
     tail = doc.doc_id.split(":", 1)[-1]
     spec = _spec(doc.source)
     if doc.path and spec is not None and spec.withheld_title == "path":
-        return os.path.basename(doc.path)[:60]
+        return os.path.basename(_path(doc))[:60]
     if doc.source == "page" and doc.path:
         return (urllib.parse.urlsplit(doc.path).hostname or tail)[:60]
     return tail[:8] if len(tail) > 12 else tail
 
 
+def _renamed(doc, to):
+    """doc with the names in its places as `to` ({name: name}) has them. One that isn't in it, or is empty there, goes,
+    and the place's numbers stay."""
+    def renamed(ch):
+        if ch.place is None or not ch.place.name or to.get(ch.place.name) == ch.place.name:
+            return ch
+        return dataclasses.replace(ch, place=places.named_as(ch.place, to.get(ch.place.name)))
+    return dataclasses.replace(doc, chunks=[renamed(ch) for ch in doc.chunks])
+
+
 def _withheld(doc):
     return dataclasses.replace(
-        doc, title="%s %s" % (_label(doc.source), _short(doc)),
+        _renamed(doc, {}), title="%s %s" % (_label(doc.source), _short(doc)),
         extra={k: v for k, v in doc.extra.items() if not isinstance(v, str)}, links=[], files=[])
 
 
@@ -2553,24 +2630,31 @@ def _apply_meta(doc, redacted, digits=()):
     is redacted in them too. A card number in the path (also the document's id) refuses it."""
     if redacted is None:
         return None, False                               # can't tell where the secret was: it may be the path
-    if doc.path and (_card_hits(doc.path, None) or _known_cards(doc.path, digits)[1]):
+    if doc.path and (_card_hits(_path(doc), None) or _known_cards(_path(doc), digits)[1]):
         return None, False                               # a card number in the path: refuse it, as any finding there
     lines = _meta_lines(doc)
     new = redacted.split("\n")
     if new and new[-1] == "":
         new.pop()
+    own = [line for line in lines if line[0] != "place"]
+    if len(new) != len(lines) and new[:len(own)] == [text for _, _, text in own]:
+        doc, lines, new = _renamed(doc, {}), own, new[:len(own)]     # a span crossed the places' names alone
     if len(new) != len(lines):                           # a span crossed lines
         if not new or new[0] != lines[0][2]:
             return None, False
         return _withheld(doc), True
     title, extra = doc.title, dict(doc.extra)
     links, files = list(doc.links), list(doc.files)
+    names = {key: key for kind, key, _ in lines if kind == "place"}
     for (kind, key, orig), got in zip(lines, new):
         if got == orig:
             continue
         tag = orig.split(": ", 1)[0] + ": "
         if kind == "path":
             return None, False                           # the path is also the id: refuse the document
+        if kind == "place":
+            names[key] = _unesc(got[len(tag):]) if got.startswith(tag) else None
+            continue
         if not got.startswith(tag):                      # the label itself was redacted: a span we can't place
             return _withheld(doc), True
         value = _unesc(got[len(tag):])
@@ -2594,6 +2678,8 @@ def _apply_meta(doc, redacted, digits=()):
         path, n = _meta_cards(f.path, digits)
         if n:
             files[j] = dataclasses.replace(f, path=path)
+    if names:
+        doc = _renamed(doc, {k: _meta_cards(v or "", digits)[0] for k, v in names.items()})
     return dataclasses.replace(doc, title=title, extra=extra, links=links, files=files), False
 
 
@@ -2729,10 +2815,10 @@ def _heading_known(doc, di, found, heads):
 
 def _meta_known(doc, known, keep=()):
     """(doc, n, rule ids): a document's finding texts (_known_texts, none of a NEAR_RULES rule) redacted in its extra
-    strings, links and session-file paths, except inside a copy of `keep` (its path and title as the reader gave
-    them; _redact_known). The title is left as it is: a finding's text in it, as in the path, may be ordinary words
-    there (an app password's shape is four short words or one long one), and the meta scan has read it with the
-    rules that apply to it alone."""
+    strings, links, session-file paths and the names in its places, except inside a copy of `keep` (its path and
+    title as the reader gave them; _redact_known). The title is left as it is: a finding's text in it, as in the path, may
+    be ordinary words there (an app password's shape is four short words or one long one), and the meta scan has read
+    it with the rules that apply to it alone."""
     if known is None:
         return doc, 0, []
     n, rules = 0, []
@@ -2757,9 +2843,13 @@ def _meta_known(doc, known, keep=()):
         if k:
             files[j] = dataclasses.replace(f, path=path)
             n += k
+    names = {}
+    for name in dict.fromkeys(places.names(ch.place for ch in doc.chunks)):
+        names[name], k = red(name)
+        n += k
     if not n:
         return doc, 0, []
-    return dataclasses.replace(doc, extra=extra, links=links, files=files), n, rules
+    return dataclasses.replace(_renamed(doc, names), extra=extra, links=links, files=files), n, rules
 
 
 def redact_docs(docs, staging_dir):
@@ -2782,14 +2872,15 @@ def redact_docs(docs, staging_dir):
     characters of its card word is redacted in every chunk holding a part of it (_cards_after). The card rule runs
     once more over each kept chunk's redacted text alone, the words inside its marks not read (_cards_in_stored),
     which finds nothing after those. The numbers the card rule
-    found in a document's chunks are redacted in its title, extra strings, links and session-file paths as well, and
-    the rule reads each of those alone; one in its path refuses it (_apply_meta). The text of every other finding the
-    scan kept in a document's chunks, or in the windows of its sections read joined (a heading in no chunk included),
+    found in a document's chunks are redacted in its title, extra strings, links, session-file paths and each kept
+    chunk's first line (its header) as well, and the rule reads each of the first four alone; one in its path refuses it
+    (_apply_meta). The text of every other finding the scan kept in a document's chunks, or in the windows of its sections read joined (a heading in no chunk included),
     of FOUND_TEXT_MIN characters or more, is redacted where it stands in its extra strings, links, session-file paths
     and each kept chunk's first line (its header) too, except inside a copy of its path or title there (_meta_known,
     _redact_known); a NEAR_RULES finding's, which has the shape of ordinary words, only in the header lines of the
     chunks under a heading it was found in (_heading_known). Such a text never changes the title or refuses the
-    document. Every Doc returned has empty gaps."""
+    document. The names in the chunks' places go the same way as its extra strings, and a name its own chunk's text no
+    longer says goes from all its chunks (places.still_named). Every Doc returned has empty gaps."""
     unsliceable = globals().get("UNSLICEABLE")          # the slicing's rule id; None on a tree that doesn't slice
     stats = collections.Counter()
     specs = [_spec(d.source) for d in docs]
@@ -2819,21 +2910,21 @@ def redact_docs(docs, staging_dir):
         if nd is None and unsliceable and unsliceable in mrules \
                 and res.get("p%d" % di, (None, 1, []))[1:] == (0, []):
             nd, withheld = _withheld(d), True            # the path is clean: keep the document, its meta withheld
-        if nd is not None and d.path and (_card_hits(d.path, None) or _known_cards(d.path, digits[di])[1]):
+        if nd is not None and d.path and (_card_hits(_path(d), None) or _known_cards(_path(d), digits[di])[1]):
             nd = None                                    # a card number in its path, also its id
         if nd is None:
             stats["refused_secret_path"] += 1
             continue
         if withheld:
             stats["meta_withheld"] += 1
-        keep = tuple(x for x in (d.path, d.title) if x)  # a finding's text is never looked for in these
+        keep = tuple(x for x in (_path(d), d.title) if x)  # a finding's text is never looked for in these
         nd, fn, frules = _meta_known(nd, known, keep)
-        under = _heading_known(d, di, found[di], heads[di])
+        under, line = _heading_known(d, di, found[di], heads[di]), _exempt_line(exempt)
         stats["redactions"] += mn + fn
         for r in mrules + frules:
             stats["redactions." + r] += 1
         chunks = []
-        for ci, ch in enumerate(d.chunks):
+        for ci, ch in enumerate(nd.chunks):              # the text is d's still, the names in the places are done
             t, n, rules = res["c%d.%d" % (di, ci)]
             if t is None:
                 t = withheld_line(d)
@@ -2841,13 +2932,21 @@ def redact_docs(docs, staging_dir):
             else:                                        # the card rule ran in the scan, after it too (_cards_after);
                 t, nc = _cards_in_stored(t, exempt)      # once more here, on this chunk alone, should one be left
                 head = t.find("\n") + 1 or len(t)        # its header: a heading or path a finding text may be in
-                h, nk, kr = _redact_known(t[:head], under.get(_header_line(ch.text), known) if under else known, keep)
+                h, nh = t[:head], 0                      # and a card number the chunks around it show to be one
+                if not (line and line.match(h)):
+                    h, nh = _known_cards(h, digits[di])
+                nc += nh
+                h, nk, kr = _redact_known(h, under.get(_header_line(ch.text), known) if under else known, keep)
                 t = h + t[head:]
                 n += nc + nk
                 rules = rules + [CARD_RULE] * nc + kr
             stats["redactions"] += n
             for r in rules:
                 stats["redactions." + r] += 1
-            chunks.append(dataclasses.replace(ch, text=t, redactions=n))
+            place = places.still_named(ch.place, ch.text, t)
+            chunks.append(dataclasses.replace(ch, text=t, redactions=n, place=place))
+        gone = places.dropped([ch.place for ch in nd.chunks], [ch.place for ch in chunks])
+        if gone:
+            chunks = [dataclasses.replace(ch, place=places.without(ch.place, gone)) for ch in chunks]
         kept.append(dataclasses.replace(nd, chunks=chunks, gaps=[]))   # gaps are read, never handed on
     return kept, stats

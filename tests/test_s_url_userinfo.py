@@ -35,7 +35,7 @@ is one redaction of the whole part, both rules named; on a line with percent esc
 around the URL, the password is one redaction from the :// to the @, the host and the rest of the line kept, whole and
 in a sliced item; a URL whose :// and @ are escaped too, in the same escaped stretch as a plain one, withholds its
 item; on an invented corpus every finding the scan made without the rule is still made, and an item with no finding of
-the rule comes back as it did; and in a 260 KB item staged as slices, passwords inside a slice, across a slice's start
+the rule comes back as it did; and in a big item staged as slices, passwords inside a slice, across a slice's start
 and end, across byte 125,000 and in an overlap are each redacted once. The classes that run or read gitleaks skip
 without it, as the other gitleaks tests do. The texts are invented and the passwords random: never a real secret.
 
@@ -72,8 +72,18 @@ except ImportError:                                          # 3.9
     import sre_constants as RC
     import sre_parse as RP
 
-REAL = X.GITLEAKS                          # what the package runs, resolved before any test patches it
+import _scanners as SC                     # noqa: E402
+
+REAL = SC.SCANNER.path                     # what the package runs, resolved before any test patches it
 HAVE_GITLEAKS = os.path.isabs(REAL) and os.path.isfile(REAL) and os.access(REAL, os.X_OK)
+
+
+def with_gitleaks(test):
+    """The test runs with gitleaks, whichever program the others take: it says what gitleaks' own rules find, or leave.
+    Betterleaks has rules of its own for an address with a login (test_s_login_in_address.py)."""
+    return unittest.skipUnless(SC.have(SC.GITLEAKS), "needs gitleaks")(SC.use(SC.GITLEAKS)(test))
+
+
 # Random passwords leave out l and L, so none can hold "false" or "null", which gitleaks' global allowlist lets
 # through in any rule's secret, and each starts with Q, so none starts with "true": a test's password is then always
 # reported.
@@ -223,7 +233,7 @@ def width(seq):
 
 def default_config():
     """The default config embedded in the gitleaks the package runs, as text, or None."""
-    with open(REAL, "rb") as f:
+    with open(SC.GITLEAKS.path, "rb") as f:
         data = f.read()
     i = data.find(CONFIG_HEADER)
     if i < 0:
@@ -249,7 +259,7 @@ def whole_file_findings(test, text):
     canary = "lscanary" + os.urandom(16).hex()
     try:
         X._stage(os.path.join(work, "i"), [(0, text)], canary)
-        found = X._gitleaks(work, os.path.join(work, "i"), canary)
+        found = X._run_scanner(work, os.path.join(work, "i"), canary)
     finally:
         shutil.rmtree(work)
     own, _seen = X._own_findings(text, found.get(0, []))
@@ -370,8 +380,8 @@ class TestTheRule(unittest.TestCase):
             self.assertFalse(any(rx.search(":%s@" % v) for rx in allow), v)
 
     def test_a_decoded_copy_is_dropped_only_beside_a_raw_finding_of_its_rule(self):
-        """_drop_decoded_copies, on findings by staged file as _gitleaks gives them: a decoded finding of the rule that
-        overlaps a raw one of it on the same line goes, touching it at either end column included (both are
+        """_drop_decoded_copies, on findings by staged file as _run_scanner gives them: a decoded finding of the rule
+        that overlaps a raw one of it on the same line goes, touching it at either end column included (both are
         inclusive); one that only lies on the same line, one on another line, one in a file with no raw finding of the
         rule and a decoded finding of another rule beside a raw one of its own stay, and so does every raw finding."""
         def f(rule, sl, sc, ec, decoded=False, el=None):
@@ -394,7 +404,7 @@ class TestTheRule(unittest.TestCase):
         self.assertEqual(got[1], [f(RULE, 1, 1, 50, True)])
         self.assertEqual(got[2], [f("github-pat", 1, 10, 50), f("github-pat", 1, 1, 70, True), f(RULE, 1, 60, 80)])
         self.assertEqual(got[3], [f(X.CANARY_RULE, 3, 2, 41)])
-        self.assertEqual(X.DECODED_COPY_RULES, (RULE,))
+        self.assertEqual(X.DECODED_COPY_RULES, (RULE, "ls-url-user-token"))
 
     def test_it_renders_with_its_allowlist_after_its_keywords(self):
         toml = R.render_toml()
@@ -408,7 +418,7 @@ class TestTheRule(unittest.TestCase):
 # ------------------------------------------------------------------ the rule and gitleaks' own
 
 
-@unittest.skipUnless(HAVE_GITLEAKS, "the secret scan needs gitleaks")
+@unittest.skipUnless(SC.have(SC.GITLEAKS), "needs gitleaks")
 class TestTheRuleFromThePinnedConfig(Staging, unittest.TestCase):
     def setUp(self):
         super(TestTheRuleFromThePinnedConfig, self).setUp()
@@ -476,6 +486,7 @@ class TestUrlPasswords(Staging, unittest.TestCase):
                 self.assert_redacted_once(out[key], text, pws[key])
         self.assert_nothing_staged()
 
+    @with_gitleaks
     def test_without_the_rule_they_are_stored_as_they_are(self):
         """The gap the rule closes: with gitleaks' defaults and the other own rules, every shape comes back as it
         went in."""
@@ -501,6 +512,7 @@ class TestUrlPasswords(Staging, unittest.TestCase):
                 self.assert_redacted_once(out[key], text, pws[key])
         self.assert_nothing_staged()
 
+    @with_gitleaks
     def test_a_password_the_global_allowlist_takes_alone_is_redacted(self):
         """gitleaks' global allowlist matches a rule's whole secret, its one-case forms in any case: a password of $
         and letters, %word% or @word@ in mixed case, one starting with true or ending in null. With the password alone
@@ -517,7 +529,7 @@ class TestUrlPasswords(Staging, unittest.TestCase):
         for key, text in items:
             with self.subTest(item=key):
                 self.assert_redacted_once(out[key], text, pws[key])
-        tail = "]{1,990}@(?:sha256:[0-9a-f]{9})?)"
+        tail = "]{1,990}@(?:sha(?:256|512):[0-9a-f]{9})?)"
         self.assertEqual(own_rule()["regex"].count("(:[") + own_rule()["regex"].count(tail), 2)
         bare = dict(own_rule(), regex=own_rule()["regex"].replace("(:[", ":([").replace(tail, "]{1,990})@"),
                     allowlist=[rx[:1] + rx[2:-2] + rx[-1:] for rx in own_rule()["allowlist"] if rx.endswith("@$")])
@@ -527,6 +539,7 @@ class TestUrlPasswords(Staging, unittest.TestCase):
             self.assertEqual(alone[key], (text, 0, []), key)
         self.assert_nothing_staged()
 
+    @with_gitleaks
     def test_placeholders_and_urls_with_no_password_are_stored_as_they_are(self):
         items = [("p%d" % i, t) for i, t in enumerate(PLACEHOLDER_URLS)] + [("k%d" % i, t) for i, t in enumerate(KEPT)]
         out = X.scan_and_redact(items, self.staging)
@@ -582,6 +595,20 @@ class TestUrlPasswords(Staging, unittest.TestCase):
                 self.assertEqual(out[key][1:], (1, ["sidekiq-sensitive-url"]))
         self.assert_nothing_staged()
 
+    @unittest.skipUnless(SC.have(SC.BETTERLEAKS), "needs Betterleaks")
+    def test_a_service_url_betterleaks_reports_whole_is_counted_once(self):
+        """generic-credential-uri reports a service's address from its scheme to past its host. An escaped character
+        in the password leaves both rules' findings in the report: the one of the login stays (redact._to_login)."""
+        for escaped in ("%3f", "%23"):
+            text = "see %s://rose:%s%s%s@10.0.0.2 now\n" % ("smtp", rnd(6), escaped, rnd(6))
+            with self.subTest(escaped=escaped), SC.use(SC.BETTERLEAKS):
+                both = whole_file_findings(self, text)
+                self.assertEqual({r for _s, _e, r in both}, {RULE, "generic-credential-uri"})
+                out = X.scan_and_redact([("a", text)], self.staging)["a"]
+                self.assert_redacted_once(out, text, text[text.index("rose:") + 5:text.index("@")])
+        self.assert_nothing_staged()
+
+    @with_gitleaks
     def test_a_token_a_default_rule_reports_inside_the_part_is_one_redaction(self):
         """A GitHub token as the password, or as the user with a password that isn't a placeholder: github-pat
         reports the token as it does without the rule, and the rule the whole part around it; one redaction of the
@@ -601,7 +628,8 @@ class TestUrlPasswords(Staging, unittest.TestCase):
                 self.assertEqual(red.count("[redacted: "), 1)
                 self.assertTrue(red.startswith("git clone https[redacted: "), red)
                 self.assertTrue(red.endswith("]github.com/org/repo.git\n"), red)
-                self.assertEqual(alone[key][1:], (1, ["github-pat"]))
+                self.assertEqual((alone[key][1], sorted(alone[key][2])),
+                                 (1, ["github-pat"] + ["ls-url-user-token"] * (key == "as-user")))
                 self.assertNotIn(toks[key], alone[key][0])
         self.assert_nothing_staged()
 
@@ -656,6 +684,7 @@ class TestUrlPasswords(Staging, unittest.TestCase):
         self.assertEqual(out["alone"], ("next=https" + MARK + "app done\n", 1, [RULE]))
         self.assert_nothing_staged()
 
+    @with_gitleaks
     def test_every_finding_without_the_rule_is_still_made(self):
         """On 400 invented items mixing URLs (passwords real, placeholder or none), tokens of gitleaks' own
         formats, curl commands with -u values and plain words: every rule id the scan reports without the rule it
@@ -715,17 +744,19 @@ class TestUrlPasswords(Staging, unittest.TestCase):
         self.assertGreater(fired, 100)
         self.assert_nothing_staged()
 
+    @with_gitleaks
     def test_in_a_sliced_item_each_password_is_redacted_once(self):
-        """A 260 KB item of word lines staged as three slices, with a URL password inside the first slice, across
+        """A 240 KB item of word lines staged as three slices, with a URL password inside the first slice, across
         the second slice's start (a long line with no blank, so that slice starts inside the URL's user:password@
         part, which only the first slice holds whole), in the first two slices' overlap, across the first slice's
         end, across byte 125,000 (where gitleaks would cut the item staged whole), across the second slice's end and
         inside the last slice, one of each of the eight shapes: each comes back redacted, counted once; without the
         rule every password survives."""
-        base = word_lines(260000)
-        self.assertEqual(max(X.SLICE_OVERLAP_MIN, 2 * X._window_bound(base) + 2), X.SLICE_OVERLAP_MIN)
+        base = word_lines(240000)
+        overlap = 6 * X.LONGEST_BOUNDED_MATCH + 2
+        self.assertEqual(max(X.SLICE_OVERLAP_MIN, 2 * X._window_bound(base) + 2), overlap)
         e0 = X.SLICE_BYTES                                      # the first slice's end (ASCII: bytes are characters)
-        a1 = e0 - X.SLICE_OVERLAP_MIN                           # where the second slice starts, cut in a long line
+        a1 = e0 - overlap                           # where the second slice starts, cut in a long line
         e1 = a1 + X.SLICE_BYTES
         shapes = iter(SHAPES)
         pws, places = [], []
@@ -752,13 +783,13 @@ class TestUrlPasswords(Staging, unittest.TestCase):
         t = plant(t, e0 - 10)
         t = plant(t, 125000 - 10)
         t = plant(t, e1 - 10)
-        t = plant(t, 240000)
-        t = plant(t, 250000)
-        self.assertEqual(len(t), 260000)
+        t = plant(t, 230000)
+        t = plant(t, 235000)
+        self.assertEqual(len(t), 240000)
         plan = X._slice_plan(t)
         self.assertIsInstance(plan, list)
-        self.assertEqual([(a, e) for a, e, _s, _p in plan], [(0, e0), (a1, e1), (plan[2][0], 260000)])
-        self.assertTrue(e1 - X.SLICE_OVERLAP_MIN - X.SLICE_CUT_SEARCH <= plan[2][0] < 240000)
+        self.assertEqual([(a, e) for a, e, _s, _p in plan], [(0, e0), (a1, e1), (plan[2][0], 240000)])
+        self.assertTrue(e1 - overlap - X.SLICE_CUT_SEARCH <= plan[2][0] < 230000)
         for p, at in zip(pws, places):
             self.assertEqual(t[at:at + 3], "://")
             self.assertEqual(t[t.index(p, at) + len(p)], "@")

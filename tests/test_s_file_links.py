@@ -1,11 +1,13 @@
-"""test_s_file_links.py: where a file is in words, and the link that opens it on an iPhone or iPad (hayfind.file_links),
-and the index job's look at which folders are in iCloud Drive (hayfind.syncs).
+"""test_s_file_links.py: where a file is in words, and the links that open it on this Mac and on an iPhone or iPad
+(hayfind.file_links), and the index job's look at which folders are in iCloud Drive (hayfind.syncs).
 
 - A link is whole and percent-encoded or it isn't given; the folder's link stays when only the file's is too long.
 - A folder's name can't fake a line, a `›` or iCloud Drive.
 - Each of the two signs is enough alone; another service's attribute and a person's own link are none.
 - Whole runs store the fact: one folder's run and one that can't look change nothing, a moved folder loses its link.
 - Every result and `show` have the fields, for the owner only, and an MCP process that stays open follows the server.
+- A link for this Mac names the file it was made for whatever the file is called, and never a host; none for
+  what runs, for a file that is gone, only in iCloud or left out since, or for anything but a file.
 - What `hayfind mcp` and the command line write: a plug-in's answer first, each link with where it opens.
 
 The attribute can't be written by hand, so a stand-in answers for it here; one check reads a plain attribute through the
@@ -28,7 +30,7 @@ import unicodedata
 import unittest
 from pathlib import Path
 from unittest import mock
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 
 from _harness import require_temp_home          # noqa: E402
 
@@ -49,6 +51,7 @@ from hayfind import schema                      # noqa: E402
 from hayfind import server                      # noqa: E402
 from hayfind import syncs                       # noqa: E402
 from hayfind.hooks import OpenLink              # noqa: E402
+from hayfind.readers import names               # noqa: E402
 
 HOME = "/Users/example"
 IOS = "shareddocuments:///private/var/mobile/Library/Mobile%20Documents/com~apple~CloudDocs"
@@ -56,9 +59,12 @@ CLOUD = HOME + "/" + FL.CLOUD
 ICLOUD = "com.apple.CloudDocs.iCloudDriveFileProvider/0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
 OTHER = "com.example.drive.fileprovider/one"
 JOB = "job-20261201-090000"
-OPENS = "opens in the Files app on an iPhone or iPad"
+ON_IOS = "link (opens in the Files app on an iPhone or iPad; pass it on exactly as it stands): [a.pdf](%s)"
+ON_MAC = "link (opens on this Mac; pass it on exactly as it stands): [a.pdf](%s)"
+OPENS, HERE = "on iPhone or iPad", "on this Mac"
 GOOD = {"full_path": HOME + "/Documents/Taxes/a.pdf", "where": "iCloud Drive › Documents › Taxes",
-        "link": IOS + "/Documents/Taxes/a.pdf", "folder_link": IOS + "/Documents/Taxes"}
+        "link": IOS + "/Documents/Taxes/a.pdf", "folder_link": IOS + "/Documents/Taxes",
+        "mac_link": "file://" + HOME + "/Documents/Taxes/a.pdf"}
 
 
 class Words(unittest.TestCase):
@@ -77,7 +83,8 @@ class Words(unittest.TestCase):
         self.assertEqual(self.of(CLOUD + "/a.pdf"),
                          {"where": "iCloud Drive", "link": IOS + "/a.pdf", "folder_link": IOS})
         self.assertEqual(self.of(CLOUD), {"where": "iCloud Drive", "link": IOS, "folder_link": None})
-        self.assertEqual(self.of(HOME + "/Documents/Taxes/a.pdf"), {k: GOOD[k] for k in GOOD if k != "full_path"})
+        self.assertEqual(self.of(HOME + "/Documents/Taxes/a.pdf"),
+                         {k: GOOD[k] for k in ("where", "link", "folder_link")})
         self.assertEqual(self.of(HOME + "/Documents/Taxes")["link"], IOS + "/Documents/Taxes")
 
     def test_a_file_that_is_only_on_this_mac(self):
@@ -141,18 +148,64 @@ class Words(unittest.TestCase):
             self.assertEqual(set(self.of(path).values()), {None}, path)
         self.assertIsNone(self.of(CLOUD + "/a\ud800.md")["link"])
 
-    def test_the_link_on_the_mac_is_built_and_off(self):
-        self.assertIs(FL.MAC_LINK, False)
-        path = HOME + "/Work/a b.md"
-        self.assertIsNone(self.of(path, {})["link"])
-        self.assertIsNone(FL.opens("file:///Users/example/a.md"))
-        with mock.patch.object(FL, "MAC_LINK", True):
-            got = self.of(path, {})
-            self.assertEqual((got["link"], got["folder_link"]),
-                             ("file:///Users/example/Work/a%20b.md", "file:///Users/example/Work"))
-            self.assertEqual(FL.lines(got)[1], "link (opens on this Mac only; pass it on exactly as it stands): "
-                             "[a b.md](file:///Users/example/Work/a%20b.md)")
-            self.assertTrue(self.of(CLOUD + "/a.md")["link"].startswith("shareddocuments:"))
+    def test_no_link_of_this_macs_for_what_runs_or_is_unknown(self):
+        for name in ("a.pdf", "a.PDF", "a.md", "a.mov", "a.jpg", "a.xlsx", "a.pptm", "a.webarchive", "a.tar.gz"):
+            self.assertEqual(FL.on_mac(HOME + "/" + name), "file://%s/%s" % (HOME, name))
+        for name in ("a.command", "a.tool", "a.sh", "a.app", "a.pkg", "a.terminal", "a.scpt", "a.workflow", "a.inetloc",
+                     "a.fileloc", "a.webloc", "a.url", "a.jar", "a.py", "a.pdf.command", "a.pdf ", "a", ".pdf", "a.",
+                     "a.zzz"):
+            self.assertIsNone(FL.on_mac(HOME + "/" + name), name)
+
+    def test_an_entry_of_the_list_of_names(self):
+        n = names.Name(1, "a.key", "Docs/a.key", "Docs", "file", "presentation", 1, None, False)
+        self.assertEqual(FL.named_on_mac(n, "/x/Docs/a.key"), "file:///x/Docs/a.key")
+        for no in (n._replace(kind="package"), n._replace(evicted=True), n._replace(path=None)):
+            self.assertIsNone(FL.named_on_mac(no, "/x/Docs/a.key"), no)
+
+    def test_either_form_of_a_name_gives_one_link(self):
+        self.assertEqual(FL.on_mac("/x/Cafe\u0301.md"), "file:///x/Caf%C3%A9.md")
+        self.assertEqual(FL.on_mac("/x/Caf\u00e9.md"), "file:///x/Caf%C3%A9.md")
+
+    def test_a_link_of_this_macs_names_no_host_and_one_whole_path(self):
+        for path in (None, 7, "", "a/b.md", "//evil.example/a.md", "/a/../b.md", "/a/./b.md", "/a//b.md", "/a.md/",
+                     "/a\0.md", "/a\n.md", "/a\x1b[31m.md", "/a\x7f.md", "/a\u0085.md", "/a\ud800.md",
+                     "/" + "a" * FL.URL_MOST + ".md"):
+            self.assertIsNone(FL.on_mac(path), path)
+        for bad in ("file://evil.example/a.md", "file://localhost/a.md", "file:/a.md", "FILE:///a.md", "file:////a.md",
+                    "file:///a/../b.md", "file:///a%2F..%2Fb.md", "file:///a b.md", "file:///%61.md", "file:///a.md?x",
+                    "file:///a.md#x", "file:///a.md)", "file:///a%0A.md", "file:///", "file://"):
+            self.assertIsNone(FL.checked({"mac_link": bad})["mac_link"], bad)
+
+
+class OnTheDisk(unittest.TestCase):
+    """A link for this Mac and the file it was made for, under names somebody could have made up to break it."""
+    NAMES = ("a b.md", "x (1) [2] {3}.md", "[a](https:evil.example) b.md", "a](file:x) [b.md",
+             "it's \"q\" <b>.md",
+             "50% #1?.md", "%2e%2e%2fb.md", "%0A.md", "a\\b.md", "a:b.md",
+             "@evil.example.md", "file:x.md", "~.md", "-n.md",
+             "`a`$(b)&;|.md", "*_a_*.md", " a.md", "a\u2028b.md", "a\u202edm.md", "\U0001f468\u200d\U0001f469.md",
+             chr(0x3042) + ".md", "Caf\u00e9.md", "Cafe\u0301s.md")
+
+    def test_every_name_leads_to_its_own_file(self):
+        top = os.path.realpath(tempfile.mkdtemp(prefix="hf-fl-", dir="/private/tmp"))
+        self.addCleanup(shutil.rmtree, top, True)
+        paths = [os.path.join(top, n) for n in self.NAMES]
+        for p in paths:
+            Path(p).write_text(p, encoding="utf-8")
+        self.assertEqual(len(os.listdir(top)), len(paths))
+        for p in paths:
+            with self.subTest(name=os.path.basename(p)):
+                url = FL.on_mac(C.nfc(p))
+                self.assertRegex(url, r"\Afile:///[A-Za-z0-9/%._~-]+\Z")
+                parts = urlsplit(url)
+                self.assertEqual((parts.scheme, parts.netloc, parts.query, parts.fragment), ("file", "", "", ""))
+                self.assertEqual(Path(unquote(parts.path)).read_text(encoding="utf-8"), p)
+                self.assertEqual(FL.opens(url), HERE)
+                line = FL.lines({"mac_link": url}, device="mac")[0]
+                self.assertEqual(len(line.splitlines()), 1)
+                shown = r"[^\[\]`<>\\]*(\\u[0-9a-f]{4}[^\[\]`<>\\]*)*"               # no bracket, no code, no tag
+                self.assertRegex(line, r"\A[^\[\]]*\[" + shown + r"\]\(file:///[^()\s]+\)\Z")
+                self.assertTrue(FL.lines({"mac_link": url}, pass_on=False)[0].isascii())
 
 
 class Lines(unittest.TestCase):
@@ -160,21 +213,44 @@ class Lines(unittest.TestCase):
 
     def test_the_lines(self):
         self.assertEqual(FL.lines(GOOD), [
-            "where: iCloud Drive › Documents › Taxes",
-            "link (%s; pass it on exactly as it stands): [a.pdf](%s)" % (OPENS, GOOD["link"]),
-            "link to its folder (the same): [Taxes](%s)" % GOOD["folder_link"]])
+            "where: iCloud Drive › Documents › Taxes", ON_MAC % GOOD["mac_link"], ON_IOS % GOOD["link"],
+            "link to its folder %s: [Taxes](%s)" % (OPENS, GOOD["folder_link"])])
         self.assertEqual(FL.lines(dict(GOOD, link=None))[1:], [
-            "link to its folder (%s): [Taxes](%s)   the file is called a.pdf" % (OPENS, GOOD["folder_link"])])
-        self.assertEqual(FL.lines(GOOD, folder=False), FL.lines(GOOD)[:2])
+            "link: none for iPhone or iPad", ON_MAC % GOOD["mac_link"],
+            "link to its folder %s: [Taxes](%s)   the file is called a.pdf" % (OPENS, GOOD["folder_link"])])
+        self.assertEqual(FL.lines(GOOD, folder=False), FL.lines(GOOD)[:3])
         self.assertEqual(FL.lines(dict(GOOD, link=None), folder=False), FL.lines(dict(GOOD, link=None)))
         self.assertEqual(FL.lines(GOOD, pass_on=False)[1:], [       # the command line: the bare address
-            "link (%s): %s" % (OPENS, GOOD["link"]), "link to its folder (the same): " + GOOD["folder_link"]])
-        self.assertTrue(FL.lines(dict(GOOD, link=None, called="b.pdf"))[1].endswith("   the file is called b.pdf"))
+            "link %s: %s" % (HERE, GOOD["mac_link"]), "link %s: %s" % (OPENS, GOOD["link"]),
+            "link to its folder %s: %s" % (OPENS, GOOD["folder_link"])])
+        self.assertTrue(FL.lines(dict(GOOD, link=None, called="b.pdf"))[-1].endswith("   the file is called b.pdf"))
         for bad in ({"full_path": "/h/a\nlink (x): y.md"}, {"called": "a\nlink (x): y.md"}):
-            got = FL.lines(dict(GOOD, link=None, **bad))[1]
+            got = FL.lines(dict(GOOD, link=None, **bad))[-1]
             self.assertTrue(got.endswith("called a\\u000alink (x): y.md"), got)
         long = FL.lines(dict(GOOD, where="a" * 9000))[0]
         self.assertEqual((len(long), long[-1]), (len("where: ") + FL.WHERE_MOST, "…"))
+
+    def test_a_model_gets_the_link_for_the_device_it_asked_for(self):
+        ios, mac = ON_IOS % GOOD["link"], ON_MAC % GOOD["mac_link"]
+        none, here = "link: none for iPhone or iPad", dict(GOOD, where="Home folder › Taxes", link=None, folder_link=None)
+        why = none + ", because this file isn't in iCloud Drive"
+        for device, both, no_ios, no_mac in (
+                ("iphone", [ios], [why], [ios]),
+                ("mac", [mac], [mac], ["link: none for this Mac", ios]),
+                ("both", [mac, ios], [why, mac], ["link: none for this Mac", ios])):
+            self.assertEqual(FL.link_lines(FL.checked(GOOD), device=device), both)
+            self.assertEqual(FL.link_lines(FL.checked(here), "  ", device=device), ["  " + x for x in no_ios])
+            self.assertEqual(FL.link_lines(FL.checked(dict(GOOD, mac_link=None)), device=device), no_mac)
+            self.assertEqual(FL.link_lines(FL.NOTHING, device=device), [])
+            folder = [x for x in FL.lines(GOOD, device=device) if x.startswith("link to its folder")]
+            self.assertEqual(len(folder), device != "mac")                   # it opens on an iPhone or iPad alone
+        only = FL.lines(dict(GOOD, link=None, mac_link=None), device="mac")
+        self.assertTrue(only[-1].startswith("link to its folder on iPhone or iPad: "), only)
+        for where in (None, "iCloud Drive", "iCloud Drive › a"):             # no reason that may be wrong
+            self.assertEqual(FL.link_lines(FL.checked(dict(here, where=where)))[0], none)
+        self.assertEqual(FL.link_lines(FL.checked(dict(here, where="iCloud Drives › a")))[0], why)
+        self.assertEqual(FL.link_lines(FL.checked(GOOD), pass_on=False, device="iphone"),
+                         ["link %s: %s" % (HERE, GOOD["mac_link"]), "link %s: %s" % (OPENS, GOOD["link"])])
 
     def test_a_link_for_a_model_is_whole_whatever_the_file_is_called(self):
         for name, shown in (("a b.md", "a b.md"), ("a [1](https://evil.example) b.md", "a (1)(https://evil.example) b.md"),
@@ -205,7 +281,10 @@ class Lines(unittest.TestCase):
         self.assertEqual(FL.lines({"path": "a.md"}), [])
         for bad in ("https://example.com/a", "file:///Users/example/a", IOS + "/a b", IOS + "/a)", IOS + "/a\nb",
                     "shareddocuments:///private/var/other", IOS + "/" + "a" * 2048, IOS + "x", 7, ["x"]):
-            self.assertIsNone(FL.checked({"link": bad, "folder_link": bad})["link"], bad)
+            got = FL.checked({"link": bad, "folder_link": bad})
+            self.assertEqual((got["link"], got["folder_link"]), (None, None), bad)
+        got = FL.checked({"link": GOOD["mac_link"], "folder_link": GOOD["mac_link"], "mac_link": GOOD["link"]})
+        self.assertEqual(got, FL.NOTHING)                                    # each kind in its own field alone
         self.assertEqual(FL.lines({"where": "a\nb"}), ["where: a\\u000ab"])
 
 
@@ -445,19 +524,23 @@ class Runs(unittest.TestCase):
         a = got["file:Taxes/a.md"]
         self.assertEqual({k: a[k] for k in FL.FIELDS},
                          {"full_path": str(self.docs / "Taxes/a.md"), "where": "iCloud Drive › Documents › Taxes",
-                          "link": IOS + "/Documents/Taxes/a.md", "folder_link": IOS + "/Documents/Taxes"})
+                          "link": IOS + "/Documents/Taxes/a.md", "folder_link": IOS + "/Documents/Taxes",
+                          "mac_link": "file://%s/Taxes/a.md" % self.docs})
         b = got["file:%s/b.md" % self.work]
         self.assertEqual({k: b[k] for k in FL.FIELDS},
-                         {"full_path": str(self.work / "b.md"), "where": "Work", "link": None, "folder_link": None})
+                         {"full_path": str(self.work / "b.md"), "where": "Work", "link": None, "folder_link": None,
+                          "mac_link": "file://%s/b.md" % self.work})
         rc, out, err = self.w.run(CLI, "show", "file:Taxes/a.md", "--json")
         self.assertEqual(rc, 0, err)
         d = json.loads(out)
         self.assertEqual({k: d[k] for k in FL.FIELDS}, {k: a[k] for k in FL.FIELDS})
         rc, out, err = self.w.run(CLI, "show", "file:Taxes/a.md")
-        self.assertIn("\nwhere: iCloud Drive › Documents › Taxes\nlink (%s): %s\n" % (OPENS, a["link"]), out)
+        self.assertIn("\nwhere: iCloud Drive › Documents › Taxes\nlink %s: %s\nlink %s: %s\n" % (
+            HERE, a["mac_link"], OPENS, a["link"]), out)
         rc, out, err = self.w.run(CLI, "search", "compost", "--exact")
         self.assertIn("   where: iCloud Drive › Documents › Taxes\n", out)
         self.assertNotIn("shareddocuments:", out)
+        self.assertNotIn("file://", out)
 
     def test_one_folders_run_and_a_run_by_hand_reset_nothing(self):
         self.rows(self.docs, self.work)
@@ -557,8 +640,47 @@ class Runs(unittest.TestCase):
         self.write("Documents/Taxes/own.md")
         self.rows(self.docs)
         self.collect()
-        links = {r["link"] for r in self.found().values()}
-        self.assertEqual(links, {IOS + "/Documents/Taxes/a.md", IOS + "/Documents/Taxes/own.md"})
+        got = self.found().values()
+        self.assertEqual({r["link"] for r in got}, {IOS + "/Documents/Taxes/a.md", IOS + "/Documents/Taxes/own.md"})
+        self.assertEqual({r["mac_link"] for r in got}, {"file://%s/Taxes/%s.md" % (self.docs, x) for x in ("a", "own")})
+
+    def test_a_file_left_out_since_has_no_link_on_this_mac(self):
+        """Its document stands in the index until the clean-up has run."""
+        self.write("Work/Private/p.md")
+        self.rows(self.docs, self.work)
+        self.collect()
+        doc = "file:%s/Private/p.md" % self.work
+        self.assertEqual(self.found()[doc]["mac_link"], "file://%s/Private/p.md" % self.work)
+        rows = [{"path": str(self.docs), "index": True}, {"path": str(self.work), "index": True},
+                {"path": str(self.work / "Private"), "index": False}]
+        self.w.profile({"contract_version": 2, "locations": rows, "id_roots": [str(self.docs)]})
+        got = self.found()
+        self.assertIn(doc, got)
+        self.assertEqual([r["mac_link"] for r in got.values()], [None] * len(got))     # until the next collect has
+        self.collect()                                                                 # looked at that folder
+        got = self.found()
+        self.assertNotIn(doc, got)
+        self.assertIsNotNone(got["file:%s/b.md" % self.work]["mac_link"])
+
+    def test_a_link_into_a_file_that_runs_has_none_on_this_mac(self):
+        db = sqlite3.connect(":memory:")
+        for name in ("synced", "link_targets"):
+            db.execute(schema.EXTRA[name])
+        asked = []
+        with mock.patch.object(FL, "_may_open", side_effect=lambda _db, *p: asked.append(p) or True):
+            for to, want in (("/x/run.command", None), ("/x/b.md", "file:///x/b.md")):
+                db.execute("INSERT OR REPLACE INTO link_targets VALUES ('file:a', ?)", (to,))
+                self.assertEqual(FL.fields(db, "file:a", "file", "/x/a.md", "live")["mac_link"], want)
+        self.assertEqual(asked, [("/x/a.md", "/x/b.md")])            # both ends are asked about
+
+    def test_the_rules_say_yes_to_every_path_or_there_is_no_link(self):
+        for told, want in (([True, True], True), ([True, False], False), ([False, True], False)):
+            answers = iter(told)
+            with mock.patch.object(FL, "rules"), \
+                    mock.patch.object(FL, "reads", side_effect=lambda *_a: next(answers)):
+                self.assertIs(FL._may_open(None, "/x/a.md", "/x/b.md"), want)
+        with mock.patch.object(FL, "rules", side_effect=ImportError):
+            self.assertIs(FL._may_open(None, "/x/a.md"), False)
 
     def keep_out(self, folder):
         subprocess.run(["/usr/bin/xattr", "-w", syncs.IGNORE, "1", str(folder)], check=True, timeout=30)
@@ -620,6 +742,43 @@ class Runs(unittest.TestCase):
         self.collect(_HAYFIND_JOB_RUN=None)
         self.assertEqual(self.facts(), {str(self.docs): None})     # the link is there, and only the job may look
 
+    def damage(self, *tables):
+        """Fills the pages of these tables and of their indexes in the index's file with bytes that are none."""
+        self.w.stop_server()
+        path = str(self.w.state / "index.db")
+        db = sqlite3.connect(path)
+        db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        size = db.execute("PRAGMA page_size").fetchone()[0]
+        pages = [r[0] for t in tables for r in db.execute("SELECT rootpage FROM sqlite_master WHERE tbl_name=?", (t,))]
+        db.close()
+        with open(path, "r+b") as f:
+            for p in pages:
+                f.seek((p - 1) * size)
+                f.write(b"\xa5" * size)
+
+    def test_a_damaged_table_costs_what_depends_on_it(self):
+        self.write("Documents/Taxes/n.md")
+        with open(str(self.docs / "Taxes/n.md"), "a", encoding="utf-8") as f:
+            f.write("See a.md for the rest.\n")
+        self.rows(self.docs)
+        self.collect()
+        whole = self.found()["file:Taxes/n.md"]
+        self.assertEqual([m["path"] for m in whole["mentions"]], ["Taxes/a.md"])
+        keep = (self.w.state / "index.db").read_bytes()
+        self.damage("synced")
+        r = self.found()["file:Taxes/n.md"]
+        self.assertEqual((r["snippet"], r["mac_link"]), (whole["snippet"], whole["mac_link"]))
+        self.assertEqual((r["where"], r["link"], r["folder_link"]), (None, None, None))
+        self.assertEqual([(m["path"], m["link"]) for m in r["mentions"]], [("Taxes/a.md", None)])
+        rc, out, _err = self.w.run(CLI, "show", "file:Taxes/n.md")
+        self.assertEqual((rc, "in iCloud" in out), (0, False))                 # nor that it isn't there
+        self.damage()
+        (self.w.state / "index.db").write_bytes(keep)
+        self.damage("meta")                              # where the folders lead: what may be shown rests on it
+        r = self.found()["file:Taxes/n.md"]
+        self.assertEqual((r["snippet"], r["link"]), (whole["snippet"], whole["link"]))
+        self.assertEqual((r["mac_link"], r["mentions"]), (None, []))
+
     def test_an_index_without_the_table(self):
         self.rows(self.docs)
         self.collect()
@@ -634,10 +793,9 @@ class Runs(unittest.TestCase):
 
 class Answers(unittest.TestCase):
     def test_only_the_owner_gets_them(self):
-        r = dict(M.hit(1, M.SHED), called="b.pdf", **GOOD)
-        for op, resp, at in (("search", {"ok": True, "results": [r]}, lambda x: x["results"][0]),
-                             ("show", {"ok": True, "doc": dict(r)}, lambda x: x["doc"])):
-            theirs = at(server._for_others(op, resp))
+        for op, resp, at in (("search", M.found(M.hit(1, M.SHED, called="b.pdf", **GOOD)), lambda x: x["results"][0]),
+                             ("show", M.doc(called="b.pdf", **GOOD), lambda x: x["doc"])):
+            r, theirs = at(resp), at(server._for_others(op, resp))
             self.assertEqual(set(r) - set(theirs), set(FL.FIELDS) | {"called"})
             self.assertEqual(theirs["path"], r["path"])
             self.assertEqual(at(resp)["link"], GOOD["link"])                     # the owner's answer isn't touched
@@ -652,15 +810,20 @@ class Answers(unittest.TestCase):
         db = sqlite3.connect(":memory:")
         db.execute(schema.EXTRA["synced"])
         db.execute("INSERT INTO synced VALUES (?, 'Documents')", (HOME + "/Documents",))
-        for state, link in (("live", GOOD["link"]), ("missing", None)):
-            got = FL.fields(db, "file:x", "file", GOOD["full_path"], state)
-            self.assertEqual((got["link"], got["where"]), (link, GOOD["where"]))
+        for state, link, mac in (("live", GOOD["link"], GOOD["mac_link"]), ("missing", None, None),
+                                 ("evicted", GOOD["link"], None)):
+            with mock.patch.object(FL, "_may_open", return_value=True):
+                got = FL.fields(db, "file:x", "file", GOOD["full_path"], state)
+            self.assertEqual((got["link"], got["mac_link"], got["where"]), (link, mac, GOOD["where"]))
 
     def test_the_name_beside_a_folders_link_is_the_files_there(self):
         db = sqlite3.connect(":memory:")
         for name in ("synced", "link_targets"):
             db.execute(schema.EXTRA[name])
         db.execute("INSERT INTO synced VALUES (?, 'Documents')", (HOME + "/Documents",))
+        p = mock.patch.object(FL, "_may_open", return_value=False)
+        p.start()
+        self.addCleanup(p.stop)
         path = HOME + "/Documents/short.md"
         for target, called in ((HOME + "/Documents/T/real.nosync", "real.nosync"),
                                (HOME + "/Documents/T/real.md", None),
@@ -681,10 +844,11 @@ class Answers(unittest.TestCase):
 class Tool(unittest.TestCase):
     """The text `hayfind mcp` hands a model."""
 
-    def text(self, answer, name="search", links=None):
-        given = (links, len(links), None) if links is not None else ({}, None, None)
-        args = {"query": "lantern"} if name == "search" else {"id": M.SHED}
-        with M.fake_server(answer), mock.patch.object(L, "for_answer", return_value=given):
+    def text(self, answer, name="search", links=None, given=None):
+        hooks = (links, len(links), None) if links is not None else ({}, None, None)
+        args = dict({"search": {"query": "lantern"}, "read": {"id": M.SHED}, "link": {"path": "/x/a.pdf"}}[name],
+                    **given or {})
+        with M.fake_server(answer), mock.patch.object(L, "for_answer", return_value=hooks):
             r = M.call(M.new_server(), name, args)
         return r["result"]["content"][0]["text"]
 
@@ -701,25 +865,25 @@ class Tool(unittest.TestCase):
         place = {0: OpenLink(None, "Shelf")}
         for links in (None, place):
             self.assertNotIn("link to its folder", self.text(M.found(plain), links=links))
-            self.assertIn("link to its folder (the same): [Taxes](%s)\n" % GOOD["folder_link"],
+            self.assertIn("link to its folder %s: [Taxes](%s)\n" % (OPENS, GOOD["folder_link"]),
                           self.text(M.doc(**GOOD), "read", links))
             for r in (none, bad):
-                self.assertIn("link to its folder (%s): [Taxes](%s)   the file is called a.pdf\n" % (OPENS, GOOD["folder_link"]),
+                self.assertIn("link to its folder %s: [Taxes](%s)   the file is called a.pdf\n" % (OPENS, GOOD["folder_link"]),
                               self.text(M.found(r), links=links))
 
     def test_no_link_brings_the_sentence_and_the_place(self):
-        t = self.text(M.found(dict(M.hit(1, M.SHED), **dict(GOOD, link=None, folder_link=None))))
+        t = self.text(M.found(dict(M.hit(1, M.SHED), **dict(GOOD, link=None, folder_link=None, mac_link=None))))
         self.assertIn("where: iCloud Drive › Documents › Taxes", t)
         self.assertIn(MCP.PLAIN_PATH, t)
         self.assertNotIn("link (", t)
 
     def test_a_path_without_any_link_says_so_on_a_line_of_its_own(self):
-        bare = dict(GOOD, link=None, folder_link=None)
+        bare = dict(GOOD, link=None, folder_link=None, mac_link=None)
         self.assertIn("   where: %s\n   link: none\n" % GOOD["where"], self.text(M.found(dict(M.hit(1, M.SHED), **bare))))
         self.assertIn("where: %s\nlink: none\n" % GOOD["where"], self.text(M.doc(**bare), "read"))
-        for r in GOOD, dict(GOOD, link=None):                # a link, or the one to its folder
-            self.assertNotIn("link: none", self.text(M.found(dict(M.hit(1, M.SHED), **r))))
-            self.assertNotIn("link: none", self.text(M.doc(**r), "read"))
+        for r in GOOD, dict(bare, mac_link=GOOD["mac_link"]), dict(bare, folder_link=GOOD["folder_link"]):
+            self.assertNotIn("link: none\n", self.text(M.found(dict(M.hit(1, M.SHED), **r))))
+            self.assertNotIn("link: none\n", self.text(M.doc(**r), "read"))
         self.assertNotIn("link: none", self.text(M.found(dict(M.hit(1, "convo:abc123", source="convo"), path=None))))
 
     def test_a_plug_ins_answer_counts_and_hayfinds_fills_the_rest(self):
@@ -730,10 +894,11 @@ class Tool(unittest.TestCase):
         self.assertIn("link (opens in the app for example-open: links; pass it on exactly as it stands): "
                       "[shed.md](example-open://x/a)", first)
         self.assertNotIn("shareddocuments", first)
+        self.assertNotIn("file://", first)
         self.assertIn(GOOD["link"], second)
         t = self.text(M.found(a), links={0: OpenLink("https://example.com/a", None)})
         self.assertIn("where: " + GOOD["where"], t)
-        self.assertIn("link (opens in a browser; ", t)
+        self.assertIn("link (opens in a browser; pass it on exactly as it stands): ", t)
 
     def test_a_plug_in_that_gives_a_place_alone_leaves_hayfinds_link(self):
         t = self.text(M.found(dict(M.hit(1, M.SHED), **GOOD)), links={0: OpenLink(None, "Shelf")})
@@ -750,6 +915,72 @@ class Tool(unittest.TestCase):
             self.assertIn("path: yard/\\u202egpj.a\\u200f\\u000awhere: x\n", t)
         self.assertIn("path: 7\n", self.text(M.found(dict(r, path=7))))
 
+    def test_every_tool_gives_the_links_the_call_asks_for(self):
+        """In a result, in the files it mentions, in the names a search finds, in a read and in the link tool."""
+        m = {"path": "Taxes/b.pdf", "where": "Shelf", "link": IOS + "/b.pdf", "mac_link": "file:///x/b.pdf"}
+        n = {"name": "c.mov", "where": "Shelf", "link": IOS + "/c.mov", "mac_link": "file:///x/c.mov"}
+        r = dict(GOOD, mentions=[m])
+        found = dict(M.found(dict(M.hit(1, M.SHED), **r)), names=[n])
+        link = dict({k: GOOD[k] for k in ("link", "mac_link", "where")}, ok=True, note=None, file=None)
+        for given, device in (({}, "both"), ({"links": None}, "both"), ({"links": "iphone"}, "iphone"),
+                              ({"links": " Mac\n"}, "mac"), ({"links": "both"}, "both")):
+            for name, answer, count in (("search", found, 3), ("read", M.doc(**r), 2), ("link", link, 1)):
+                t = self.text(answer, name, given=given)
+                self.assertEqual((t.count("](shareddocuments://") - t.count("link to its folder"), t.count("](file://")),
+                                 (count * (device != "mac"), count * (device != "iphone")), (name, given, t))
+        for bad in ("ipad", "", "iphone,mac", ["mac"], 1, True):
+            for name in ("search", "read", "link"):
+                self.assertEqual(self.text(None, name, given={"links": bad}), "links must be iphone, mac or both.")
+
+    def test_every_tool_makes_the_model_name_the_device(self):
+        for t in MCP.tool_list(names=("file",)):
+            s = t["inputSchema"]
+            self.assertIn("links", s["required"])
+            self.assertEqual(s["properties"]["links"], {
+                "type": "string", "enum": ["both", "iphone", "mac"], "description":
+                "Which links to give: both, unless the user's own words name one device. Then iphone for an iPhone or "
+                "iPad, or mac for a Mac."})
+
+    def test_a_file_only_on_this_mac(self):
+        """Asked about an iPhone, a model gets a line that there's no link, and no link it could take for one."""
+        r = dict(GOOD, where="Home folder \u203a Taxes", link=None, folder_link=None)
+        why = "link: none for iPhone or iPad, because this file isn't in iCloud Drive\n"
+        for device, none, mac in (("iphone", 1, 0), ("mac", 0, 1), ("both", 1, 1)):
+            for name, answer in (("search", M.found(dict(M.hit(1, M.SHED), **r))), ("read", M.doc(**r))):
+                t = self.text(answer, name, given={"links": device})
+                self.assertEqual((t.count(why), t.count("file://")), (none, mac), t)
+                self.assertEqual(t.count(MCP.PLAIN_PATH), 1 - mac, t)        # what to write instead of a link
+                self.assertNotIn("link: none\n", t)
+
+    def test_both_links_come_with_the_word_to_give_both(self):
+        """With LINK_RULE alone, which speaks of one link, a small model passed on the first of two."""
+        self.assertEqual(MCP.BOTH_LINKS, "When you give a file's link, give both: the one for this Mac and the one for an "
+                                         "iPhone or iPad. Say for each where it opens.")
+        theirs, iphones = OpenLink("example-open://x/a", None), OpenLink(IOS + "/x.md", None)
+        for device, f, hook, want in (
+                (None, GOOD, None, 1), ("both", GOOD, None, 1), ("both", GOOD, iphones, 1), ("both", GOOD, theirs, 0),
+                ("iphone", GOOD, None, 0), ("mac", GOOD, None, 0), ("both", dict(GOOD, link=None), None, 0),
+                ("both", dict(GOOD, mac_link=None), None, 0)):
+            links, given = {0: hook} if hook else {}, {"links": device}
+            link = dict({k: f[k] for k in ("link", "mac_link", "where")}, ok=True, note=None,
+                        file={"source": "file", "doc_id": "file:a.pdf", "path": "a.pdf", "full_path": "/x/a.pdf"})
+            for name, answer in (("search", M.found(dict(M.hit(1, M.SHED), **f), dict(M.hit(2, M.ORCHARD), **f))),
+                                 ("read", M.doc(**f)), ("link", link)):
+                if hook is None or name != "search":
+                    self.assertEqual(self.text(answer, name, links, given).count(MCP.BOTH_LINKS), want, (name, device, hook))
+        t = self.text(M.found(dict(M.hit(1, M.SHED), **GOOD)), links={0: theirs}, given={"links": "both"})
+        self.assertNotIn(MCP.BOTH_LINKS, t)
+
+    def test_a_plug_ins_link_for_an_iphone_isnt_the_macs(self):
+        r, theirs = dict(M.hit(1, M.SHED), **GOOD), {0: OpenLink(IOS + "/x.md", None)}
+        for device, ios, mac in (("iphone", 1, 0), ("mac", 0, 1), ("both", 1, 1)):
+            t = self.text(M.found(r), links=theirs, given={"links": device})
+            self.assertEqual((t.count(IOS + "/x.md"), t.count(GOOD["mac_link"]), t.count(GOOD["link"])), (ios, mac, 0), t)
+            t = self.text(M.found(r), links={0: OpenLink("example-open://x/a", None)}, given={"links": device})
+            self.assertEqual((t.count("example-open://x/a"), t.count("file://")), (1, 0), t)
+        t = self.text(M.found(dict(r, mac_link=None)), links=theirs, given={"links": "mac"})
+        self.assertIn(IOS + "/x.md", t)                                      # better than none, and it says where it opens
+
     def test_every_link_says_where_it_opens(self):
         ours = dict(M.hit(1, M.SHED), **GOOD)
         for links in ({}, {0: OpenLink("example-open://x/a", None)}, {0: OpenLink(IOS + "/x", None)}):
@@ -757,7 +988,8 @@ class Tool(unittest.TestCase):
                       self.text(M.found(dict(ours, link=None)), links=links)):
                 for line in t.splitlines():
                     if "://" in line:
-                        self.assertRegex(line, r"opens in |the same\)")
+                        self.assertRegex(line, r"^ *link (to its folder on iPhone or iPad|\(opens (on this Mac|in [^);]+); "
+                                               r"pass it on exactly as it stands\)): ")
 
     def test_a_slow_hook_leaves_hayfinds_links(self):
         t = self.text(M.found(dict(M.hit(1, M.SHED), **GOOD)), links={})

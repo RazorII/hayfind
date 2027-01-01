@@ -37,6 +37,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 
 from hayfind import common as C          # noqa: E402
+from hayfind import order                # noqa: E402
 from hayfind import searchlog                  # noqa: E402
 from hayfind import report               # noqa: E402
 from hayfind.cli import term_text        # noqa: E402  (what history prints its folders through)
@@ -117,7 +118,8 @@ class Table:
         import numpy as np
         from hayfind import sources as S
         rows = idx.execute("SELECT c.chunk_id, c.text_hash, c.doc_id, d.source, c.ts, d.born, "
-                           "COALESCE(c.date, d.date), d.path FROM chunks c JOIN documents d ON d.doc_id = c.doc_id").fetchall()
+                           "COALESCE(c.date, d.date), d.path, d.extra FROM chunks c JOIN documents d "
+                           "ON d.doc_id = c.doc_id").fetchall()
         self.chunk_id = np.array([r[0] for r in rows], dtype=np.int64)
         self.text_hash = [r[1] for r in rows]
         docs = sorted({r[2] for r in rows})
@@ -126,8 +128,9 @@ class Table:
         self.doc = np.array([self.doc_index[r[2]] for r in rows], dtype=np.int64)
         first = {}
         for r in rows:
-            first.setdefault(r[2], (r[3], r[7]))
+            first.setdefault(r[2], (r[3], r[7], r[8]))
         self.doc_paths = [first[d][1] if first[d][0] == "file" and first[d][1] else None for d in docs]   # for --in
+        self.doc_table = np.array([order.mark(first[d][0], first[d][2]) == order.TABLE for d in docs], dtype=bool)
         self.sources = tuple(S.code_order(set(r[3] for r in rows)))
         self.source_code = {s: i for i, s in enumerate(self.sources)}
         self.source = np.array([self.source_code[r[3]] for r in rows], dtype=np.int64)
@@ -226,8 +229,10 @@ def scope_today(raw, table, cache):
 
 
 def vec_rank(idx, table, cand, rows, space, q):
-    """Top POOL candidate chunks by cosine → fold_and_group → the top TOP_LOGGED groups."""
+    """Top POOL candidate chunks by cosine, tables held to their places as in the server's search → fold_and_group →
+    the top TOP_LOGGED groups."""
     import numpy as np
+    from hayfind import embed
     ci = np.nonzero(cand)[0]
     if ci.size == 0:
         return []
@@ -236,6 +241,7 @@ def vec_rank(idx, table, cand, rows, space, q):
     q = q / nq if nq > 0 else q
     s = space.V[rows[ci]] @ q
     take = np.argsort(-s, kind="stable")[:C.POOL]
+    take = embed.with_room(s, table.doc[ci], table.doc_table, take, C.POOL)
     ranked = [int(table.chunk_id[ci[i]]) for i in take]
     scores = {int(table.chunk_id[ci[i]]): float(s[i]) for i in take}
     return C.fold_and_group(idx, ranked, scores, C.TOP_LOGGED)

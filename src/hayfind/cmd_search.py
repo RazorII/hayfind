@@ -17,7 +17,7 @@ import re
 import sys
 
 from hayfind import common as C
-from hayfind import file_links, found_names, mentions
+from hayfind import file_links, found_names, mentions, places, reopen
 from hayfind import statefolder as SF
 from hayfind.cli import EXIT_OK, EXIT_NONE, EXIT_USAGE, EXIT_NO_INDEX, EXIT_SERVER, EXIT_REFUSED, die
 from hayfind.cli import json_text, term_text
@@ -374,7 +374,7 @@ def cmd_show(a):
     say("id: %s" % d["doc_id"])
     if d["path"]:
         say("path: %s" % file_links.plain("%s" % d["path"]))
-    for line in file_links.lines(d, pass_on=False):
+    for line in file_links.lines(d, pass_on=False) + list(filter(None, [places.line(d)])) + reopen.lines(d):
         say(line)
     for k, v in (d["extra"] if isinstance(d["extra"], dict) else {}).items():
         if v not in (None, ""):
@@ -390,7 +390,9 @@ def cmd_show(a):
     for c in d.get("chunks") or []:
         s, dt_, text, n = c.get("seq"), c.get("date"), c.get("text"), c.get("redactions")
         print()
-        say("--- chunk %d%s%s ---" % (s, " · %s" % dt_ if dt_ else "", " · %d redacted" % n if n else ""))
+        place = places.shown(c)
+        say("--- chunk %d%s%s%s ---" % (s, " · %s" % dt_ if dt_ else "", " · %s" % place if place else "",
+                                        " · %d redacted" % n if n else ""))
         print(term_text(text))
     if a.chunk is not None and not d.get("chunks"):
         return die(EXIT_NONE, "%s has no chunk %d" % (term_text(d["doc_id"]), a.chunk))

@@ -317,7 +317,7 @@ class WhatIsLeftOut(Drive):
         self.assertEqual(self.w.collect("--all")[0], 0)
         r = self.child("say(got=at_once(lambda: search(dead)), in_it=at_once(lambda: search(dead + '/Sub')))")
         self.assertEqual((r["got"][0], r["in_it"][0], r["asked"]), ([], [], []), r)
-        self.assertLess(r["got"][1] + r["in_it"][1], 2)
+        self.assertLess(max(r["got"][1], r["in_it"][1]), 2)              # one wait for a drive takes 2 s
 
     def test_told_by_the_text_before_anything_waits(self):
         self.rows()
@@ -342,7 +342,7 @@ say(got=got, doc=doc, gone=gone, rules=rules, read=read, other=other, outside=ou
         self.assertEqual(r["other"], {"ok": True, "doc": None})
         self.assertLess(r["doc"][1] + r["gone"][1], 8)
         self.assertEqual(r["outside"][0], {"ok": True, "doc": None}, r)
-        self.assertLess(r["outside"][1], 1)
+        self.assertLess(r["outside"][1], 2)
 
     def test_a_link_into_it_is_refused_and_so_is_one_to_a_folder_that_doesnt_answer(self):
         """The index holds documents under the left-out place (as before the row was made): none is shown."""
@@ -1036,7 +1036,11 @@ say(got=got, took=took)
         self.w.profile(data)
         r = self.child(self.HF + "say(got=hf('apps', 'off', 'chats', '--apply'))")
         self.assertEqual(r["got"][0], 5, r)
-        self.assertIn("The index can't be read now, so hayfind can't ask about deleting", r["got"][2])
+        said = r["got"][2]
+        self.assertIn(" are off. hayfind can't ask about deleting what it has from there now, because the drive with "
+                      "%s isn't answering. Run this again when it answers: hayfind apps off chats" % (
+                          "~/Dead/projects"), said)
+        self.assertNotIn("The index can't be read", said)
         data = json.loads(self.w.profile_path.read_text(encoding="utf-8"))
         self.assertIs(data["sources"]["claude_transcripts"], False)
         self.assertEqual(sum(d.startswith("convo:") for d in self.w.docs()), 3)

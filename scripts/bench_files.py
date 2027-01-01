@@ -112,7 +112,7 @@ sandboxes don't nest), so nothing downloads during a run. It loads no job into l
 
 result.json (contract "hayfind-bench-files", version 1):
     run, fake_models, started_utc, ended_utc, wall_s, machine{model, chip, memory_gb, macos, macos_build, arch},
-    hayfind{wheel_sha256, version}, tools{pdftotext, pdfinfo},
+    hayfind{wheel_sha256, version}, tools{pdftotext, pdfinfo, scanner},
     dataset{set, corpus_sha256, text_sha256, questions_sha256, ids_sha256, hashes_match, documents, pdfs, files,
             questions},
     profile{tier, embedder, reranker, gpu_lock}, install{measured, sizes_kib},
@@ -129,9 +129,10 @@ result.json (contract "hayfind-bench-files", version 1):
 
 The ranks and groups are in the order of the questions' ids sorted (the SHA-256 of that list is ids_sha256), a
 rank being the right document's place among the first 50 results, or 0, so two runs compare question by
-question. script_sha256 is the SHA-256 of this script's own file as it ran, so a run says which version of the
-script made it. The version goes up whenever a change to this script measures or judges differently, so runs of
-one version compare.
+question. tools.scanner is the program collect looked for secrets with and its version ("betterleaks 2.0.3"); a result
+without it ran with gitleaks. script_sha256 is the SHA-256 of this script's own file as it ran, so a run says which
+version of the script made it. The version goes up whenever a change to this script measures or judges differently,
+so runs of one version compare.
 
 The published set. `combine` puts several runs' result.json files into one file, the one to attach to a Files and
 PDFs report: {"contract": "hayfind-bench-files-set", "version": 1, "runs": [result, ...]}, the runs in the order of
@@ -2314,14 +2315,30 @@ class Runner(object):
     # -- the steps
 
     def profile(self):
-        """make_profile's, with the gitleaks this run's PATH or the caller's finds named in tools.gitleaks (collect
-        refuses to store text it couldn't scan)."""
+        """make_profile's, with Betterleaks and gitleaks, as this run's PATH or the caller's finds them, named in tools
+        (collect refuses to store text it couldn't scan)."""
         prof = make_profile(self.th, self.a.tier, self.emb, self.rr, self.lock_dir)
-        path = os.pathsep.join([self.env()["PATH"], os.environ.get("PATH", "")])
-        found = shutil.which("gitleaks", path=path)
-        if found and os.path.isabs(found):
-            prof["tools"] = {"gitleaks": found}
+        tools = self.scanners()
+        if tools:
+            prof["tools"] = tools
         return prof
+
+    def scanners(self):
+        """{name: path} of the programs there are that look for secrets."""
+        path = os.pathsep.join([self.env()["PATH"], os.environ.get("PATH", "")])
+        found = {name: shutil.which(name, path=path) for name in ("betterleaks", "gitleaks")}
+        return {name: p for name, p in found.items() if p and os.path.isabs(p)}
+
+    def scanner_said(self):
+        """The one collect looks for secrets with, and what it says its version is ("betterleaks 2.0.3"), for
+        result.json: Betterleaks when it is there and the hayfind measured knows it (one before 0.2.0 doesn't), else
+        gitleaks; None with neither."""
+        tools = self.scanners()
+        if not os.path.isfile(os.path.join(self.hayfind_src(), "hayfind", "scanner.py")):
+            tools.pop("betterleaks", None)
+        for name, exe in tools.items():             # Betterleaks first
+            return ("%s %s" % (name, _text([exe, "version"]).strip())).strip()
+        return None
 
     def make_home(self):
         os.makedirs(self.th, mode=0o700, exist_ok=True)
@@ -2624,6 +2641,7 @@ class Runner(object):
                 result["install"]["sizes_kib"] = self.install_sizes()
                 result["hayfind"] = {"wheel_sha256": result["install"]["measured"]["wheel_sha256"],
                                      "version": self._installed_version()}
+            result["tools"]["scanner"] = self.scanner_said()
             rec = self.recorder()
             if rec is not None:
                 rec.wait_until_cool(max_wait=getattr(a, "gate", COOL_WAIT_S))
@@ -2670,11 +2688,18 @@ class Runner(object):
         write_result(self.out / name, result, [self.home, self.th, os.path.realpath(self.th)])
         return result
 
-    def _installed_version(self):
+    def hayfind_src(self):
+        """The folder that holds the package measured: --hayfind-src's, or the installed one's ("" when none is)."""
+        if self.a.fake_models:
+            return self.a.hayfind_src
         for p in (Path(self.th) / ".local" / "share" / "uv" / "tools" / "hayfind").glob(
                 "lib/python*/site-packages/hayfind/__init__.py"):
-            return _version_of(str(p.parent.parent))
-        return None
+            return str(p.parent.parent)
+        return ""
+
+    def _installed_version(self):
+        src = self.hayfind_src()
+        return _version_of(src) if src else None
 
 
 def _version_of(src):

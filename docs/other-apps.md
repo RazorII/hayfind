@@ -20,11 +20,13 @@ Osaurus is needed only for the two Osaurus routes, Ollama only for the second of
 
 Know what that hands over: an app connected to `hayfind mcp` can search and read everything hayfind indexes. While finding files by name is on, it can also find the names of files hayfind can't read, such as photos and videos, in the folders you index. A file that one of your documents mentions is listed with that document either way. Connect only apps you trust with all of it, keep an Osaurus agent that has these tools on a model that runs on the Mac, and don't share that agent with anyone.
 
-`hayfind mcp` has three tools, `search`, `read` and `link`, and nothing that changes or forgets anything. `link` takes a file's full path and says where the file is, with a link when it has one. It answers only for files hayfind has in its index or its list of names, and it doesn't look at the disk. `search` takes `folders` (absolute paths, or paths starting with `~`) to look only in those folders and below. The app starts it as you, and it asks hayfind's search server over the same unix socket the `hayfind` command uses, which only your account can reach, so it opens no network port. It also handles a few things models do: it strips the quotes, backticks and stray line breaks a model leaves around an id it copies, and it turns hayfind's errors into a sentence the model can act on.
+`hayfind mcp` has three tools, `search`, `read` and `link`, and nothing that changes or forgets anything. `link` takes a file's name or its full path and says where the file is, with its link when it has one. A name is enough when only one file has it. All three take `links`, the device you want to open a file on: `iphone`, `mac` or `both`. The model sets it from what you ask. `link` answers only for files hayfind has in its index or its list of names, and it doesn't look at the disk. `search` takes `folders` (absolute paths, or paths starting with `~`) to look only in those folders and below. The app starts it as you, and it asks hayfind's search server over the same unix socket the `hayfind` command uses, which only your account can reach, so it opens no network port. It also handles a few things models do: it strips the quotes, backticks and stray line breaks a model leaves around an id it copies, and it turns hayfind's errors into a sentence the model can act on.
 
 ## Before you start
 
 1. Install and set up hayfind as the [README](../README.md#install) says, with the jobs loaded: `hayfind setup` does that, and so does `hayfind setup --root <folder> --venv --load all`. `hayfind mcp` never starts the search server itself: when its job isn't loaded, the tools answer with an error that names `hayfind setup --load server`. If you chose exact search only, or left out `--venv`, every search is exact.
+
+Set each app up with what `hayfind mcp connect` gives you, as below: it names your installed `hayfind` command, so the app's copy keeps up when you upgrade, while a copy started with a fixed version, such as `uvx hayfind@0.2.0 mcp`, stays at that version.
 
 ## Claude
 
@@ -74,7 +76,7 @@ Know what that hands over: an app connected to `hayfind mcp` can search and read
 
    One more thing can change, and it counts for all your agents: Osaurus's Core Model and Compaction Model read their chats. When one of them is a cloud model, or hayfind can't tell where it runs, it becomes the hayfind agent's model, so those chats stay on the Mac. Otherwise both stay as they are. No other setting changes.
 
-   After your yes, `--apply` runs Osaurus's own `osaurus config apply` with `--yes`, which Osaurus asks for because hayfind's server is a command that runs outside its sandbox: the command is hayfind's own. When Osaurus has started that server and the agent still lacks its three tools, `--apply` applies the settings once more, then says it's connected. Running it again only updates the same entries, and the agent keeps the model it has. Run it again after you upgrade to 0.1.7, so the agent gets `link`. To print the settings instead, for `osaurus config plan`, leave out `--apply` and name the model with `--model`. Run it before you pair a phone.
+   After your yes, `--apply` runs Osaurus's own `osaurus config apply` with `--yes`, which Osaurus asks for because hayfind's server is a command that runs outside its sandbox: the command is hayfind's own. When Osaurus has started that server and the agent still lacks its three tools, `--apply` applies the settings once more, then says it's connected. Running it again only updates the same entries, and the agent keeps the model it has. Run it again after you upgrade from 0.1.6 or earlier, so the agent gets `link`. To print the settings instead, for `osaurus config plan`, leave out `--apply` and name the model with `--model`. Run it before you pair a phone.
 8. **Check it.** In Settings, Tools & MCP, Services, the hayfind row should say it's connected, with three tools, each marked read-only, and Test Connections, in the ⋯ menu of the Services header, checks every service again ([Osaurus's MCP docs](https://docs.osaurus.ai/remote-mcp-providers)). Tools & MCP, All Tools lists them as `hayfind_search`, `hayfind_read` and `hayfind_link`, and Settings, Agents, hayfind, Abilities, Tools should list exactly those three ([Osaurus's agent docs](https://docs.osaurus.ai/agents)). If hayfind isn't connected, quit Osaurus and open it again. Then ask the hayfind agent something only your files know: its answer comes under a "Worked for …" row that says how many steps it took; open it to see them.
 9. **Thinking.** Step 7 switches thinking off for the 4B model (thinking is the model reasoning to itself before it answers), so it answers sooner. A larger model in Osaurus keeps its own setting, because it answers worse without thinking.
 
@@ -114,17 +116,23 @@ Know what that hands over: an app connected to `hayfind mcp` can search and read
 
 ## Where links open
 
-Every result says where its file is. A file in iCloud Drive also has a link that opens it in the Files app, on an iPhone or iPad signed in to the same Apple Account, and one that opens its folder there. What happens when you use it:
+Every result says where its file is. It comes with the link for the device you name in your question, such as "give me the link for my Mac". If you name none, or both, you get both links.
 
-| Where you read the answer | The link to a file in iCloud Drive |
-|---|---|
-| Osaurus's iPhone app | press and hold it, then choose Open: it opens in Files |
-| Safari, Notes and Messages on the iPhone | opens in Files |
-| The Claude iPhone app | does nothing: use the place beside it |
-| Claude Code, on the Mac or from the iPhone | not given: Claude names the place |
-| Claude Desktop and Osaurus on the Mac | does nothing: use the place beside it |
+- **The link for this Mac** opens the file in the app your Mac uses for it. Most files have one, in iCloud Drive or not.
+- **The link for iPhone or iPad** opens the file in the Files app of an iPhone or iPad signed in to the same Apple Account. Only a file in iCloud Drive has one. For any other file, hayfind says so, and names the place.
 
-A file anywhere else has a place and no link. When a path is too long for a link, you get the link to its folder and the file's name.
+What happens when you use them:
+
+| Where you read the answer | The link for this Mac | The link for iPhone or iPad |
+|---|---|---|
+| Osaurus on the Mac | click it; if nothing opens, use the place beside it | does nothing |
+| Claude Desktop | can show as plain text: use the place beside it | does nothing |
+| Osaurus's iPhone app | does nothing | press and hold it, then choose Open: it opens in Files |
+| Safari, Notes and Messages on the iPhone | does nothing | opens in Files |
+| The Claude iPhone app | does nothing | does nothing: use the place beside it |
+| Claude Code, on the Mac or from the iPhone | not given: Claude names the place | not given: Claude names the place |
+
+A file has no link for this Mac when it's only in iCloud and not downloaded, when hayfind doesn't know its kind, or when it's a script or a program, which a click would start. A folder has none either. After you leave a folder out, no file has one until the next index run. When a path is too long for an iPhone link, you get the link to its folder and the file's name.
 
 ## Setting hayfind up from an app
 
@@ -159,7 +167,7 @@ That shows the plan again, asks you, and changes nothing until you type yes. Wit
 | The tools stop working after you reinstall hayfind somewhere else | The app runs the full path `connect` wrote, which no longer leads to `hayfind` | Run step 4's two lines again and install the new extension, or step 7's line for Osaurus |
 | Osaurus's answers have no link and never use `hayfind_link` | The agent was set up before 0.1.7 and still has two tools | Run step 7 again |
 | Claude Desktop doesn't have a tool that came with an upgrade, such as `link` in 0.1.7 | It runs the new version by itself, but keeps the list of tools it read when it started | Quit Claude Desktop with Command-Q and open it again |
-| A link to a file does nothing on the Mac | It's a link for the Files app on an iPhone or iPad | Use the place beside it |
+| A link to a file does nothing on the Mac | It's the link for an iPhone or iPad, or the app you read it in doesn't open `file:` links | Ask for the link for your Mac, or use the place beside it |
 | Step 7 or 12 stops with Osaurus's words about an access key | Osaurus's Require Access Key for Local Admin Routes is on, so its own command needs the key too | Run that step's line with the key in `OSAURUS_API_KEY`, as [Osaurus's CLI docs](https://docs.osaurus.ai/cli) say |
 | Results reach the model as placeholders, or wait for your review (on the iPhone as Needs You items) | The Privacy Filter, with a model in Ollama. Osaurus's own on-device models skip it | Step 13. With a model on your Mac, your results stay on the Mac without it |
 | The agent runs a cloud model | An Osaurus agent without a model of its own takes the Orchestrator's, which can be a cloud model | `connect` always names the model. Don't clear it, and don't pick another one on the phone (step 17) |

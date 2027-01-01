@@ -54,7 +54,8 @@ HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 MARKS = (re.compile(r"\[(?:to confirm|needs [^\]\n]*?\bok)\b", re.I),)
 NUMBER_WORDS = ("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen "
                 "sixteen seventeen eighteen nineteen twenty twenty-one twenty-two twenty-three "
-                "twenty-four twenty-five twenty-six").split()
+                "twenty-four twenty-five twenty-six twenty-seven twenty-eight twenty-nine "
+                "thirty thirty-one thirty-two thirty-three thirty-four").split()
 MARKDOWN = ("*.md",)
 FORMS = (".github/*.yml", ".github/**/*.yml", ".github/*.yaml", ".github/**/*.yaml")
 OTHER_PAGES = FORMS + ("claude-plugin/*.json", "claude-plugin/**/*.json", "pyproject.toml")
@@ -228,12 +229,15 @@ def link_problems(path, text, root=ROOT):
 
 
 def other_page_problems(path, text, root=ROOT):
-    """Every URL of this repository's pages in a file that isn't Markdown, held to the tree under root."""
+    """Every URL of this repository's pages in a file that isn't Markdown, held to the tree under root. A replacement
+    with a group in it (``\\g<1>``, as pyproject.toml has for PyPI's page) isn't a link yet: the README's own links,
+    which it is filled with, are checked there."""
     problems = []
     rel = path.relative_to(root)
     for no, line in enumerate(text.split("\n"), 1):
         for host, rest in repo_urls(line):
-            problems += page_problems(host, rest, "%s:%d" % (rel, no), root)
+            if not rest.endswith("\\g"):                     # the URL ends at the group's <
+                problems += page_problems(host, rest, "%s:%d" % (rel, no), root)
     return problems
 
 
@@ -320,6 +324,13 @@ class TheLinks:
         for url in good:
             self.assertEqual(link_problems(doc, "A [page](%s), and bare: %s." % (url, url)), [], url)
             self.assertEqual(other_page_problems(ROOT / "made-up.yml", "url: %s" % url), [], url)
+
+    def test_a_replacement_with_a_group_is_no_link_yet(self):
+        base = "https://github.com/RazorII/hayfind/blob/v9.9.9/"
+        doc = ROOT / "made-up.toml"
+        self.assertEqual(other_page_problems(doc, "replacement = '](%s\\g<1>)'" % base), [])
+        self.assertEqual(len(other_page_problems(doc, "text = '](%sNOPE.md)'" % base)), 1)
+        self.assertEqual(len(other_page_problems(doc, "'](%s\\g<1>)' '](%sNOPE.md)'" % (base, base))), 1)
 
     def test_headings_slug_as_github_slugs_them(self):
         self.assertEqual(slug("Cleaning doctor and status output"), "cleaning-doctor-and-status-output")

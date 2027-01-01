@@ -44,6 +44,8 @@ from _derived_checks import C, D, add_found, doc_producers, events, files_reader
 from _derived_checks import queue, quiet, snapshot, store_rows, world                            # noqa: E402
 import test_s_thai_reading as _thai                                                             # noqa: E402
 from hayfind import exact, models                                                                # noqa: E402
+from hayfind.readers import child, markup                                                        # noqa: E402
+import _reader_process as RP                                                                     # noqa: E402
 
 LEASE, BOOK = _thai.LEASE, _thai.BOOK
 # As pdftotext gives it where a PDF places the marks by hand; no exact search finds the whole word in it.
@@ -72,13 +74,24 @@ def eml_text_016(raw, on_timeout=None):
         except Exception:
             content = (part.get_payload(decode=True) or b"").decode("utf-8", "replace")
         if pref == ("html",):
-            content = files_reader.html_text(content)[0]
+            content = markup.html_text(content)[0]
         if content.strip():
             body = content
             break
     meta = {"from": hdr("From"), "to": hdr("To"), "subject": hdr("Subject")}
     lead = "From: %s\nTo: %s\nDate: %s\nSubject: %s" % (meta["from"], meta["to"], hdr("Date"), meta["subject"])
     return lead + "\n\n" + body.strip(), meta
+
+
+def bytes_of(copy):
+    with open(copy, "rb") as f:
+        return f.read()
+
+
+def walled_016(kind, copy):
+    """files.walled_text with 0.1.6's reading of a mail."""
+    text, meta = eml_text_016(bytes_of(copy))
+    return child.Text(text, "", tuple(meta[k] for k in ("from", "to", "subject")))
 
 
 @contextlib.contextmanager
@@ -92,7 +105,7 @@ def before_017():
             p["engines"].pop("pdf_rules", None)
         return p
     with mock.patch.object(files_reader, "producer", producer), \
-            mock.patch.object(files_reader, "eml_text", eml_text_016), \
+            mock.patch.object(files_reader, "walled_text", walled_016), \
             mock.patch.object(C, "pdf_clean", lambda text: text), \
             mock.patch.dict(D.REDERIVERS), mock.patch.object(D, "_NOTED", set()):
         D.REDERIVERS.pop("eml", None)
@@ -374,7 +387,8 @@ class TestMail(unittest.TestCase):
             index_016(t, {"mail/slow.eml": mail("windows-874", page, kind="html"),
                           "mail/ok.eml": mail("windows-874", LEASE.encode("cp874"))})
             old = t.texts("file:mail/slow.eml")
-            with mock.patch.object(files_reader, "html_text", side_effect=TimeoutError("too long")):
+            with mock.patch.object(files_reader, "walled_text", RP.here), \
+                    mock.patch.object(markup, "html_text", side_effect=TimeoutError("too long")):
                 for left in (1, 1, 0):
                     self.assertEqual(heavy()[1]["left"], left)
             self.assertEqual(t.texts("file:mail/slow.eml"), old)
@@ -383,8 +397,8 @@ class TestMail(unittest.TestCase):
 
     def test_a_body_that_always_took_too_long_is_read_once(self):
         with world() as t:
-            slow = mock.patch.object(files_reader, "html_text", side_effect=TimeoutError("too long"))
-            with slow:
+            slow = mock.patch.object(markup, "html_text", side_effect=TimeoutError("too long"))
+            with slow, mock.patch.object(files_reader, "walled_text", RP.here):
                 with mock.patch(__name__ + ".eml_text_016", lambda raw, on_timeout=None:
                                 (eml_text_016_lead(raw), {"from": "", "to": "", "subject": ""})):
                     index_016(t, {"mail/slow.eml": mail("windows-874", b"<p>x</p>", LEASE.encode("cp874"), "html")})
@@ -482,10 +496,11 @@ class TestRules(unittest.TestCase):
             with mock.patch.object(files_reader, "EML_RULES", "2"):
                 t.collect(["file"])
                 D.check(out=quiet)
-            misread = lambda raw, on_timeout=None: tuple(               # noqa: E731
-                "".join(c if c.isprintable() or c == "\n" else "x" for c in part) if isinstance(part, str) else part
-                for part in eml_text_016(raw))
-            with mock.patch.object(files_reader, "eml_text", misread):
+
+            def misread(kind, copy):
+                text = walled_016(kind, copy)
+                return text._replace(text="".join(c if c.isprintable() or c == "\n" else "x" for c in text.text))
+            with mock.patch.object(files_reader, "walled_text", misread):
                 self.assertEqual(heavy(), ({"eml": ("skip", "same")}, NOTHING))
             self.assertEqual(hits(LEASE), ["file:mail/a.eml"])
 
@@ -612,11 +627,7 @@ class TestLost(unittest.TestCase):
         many = b", ".join(b"Person %d <person%d@example.com>" % (i, i) for i in range(24))
         short = mail("utf-8", PLAIN.encode(), b"The yearly service of the boiler, and the key for it")
         wide = mail("utf-8", (PLAIN * 5).encode()).replace(b"To: b@example.com", b"To: " + many)
-        real = files_reader.eml_text
-
-        def bodiless(raw, *a, **kw):
-            text, meta = real(raw, *a, **kw)
-            return text.partition("\n\n")[0] + "\n\n", meta
+        real = files_reader.walled_text
         for name, raw in (("short", short), ("wide", wide)):
             for others in (0, 3):                       # the whole sample: the vote stops it; one of four: apply does
                 with self.subTest(name, others=others), world() as t:
@@ -624,22 +635,27 @@ class TestLost(unittest.TestCase):
                                                               for i in range(others)}))
                     before = t.texts("file:mail/a.eml")
                     self.assertIn(PLAIN, "".join(before))
-                    read = lambda r, *a, **kw: (bodiless if r == raw else real)(r, *a, **kw)     # noqa: E731
-                    with mock.patch.object(files_reader, "eml_text", read):
+
+                    def read(kind, copy):
+                        t = real(kind, copy)
+                        return t._replace(text=t.text.partition("\n\n")[0] + "\n\n") if bytes_of(copy) == raw else t
+                    with mock.patch.object(files_reader, "walled_text", read):
                         self.assertEqual(heavy()[1]["done"], others)
                     self.assertEqual(t.texts("file:mail/a.eml"), before)
                     self.assertEqual(states("eml"), dict({"skipped": 1}, **({"done": others} if others else {})))
 
     def test_a_text_that_lost_much_is_never_stored(self):
-        real = {n: getattr(files_reader, n) for n in ("pdf_text", "eml_text")}
+        real = {n: getattr(files_reader, n) for n in ("pdf_text", "walled_text")}
 
         def shorter(name, mark):
-            def read(*a, **kw):
-                text, meta = real[name](*a, **kw)
-                return (text[:12] if mark in text else text), meta
+            def read(*a):
+                got = real[name](*a)
+                if name == "pdf_text":
+                    return (got[0][:12] if mark in got[0] else got[0]), got[1]
+                return got._replace(text=got.text[:12]) if mark in got.text else got
             return mock.patch.object(files_reader, name, read)
         mails = {"mail/%d.eml" % i: mail("utf-8", (PLAIN * 3 + " Bill %d:" % i).encode()) for i in range(10)}
-        for kind, name, files in (("pdf", "pdf_text", TestTools.TEN), ("eml", "eml_text", mails)):
+        for kind, name, files in (("pdf", "pdf_text", TestTools.TEN), ("eml", "walled_text", mails)):
             with self.subTest(kind=kind), world() as t:
                 index_016(t, files)
                 doc = [d for d in t.docs("file") if "3." in d][0]
@@ -655,7 +671,8 @@ class TestLost(unittest.TestCase):
                 lost = events("rederive-lost-text")
                 self.assertEqual([e["n"] for e in lost], [1])
                 self.assertFalse({"path", "doc_id"} & set(lost[0]))     # counts only
-                with mock.patch.object(files_reader, name[:3].upper() + "_RULES", "2"):     # the next rules try again
+                rules = kind.upper() + "_RULES"
+                with mock.patch.object(files_reader, rules, str(int(getattr(files_reader, rules)) + 1)):    # try again
                     self.assertEqual(heavy()[1]["left"], 0)
                 self.assertNotEqual(doc_producers(t).get(doc), row)
 

@@ -29,11 +29,13 @@ check is one line: its level (ok, info, warn or fail), an id, what it found and,
                   volume does (letter case ignored on a case-insensitive one)
   socket_path     the server's socket paths are SOCKET_MAX bytes or less; fail when one is longer
   time_machine    the state folder is excluded from Time Machine (tmutil isexcluded); warn when not
-  tool.<name>     gitleaks (fail when missing: collect scans for secrets with it), pdftotext and pdfinfo (warn,
-                  named: PDFs aren't read without them), each with how to install it. A gitleaks that is there gets
-                  a tool.gitleaks.version row too: warn when `gitleaks version` isn't redact.BOUNDS_GITLEAKS, the
-                  version the secret scan's slicing bounds come from (collect then withholds every item of
-                  redact.FRAGMENT_MIN_BYTES or more, redact._pinned), naming both versions and that one's install
+  tool.<name>     the program collect scans for secrets with, Betterleaks or gitleaks (scanner.pick; fail when it's
+                  missing), pdftotext and pdfinfo (warn, named: PDFs aren't read without them), each with how to
+                  install it. A scanner that is there gets a tool.<name>.version row too: warn when its `version`
+                  isn't the one in scanner.MEASURED, which the secret scan's slicing bounds and positions come from
+                  (collect then withholds every item of redact.FRAGMENT_MIN_BYTES or more, redact._pinned, and
+                  stores nothing when it can't read the report), naming both versions and that one's install. Where
+                  gitleaks is the one, a tool.betterleaks row says so (info)
   helper_python   only when the profile sets pages.helper_python: ok when Python, started by that path, runs as a
                   venv's with only the venv's own site-packages (a pyvenv.cfg beside it or one folder up, links not
                   followed, include-system-site-packages read as site.py reads it: helper_venv); warn when it isn't
@@ -135,6 +137,7 @@ import plistlib
 import re
 import sqlite3
 import sys
+import tempfile
 import threading
 import time
 import unicodedata
@@ -149,7 +152,9 @@ EXIT_OK, EXIT_USAGE, EXIT_BLOCKED = 0, 2, 3
 LEVELS = ("ok", "info", "warn", "fail")
 # (tool, what it is for, its level when missing, how to install it)
 TOOLS = (
-    ("gitleaks", "collect scans every document for secrets with it", "fail",
+    ("betterleaks", "collect scans every document for keys and passwords with it", "fail",
+     "brew install betterleaks, or name it in the profile's tools.betterleaks"),
+    ("gitleaks", "collect scans every document for keys and passwords with it", "fail",
      "brew install gitleaks, or name it in the profile's tools.gitleaks"),
     ("pdftotext", "PDFs are read with it", "warn", "brew install poppler, or name it in the profile's tools.pdftotext"),
     ("pdfinfo", "PDFs' page counts and dates are read with it", "warn",
@@ -240,14 +245,82 @@ def check_state(rep, state, env):
 
 
 def check_tools(rep, C):
+    from hayfind import scanner
+    one = scanner.pick()
+    if not one.there() and not C.SETTINGS.get("tools." + one.name):      # neither is there: name the one to install
+        one = scanner.Scanner(scanner.BETTERLEAKS, C.tool(scanner.BETTERLEAKS))
     for name, why, level, hint in TOOLS:
-        p = C.tool(name)
+        if name in scanner.MEASURED and name != one.name:
+            if name == scanner.BETTERLEAKS and one.there():
+                rep.add("info", "tool.betterleaks", ONLY_GITLEAKS, ONLY_GITLEAKS_NAMED
+                        if C.SETTINGS.get("tools.gitleaks") else "brew install betterleaks")
+            continue
+        p = C.tool(name, job=name in READS)                # what reads files is the job's; `one` is this process's
         if os.path.isfile(p) and os.access(p, os.X_OK):
             rep.add("ok", "tool." + name, p)
-            if name == "gitleaks":
-                check_gitleaks_version(rep, p)
+            if name == one.name:
+                check_scanner_version(rep, one)
         else:
             rep.add(level, "tool." + name, "%s is missing: %s" % (name, why), hint)
+
+
+# the programs that read files behind the wall, and what to do when one doesn't work
+READS_OK = "the programs that read your files work, each shut off from the rest of the Mac"
+READS_NOT_CHECKED = ("not checked: whether the programs that read your files work. The app you run this in doesn't "
+                     "let hayfind try them")
+READS_NOT_CHECKED_FIX = "run `hayfind doctor` in Terminal"
+READS_DOWN = "%s doesn't work, so %s aren't read until it does (%s)"
+READS_BARE = ("%s doesn't work while it's shut off from the rest of the Mac, so hayfind runs it without that protection. "
+              "%s are still read (%s)")
+READS = {"python": ("the program that reads files for hayfind",
+                    "Pages documents, spreadsheets, presentations, mail, web pages and archives",
+                    "restart the Mac and run `hayfind doctor` again. If it still says so, `hayfind doctor --share` makes a "
+                    "report for an issue"),
+         "textutil": ("textutil, which comes with macOS,", "Word and RTF files",
+                      "restart the Mac and run `hayfind doctor` again. If it still says so, `hayfind doctor --share` makes "
+                      "a report for an issue"),
+         "pdftotext": ("pdftotext", "PDFs", "brew reinstall poppler"),
+         "pdfinfo": ("pdfinfo", "PDFs", "brew reinstall poppler")}
+NOT_LOOKED = {True: "1 file wasn't looked at in the last run, since a program that reads it didn't work",
+              False: "%s files weren't looked at in the last run, since a program that reads them didn't work"}
+NOT_LOOKED_FIX = "each run tries them again. `hayfind status` counts them by kind"
+
+
+def check_reading(rep, index_db=None):
+    """Whether each program that reads files works behind the wall (readers/runner.py), tried now on files made here: the
+    programs the index job uses, which may be others than those on this terminal's PATH.
+    True when the index's rows may be missing."""
+    from hayfind.denylist import DenyListError
+    try:
+        from hayfind import common as C
+        from hayfind import file_counts
+        from hayfind.estimate import _nothing_logged
+        from hayfind.readers import files as F
+        from hayfind.readers import runner as R
+    except DenyListError:                                                  # no file is read then: deny_lists says why
+        return False
+    if R.walled_already():
+        rep.add("info", "reading", READS_NOT_CHECKED, READS_NOT_CHECKED_FIX)
+    else:
+        with tempfile.TemporaryDirectory(prefix="hayfind-check-") as folder, _nothing_logged():
+            folder = os.path.realpath(folder)
+            copy = os.path.join(folder, "known")
+            down = R.check(F.commands(copy, lambda name: C.tool(name, job=True)), copy, folder)
+        for tool, (bare, why) in sorted(down.items()):
+            name, files, fix = READS[tool]
+            rep.add("warn", "reading." + tool, (READS_BARE if bare else READS_DOWN) % (name, files, why), fix)
+        if not down:
+            rep.add("ok", "reading", READS_OK)
+    def left(db):
+        try:
+            return file_counts.noted(db) if db is not None else {}
+        except sqlite3.Error:                                              # what's wrong with it is another check's
+            return {}
+    noted, lag = _with_index(index_db, left)
+    n = sum(noted.get("not_looked", {}).values())
+    if n:
+        rep.add("warn", "reading.left", NOT_LOOKED[True] if n == 1 else NOT_LOOKED[False] % format(n, ","), NOT_LOOKED_FIX)
+    return lag
 
 
 VENV_CFG = "pyvenv.cfg"
@@ -319,41 +392,34 @@ def check_helper_python(rep, C):
         rep.add("warn", "helper_python", HELPER_PLAIN % py, HELPER_PLAIN_FIX)
 
 
-GITLEAKS_RELEASE = "https://github.com/gitleaks/gitleaks/releases/tag/v%s"
+RELEASES = {"gitleaks": "https://github.com/gitleaks/gitleaks/releases/tag/v%s",
+            "betterleaks": "https://github.com/betterleaks/betterleaks/releases/tag/v%s"}
+ONLY_GITLEAKS = "gitleaks looks for keys and passwords on this Mac; Betterleaks knows more kinds of them"
+ONLY_GITLEAKS_NAMED = "brew install betterleaks, and take tools.gitleaks out of the profile"
 
 
-def gitleaks_version(path):
-    """What `gitleaks version` prints for the gitleaks at `path`, read as the secret scan reads it
-    (redact._gitleaks_version: stdout stripped, under the same environment), "" when it fails or won't say."""
-    env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8"}
-    if os.environ.get("HOME"):
-        env["HOME"] = os.environ["HOME"]
-    rc, out, _ = S._run([path, "version"], timeout=30, env=env)
-    return out.strip() if rc == 0 else ""
-
-
-def check_gitleaks_version(rep, path):
-    """The tool.gitleaks.version row: ok when the gitleaks at `path` is redact.BOUNDS_GITLEAKS, else a warning.
-    On any other version collect withholds every item of redact.FRAGMENT_MIN_BYTES or more (redact._pinned), since
-    the slicing bounds hold for that version's rules only; a warning changes no exit code."""
+def check_scanner_version(rep, one):
+    """The version row of the scanner in use (tool.gitleaks.version, tool.betterleaks.version): ok when it's the one
+    hayfind was measured with, else a warning. On any other version, an older one, a newer one or one it won't say,
+    collect withholds every item of redact.FRAGMENT_MIN_BYTES or more (redact._pinned), since the slicing bounds hold
+    for that version's rules only, and it stores nothing from a report it can't read (scanner.run, the canaries). A
+    warning changes no exit code."""
+    name, row = one.name, "tool.%s.version" % one.name
     try:
         from hayfind import redact
     except Exception as e:                              # noqa: BLE001  (the scan's module can't load here)
-        rep.add("warn", "tool.gitleaks.version", "not checked: the secret scan's module can't be imported (%s)"
-                % type(e).__name__)
+        rep.add("warn", row, "not checked: the secret scan's module can't be imported (%s)" % type(e).__name__)
         return
-    want, have = redact.BOUNDS_GITLEAKS, gitleaks_version(path)
+    want, have = one.measured, one.version(redact._env())
     if have == want:
-        rep.add("ok", "tool.gitleaks.version", "gitleaks %s, the version hayfind is tested with" % have)
+        rep.add("ok", row, "%s %s, the version hayfind is tested with" % (name, have))
         return
-    what = ("gitleaks is %s, not %s" % (have, want) if have else
-            "`gitleaks version` doesn't say which gitleaks this is (it printed nothing or failed), so it isn't %s"
-            % want)
-    rep.add("warn", "tool.gitleaks.version",
-            "%s, the version hayfind is tested with: collect withholds every item of %s bytes or more (a chunk's "
-            "text or a meta item) instead of scanning it in slices" % (what, "{:,}".format(redact.FRAGMENT_MIN_BYTES)),
-            "install gitleaks %s (its release archive from %s, or `brew install gitleaks` while Homebrew's is %s) "
-            "and name it in the profile's tools.gitleaks" % (want, GITLEAKS_RELEASE % want, want))
+    what = "%s is %s" % (name, have) if have else "`%s version` doesn't say which %s this is" % (name, name)
+    rep.add("warn", row,
+            "%s, and hayfind is tested with %s. Until they match, hayfind leaves out very long pieces of text, and "
+            "stores nothing if it can't read what %s reports." % (what, want, name),
+            "install %s %s (its release archive from %s, or `brew install %s` while Homebrew's is %s) and name it in "
+            "the profile's tools.%s" % (name, want, RELEASES[name] % want, name, want, name))
 
 
 def check_profile(rep, prof):
@@ -946,7 +1012,7 @@ def check_jobs(rep, state, env, prefix):
                 bad.append("its socket isn't this state folder's")
             bad += server_interpreter_problems(d, state, env)
             cannot_start = server_cannot_start(d) is not None
-        want = S.non_default_env(env)
+        want = S.non_default_env(S.jobs_env(env, prefix))
         have = d.get("EnvironmentVariables") or {}
         for k in (config.ENV_HOME, config.ENV_PROFILE) + S.HF_CACHE_VARS:
             if have.get(k) != want.get(k):
@@ -1436,9 +1502,9 @@ def checks(env=None, rep=None):
     check_gpu_lock(rep, C, env)
     check_tools(rep, C)
     check_helper_python(rep, C)
-    lag = False
+    lag = check_reading(rep, str(C.P.index_db) if exists else None)
     if exists:
-        lag = check_zone(rep, C.PROFILE, str(C.P.index_db))
+        lag = check_zone(rep, C.PROFILE, str(C.P.index_db)) or lag
         lag = check_looked(rep, C, str(C.P.index_db)) or lag
         check_log(rep, str(C.P.log_db))
     lists_ok = check_deny_lists(rep, C)
@@ -1517,7 +1583,8 @@ WHOLE_NAMES = frozenset(STATE_WORDS + tuple(name for name, _, _, _ in TOOLS))
 CHECK_WORDS = ("platform", "python3", "state", "state_synced", "state_place", "socket_path", "time_machine", "profile",
                "gpu_lock", "zone", "log_initiator", "deny_lists", "reader", "readers", "index_read", "jobs", "job",
                "launchd_proof", "telemetry", "tool", "version", "doctor", "alerts", "Contents", "Developer", "usr",
-               "helper_python", "search")
+               "helper_python", "search", "reading", "left", "textutil", "pdftotext",
+               "pdfinfo")
 # Besides doctor's own words (Sharer.own_words) and numbers, the words a part of a path may be made of in a place whose
 # names are hayfind's own (HOME_TREES, the state folder) and still be kept: file name extensions, and the names of
 # uv's, the Hugging Face cache's and the Apple readers' folders (Sharer._kept).
@@ -1529,11 +1596,11 @@ TREE_WORDS = ("py", "pyc", "json", "jsonl", "plist", "log", "sock", "lock", "db"
 # profile's or of a plug-in's DENYLIST_EXTRA prints) is <value>, but for a cleaned path, doctor's own words and the
 # deny-lists' names (Sharer._values).
 VALUE_ROWS = ("profile", "deny_lists")
-# The pages doctor's own fixes give, whole: a gitleaks version's release page and uv's install page. A URL is kept as
+# The pages doctor's own fixes give, whole: a scanner version's release page and uv's install page. A URL is kept as
 # it is only when it is one of them with nothing added; any other URL is <url> (a plug-in notify backend's webhook,
 # say, which can hold a token, or one that goes on from one of these pages).
-OWN_URLS = (re.compile(re.escape(GITLEAKS_RELEASE.split("%")[0]) + "[0-9]+(?:\\.[0-9]+)*"),
-            re.compile(re.escape("https://docs.astral.sh/uv/")))
+OWN_URLS = tuple(re.compile(re.escape(u.split("%")[0]) + "[0-9]+(?:\\.[0-9]+)*") for u in RELEASES.values()) + (
+            re.compile(re.escape("https://docs.astral.sh/uv/")),)
 # The subjects hayfind's own alerts have after their prefix (collect's, derived's, report's, freshness_check.sh's,
 # run_job.sh's, job_steps.sh's, whats_new's): with an empty notify.subject_prefix only these are kept, since a subject
 # sent under an earlier prefix can't be told apart from the rest of it.

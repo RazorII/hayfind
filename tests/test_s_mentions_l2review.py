@@ -133,7 +133,7 @@ class Answer(unittest.TestCase):
             self.assertNotIn("more file", "\n".join(M.lines({"mentions": self.MANY[:3]}, **kw)))
         one = cmd_mcp.format_results({"results": [{"rank": 1, "doc_id": "file:a.md", "source": "file", "title": "a",
                                                    "path": "a.md", "mentions": self.MANY[:5]}]}, "fast")
-        self.assertRegex(one, r"\n   mentions: at least \d more files\n")
+        self.assertRegex(one, r"\n   mentions: at least 1 more file\n")   # four fit in 1200 characters, three in 1000
 
 
 class Finished(MentionsBase):
@@ -162,7 +162,12 @@ class Kept(MentionsBase):
 
     def test_a_secret_only_its_text_tells(self):
         """`api_key = "….key"`: the name alone is any name, the words before it say what it is."""
-        word = "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(40))
+        # A letter and a digit in turn: a random word of 40 holds, now and then, one of the words that tell gitleaks'
+        # rule it's no key, or no digit at all.
+        letters, digits = list("BcDfGhJkMnPqRsTvWxZ"), list(string.digits * 2)
+        for some in (letters, digits):
+            secrets.SystemRandom().shuffle(some)
+        word = "".join(a + b for a, b in zip(letters, digits))
         self.put("Docs/t/%s.key" % word, "Docs/t/plan.key")
         self.note("Docs/n.md", 'api_key = "%s.key"\nsee `plan.key`' % word)
         self.run_()
@@ -304,8 +309,8 @@ F._names_again = again
         with mock.patch.object(F.G, "safe_read_bytes", lambda p, rules=None: got.append(rules) or b""), \
                 mock.patch.object(F, "stage_copy", lambda p, c, e, rules=None: got.append(rules) or ("/none", "h2")), \
                 mock.patch.object(F, "_unlink", lambda p: None):
-            F._names_again("/none", "n.md", "md", "h", ctx, rules)
-            F._names_again("/none", "n.docx", "office", "h", ctx, rules)
+            F._names_again("/none", "n.md", "md", None, "h", ctx, rules)
+            F._names_again("/none", "n.docx", "office", None, "h", ctx, rules)
         self.assertEqual(got, [rules, rules])
 
     def test_a_text_that_could_not_be_made(self):
@@ -317,7 +322,7 @@ F._names_again = again
 def fails(*a, **kw):
     print("tried")
     raise TimeoutError("no")
-F.office_text = F.html_text = fails
+F.office_text = F.walled_text = fails
 """
         self.assertEqual(self.patched(fails).count("tried"), 2)
         self.assertEqual(sorted(self.marks()), ["file:Docs/0.txt"])

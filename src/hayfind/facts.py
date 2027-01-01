@@ -46,6 +46,7 @@ profile that can't be used, and an app is to get its sentence then too.
 """
 from __future__ import annotations
 
+import collections
 import contextlib
 import errno
 import fcntl
@@ -619,7 +620,8 @@ def _folder(t, names):
     path = t.data["path"]
     f = {"path": t.get("path", names.label), "state": t.get("state", _word, _STATES),
          "count": t.get("count", _number_of), "not_downloaded": t.get("not_downloaded", _number_of),
-         "scans": t.get("scans", _number_of), "why": t.get("why", _word, _WHYS), "marker": t.get("marker", _marker),
+         "scans": t.get("scans", _number_of), "in_archives": t.get("in_archives", _number_of),
+         "why": t.get("why", _word, _WHYS), "marker": t.get("marker", _marker),
          "in": t.get("in", names.label)}
     if f["why"] == "marker" and f["in"] is None:
         f["in"] = ABOVE if t.data.get("in") else HERE_OR_ABOVE
@@ -700,6 +702,9 @@ def safe(data, names, left):
                "in": x.get("in", lambda p: names.label(p) or OTHER_FOLDER)}) for x in
         sorted(t.parts("patterns"), key=lambda x: names.order(x.data["in"]) if x.data.get("in") else (-1, 0))]
     out["not_downloaded"] = t.get("not_downloaded", _number_of)
+    packed = t.part("archives")
+    out["archives"] = packed.end({k: packed.get(k, f) for k, f in (("on", _flag), ("archives", _number_of), (
+        "documents", _number_of))}) if packed.data else None
     out["names"] = found.end({"on": found.get("on", _flag), "count": found.get("count", _number_of) or 0}) \
         if found.data else None
     words = overview._default_words(_NewList)
@@ -753,7 +758,8 @@ def facts_data():
             a = r.read(x.path, is_dir=True)
             state = ("waiting" if not a.known else "indexed" if a.yes else "left_out" if a.rule == "left_out" else None)
             folders.append({"path": x.path, "state": state,
-                            "count": counts[i][0] or None if counts is not None and state == "indexed" else None})
+                            "count": counts[i][0] or None if counts is not None and state == "indexed" else None,
+                            "in_archives": counts[i][2] or None if counts is not None and state == "indexed" else None})
     finally:
         if db is not None:
             db.close()
@@ -776,7 +782,11 @@ def _estimate():
     return estimate
 
 
-_KINDS = (("md", "Markdown"), ("txt", "text"), ("html", "HTML"), ("pdf", "PDF"), ("office", "Office"), ("eml", "mail"))
+# the names of the kinds; the numbers of those with the same name go together
+_KINDS = (("md", "Markdown"), ("txt", "text"), ("html", "HTML"), ("webarchive", "HTML"), ("pdf", "PDF"),
+          ("office", "Office"), ("pages", "Office"), ("sheet", "spreadsheets"), ("old_sheet", "spreadsheets"),
+          ("numbers", "spreadsheets"), ("csv", "CSV"), ("slides", "presentations"), ("old_slides", "presentations"),
+          ("keynote", "presentations"), ("eml", "mail"), ("emlx", "mail"), ("msg", "mail"), ("archive", "archives"))
 
 
 def _counted(entry, left):
@@ -822,7 +832,7 @@ def _safe_folders(data, names, left):
     for x in sorted(t.parts("folders"), key=lambda x: names.order(x.data["path"])):
         path = x.data["path"]
         f = _folder(x, names)
-        folders.append({"folder": f["path"], "state": f["state"], "in_index": f["count"],
+        folders.append({"folder": f["path"], "state": f["state"], "in_index": f["count"], "in_archives": f["in_archives"],
                         "counted": _counted(counts.get(_fold(names.row(path))), left)})
     return t.end({"at": at, "folders": folders})
 
@@ -854,6 +864,14 @@ def _also(c):
     return out + (["some folders in it couldn't be counted"] if c["partly"] else [])
 
 
+def _kinds_said(kinds):
+    """"3 text, 2 spreadsheets" for {kind: number}."""
+    named = collections.OrderedDict()
+    for k, name in _KINDS:
+        named[name] = named.get(name, 0) + (kinds.get(k) or 0)
+    return ", ".join("%d %s" % (n, name[:-1] if n == 1 and name.endswith("s") else name) for name, n in named.items() if n)
+
+
 def _render_facts(data, at_level, left):
     from hayfind import overview
     got = _safe_folders(data, _names_for(data, at_level), left)
@@ -862,9 +880,10 @@ def _render_facts(data, at_level, left):
         c = f["counted"]
         said = [_IN_SETTINGS[f["state"]]]
         if f["in_index"] is not None:
-            said.append("%s in the index" % _n(f["in_index"], "document"))
+            said.append("%s%s in the index" % (_n(f["in_index"], "document"), " and " + overview.in_archives(
+                f["in_archives"]) if f["in_archives"] else ""))
         if c["counted"]:
-            kinds = ", ".join("%d %s" % (c["kinds"][k], name) for k, name in _KINDS if c["kinds"].get(k))
+            kinds = _kinds_said(c["kinds"])
             said.append("%s hayfind can read%s%s%s" % (
                 _n(c["documents"], "document"), " (%s)" % kinds if kinds else "",
                 ", of %s" % _n(c["files"], "file") if c["files"] is not None else "",
@@ -915,7 +934,7 @@ _WHY = {
     "own_folder": "It's in hayfind's own folder, which hayfind never reads."}
 # The other rules locations.Rules decides by: an app is told that Terminal says more.
 _NOT_TOLD = ("marker", "default_skip", "hidden", "tool_folder", "dir_name", "pattern", "link_folder", "link_outside",
-             "link_target", "link_gone", "cant_tell", "file_row")
+             "link_target", "link_gone", "cant_tell", "file_row", "archives_off")
 
 
 def _render_why(data, at_level, left):
@@ -958,6 +977,15 @@ PLAN = {
                      "any more once this is applied."),
     "reads_names": ("Reads files and folders named {pattern} in {path} again: ", "about {n} documents. You had left them "
                     "out by name."),
+    "archives_on": ("", "Looks into the archives in your folders. The documents inside them become searchable too; "
+                    "hayfind hasn't counted those."),
+    "archives_off": ("Stops looking into archives: ", "{n} archives can't be found any more once this is applied. "
+                     "Nothing on your disk changes."),                       # plan.words has the numbers
+    "archives_shut": ("", "Stops looking into archives."),
+    "archives_kept": ("", "You had switched off looking into archives, and hayfind had kept {n} archives. They go with "
+                      "this change."),                       # plan.words has the numbers
+    "holds_archives": ("", "It holds {archives} archives. The documents inside them become searchable too; hayfind hasn't "
+                       "counted those."),
     "chats_off": ("", "Switches off Claude Code chats: searches stop finding {n} conversations, and {pages} web pages "
                   "only they link to, once this is applied. hayfind keeps them, and they're back when you switch it on "
                   "again."),
@@ -1006,7 +1034,7 @@ PLAN = {
                "can."),
     "cannot_count": ("", "The index can't be read now, so hayfind can't say how many documents go, or how many of them "
                      "exist only there."),
-    "new_list": ("", "This is the first change to your folders with 0.1.7. hayfind puts your folders and what you "
+    "new_list": ("", "This is the first change to your folders since the upgrade. hayfind puts your folders and what you "
                  "leave out into one list. That list does some things differently."),
     "new_list_leaves_out": ("", "{path}: {n} documents can't be found any more once this is applied, {rule}."),
     "held_until_now": ("", "{path}: {n} documents can't be found any more once this is applied. You had left it out "
@@ -1027,6 +1055,22 @@ PLAN = {
     "forgotten_go": ("", "{n} documents in {path} can't be found any more: you had told hayfind to forget them."),
     "order_moved": ("", "The order you chose for the first index names {path} from now on."),
 }
+# The words with the numbers, of a line that is about one, where more than the noun (_one) is another.
+PLAN_ONE = {
+    "conversations": "{n} conversations held in this folder stays. To leave those out, switch the app off or leave out "
+                     "its own folder.",
+    "moved_stays": "its {n} documents stays in the index as it is.",
+    "by_hand": "its {n} documents. It goes with this change.",
+    "lost": "{n} documents can't be brought back: it existed only in hayfind.",
+    "earlier_rule": "{n} documents in {path} was left out already, and hayfind had kept it. It goes with this change.",
+    "held_until_now": "{path}: {n} documents can't be found any more once this is applied. You had left it out before, "
+                      "and hayfind had kept it to be safe.",
+    "pages_too": "{n} web pages only these conversations link to goes too.",
+    "chats_stay": "{n} conversations stays although the folder is left out: hayfind has the only copy.",
+    "held": "{n} of all these is left out only by a marker file or a link that changed. When that's many at once, hayfind "
+            "keeps them for now.",
+    "unsure": "hayfind can't look at the place of {n} documents now. It stays, and what is left out goes once it can.",
+}
 # Left out on purpose. `leads_to`: where a link leads is nobody's but the person's. `no_count`: what the disk said of
 # the folder just now, and the line before it says already that Terminal counts. `closed_by`: why a folder was left out
 # until now can be a name pattern, and for a folder that isn't in the settings it tells how they cover it.
@@ -1034,11 +1078,13 @@ PLAN = {
 # of `apps off` and `locations move`, which no app can prepare.
 _UNTOLD = ("leads_to", "no_count", "closed_by", "reads_folders", "reads_marked", "app_asks", "stays_out", "not_there",
            "cannot_look", "place_gone", "drive_gone", "forgotten_go", "order_moved")
-_FOLLOWS = ("conversations", "lost")          # about the line before: its numbers, when that one could say its own
+_FOLLOWS = ("conversations", "lost", "holds_archives")     # about the line before: its numbers, when that one could say
+                                                            # its own
 _TOTALS = ("only_here", "pages_too", "chats_stay", "held", "unsure", "cannot_tell_before")    # about all lines so far
 _FOLDERS = ("path", "outer", "old")
 _ARGS = _FOLDERS + ("said", "n", "pages", "time", "when", "date", "model", "download", "text", "pattern", "changes",
-                    "by_text", "target", "key", "value", "rule", "kind", "file", "state", "only_person", "fetch")
+                    "by_text", "target", "key", "value", "rule", "kind", "file", "state", "only_person", "fetch",
+                    "archives", "in_archives", "names")
 _RULES = {"default": "left out by default from now on", "hidden": "left out by default from now on",
           "tool_folder": "left out by default from now on"}
 _GROUPS = ("apps, in every folder", "photo and music libraries")                             # plan.BUNDLES
@@ -1071,7 +1117,8 @@ def _plan_words(v):
 
 
 def _one(text):
-    text = re.sub(r"\b1 (document|conversation|web page)s\b", r"1 \1", text)
+    text = re.sub(r"\b1 (document|conversation|web page|archive)s\b", r"1 \1", text)
+    text = text.replace("holds 1 archive. The documents inside them", "holds 1 archive. The documents inside it")
     return text.replace("1 second entries go,", "1 second entry goes,").replace("1 of them exist ", "1 of them exists ")
 
 
@@ -1167,7 +1214,7 @@ def _plan_line(t, names):
     if what == "setting" and d.get("key") == "order.first":
         from hayfind import plan
         return (plan.words(dict(d, value=d.get("value")), names.quote), True) if real else (FIRST, False)
-    f = {"n": t.get("n", _number_of), "pages": t.get("pages", _number_of),
+    f = {"n": t.get("n", _number_of), "archives": t.get("archives", _number_of), "pages": t.get("pages", _number_of),
          "time": t.get("time", _how_long), "when": t.get("when", _when_words), "date": t.get("date", _day),
          "model": t.get("model", _model_name), "download": t.get("download", _number_of),
          "text": t.get("text", _plan_words), "pattern": A_PATTERN if "pattern" in d else None,
@@ -1217,6 +1264,15 @@ def _plan_line(t, names):
         return (head + TERMINAL).format(**f), False      # what hayfind left out by a name is a name of the person's
     if what == "closed_by" and f["pattern"]:
         f["outer"] = f["pattern"]
+    inside, by_name = t.get("in_archives", _number_of), t.get("names", _flag)
+    if what in ("archives_off", "archives_kept") and (f["n"] or inside):
+        from hayfind import plan
+        return plan.words({"what": what, "n": f["n"] or 0, "in_archives": inside, "names": by_name}), full
+    if (f["n"] or 0) + (inside or 0) == 1:
+        tail = PLAN_ONE.get(what, tail)
+    if inside:                                           # an archive is one document, the files in it are told apart
+        from hayfind import plan
+        tail = tail.replace("{n} documents", plan.docs_words(f["n"] or 0, inside))
     if t.get("fetch", _flag) and d.get("download") is None:
         tail = tail.replace("{download} GB to download, ", "a download, hayfind doesn't know how big, ")
     for k, words in (("pages", ", and {pages} web pages only they link to,"), ("download", "{download} GB to download, "

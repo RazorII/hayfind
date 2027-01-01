@@ -1,7 +1,8 @@
 """_whats_new_checks.py: what's new after an upgrade, on whichever Python imports this file (test_s_whats_new.py and
 test_v_whats_new.py).
 
-The new side is a copy of the package that says it's 0.1.7, so that nothing here depends on this tree's own number.
+The new side is a copy of the package that says it's 0.1.7, or 0.2.0 where its rows are looked at, so that nothing here
+depends on this tree's own number.
 The old side is the published 0.1.6 wheel (HAYFIND_TEST_OLD_WHEEL; the tests that need it are skipped without it).
 Everything runs in home folders of its own, with stand-ins for uv, launchctl and tmutil, and types into a terminal of
 its own. Notifications are dry."""
@@ -30,7 +31,7 @@ import hayfind                                                           # noqa:
 from hayfind import config, guided, labels, newcommands, tiers             # noqa: E402
 from hayfind import whats_new as W                                       # noqa: E402
 
-NEW = "0.1.7"
+NEW, LAST = "0.1.7", "0.2.0"
 ON = "or Enter to go on: "
 PART = W.PROMPT_PART
 YES_NO = "[y/N] "
@@ -179,14 +180,29 @@ class Base(unittest.TestCase):
     maxDiff = None
 
 
-PAGE = """\
-New in hayfind 0.1.7. Your settings are as they were.
-
+NEEDS = """\
 NEEDS YOU
-  Osaurus: its hayfind agent doesn't have the new tool for links yet. Run
+  Betterleaks: run brew install betterleaks. It knows more kinds of passwords
+  and keys than gitleaks, which hayfind uses until then.
+  Run hayfind collect --all once. It takes a while.
+  Claude Desktop: quit it once and open it again.
+"""
+OSAURUS = """\
+  Osaurus: to give its hayfind agent the current tools and instructions, run
   hayfind mcp connect osaurus --apply
+"""
+SET_IT = """\
 
 YOU CAN SET IT                                            NOW
+"""
+WORKS = """\
+WORKS BY ITSELF
+  hayfind reads spreadsheets, presentations, Pages, Numbers and Keynote
+  documents, saved mail and Safari's web archives.
+  A result says where in its file it is: page, slide, or sheet and rows.
+  hayfind show gives the command that opens a Claude Code conversation again.
+"""
+SETS = """\
   1 Find photos, videos and other files by their name     off
   2 When big jobs run, such as a new index                when you're away
   3 When new files are added                              within 15 minutes
@@ -194,39 +210,88 @@ YOU CAN SET IT                                            NOW
   5 Folders: also leave out by name, or bring one back    your 2 folders
   6 What to do with scans, once hayfind can read them     not answered
   7 Let an app prepare changes to your settings           not connected
-
-WORKS BY ITSELF
+  8 Look into zip and tar archives                        on
+"""
+WORKS_017 = """\
   Results say where a file is. In iCloud Drive, it has a link for your iPhone.
   Files that a document mentions are shown with that document.
   Apps that are off are hidden: 6,204 entries. hayfind apps off can delete them.
   PDFs and mail are read again with the big jobs, for the Thai fixes.
   While a job runs, the Mac doesn't go to sleep by itself.
   hayfind pause 1h stops the work for an hour, hayfind run now starts it.
-
-Type a number to change it, or Enter to go on: """
+"""
+FROM_017 = ("New in hayfind 0.2.0. Your settings are as they were.\n\n" + NEEDS + SET_IT +
+            "  1 Look into zip and tar archives                        on\n\n" + WORKS + "\n" + W.PROMPT)
+FROM_016 = ("New in hayfind since 0.1.6. Your settings are as they were.\n\n" + NEEDS + OSAURUS + SET_IT + SETS +
+            "\n" + PART)
 HIDDEN = "W.Look._hidden = lambda self: 6204\n"
+SCANS_WITH = "W.Look._gitleaks = lambda self: %r\n"                       # which scanner this Mac has decides nothing
 
 
 class TestThePage(Base):
     def setUp(self):
-        self.w = old_mac(self, log={"owner_askers": ["osaurus"]})
+        self.w = old_mac(self, LAST, log={"owner_askers": ["claude-desktop", "osaurus"]})
         d = self.w.data()
         d["roots"].append(self.w.home + "/Notes")
         self.w.set_up(d)
 
-    def page(self, patch=ALL_IN + HIDDEN, until=ON, **more):
+    def page(self, patch=ALL_IN + HIDDEN + SCANS_WITH % "yes", until=PART, **more):
         rc, text = self.w.ask((until, "^C"), args=["whats-new"], patch=patch, **more)
         self.assertEqual(rc, 1, text)
         self.assertTrue(text.endswith("^C\n\nStopped. Every change you said yes to is kept. "
                                       "hayfind whats-new shows this page again.\n"), text)
         return text.split("^C")[0]
 
-    def test_word_for_word_on_one_screen(self):
-        self.assertEqual(self.page(), PAGE)
-        self.assertEqual(PAGE.count("\n") + 1, 24)
+    def test_from_0_1_7_word_for_word_on_one_screen(self):
+        self.w.keep(shown="0.1.7", before="0.1.7", version=LAST)
+        self.assertEqual(self.page(until=ON), FROM_017)
+        self.assertLessEqual(FROM_017.count("\n") + 1, 24)
+
+    def test_from_0_1_6_word_for_word_in_two_parts(self):
+        self.assertEqual(self.page(), FROM_016)
+        self.assertLessEqual(FROM_016.count("\n") + 1, 24)
+        rc, text = self.w.ask((PART, ""), (W.PROMPT_NONE, ""), args=["whats-new"],
+                              patch=ALL_IN + HIDDEN + SCANS_WITH % "yes")
+        self.assertEqual(rc, 0, text)
+        below = text[text.index("WORKS BY ITSELF"):]
+        self.assertTrue(below.startswith(WORKS + WORKS_017), below)
+        self.assertLessEqual(below.count("\n") + 1, 24)
+
+    def test_every_step_once_from_every_version(self):
+        """What somebody has to do is the same from each, but for Osaurus, and the sentence for the apps before 0.1.6."""
+        both = "Claude Desktop and Osaurus, if they use hayfind: quit them once and open them again."
+        for was in ("0.1.1", "0.1.3", "0.1.4", "0.1.5", "0.1.6", "0.1.7"):
+            with self.subTest(was):
+                self.w.keep(shown=was, before=was, version=LAST)
+                said = " ".join(self.w.run("whats-new", patch=ALL_IN + SCANS_WITH % "yes")[1].split())
+                for step in ("brew install betterleaks", "hayfind collect --all once", "quit"):
+                    self.assertEqual(said.count(step), 1, (step, said))
+                self.assertEqual(said.count("hayfind mcp connect osaurus --apply"), int(was < "0.1.7"), said)
+                self.assertEqual(both in said, was < "0.1.6")
+                self.assertEqual("Claude Desktop: quit it once and open it again. " in said, was >= "0.1.6")
+                for row in ("kinds", "where", "reopen", "archives"):
+                    self.assertEqual(said.count(next(r.text for r in W.ROWS if r.id == row)), 1, row)
+                self.assertEqual("Find photos, videos" in said, was < "0.1.7")
+
+    def test_betterleaks_only_while_gitleaks_is_used(self):
+        self.w.keep(shown="0.1.7", before="0.1.7", version=LAST)
+        for has, said in ((None, None), ("yes", "betterleaks. It"),
+                          ("named", "betterleaks, and take tools.gitleaks out of the profile. It")):
+            out = " ".join(self.w.run("whats-new", patch=ALL_IN + SCANS_WITH % has)[1].split())
+            self.assertEqual("Betterleaks" in out, bool(has), out)
+            if said:
+                self.assertIn("Betterleaks: run brew install " + said, out)
+        look = object.__new__(W.Look)
+        for name, there, named, want in (("gitleaks", True, None, "yes"), ("gitleaks", True, "/x/gitleaks", "named"),
+                                         ("gitleaks", False, None, None), ("betterleaks", True, None, None)):
+            one = mock.Mock(there=lambda there=there: there)
+            one.name = name
+            with mock.patch("hayfind.scanner.pick", lambda one=one: one), \
+                    mock.patch("hayfind.common.SETTINGS", {"tools.gitleaks": named}):
+                self.assertEqual(look._gitleaks(), want, (name, there, named))
 
     def test_a_small_window_gets_two_parts_and_a_large_one_everything(self):
-        first = self.page(COLUMNS="60", LINES="24", until=PART)
+        first = self.page(COLUMNS="60", LINES="24")
         self.assertLessEqual(max(len(x) for x in first.split("\n")[:-1]), 60)
         self.assertIn("\n  2 When big jobs run, such as a new index: when you're away\n", first)
         self.assertNotIn("WORKS BY ITSELF", first)
@@ -234,74 +299,51 @@ class TestThePage(Base):
                               COLUMNS="60", LINES="24")
         self.assertEqual(rc, 0, text)
         self.assertIn("WORKS BY ITSELF\n", text)
-        large = self.page(COLUMNS="200", LINES="60")
+        large = self.page(COLUMNS="200", LINES="60", until=ON)
         self.assertLessEqual(max(len(x) for x in large.split("\n")), 80)
         for r in W.ROWS:
             if r.extra:
                 self.assertIn("\n  %s\n" % r.text, large)
 
     def test_a_unit_that_isnt_in_has_no_row(self):
-        text = self.page(patch="")
-        out = W.missing_units()
-        for r in W.ROWS:
-            if set(r.units) & out and r.id not in ("osaurus",):
-                self.assertNotIn(r.text.split("{")[0], text)
-        self.assertIn("NEEDS YOU\n  Nothing. Everything goes on as before.\n" if "L3" in out else "Osaurus:", text)
+        text = self.page(patch="W = __import__('hayfind.whats_new').whats_new\nW.NOT_IN = ('N1b',)\n")
+        self.assertNotIn("Find photos", text)
+        self.assertIn("\n  1 When big jobs run", text)
 
     def test_the_old_schedules_show_what_became_of_them(self):
         for policy, big, new, thai in (
                 ("light", "never", "within 15 minutes",
-                 "aren't read again for the Thai fixes, because big jobs never run\n  (2)."),
-                ("off", "off", "off", "aren't read again")):
+                 "are read again only by hayfind collect --all, for the Thai\n  fixes, because big jobs never run (2)."),
+                ("off", "off", "off", "are read again only by hayfind collect --all")):
             with self.subTest(policy):
                 d = self.w.data()
                 d["schedule"] = {"policy": policy}
                 self.w.set_up(d)
-                text = self.page(LINES="40")
+                text = self.page(LINES="60", until=ON)
                 self.assertRegex(text, r"\n  2 When big jobs run, such as a new index +%s\n" % big)
                 self.assertRegex(text, r"\n  3 When new files are added +%s\n" % new)
                 self.assertIn(thai, text)
 
     def test_from_0_1_4_in_two_parts(self):
         old_copy(self.w, "0.1.4")
-        first = self.page(until=PART, patch=ALL_IN + "W.Look._old_model = lambda self: True\n")
-        self.assertTrue(first.startswith("New in hayfind since 0.1.4. Your settings are as they were.\n\nNEEDS YOU\n"
-                                         "  Claude Desktop and Osaurus, if they use hayfind: quit them once and open "
-                                         "them\n  again.\n"
-                                         "  Osaurus: its"), first)
-        self.assertIn("\n  8 The search model. voyage-4-nano is better on files    F2LLM-v2-0.6B\n", first)
-        self.assertNotIn("collect --all", first)
-        rc, text = self.w.ask((PART, "8"), (W.PROMPT_NONE, ""), (PART, ""), (W.PROMPT_NONE, ""), args=["whats-new"],
+        first = self.page(until=PART, patch=ALL_IN + SCANS_WITH % "yes" + "W.Look._old_model = lambda self: True\n")
+        self.assertTrue(first.startswith("New in hayfind since 0.1.4. Your settings are as they were.\n\n"), first)
+        self.assertIn("\n  9 The search model. voyage-4-nano is better on files    F2LLM-v2-0.6B\n", first)
+        self.assertLessEqual(first.count("\n") + 1, 24)
+        rc, text = self.w.ask((PART, "9"), (W.PROMPT_NONE, ""), (PART, ""), (W.PROMPT_NONE, ""), args=["whats-new"],
                               patch=ALL_IN + "W.Look._old_model = lambda self: True\n")
-        self.assertIn("\nWORKS BY ITSELF\n  hayfind search --in FOLDER searches one folder only.\n", text)
+        self.assertIn("\n  hayfind search --in FOLDER searches one folder only.\n", text)
         self.assertIn("about 3.8 GB\ninstead of 3.2.", text)
         self.assertIn("\n  hayfind models check\n  hayfind models set embedder voyage-4-nano --apply\n", text)
 
     def test_claude_desktop_only_where_its_connected(self):
         """It runs the new version by itself, but keeps its list of tools until it's opened again."""
-        said = "  Claude Desktop: quit it once and open it again. Until then it doesn't have the\n  new tool for links.\n"
-        self.assertNotIn("Claude Desktop", self.page())
-        self.connect_claude_desktop()
-        self.assertIn("\nNEEDS YOU\n" + said, self.w.run("whats-new", patch=ALL_IN)[1])
-        self.assertIn("something needs you", self.w.ask(args=["status"], patch=ALL_IN)[1])
-
-    def connect_claude_desktop(self):
+        self.assertIn("\n  Claude Desktop: quit it once and open it again.\n", self.w.run("whats-new", patch=ALL_IN)[1])
         d = self.w.data()
-        d["log"] = {"owner_askers": ["claude-desktop"]}
+        d["log"] = {"owner_askers": ["osaurus"]}
         self.w.set_up(d)
-
-    def test_from_0_1_4_claude_desktop_is_named_once(self):
-        """The row for both apps says it already."""
-        self.connect_claude_desktop()
-        old_copy(self.w, "0.1.4")
-        out = self.w.run("whats-new", patch=ALL_IN)[1]
-        self.assertEqual(out.count("Claude Desktop"), 1, out)
-        self.assertIn("  Claude Desktop and Osaurus, if they use hayfind", out)
-
-    def test_from_before_0_1_4_the_full_read_is_asked_for(self):
-        old_copy(self.w, "0.1.3")
-        self.assertIn("NEEDS YOU\n  Run hayfind collect --all once. It takes a while.\n  Claude Desktop",
-                      self.page(until=PART))
+        self.assertNotIn("Claude Desktop", self.w.run("whats-new", patch=ALL_IN)[1])
+        self.assertIn("something needs you", self.w.ask(args=["status"], patch=ALL_IN)[1])      # the full read
 
     def test_in_a_pipe_its_a_list_that_doesnt_count_as_shown(self):
         rc, out, err = self.w.run("whats-new", patch=ALL_IN)
@@ -313,7 +355,7 @@ class TestThePage(Base):
         self.assertIn("  One folder at once: hayfind run now FOLDER. It needs no --apply.\n", out)
         self.assertIn("\n  Results say where a file is.", out)
         self.assertIn("\n  A drive that doesn't answer no longer holds up a search.\n", out)
-        self.assertTrue(out.endswith("\n\n" + "\n".join(W.FOOT) + "\n"), out)
+        self.assertTrue(out.endswith("\n\n" + "\n".join((W.FOOT[0], W.FOOT_APP, W.FOOT[2])) + "\n"), out)
         self.assertEqual(out, self.w.run("whats-new", patch=ALL_IN)[1])
         self.assertEqual(self.w.kept()["shown"], "0.1.6")
 
@@ -392,11 +434,23 @@ class TestTheNeeds(Base):
         self.assertIn("The background job", self.w.run("whats-new", HF_HOME=self.w.home + "/other")[1])
 
     def test_osaurus_seen_on_this_mac_is_only_an_if(self):
+        w = old_mac(self, LAST)
         found = "from hayfind import guided\nguided.apps_found = lambda env=None: ['Osaurus']\n"
-        out = " ".join(self.w.run("whats-new", patch=ALL_IN + found)[1].split())
-        self.assertIn("If you use Osaurus with hayfind: its hayfind agent doesn't have the new tool", out)
-        self.assertNotIn("something needs you", self.w.ask(args=["status"], patch=ALL_IN + found)[1])
-        self.assertNotIn("Osaurus", self.w.run("whats-new", patch=ALL_IN + found.replace("'Osaurus'", ""))[1])
+        out = " ".join(w.run("whats-new", patch=ALL_IN + found)[1].split())
+        self.assertIn("If you use Osaurus with hayfind: to give its hayfind agent the current tools and instructions, "
+                      "run hayfind mcp connect osaurus --apply", out)
+        sure = {t.split(":")[0]: s for t, s in self.needs(w, found)}
+        self.assertIs(sure["If you use Osaurus with hayfind"], False)
+        self.assertNotIn("Osaurus", w.run("whats-new", patch=ALL_IN + found.replace("'Osaurus'", ""))[1])
+
+    def needs(self, w, patch):
+        r = w.lib("x", "import json\n" + ALL_IN + patch + "print(json.dumps(W.Look('0.1.6', plugin=False).needs))")
+        return json.loads(r.stdout)
+
+    def test_an_agent_0_1_7_connected_is_one_for_sure(self):
+        w = old_mac(self, LAST, log={"owner_askers": ["osaurus"]})        # what its connect --apply left in the profile
+        sure = {t.split(":")[0]: s for t, s in self.needs(w, "")}
+        self.assertIs(sure["Osaurus"], True)
 
 
 class TestEnterChangesNothing(Base):
@@ -518,6 +572,24 @@ class TestANumberChangesIt(Base):
         self.assertIn("\nTurned off.\n", text)
         self.assertIs(self.w.data()["names"]["search"], False)
         self.assertRegex(text.split("Turned off.")[1], r"1 Find photos, videos and other files by their name +off\n")
+
+    def test_archives_from_0_1_7(self):
+        """The one row there is, told and changed in one place; off shows what goes before it asks."""
+        w = old_mac(self, "0.2.0")
+        w.keep(shown="0.1.7", before="0.1.7", version="0.2.0")
+        rc, text = w.ask((ON, "1"), (W.CHANGE_IT + " [y/N] ", ""), (ON, "1"), (W.CHANGE_IT + " [y/N] ", "y"), (ON, "1"),
+                         (W.CHANGE_IT + " [y/N] ", "y"), (ON, ""), args=["whats-new"], patch=ALL_IN)
+        self.assertEqual(rc, 0, text)
+        self.assertTrue(text.startswith("New in hayfind 0.2.0. Your settings are as they were.\n"), text)
+        seen = re.findall(r"\n  1 Look into zip and tar archives +(on|off)\n", text)
+        self.assertEqual(seen, ["on", "on", "off", "on"])
+        said = " ".join(text.split())
+        for want in (" ".join(W.ARCHIVES.split()), "Stops looking into archives.", "Turned off.",
+                     "Looks into the archives in your folders.", W.ARCHIVES_IS_ON):
+            self.assertIn(want, said)
+        self.assertIs(w.data()["archives"], True)
+        self.assertIn("\n  Look into zip and tar archives                          on\n"
+                      "    hayfind config set archives=off\n", w.run("whats-new", patch=ALL_IN)[1])
 
     def test_settings_that_cant_be_written_say_so_in_words(self):
         before = self.w.settings()

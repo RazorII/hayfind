@@ -53,6 +53,8 @@ import threading
 import time
 from pathlib import Path
 
+from hayfind.readers.kinds import ARCHIVE, KINDS as _K
+
 VERSION = 1                                # of the counts, the sample and the job's file
 
 # A folder's `state`. Its numbers are None in every state but COUNTED.
@@ -82,8 +84,8 @@ SAID = {
 # NOT_ALLOWED with `only_person`.
 SAID_TO_AN_APP = "not counted: macOS may ask about this folder, so an app can't have it counted"
 
-KINDS = ("md", "txt", "html", "pdf", "office", "eml")      # readers/files.py's
-BY_SIZE = ("md", "txt", "html")            # their text grows with the file; the others' is taken per document
+KINDS = tuple(dict.fromkeys(["md", "txt", "html", "pdf", "office", "eml"] + [k.kind for k in _K.values()]))
+BY_SIZE = ("md", "txt", "html", "csv")          # their text grows with the file; the others' is taken per document
 # For the suggestions (hayfind.suggest), by name alone: installers, photos and source code, is the folder a git
 # repository itself, how many it holds (not those inside another one), and how many of the documents lie in one of either.
 FOR_SUGGEST = ("dmg", "pkg", "photos", "code", "repository", "repositories", "in_repositories")
@@ -403,7 +405,7 @@ def _count_one(f, listed, profile, env, total, told):
         if state is not None:
             return _no_numbers(f, state, link)
         n = collections.Counter()
-        kinds, git = {}, _Repositories()
+        kinds, git, packed = {}, _Repositories(), L.archives_on(profile.get)
 
         def want(name):
             if not name.startswith("."):
@@ -416,15 +418,18 @@ def _count_one(f, listed, profile, env, total, told):
                     n["photos"] += 1
                 elif end in CODE:
                     n["code"] += 1
-            return files._want(name)
+            return files._takes(name)
         ctx = C.ScanCtx(full=False, known={}, stats=collections.Counter(), staging=Path("/nonexistent"))
         for start, begin in walks:
             git.walk(rules, start, begin)
-            for names, p, st, _target in G.walk_files(rules, start, ctx, want=want, on_skip=git.on_skip, begin=begin):
+            for names, p, st, _target in G.walk_files(rules, start, ctx, want=want, on_skip=git.on_skip, begin=begin,
+                                                      package=files.closed_package):
                 rel = names()[0]
                 if files.claimed(rel):
                     continue
-                kind = files.KIND[os.path.splitext(rel)[1].lower()]
+                kind = files.kind_of(rel)
+                if kind == ARCHIVE and not packed:
+                    continue
                 here, big = not C.is_dataless(st), files._too_big(kind, st.st_size)
                 n["too_big" if big else "documents"] += 1
                 n["not_downloaded"] += 0 if here or big else 1
@@ -509,12 +514,13 @@ def estimate(counts, sample=None, model=None):
     `seconds` are None where they can't be told, and `why` says so: "not_counted", "no_sample" (nobody has measured
     yet, or the sample failed), "kind" (many documents of a kind the sample holds none of), "no_speed" (no model could
     be timed) or "other_model" (`model`, a models.model_tag, isn't the one that was timed). The seconds are work, not
-    the time until it's done: reading, the secret scan, and embedding where the profile runs a model."""
+    the time until it's done: reading, the secret scan, and embedding where the profile runs a model. An archive is one
+    document, and pieces and seconds leave out what is in it: whoever shows them says so (archives())."""
     e = counts["total"] if "total" in counts else counts
     out = {"documents": e["documents"], "pieces": None, "seconds": None, "why": None}
     if e["kinds"] is None:
         return dict(out, why="not_counted")
-    want = {k: v for k, v in e["kinds"].items() if v[0]}
+    want = {k: v for k, v in e["kinds"].items() if v[0] and k != ARCHIVE}
     n = sum(v[0] for v in want.values())
     if not n:
         return dict(out, pieces=0, seconds=0.0)
@@ -766,7 +772,7 @@ def _end_with_the_caller(folder):
 
 def _pick(rules, ctx, rng):
     """[(kind, name, path, stat)]: up to SAMPLE files of each kind in each ticked folder, taken at random, the kinds and
-    folders in turn, so that a sample cut short still has some of each."""
+    folders in turn, so that a sample cut short still has some of each. No archives: what is in one isn't counted."""
     from hayfind import common as C, guard as G
     from hayfind.readers import files
     seen, held = set(), collections.OrderedDict()
@@ -777,10 +783,12 @@ def _pick(rules, ctx, rng):
             continue
         met = collections.Counter()
         for start, begin in walks:
-            for names, p, st, _target in G.walk_files(rules, start, ctx, want=files._want, begin=begin):
+            for names, p, st, _target in G.walk_files(rules, start, ctx, want=files._takes, begin=begin,
+                                                      package=files.closed_package):
                 rel = names()[0]
-                kind = files.KIND[os.path.splitext(rel)[1].lower()]
-                if p in seen or files.claimed(rel) or C.is_dataless(st) or files._too_big(kind, st.st_size):
+                kind = files.kind_of(rel)
+                if kind == ARCHIVE or p in seen or files.claimed(rel) or C.is_dataless(
+                        st) or files._too_big(kind, st.st_size):
                     continue
                 seen.add(p)
                 met[kind] += 1
@@ -973,6 +981,11 @@ def read_counts(env=None):
         isinstance(f, dict) and isinstance(f.get("path"), str) and f.get("state") in STATES for f in folders) else None
 
 
+def archives(folder):
+    """How many archives a counted folder holds that can be read now."""
+    return ((folder.get("kinds") or {}).get(ARCHIVE) or [0])[0]
+
+
 def folder_in(counts, path, env=None):
     """The entry of the folder `path` in read_counts()' answer (None: no answer yet), or one that says NOT_YET."""
     from hayfind import config, locations
@@ -1098,7 +1111,7 @@ def render_job(started_by, state, env=None, prefix=None):
              SCRIPT=os.path.join(os.path.dirname(v["SCRIPT"]), "count_job.sh"),
              LOG_OUT=os.path.join(logs, "count.out.log"), LOG_ERR=os.path.join(logs, "count.err.log"))
     d = S._fill(tpl, v)
-    d["EnvironmentVariables"].update(S.non_default_env(env))
+    d["EnvironmentVariables"].update(S.non_default_env(S.jobs_env(env, prefix)))
     return d["Label"], plistlib.dumps(d)
 
 
@@ -1193,7 +1206,7 @@ def real_work(env=None):
     for the files, None where nothing is recorded. Reading: the collect runs' time by documents changed; embedding: the
     model's recorded runs by pieces."""
     import sqlite3
-    from hayfind import common as C, models as M
+    from hayfind import common as C, members, models as M
     out = {"documents": None, "pieces": None, "read_s": None, "embed_s": None, "chunks_timed": 0}
     try:
         db = sqlite3.connect("file:%s?mode=ro" % C.urllib.parse.quote(str(C.P.index_db)), uri=True)
@@ -1201,7 +1214,8 @@ def real_work(env=None):
         return out
     with contextlib.closing(db):
         try:
-            out["documents"] = db.execute("SELECT count(*) FROM documents WHERE source='file'").fetchone()[0]
+            every, out["documents"] = db.execute("SELECT count(*), count(DISTINCT %s) FROM documents WHERE source='file'"
+                                                 % members.ONE_FILE).fetchone()
             out["pieces"] = db.execute("SELECT count(*) FROM chunks WHERE doc_id IN "
                                        "(SELECT doc_id FROM documents WHERE source='file')").fetchone()[0]
             secs, docs = 0.0, 0
@@ -1209,7 +1223,7 @@ def real_work(env=None):
                 n = json.loads(stats or "{}").get("docs_changed") or 0
                 if n and b:
                     secs, docs = secs + (C.parse_ts(b) - C.parse_ts(a)).total_seconds(), docs + n
-            out["read_s"] = round(secs / docs * out["documents"], 1) if docs else None
+            out["read_s"] = round(secs / docs * every, 1) if docs else None
         except (sqlite3.Error, ValueError, TypeError):
             pass
     if M.exact_only():

@@ -35,6 +35,7 @@ import zlib
 from pathlib import Path
 
 from hayfind import common as C
+from hayfind import cuts
 from hayfind import guard as G
 from hayfind import statefolder as SF
 
@@ -165,7 +166,7 @@ def copy_store(src, name, force=False, stats=None):
         except (sqlite3.Error, OSError) as e:
             if _raw_mode():
                 raise
-            C.log_event("store-copy-fallback", store=name, error=str(e)[:200])
+            C.log_event("store-copy-fallback", store=name, error=C.log_words(e))
             _backup(_cp_raw(src), tmp)
             _unlink_db(_raw_dir() / src.name)        # the raw copy was only a stepping stone
         _unlink_db(dst)
@@ -256,7 +257,7 @@ def probe(source, fresh=False, stats=None):
             try:
                 copy_store(src, "NoteStore.sqlite", force=True, stats=stats)
             except (sqlite3.Error, OSError) as e:
-                C.log_event("probe-copy-failed", source="note", error=str(e)[:200])
+                C.log_event("probe-copy-failed", source="note", error=C.log_words(e))
                 status = "denied"
         return status
     if source == "reminder":
@@ -284,7 +285,7 @@ def probe(source, fresh=False, stats=None):
                 try:
                     copy_store(p, os.path.basename(p), force=True, stats=stats)
                 except (sqlite3.Error, OSError) as e:
-                    C.log_event("probe-copy-failed", source="reminder", error=str(e)[:200])
+                    C.log_event("probe-copy-failed", source="reminder", error=C.log_words(e))
                     s = "denied"
             if s != "ok":
                 status = s if status == "ok" or s == "denied" else status
@@ -398,7 +399,7 @@ def _notes(ctx):
         dst = copy_store(notes_source(), "NoteStore.sqlite", stats=ctx.stats)
     except (sqlite3.Error, OSError, G.Refused) as e:
         ctx.stats["errors"] += 1
-        C.log_event("store-copy-failed", source="note", error=str(e)[:300])
+        C.log_event("store-copy-failed", source="note", error=C.log_words(e))
         _incomplete(ctx, "note")
         return
     db = sqlite3.connect(str(dst))
@@ -447,7 +448,7 @@ def _notes(ctx):
         if not ctx.full and ctx.known.get(doc_id) == key:
             yield C.Seen(doc_id)
             continue
-        title = C.nfc(title or body.splitlines()[0][:80])
+        title = C.nfc(title or cuts.text(body.splitlines()[0], 80))
         date = _date(mod or cr3 or cr1)
         head = "Note: %s · %s · %s" % (title, C.nfc(fname or "?"), date or "")
         made += 1
@@ -479,7 +480,7 @@ def _reminders(ctx):
             dst = copy_store(p, name, stats=ctx.stats)
         except (sqlite3.Error, OSError, G.Refused) as e:
             ctx.stats["errors"] += 1
-            C.log_event("store-copy-failed", source="reminder", store=name, error=str(e)[:300])
+            C.log_event("store-copy-failed", source="reminder", store=name, error=C.log_words(e))
             _incomplete(ctx, "reminder")
             continue
         db = sqlite3.connect(str(dst))
@@ -527,7 +528,7 @@ def _reminders(ctx):
             n = (notes or "").strip()
             text = C.nfc(t + ("\n" + n if n else ""))
             made += 1
-            yield C.Doc(doc_id=doc_id, source="reminder", title=C.nfc(t or n.splitlines()[0][:200]),
+            yield C.Doc(doc_id=doc_id, source="reminder", title=C.nfc(t or cuts.text(n.splitlines()[0], 200)),
                         date=created, date_last=_date(mod) or created, path="",
                         content_hash=C.sha256_text(text), source_key=key,
                         chunks=[C.ChunkIn(0, "Reminder · %s\n%s" % (" · ".join(meta), text), created)],

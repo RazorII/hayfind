@@ -23,13 +23,11 @@ Environment variables read here (each wins over the profile key named after it):
 """
 from __future__ import annotations
 
-import codecs
 import datetime as dt
 import errno
 import fcntl
 import functools
 import hashlib
-import itertools
 import json
 import os
 import re
@@ -39,14 +37,16 @@ import sys
 import time
 import unicodedata
 import urllib.parse
-from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
 from hayfind import config
+from hayfind import cuts
+from hayfind import members
 from hayfind import sources
 from hayfind import statefolder as SF
+from hayfind.readers.decode import decode_text  # noqa: F401  (kept apart: a reader's child reads mail without this module)
 
 # ------------------------------------------------------------------ the profile
 
@@ -257,13 +257,14 @@ MISSING_TOOL_DIR = "/nonexistent/not-on-path"
 TOOL_DIRS = ("/opt/homebrew/bin", "/usr/local/bin")     # Homebrew on Apple silicon; Homebrew on Intel and others
 
 
-def tool(name):
-    """The absolute path of the external program `name` (see above)."""
+def tool(name, job=False):
+    """The absolute path of the external program `name` (see above); `job`: as the background jobs find it, whose PATH is
+    the profile's and not this process's."""
     p = SETTINGS.get("tools." + name)
     if isinstance(p, str) and p:
         return p
     dirs = []
-    for d in ((os.environ.get("PATH") or "").split(os.pathsep) + (SETTINGS.get("path") or "").split(os.pathsep)
+    for d in ((not job and os.environ.get("PATH") or "").split(os.pathsep) + (SETTINGS.get("path") or "").split(os.pathsep)
               + list(TOOL_DIRS)):
         if d.startswith("/") and d not in dirs:
             dirs.append(d)
@@ -304,80 +305,31 @@ DELETE_CAP = (20, 0.05)                       # a run may delete at most max(20,
 def nfc(s):
     """macOS stores some file names decomposed (NFD: 'cafe\u0301'), while text typed or copied elsewhere
     is composed (NFC: 'café'). The two never compare equal, so every path, id, URL and tag is NFC."""
-    return unicodedata.normalize("NFC", s) if s else s
+    if not s or len(s) <= 1000 or s.isascii():
+        return unicodedata.normalize("NFC", s) if s else s
+    out, i = [], 0
+    while i < len(s):                                    # in pieces that end before a letter or an ASCII character: on
+        m = _STARTS.search(s, i + 500)                   # Python 3.9 its time grows with the square of a run of
+        j = m.start() if m else len(s)                   # combining marks
+        out.append(unicodedata.normalize("NFC", s[i:j] if j - i <= 1000 else _in_order(s[i:j])))
+        i = j
+    return "".join(out)
 
 
-_CODE_PAGE = re.compile(r"(?:x-)?(?:cp|ms|win|windows|ibm|dos)-?(\d{3,5})\Z")
-# Names in use that Python has under another one: RFC 1556's two for Hebrew (the letters' order, not other bytes), and
-# IANA's for Microsoft's Shift JIS.
-_ALIASES = {"iso-8859-8-i": "iso-8859-8", "iso-8859-8-e": "iso-8859-8", "windows-31j": "cp932"}
-# Read as browsers read them: as the Windows code page that has the same letters, and more where these have none.
-_WIDER = {"iso8859-1": "cp1252", "tis-620": "cp874", "iso8859-11": "cp874"}
-_MARK = re.compile("[\u2010-\u2026]")                    # dashes, curly quotes, bullet, ellipsis
-_ACCENT = re.compile("[a-z]{0}|{0}[a-z][a-z]".format("[\xc0-\xd6\xd8-\xf6\xf8-\u024f\u1e00-\u1eff]"))
-_SMALL_LATIN = re.compile("[\xdf-\xf6\xf8-\xff]")
-
-
-def _can_encode(ch, codec):
-    try:
-        return bool(ch.encode(codec))
-    except UnicodeError:
-        return False
-
-
-def _as_utf8(raw, text, codec):
-    """decode_text's rule: the bytes read as UTF-8 where they are UTF-8 under a wrong label, else None; `text` is what
-    they read as in the label's charset."""
-    utf8 = raw.decode("utf-8", "replace")
-    count = Counter(c for c in utf8 if c > "\x7f")
-    chars = [c for c in count if c != "\ufffd" and unicodedata.category(c) not in ("Cc", "Cn", "Co")]
-    good = sum(count[c] for c in chars)
-    if good < 4 * (sum(count.values()) - good):          # one bad byte can cost three characters
-        return None
-    if text.replace("\ufffd", "").isascii() or _MARK.search(utf8):
-        return utf8
-    need = 3 if _SMALL_LATIN.search(text) else 1         # more where the label reads small accented letters itself
-    if len(list(itertools.islice(_ACCENT.finditer(utf8), need))) == need:
-        return utf8
-    known = sum(_can_encode(c, codec) for c in chars)
-    if known > 1 and len(utf8) < len(text):
-        return utf8
-    signs = sum(unicodedata.category(c)[0] not in "LM" for c in set(text) if "\x7f" < c != "\ufffd")
-    few = 2 * signs >= len(chars) or "\ufffd" in text and "\ufffd" not in utf8
-    return utf8 if len(chars) >= (3 if few else 12) else None
-
-
-def decode_text(raw, charset):
-    """A mail part's or a web page's bytes as text: read in the charset the label names, else as UTF-8, a replacement
-    character for each byte that has no letter. Python doesn't know every name in use (windows-874, Outlook's for
-    Thai mail, only from 3.14, and x-windows-874 not even then), so an unknown one is tried again as cp<its number>,
-    without its "x-", or by _ALIASES.
-
-    The label can be wrong. The bytes are read as UTF-8 instead where that loses at most one in five of the characters
-    beyond ASCII and gives what another charset's bytes hardly ever give by accident: a dash, a curly quote or an
-    ellipsis; an accented letter beside small ones (three where the label reads small accented letters too); two
-    characters the label's charset has, in a text shorter than the label's; or many different characters (twelve; three
-    where the label loses some or reads mostly signs). Also where the label reads nothing beyond ASCII. Pure ASCII
-    bytes always follow the label.
-
-    A few short words can be either. Those stay with the label when UTF-8 shows none of that (a Chinese word under a
-    Thai or Japanese label, whether or not Python knows its name; a word in capitals with one accent), and come out as
-    UTF-8 when it does though the label was right (half-width katakana or a Polish word before a sign, a Thai word
-    joined to a Latin one, a Polish, Thai, Korean or Chinese word with a damaged byte)."""
-    name = (charset or "utf-8").strip().lower().replace("_", "-")
-    page = _CODE_PAGE.match(name)
-    other = "cp" + page.group(1) if page else name[2:] if name.startswith("x-") else _ALIASES.get(name, name)
-    for n in (name, other, "utf-8"):
-        try:
-            codec = codecs.lookup(n).name
-            codec = _WIDER.get(codec, codec)
-            text = raw.decode(codec, "replace")
-            break
-        except (LookupError, ValueError):                # unknown, or no charset for text ("hex", "undefined")
-            pass
-    if codec.startswith("utf-8") or raw.isascii():
-        return text
-    return _as_utf8(raw, text, codec) or text
+def _in_order(s):
+    """`s` taken apart (NFD), its combining marks in the order Unicode puts them in: their order alone makes long runs
+    slow."""
+    out, marks = [], []
+    for c in "".join(unicodedata.normalize("NFD", c) for c in s):
+        if unicodedata.combining(c):
+            marks.append(c)
+            continue
+        marks.sort(key=unicodedata.combining)
+        out += marks
+        out.append(c)
+        marks = []
+    marks.sort(key=unicodedata.combining)
+    return "".join(out + marks)
 
 
 _LIGATURES = {0xFB00: "ff", 0xFB01: "fi", 0xFB02: "fl", 0xFB03: "ffi", 0xFB04: "ffl", 0xFB05: "st", 0xFB06: "st"}
@@ -413,19 +365,12 @@ _STARTS = re.compile("[\x00-\x7f]|(?![\u1160-\u11ff\U00016d40-\U00016d7f])[^\\W_
 
 def pdf_clean(text):
     """A PDF's text without the spaces pdftotext puts inside a Thai word where the PDF places a mark by hand, as far
-    as the spelling shows them (an exact search misses a word split so), the Latin ligatures as letters, in NFC (but
-    for a run of over 500 combining marks). A space that could stand between two words stays, so some words stay
-    split."""
+    as the spelling shows them (an exact search misses a word split so), the Latin ligatures as letters, in NFC. A space
+    that could stand between two words stays, so some words stay split."""
     text = text.translate(_LIGATURES)
     for rule in (_THAI_SIGN, _THAI_OPEN, _THAI_CLOSED):  # the signs first: the other two look at whole syllables
         text = rule.sub("", text)
-    out, i = [], 0
-    while i < len(text):                                 # NFC in pieces that end before a letter or an ASCII
-        m = _STARTS.search(text, i + 500, i + 1000)      # character: on Python 3.9 its time grows with the square of
-        j = m.start() if m else i + 1000                 # a run of combining marks
-        out.append(nfc(text[i:j]))
-        i = j
-    return "".join(out)
+    return nfc(text)
 
 
 def windows(text, size=WINDOW, overlap=OVERLAP):
@@ -448,7 +393,7 @@ def heading_chunks(text):
     for b in re.split(r"\n(?=#{1,6} )", text):
         m = re.match(r"#{1,6} (.+)", b)
         if m:
-            section = m.group(1).strip()[:120]
+            section = cuts.text(m.group(1).strip(), 120)
         body = b.strip()
         if len(body) < 40:
             continue
@@ -784,13 +729,15 @@ def normalize_url(url):
         u = u.split("](", 1)[1]
     u = re.split(r"\s", u, maxsplit=1)[0] if u else u
     u = u.lstrip("<([{\"'`*_")
-    while u and u[-1] in _URL_TRAIL:
-        c = u[-1]
-        if c == ")" and u.count("(") >= u.count(")"):   # balanced: part of the URL (Foo_(bar))
-            break
-        if c == "]" and u.count("[") >= u.count("]"):
-            break
-        u = u[:-1]
+    end, spare = len(u), {")": u.count(")") - u.count("("), "]": u.count("]") - u.count("[")}
+    while end and u[end - 1] in _URL_TRAIL:
+        c = u[end - 1]
+        if c in spare:
+            if spare[c] <= 0:                            # balanced: part of the URL (Foo_(bar))
+                break
+            spare[c] -= 1
+        end -= 1
+    u = u[:end]
     from hayfind import redact                                # here, not at the top: redact imports this module
     u, _ = redact.redact_url(u)
     try:
@@ -981,9 +928,9 @@ def _name_on_disk(typed, leads):
 
 
 def resolve_doc(db, ref):
-    """A doc_id from anything a person or session would type: a doc_id, a files-root path (absolute, ~ or
-    relative), a transcript path, a URL, a session uuid or its 8-character prefix. None if nothing (or
-    more than one document) matches. Raises NoAnswer when only the disk could tell (a path spelled otherwise than in
+    """A doc_id from anything a person or session would type: a doc_id, a files-root path (absolute, ~ or relative; that of
+    a file in an archive goes on inside), a transcript path, a URL, a session uuid or its 8-character prefix. None if
+    nothing (or more than one document) matches. Raises NoAnswer when only the disk could tell (a path spelled otherwise than in
     the index) and a drive doesn't answer."""
     if ref is None:
         return None
@@ -1017,7 +964,7 @@ def resolve_doc(db, ref):
                 break
         else:                                        # a later root's file is named by its absolute path
             a = os.path.normpath(r)
-            hit = exists("file:" + a) or _one(db, "path", a)
+            hit = exists("file:" + a) or _one(db, "path", a) or members.find(db, a)
             if hit:
                 return hit
     m = _UUID.fullmatch(r)
@@ -1028,7 +975,7 @@ def resolve_doc(db, ref):
                           ("convo:" + r.lower() + "%",)).fetchall()
         return rows[0][0] if len(rows) == 1 else None
     rel = r.strip("/")
-    hit = exists("file:" + rel) or _one(db, "path", rel)
+    hit = exists("file:" + rel) or _one(db, "path", rel) or members.find(db, rel)
     if hit is None and typed.startswith("/") and has_rows():     # another spelling, or below a later naming folder
         try:                                         # a place that isn't read answers like one that isn't there
             from hayfind import file_links
@@ -1037,6 +984,22 @@ def resolve_doc(db, ref):
         except (OSError, ValueError, RecursionError):    # a NUL, half a surrogate pair, a path too deep to look up
             return None
     return hit
+
+
+def called_inside(db, ref):
+    """The ids of all that a person may mean by `ref` in an archive, an archive inside among them, once resolve_doc()
+    found nothing or more than one."""
+    r = nfc(ref.strip())
+    if members.is_member(r):
+        return members.called(db, r)
+    r = config.one_slash(nfc(os.path.expanduser(r)))
+    whole = os.path.normpath(r) if r.startswith("/") else r
+    for base in (FIRST_ROOT, PROJECTS):
+        b = nfc(str(base))
+        if r.startswith(b + "/"):
+            r = r[len(b) + 1:]
+            break
+    return members.called(db, whole) or members.called(db, r.strip("/"))
 
 
 def _one(db, col, value):
@@ -1052,9 +1015,28 @@ def _batched(seq, n=500):
 
 # ------------------------------------------------------------------ logging
 
+def mark_of(*texts):
+    """What stands for a text in a log line or a row that must not hold it: a document's id, say."""
+    h = hashlib.sha256()
+    for t in texts:
+        h.update((t or "").encode("utf-8", "surrogatepass") + b"\0")
+    return h.hexdigest()[:24]
+
+
+# The events about one file: its name can hold a key itself, so the line has its mark, "doc", and its ending.
+_ABOUT_A_FILE = frozenset(("read-error", "convert-failed", "refused", "unstatable", "duplicate-session"))
+_ENDING = re.compile(r"\.[A-Za-z0-9]{1,10}")
+
+
 def log_event(kind, **fields):
     """One JSON line to logs/events-YYYY-MM.jsonl. Best effort: a log that can't be written never stops
-    a run, and it never creates HOME itself."""
+    a run, and it never creates HOME itself. The `path` of an event about one file isn't written: of a kind in
+    _ABOUT_A_FILE, or with `one` true, for a kind that tells of folders too."""
+    if (fields.pop("one", False) or kind in _ABOUT_A_FILE) and "path" in fields:
+        path = str(fields.pop("path"))
+        end = os.path.splitext(path)[1]
+        fields.update(doc=mark_of("%s:%s" % (fields.get("source", "file"), path)),
+                      ext=end.lower() if _ENDING.fullmatch(end) else "")
     try:
         if not HOME.is_dir():
             return
@@ -1088,6 +1070,21 @@ def error_words(e):
 def error_text(e):
     """The error's type and its error_words."""
     return "%s: %s" % (type(e).__name__, error_words(e))
+
+
+def file_error(e):
+    """What an error about one file says in the log: its error_text without the file's name, which can hold a key."""
+    named = isinstance(e, OSError) and e.filename is not None
+    return ("%s: [Errno %s] %s" % (type(e).__name__, e.errno, e.strerror) if named else error_text(e))[:300]
+
+
+# In an error's words: an address, and a path up to a quote, a colon or the line's end, since its folders can have blanks.
+_WHERE_RE = re.compile(r"[a-z][a-z0-9+.-]{0,30}://\S+|(?<![^\s'\"(=:\[<`,‘’‚“”„«»‹›])~?/[^'\":\n]+", re.I)
+
+
+def log_words(said):
+    """What an error, or a text about one, says in the log: without addresses and paths, which can hold a key."""
+    return _WHERE_RE.sub("(…)", file_error(said) if isinstance(said, Exception) else str(said))[:300]
 
 
 def print_error(e):
@@ -1208,5 +1205,5 @@ def in_folder_text(p):
     return shlex.quote(str(p))
 
 
-from hayfind.records import ScanCtx, Scope, ChunkIn, Link, FileRef, Doc, Seen, EvictedDoc  # noqa: E402,F401
-from hayfind.results import _is_archive, fold_and_group, _f, _snippet, result_for, _round  # noqa: E402,F401
+from hayfind.records import ScanCtx, Scope, Place, ChunkIn, Link, FileRef, Doc, Seen, EvictedDoc  # noqa: E402,F401
+from hayfind.results import _is_archive, fold_and_group, _f, _snippet, places_for, result_for, _round  # noqa: E402,F401

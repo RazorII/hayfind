@@ -12,6 +12,9 @@ Two parts, and nothing in either opens, lists or stats a file that is only menti
 - Which file is meant is decided when somebody asks, never stored (Lookup): the one in the document's own folder, else
   the only file in the index and the list of names (readers.names) whose path ends so. Two that fit are none.
 
+A file in an archive is never the one that is meant: a link would open the archive, and nothing would say so. What it
+mentions itself goes by its own folder in there and then by the name alone, as for every other document.
+
 A name counts whole where the text shows its beginning: a link's target, the words a link shows, what stands between
 two quotes, backticks or stars, a path from the top ("/…", "~/…"). It's that file or none, never the one its last words
 happen to fit. In running text nobody could tell: "see My Budget 2026.numbers" is kept with up to WORDS words, and the
@@ -24,14 +27,18 @@ from __future__ import annotations
 import bisect
 import os
 import re
+import sqlite3
 from array import array
 from collections import namedtuple
 from urllib.parse import unquote
 
 from hayfind import common as C
+from hayfind import members
 from hayfind.denylist import folded
+from hayfind.readers import kinds
 
-KINDS = frozenset({"md", "txt", "html", "office"})     # readers.files.KIND's, the ones names are taken from
+# The ones names are taken from: readers.files.KIND's but mail, and all with a reader module but a saved mail.
+KINDS = frozenset({"md", "txt", "html", "office"} | {k.kind for k in kinds.KINDS.values()} - {kinds.ARCHIVE, "emlx"})
 VERSION = "1"                  # raise it when names_in() finds other names: every document is read for them once more
 MOST = 500                     # names kept of one document: links first, then in the text's order
 SHOWN, SHOWN_WHOLE = 5, 50     # files listed with a search result, and with a whole document
@@ -403,6 +410,10 @@ def from_index(db, kind_of, marks):
 _VALID = "substr(k.mark, instr(k.mark, ':') + 1) = substr(d.content_hash, 1, 16)"
 
 
+_FILE = "source='file' AND path IS NOT NULL AND instr(doc_id, '%s') = 0" % members.SEP      # not one in an archive
+_BESIDE = "CASE WHEN instr(d.doc_id, '%s') = 0 THEN d.path ELSE d.doc_id END" % members.SEP
+
+
 def _there(db):
     return db.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('mentions', 'mention_marks')"
                       ).fetchone()[0] == 2
@@ -436,11 +447,11 @@ def basis(db):
     two folders a short path starts at and where the profile's folders lead. Each row's fields are apart by a NUL, which
     none of them holds; the order is the index's own."""
     out = ["%s\0%s" % (C.FIRST_ROOT, C.HOME), C.meta_get(db, "leads")]
-    out += db.execute("SELECT group_concat(path, char(0)) FROM documents WHERE source='file'").fetchone()
+    out += db.execute("SELECT group_concat(path, char(0)) FROM documents WHERE " + _FILE).fetchone()
     if _there(db):
-        out += db.execute("SELECT group_concat(d.path || char(0) || m.name || char(0) || m.whole, char(0)) FROM "
+        out += db.execute("SELECT group_concat(%s || char(0) || m.name || char(0) || m.whole, char(0)) FROM "
                           "mentions m JOIN mention_marks k ON k.doc_id = m.doc_id JOIN documents d ON d.doc_id = "
-                          "m.doc_id WHERE %s" % _VALID).fetchone()
+                          "m.doc_id WHERE %s" % (_BESIDE, _VALID)).fetchone()
     return [(x or "").encode("utf-8", "surrogatepass") for x in out]
 
 
@@ -515,7 +526,7 @@ def _files(db):
     if kept[0] == state:
         return kept[1]
     whole, rows = _Paths().whole, []
-    for i, p in db.execute("SELECT rowid, path FROM documents WHERE source='file' AND path IS NOT NULL"):
+    for i, p in db.execute("SELECT rowid, path FROM documents WHERE " + _FILE):
         p = folded(whole(p))
         rows.append((hash(p.rpartition("/")[2]), hash(_two(p)), i))
     for i, folder, n in names.every(db):
@@ -565,8 +576,8 @@ class Lookup(object):
                 return self._told[(told, whole)]
         return []
 
-    def _find(self, told, whole):
-        """[File] whose folded path is `told`, or ends so when it isn't `whole`: two at most. Where MANY read rows don't
+    def _find(self, told, whole, most=2):
+        """[File] whose folded path is `told`, or ends so when it isn't `whole`: `most` at most. Where MANY read rows don't
         tell, [None, None]: that counts as two, so there is no guess, and no answer takes long."""
         h, out = hash(told.rpartition("/")[2]), []
         low, high = bisect.bisect_left(self._hashes, h), bisect.bisect_right(self._hashes, h)
@@ -579,9 +590,13 @@ class Lookup(object):
             got = self._read(self._refs[i])
             if got is not None and (got[1] == told if whole else _fits(got[1], None, told)):
                 out.append(got[0])
-                if len(out) == 2:
+                if len(out) == most:
                     break
         return out
+
+    def called(self, name, most):
+        """[File] of this name alone, `most` at most, and [None, None] as _find has it."""
+        return self._find(folded(C.nfc(name)), False, most) if self.on else []
 
     def one(self, name, beside=None, whole=True, by_end=True):
         """The File `name` means, or None. `beside`: the path of the document that has the name, whose folder counts
@@ -602,18 +617,21 @@ class Lookup(object):
         return None
 
     def place(self, f):
-        """{"path", "where", "link"} of a File. One whose name or folder held a secret has its cleaned name alone."""
+        """{"path", "where", "link", "mac_link"} of a File. One whose name or folder held a secret has its cleaned name
+        alone."""
         from hayfind import file_links as FL
         if f.path is None:
-            return {"path": os.path.join(f.name.where, f.name.name), "where": None, "link": None}
+            return {"path": os.path.join(f.name.where, f.name.name), "where": None, "link": None, "mac_link": None}
         state = self.db.execute("SELECT state FROM documents WHERE doc_id=?", (f.doc_id,)).fetchone()
         got = FL.fields(self.db, f.doc_id or "file:" + f.path, "file", f.path, state[0] if state else "live")
-        return {"path": f.path, "where": got["where"], "link": got["link"]}
+        if f.name is not None and got["mac_link"]:
+            got["mac_link"] = FL.named_on_mac(f.name, self.paths.whole(f.path))
+        return {"path": f.path, "where": got["where"], "link": got["link"], "mac_link": got["mac_link"]}
 
 
 def of(db, doc_id, source, path, most=SHOWN, profile=None):
-    """[{"path", "where", "link"}] of the files a document mentions, each once, in its order, at most `most`. None that
-    the rules in force now keep hayfind out of."""
+    """[{"path", "where", "link", "mac_link"}] of the files a document mentions, each once, in its order, at most
+    `most`. None that the rules in force now keep hayfind out of."""
     if source != "file" or not path or not _there(db):
         return []
     rows = db.execute("SELECT m.name, m.whole FROM mentions m JOIN mention_marks k ON k.doc_id = m.doc_id JOIN "
@@ -624,9 +642,9 @@ def of(db, doc_id, source, path, most=SHOWN, profile=None):
     try:
         from hayfind import asked_link
         look = Lookup(db, profile)
-    except ImportError:                                  # no guard, no rules: the search still answers
+    except (ImportError, sqlite3.Error):                 # no guard, no rules: the search still answers
         return []
-    out, told, may = [], {folded(path)}, None
+    out, told, may, path = [], {folded(path)}, None, members.beside(doc_id, path)
     for name, whole in rows:
         f = look.one(name, path, bool(whole))
         if f is None or f.doc_id == doc_id:
@@ -662,13 +680,14 @@ def among(db, paths):
     for p in paths:
         ends.add(os.path.splitext(put(p, p))[1])
     asked = " OR ".join("m.name LIKE ?" for _e in ends) if len(ends) <= 10 and all(e.isascii() for e in ends) else "1"
-    rows = db.execute("SELECT d.path, m.name, m.whole FROM mentions m JOIN mention_marks k ON k.doc_id = m.doc_id JOIN "
+    rows = db.execute("SELECT d.path, m.name, m.whole, d.doc_id "
+                      "FROM mentions m JOIN mention_marks k ON k.doc_id = m.doc_id JOIN "
                       "documents d ON d.doc_id = m.doc_id WHERE %s AND (%s)" % (_VALID, asked),
                       ["%" + e for e in sorted(ends)] if asked != "1" else []).fetchall()
     rows = [r for r in rows if os.path.splitext(folded(r[1]))[1] in ends]
     if not rows:
         return set()
-    for (p,) in db.execute("SELECT path FROM documents WHERE source='file' AND path IS NOT NULL"):
+    for (p,) in db.execute("SELECT path FROM documents WHERE " + _FILE):
         if os.path.splitext(p)[1].lower() in ends:       # a document that fits a longer name counts first
             put(p, None)
     out, told = set(), {}
@@ -684,7 +703,8 @@ def among(db, paths):
                 p for f, p in two.get(_two(end), ()) if _fits(f, None, end)}
             out.update(told[end])
         return told[end]
-    for beside, name, whole in rows:
+    for beside, name, whole, doc_id in rows:
+        beside = members.beside(doc_id, beside)
         for v in _ends(name, bool(whole)):
             if folded(v.rpartition("/")[2]) not in by:
                 continue
@@ -703,20 +723,20 @@ MORE = "mentions: %s%d more file%s"
 
 
 def checked(r):
-    """[{"path", "where", "link"}] of a result or document as a front end may use them: none from an older server, and
-    no link that isn't one of hayfind's own."""
+    """[{"path", "where", "link", "mac_link"}] of a result or document as a front end may use them: none from an older
+    server, and no link that isn't one of hayfind's own."""
     from hayfind import file_links as FL
     out = []
     got = r.get("mentions")
     for m in got if isinstance(got, list) else ():
         if isinstance(m, dict) and isinstance(m.get("path"), str) and m["path"]:
             f = FL.checked(m)
-            out.append({"path": m["path"], "where": f["where"], "link": f["link"]})
+            out.append({"path": m["path"], "where": f["where"], "link": f["link"], "mac_link": f["mac_link"]})
     return out
 
 
-def lines(r, link=True, pass_on=True, room=None):
-    """The lines for the files a result or document mentions (MCP-6): the name, its place, and below it its link. With
+def lines(r, link=True, pass_on=True, room=None, device="both"):
+    """The lines for the files a result or document mentions (MCP-6): the name, its place, and below it its links. With
     `room`, only as many files as fit so many characters, at least one, and then a line that says how many are left."""
     from hayfind import file_links as FL
     files, out, used = checked(r), [], 0
@@ -724,9 +744,8 @@ def lines(r, link=True, pass_on=True, room=None):
         room -= len(MORE % ("at least ", len(files), "s")) + 1
     for i, m in enumerate(files):
         got = ["mentions: " + FL.name(os.path.basename(m["path"])) + (", in " + m["where"] if m["where"] else "")]
-        if link and m["link"]:
-            got.append("  link (%s%s): %s" % (FL.opens(m["link"]), FL.PASS_ON if pass_on else "",
-                                              FL.markdown(m["link"]) if pass_on else m["link"]))
+        if link:
+            got += FL.link_lines(m, "  ", pass_on, device)
         used += sum(len(x) + 1 for x in got)
         if room is not None and out and used > room:
             left = len(files) - i

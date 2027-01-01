@@ -553,7 +553,7 @@ class FirstMove(Base):
         self.ok("config", "set", "names.search=on", "--apply")
         self.assertIn("roots", self.data())
         out = self.ok("exclude", self.docs / "y")
-        self.assertIn("This is the first change to your folders with 0.1.7.", out)
+        self.assertIn("This is the first change to your folders since the upgrade.", out)
         self.assertIn("Nothing else changes.\nIf you ever go back to 0.1.6, copy ", out)
         self.ok("exclude", self.docs / "y", "--apply")
         self.assertNotIn("roots", self.data())
@@ -1437,6 +1437,32 @@ class Reviewed(Base):
     def test_web_pages_only_a_removed_conversation_links_go_with_an_undo_to_the_old_form(self):
         out = self.driver(do="pages_too")
         self.assertEqual(out["args"], [True])
+
+    def test_an_undo_to_the_old_form_counts_the_web_page_that_went(self):
+        import _removal_checks as RC
+        url, store = "https://example.com/solar", self.projects / "-garden"
+        transcript(self.projects, "-garden", RC.SIDS[0], "see " + url)
+        self.write("Documents/a.md")
+        self.w.profile({"roots": [str(self.docs)], "exclude": {"paths": [str(store)]}})
+        self.collect()
+        self.ok("locations", "include", str(store), "--apply")
+        self.collect()
+        self.sql = lambda *a: RC.Base.sql(self, *a)
+        RC.Base.page(self, url, "wombat solar panels", "wombat.md")
+        self.collect()
+        self.assertEqual(len(self.w.docs()), 3)
+        rc, out = self.tty("config", "undo", answers=["y\n"])
+        self.assertEqual((rc, len(self.w.docs())), (0, 1), out)
+        self.assertIn("Done. 1 document and 1 web page can't be found any more.", out)
+
+    def test_the_last_line_of_a_change_names_web_pages(self):
+        from hayfind import plan as P, removal as R
+        for took, want in (((1, 0, 2), "1 document and 2 web pages"), ((0, 0, 1), "1 web page"),
+                           ((2, 3, 1), "2 documents, 3 files in archives and 1 web page"), ((0, 0, 0), "")):
+            went = R.Applied(True, took[0], took[2], {}, 0, 0, took[1])
+            self.assertEqual(P.went(went), want)
+            self.assertEqual(want in P.said_done(None, went, "")[0], True)
+            self.assertEqual("its text" in P.said_done(None, went, "")[0], took == (0, 0, 1))
 
     def listed(self):
         """The file names in the list hayfind keeps of what it can't read."""

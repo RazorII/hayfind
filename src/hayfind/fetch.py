@@ -33,8 +33,9 @@ How a page is fetched:
     profile's tools.curl; curl and not urllib, because /usr/bin/python3 links LibreSSL 2.8.3, whose TLS some
     sites refuse, while curl uses the system's), redirects followed by hand (at most 5, each target through the
     skip list and the routes), every address the host resolves to checked against the LAN ranges and the
-    connection pinned to it, text and HTML only, turned into markdown with the standard library within
-    HTML_SECONDS (a page past it is an error that timed out). Every curl here starts with -q (no .curlrc is
+    connection pinned to it, text and HTML only, turned into markdown with the standard library in a process of its
+    own that sees nothing but the page (readers/fetched.py, for at most its HTML_SECONDS: a page past them is an
+    error that timed out). Every curl here starts with -q (no .curlrc is
     read, so none can change redirects, logins or the proxy behind these checks) and -g (no URL globbing).
     pages.fetcher names another one (a plug-in's PAGE_FETCHER = Fetcher(...)); unset, the first one installed is
     used (by order, then name), and `plain` always is.
@@ -77,14 +78,15 @@ import re
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 import unicodedata
 import urllib.parse
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from html.parser import HTMLParser
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -93,6 +95,7 @@ from hayfind import redact
 from hayfind import removal
 from hayfind import schema
 from hayfind.cli import json_text, term_text
+from hayfind.readers import runner as RUN
 
 # ------------------------------------------------------------------ the tool it runs
 
@@ -110,7 +113,9 @@ WAYBACK_BACKOFF = (3600, 86400, 7 * 86400, 30 * 86400)
 UA = "hayfind/1 (personal archive lookup)"  # the default; the profile's pages.user_agent replaces it
 PLAIN_MAX_BYTES = 5 * 1024 * 1024           # the plain fetcher reads at most this much of a page
 PLAIN_REDIRECTS = 5
-HTML_SECONDS = 10                           # a page's HTML conversion stops here; a real 2 MB page takes about 0.1 s
+MAX_LOCATION = 8_000                        # characters of a redirect's target: no server takes a longer URL
+MAX_ANSWER = 100_000                        # bytes of an archive.org answer; an honest one has a few hundred
+MAX_RETRY_AFTER = 366 * 86400               # seconds: nobody means a longer wait
 PLAIN_TYPES = ("text/html", "application/xhtml+xml", "text/plain")
 PLAIN_ACCEPT = "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.1"
 PROBE_URL = "https://www.apple.com/library/test/success.html"   # Apple's own captive-portal check
@@ -263,6 +268,7 @@ def activated(st):
 # ------------------------------------------------------------------ curl
 
 _CODE_MARK = "\n__hayfind_http_code__:"
+_INTERIM = re.compile(rb"HTTP/[0-9.]+ 1[0-9][0-9](?![0-9])")          # "103 Early Hints" and the like
 
 
 @dataclass
@@ -270,20 +276,29 @@ class Http:
     code: int                               # 0 when curl got no HTTP answer (DNS, refused, timeout, TLS)
     headers: dict
     body: bytes
-    error: str = ""
+    error: str = ""                         # curl's own, also when an answer broke off, stalled or was too large
 
 
-def curl_get(url, timeout=30):
+def curl_get(url, timeout=30, most=None):
     """One GET through curl: no redirects, https only, headers kept for Retry-After; -q first (no .curlrc) and -g
-    (no URL globbing), as for the plain fetcher."""
+    (no URL globbing), as for the plain fetcher. curl stops at `most` bytes, given that."""
     argv = [_curl(), "-q", "-g", "-sS", "-i", "--max-time", str(timeout), "--connect-timeout", "15", "--proto",
-            "=https", "-A", settings().user_agent, "-H", "Accept: application/json", "-w", _CODE_MARK + "%{http_code}",
-            url]
+            "=https", "-A", settings().user_agent, "-H", "Accept: application/json", "-w", _CODE_MARK + "%{http_code}"]
+    argv += (["--max-filesize", str(most)] if most else []) + [url]
     rc, out, err = RUNNER.run(argv, timeout + 15)
     return parse_curl(rc, out or b"", err or b"")
 
 
+def _head_and_body(out):
+    head, sep, body = out.partition(b"\r\n\r\n")
+    if not sep:
+        head, sep, body = out.partition(b"\n\n")
+    return head, body
+
+
 def parse_curl(rc, out, err):
+    """What curl printed as an Http. Its `error` is set whenever curl itself failed, with an HTTP answer or not: the
+    body can be short then."""
     mark = _CODE_MARK.encode()
     code = 0
     i = out.rfind(mark)
@@ -295,34 +310,32 @@ def parse_curl(rc, out, err):
         out = out[:i]
     headers, body = {}, b""
     if code:
-        head, sep, body = out.partition(b"\r\n\r\n")
-        if not sep:
-            head, sep, body = out.partition(b"\n\n")
+        head, body = _head_and_body(out)
+        while _INTERIM.match(head) and body:             # the answer comes after them
+            head, body = _head_and_body(body)
         for line in head.decode("latin-1").splitlines()[1:]:
             k, s, v = line.partition(":")
             if s:
                 headers[k.strip().lower()] = v.strip()
-    error = "" if code else (_one_line(err.decode("utf-8", "replace"), 200) or "curl exit %s" % rc)
+    error = "" if code and rc == 0 else (_one_line(err.decode("utf-8", "replace"), 200) or "curl exit %s" % rc)
     return Http(code, headers, body, error)
 
 
 def retry_after(h):
-    """Seconds a Retry-After header asks for, or None."""
+    """Seconds a Retry-After header asks for, at most MAX_RETRY_AFTER, or None."""
     v = (h.headers or {}).get("retry-after")
     if not v:
         return None
     v = v.strip()
-    if v.isdigit():
-        return int(v)
+    if re.fullmatch("[0-9]+", v):
+        return min(int(v[-9:]) if not v[:-9].strip("0") else MAX_RETRY_AFTER, MAX_RETRY_AFTER)
     try:
-        d = email.utils.parsedate_to_datetime(v)
-    except (TypeError, ValueError, IndexError):
+        d = email.utils.parsedate_to_datetime(v[:100])
+        if d.tzinfo is None:
+            d = d.replace(tzinfo=timezone.utc)
+        return min(max(0, int((d - _now()).total_seconds())), MAX_RETRY_AFTER)
+    except Exception:                            # noqa: BLE001: the site wrote it, so it can be anything
         return None
-    if d is None:
-        return None
-    if d.tzinfo is None:
-        d = d.replace(tzinfo=timezone.utc)
-    return max(0, int((d - _now()).total_seconds()))
 
 # ------------------------------------------------------------------ hosts
 
@@ -352,26 +365,39 @@ def host_forms(host):
 
 
 _LAN_NETS = [ipaddress.ip_network(n) for n in (
-    "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
-    "192.168.0.0/16", "::/128", "::1/128", "fc00::/7", "fe80::/10")]
+    "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24",
+    "192.168.0.0/16", "198.18.0.0/15", "224.0.0.0/4", "240.0.0.0/4", "::/128", "::1/128", "64:ff9b:1::/48", "fc00::/7",
+    "fe80::/10", "fec0::/10", "ff00::/8")]
 _LAN_SUFFIXES = (".local", ".localhost", ".test", ".lan", ".internal", ".home.arpa")
+_NUMBER = re.compile(r"[0-9]+|0x[0-9a-f]*")
+_V4_TAILS = [ipaddress.ip_network(n) for n in ("::/96", "::ffff:0:0/96", "::ffff:0:0:0/96", "64:ff9b::/96")]
 
 
 def lan_host(host):
-    """Loopback, RFC 1918, link-local, 100.64/10, .local/.localhost/.test, or a bare single-label name (it
-    only resolves on the LAN; this also covers integer spellings of an IP)."""
-    h = (host or "").lower().rstrip(".").strip("[]")
+    """Loopback, RFC 1918, link-local, 100.64/10, multicast and the other networks that aren't the internet's,
+    .local/.localhost/.test, or a bare single-label name (it only resolves on the LAN). A host whose last label is a
+    number is an address, and only four plain decimal numbers are read as one: any other spelling (octal, 0x, fewer
+    parts) counts as local, since programs read it differently. The same holds for each form the host can be read in
+    (host_forms)."""
+    return any(_lan_form(h) for h in host_forms((host or "").strip("[]")))
+
+
+def _lan_form(h):
+    h = h.rstrip(".").strip("[]")
     try:
         ip = ipaddress.ip_address(h.split("%")[0])
     except ValueError:
-        ip = None
-    if ip is not None:
-        if getattr(ip, "ipv4_mapped", None):
-            ip = ip.ipv4_mapped
-        return any(ip.version == n.version and ip in n for n in _LAN_NETS)
-    if h == "localhost" or h.endswith(_LAN_SUFFIXES):
-        return True
-    return "." not in h
+        return (":" in h or h == "localhost" or h.endswith(_LAN_SUFFIXES) or "." not in h
+                or _NUMBER.fullmatch(h.rpartition(".")[2]) is not None)
+    return any(a.version == n.version and a in n for a in [ip] + _v4_inside(ip) for n in _LAN_NETS)
+
+
+def _v4_inside(ip):
+    """The IPv4 addresses an IPv6 address stands for: a mapped, translated or 6to4 one."""
+    if ip.version == 4:
+        return []
+    out = [ipaddress.ip_address(int(ip) & 0xffffffff)] if any(ip in n for n in _V4_TAILS) else []
+    return out + ([ip.sixtofour] if ip.sixtofour else [])
 
 # ------------------------------------------------------------------ the skip list and the routes
 
@@ -399,6 +425,66 @@ def _parts(url):
     return p, host, p.path or "/"
 
 
+_DOTS = re.compile("[\u3002\uff0e\uff61]")                # what IDNA takes for a dot
+_HOST = re.compile(r"[a-z0-9_-]+(\.[a-z0-9_-]+)*")
+MAX_HOST = 2000                                          # characters as written; a name has 253 at most
+
+
+def _name(host):
+    """The name a URL's host is looked up and asked for by, in ASCII: IDNA turns other letters into it and drops invisible
+    characters. ValueError for what can't be a name."""
+    if ":" in host:
+        return str(ipaddress.ip_address(host))
+    name = urllib.parse.unquote(host) if "%" in host else host
+    if not name.isascii() and len(name) <= MAX_HOST:
+        name = name.encode("idna").decode("ascii")
+    name = name.lower().rstrip(".")
+    if len(name) > MAX_HOST or not _HOST.fullmatch(name):
+        raise ValueError("not a host's name")
+    if any(x.startswith("xn--") and _unsure(x[4:]) for x in name.split(".")):
+        raise ValueError("not a host's name")
+    return name
+
+
+# Shown as nothing, and dropped by other programs: Hangul and Khmer fillers, and the selectors IDNA here doesn't know.
+_NOTHING = re.compile("[\u115f\u1160\u17b4\u17b5\u180f\U000e0100-\U000e01ef]")
+_JOINERS = "\u200c\u200d"                                # letters of a name in Persian and in the scripts of India
+
+
+def _unsure(label):
+    """Whether programs may read a label, by its Punycode, in different ways. IDNA here knows Unicode 3.2: a newer
+    character stays as it is where others read the plain digit or letter NFKC makes of it, or drop it as invisible. No
+    registered name has one, nor one this Python doesn't know."""
+    try:
+        chars = label.encode("ascii").decode("punycode")
+    except ValueError:                                   # it stands for no other name
+        return False
+    return bool(_NOTHING.search(chars)) or any(
+        unicodedata.normalize("NFKC", c) != c or c not in _JOINERS and unicodedata.category(c) in ("Cn", "Cf")
+        for c in chars)
+
+
+def _asked(url):
+    """(url, parts, host, path) with the host by its name (_name): every check, every route and every request goes by
+    these. `url` itself when that is how it's written; its key, its row and its snapshot stay as they are."""
+    p, host, path = _parts(url)
+    if p is None or not host:
+        return url, None, "", path
+    name = _name(host)
+    if name != p.hostname:
+        user, at, where = p.netloc.rpartition("@")
+        port = where[where.rfind("]") + 1:].partition(":")
+        p = p._replace(netloc=user + at + ("[%s]" % name if ":" in name else name) + port[1] + port[2])
+        url = p.geturl()
+    return url, p, name, path
+
+
+def _spellings(url):
+    """What a plug-in's rule or route is asked with: _asked(url), and the URL as it is written where that is another."""
+    asked = _asked(url)
+    return [asked] if asked[0] == url else [asked, (url,) + _parts(url)]
+
+
 def skip_reason(url):
     """The skip-list rule that keeps `url` from ever being requested, else None."""
     if not url:
@@ -408,22 +494,30 @@ def skip_reason(url):
     p, host, path = _parts(url)
     if p is not None and p.scheme.lower() not in ("http", "https"):
         return "not http(s)"                     # file: and the rest
-    if p is None or not host:
+    try:
+        spellings = _spellings(url)
+    except ValueError:
+        return "not a valid URL"
+    _url, p, host, path = spellings[0]
+    if p is None:
         return "not a valid URL"
     low = urllib.parse.unquote(path).lower()
     for rule in pieces().skips:
-        why = _skip_rule(rule, url, p, host, path)
-        if why:
-            return why
-    if host in LOGGED_IN_HOSTS or host.endswith(LOGGED_IN_SUFFIXES) or host.startswith(LOGGED_IN_PREFIXES):
+        for spelling in spellings:
+            why = _skip_rule(rule, *spelling)
+            if why:
+                return why
+    hosts = [_DOTS.sub(".", urllib.parse.unquote(x[2])) for x in spellings]
+    if any(h in LOGGED_IN_HOSTS or h.endswith(LOGGED_IN_SUFFIXES) or h.startswith(LOGGED_IN_PREFIXES)
+           for x in hosts for h in host_forms(x)):
         return "logged-in page"
     if host == "github.com" and low.startswith("/settings"):
         return "logged-in page"
     if host in ("www.google.com", "google.com") and low.startswith("/calendar"):
         return "logged-in page"                  # an event link's eid encodes the event and an address
-    if lan_host(host):
+    if any(lan_host(x) for x in hosts):
         return "local or LAN"
-    if host.startswith("api.") and not _read_by_a_route(url, p, host, path):
+    if host.startswith("api.") and not any(_read_by_a_route(*x) for x in spellings):
         return "API endpoint"
     if any(s in low + "/" for s in ("/api/", "/v1/", "/v2/")) or "/graphql" in low or low.endswith(".json"):
         return "API endpoint"
@@ -464,11 +558,12 @@ def classify(url):
     why = skip_reason(url)
     if why:
         return "skip", why
-    p, host, path = _parts(url)
+    spellings = _spellings(url)
     for route in pieces().routes:
-        got = route.match(url, p, host, path)
-        if got:
-            return got
+        for spelling in spellings:
+            got = route.match(*spelling)
+            if got:
+                return got
     return "fetch", url
 
 # ------------------------------------------------------------------ the route and fetcher registry
@@ -517,7 +612,8 @@ class SkipRule:
     """A plug-in's rule of the skip list. check(url, parts, host, path) returns a reason (the URL is
     stored as skipped with it and never requested) or None (no opinion). Asked after the credentials and scheme
     checks and before the core's own rules (logged-in pages, LAN, API endpoints, downloads), by order, then name;
-    the first reason wins. A check that raises skips the URL."""
+    the first reason wins. They get the host by the name it is asked for (ASCII: xn--…), and a URL that writes it another
+    way is asked about once more as it is written. A check that raises skips the URL."""
     name: str
     check: Callable
     order: int = 100
@@ -693,39 +789,45 @@ def id_url(url, ts):
     return "https://web.archive.org/web/%sid_/%s" % (ts, url)
 
 
+_NOT_JSON = (ValueError, RecursionError, AttributeError, TypeError)     # no JSON, or none of the shape it should have
+
+
+def _answer(h):
+    """What an archive.org answer holds."""
+    if len(h.body) > MAX_ANSWER:
+        raise ValueError("too long an answer")
+    return json.loads(h.body.decode("utf-8", "replace"))
+
+
 def parse_avail(h):
     """('capture', ts) · ('none', None) · ('error', retry_after)."""
-    if h.code != 200:
+    if h.code != 200 or h.error:
         return "error", retry_after(h)
     try:
-        d = json.loads(h.body.decode("utf-8", "replace"))
-    except ValueError:
+        c = (_answer(h).get("archived_snapshots") or {}).get("closest") or {}
+        ts = str(c.get("timestamp") or "")
+        there = c.get("available") and str(c.get("status", "200")) == "200"
+    except _NOT_JSON:
         return "error", None
-    if not isinstance(d, dict):
-        return "error", None
-    c = (d.get("archived_snapshots") or {}).get("closest") or {}
-    ts = str(c.get("timestamp") or "")
-    if c.get("available") and str(c.get("status", "200")) == "200" and re.fullmatch(r"\d{14}", ts):
-        return "capture", ts
-    return "none", None
+    return ("capture", ts) if there and re.fullmatch("[0-9]{14}", ts) else ("none", None)
 
 
 def parse_cdx(h, last=True):
-    if h.code != 200:
+    if h.code != 200 or h.error:
         return "error", retry_after(h)
-    body = h.body.strip()
-    if not body:
+    if not h.body.strip():
         return "none", None
     try:
-        rows = json.loads(body.decode("utf-8", "replace"))
-    except ValueError:
+        rows = _answer(h)
+    except _NOT_JSON:
         return "error", None
     if not isinstance(rows, list):
         return "error", None
-    data = [r for r in rows[1:] if isinstance(r, list) and len(r) > 1 and re.fullmatch(r"\d{14}", str(r[1]))]
+    data = [r[1] for r in rows[1:] if isinstance(r, list) and len(r) > 1 and isinstance(r[1], str)
+            and re.fullmatch("[0-9]{14}", r[1])]
     if not data:
         return "none", None
-    return "capture", str((data[-1] if last else data[0])[1])
+    return "capture", data[-1] if last else data[0]
 
 # ------------------------------------------------------------------ naming and files
 
@@ -768,23 +870,28 @@ def front_matter(text):
         if v[:1] in ('"', "["):
             try:
                 v = json.loads(v)
-            except ValueError:
+            except (ValueError, RecursionError):
                 pass
         meta[k.strip()] = v
     return meta, text[m.end():]
 
 
-_THAI = re.compile("[฀-๿]")
-_CJK = re.compile("[぀-ヿ㐀-䶿一-鿿豈-﫿]")
-_WIDE = re.compile("[฀-๿぀-ヿ㐀-䶿一-鿿豈-﫿]")
+_THAI = re.compile("[฀-๿]+")
+_CJK = re.compile("[぀-ヿ㐀-䶿一-鿿豈-﫿]+")
+_WIDE = re.compile("[฀-๿぀-ヿ㐀-䶿一-鿿豈-﫿]+")
 
 
 def word_count(text):
     """A script-aware word count: Latin words, Thai characters / 4, CJK / 1.5."""
     if not text:
         return 0
-    latin = len(re.findall(r"\w+", _WIDE.sub(" ", text)))
-    return int(round(latin + len(_THAI.findall(text)) / 4 + len(_CJK.findall(text)) / 1.5))
+    latin = sum(1 for _ in re.finditer(r"\w+", _WIDE.sub(" ", text)))
+    return int(round(latin + _letters(_THAI, text) / 4 + _letters(_CJK, text) / 1.5))
+
+
+def _letters(runs, text):
+    """How many letters stand in the runs a pattern finds: counted without a list of them, which a long page fills."""
+    return sum(m.end() - m.start() for m in runs.finditer(text))
 
 
 def _yaml(v):
@@ -1032,7 +1139,7 @@ class Run:
     def engine_error(self, what):
         self.engine_errors += 1
         self.stats["errors"] += 1
-        C.log_event("pages-engine-error", run=self.run_id, error=_one_line(what, 500))
+        C.log_event("pages-engine-error", run=self.run_id, error=C.log_words(_one_line(what, 1000)))
         print("pages: %s" % term_text(_one_line(what, 300)), file=sys.stderr)    # it can name a page's URL
 
 
@@ -1134,9 +1241,7 @@ def write_route_snapshot(run, url, title, body, fetch, extractor):
           ("fetched_at", _now().astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")), ("fetch", fetch),
           ("extractor", extractor), ("words", words), ("notes", ["thin"] if words < THIN_WORDS else [])]
     text = "---\n" + "".join("%s: %s\n" % (k, _yaml(v)) for k, v in fm) + "---\n\n" + body.strip() + "\n"
-    _mkdir_private(C.P.pages)
-    _mkdir_private(C.P.pages / ".incoming")
-    _mkdir_private(run.incoming)
+    _private_folder(run)
     tmp = run.incoming / pf_name(url)
     fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -1238,6 +1343,14 @@ def handle_pf(run, row, res, mode, browser_retry=False, label=None):
 
 # ------------------------------------------------------------------ the plain fetcher (the core's own)
 
+def _request(url, p, host, port):
+    """`url` (one of _asked) with nothing but the host and `port` spelled out: what is resolved, pinned and asked for is
+    one and the same name, whatever curl makes of other spellings."""
+    rest = url[url.index("//") + 2 + len(p.netloc):]
+    return "%s://%s%s%s" % (p.scheme.lower(), "[%s]" % host if ":" in host else host,
+                            "" if p.port is None else ":%d" % port, rest)
+
+
 def _resolve(host, port):
     """The addresses `host` resolves to, as strings, in the resolver's order. OSError when it doesn't resolve."""
     out = []
@@ -1248,129 +1361,35 @@ def _resolve(host, port):
     return out
 
 
-def _decode(body, content_type):
-    """The page's text: the charset the header names, else a <meta> one, else UTF-8 (common.decode_text)."""
-    m = re.search(r"charset=[\"']?([A-Za-z0-9._:-]+)", content_type or "", re.I)
-    cs = m.group(1) if m else None
-    if not cs:
-        m = re.search(rb"<meta[^>]+charset=[\"']?([A-Za-z0-9._:-]+)", body[:4096], re.I)
-        cs = m.group(1).decode("ascii", "replace") if m else "utf-8"
-    return C.decode_text(body, cs)
-
-
-class _HtmlText(HTMLParser):
-    """HTML to markdown-ish text: headings as #, list items as -, one blank line between blocks; scripts, styles,
-    the head, navigation, footers and the like left out."""
-
-    SKIP = frozenset(("script", "style", "noscript", "template", "svg", "head", "nav", "footer", "aside", "button",
-                      "select", "iframe", "canvas", "object"))
-    BLOCK = frozenset(("p", "div", "section", "article", "main", "header", "br", "hr", "li", "ul", "ol", "tr", "table",
-                       "pre", "blockquote", "dd", "dt", "dl", "figcaption", "figure", "h1", "h2", "h3", "h4", "h5",
-                       "h6"))
-
-    def __init__(self):
-        HTMLParser.__init__(self, convert_charrefs=True)
-        self.blocks, self.cur, self.prefix = [], [], ""
-        self.skip, self.pre = 0, 0
-        self.title, self.in_title, self.title_parts = None, False, []
-        self.deadline = _mono() + HTML_SECONDS
-
-    def _tick(self):
-        # The parser calls back at least once per step, so this bounds a page whatever its shape.
-        if _mono() > self.deadline:
-            raise TimeoutError("timed out after %d seconds" % HTML_SECONDS)
-
-    def handle_starttag(self, tag, attrs):
-        self._tick()
-        if tag == "title":
-            self.in_title = True
-            return
-        if tag == "body":
-            self.skip = 0                        # an unclosed <head> never hides the page
-            return
-        if tag in self.SKIP:
-            self.skip += 1
-            return
-        if self.skip:
-            return
-        if tag in self.BLOCK:
-            self._flush()
-        if len(tag) == 2 and tag[0] == "h" and tag[1] in "123456":
-            self.prefix = "#" * int(tag[1]) + " "
-        elif tag == "li":
-            self.prefix = "- "
-        elif tag == "pre":
-            self.pre += 1
-
-    def handle_startendtag(self, tag, attrs):
-        self._tick()
-        if tag in ("br", "hr") and not self.skip:
-            self._flush()
-
-    def handle_endtag(self, tag):
-        self._tick()
-        if tag == "title":
-            if self.in_title and self.title is None:
-                self.title = " ".join("".join(self.title_parts).split())
-            self.in_title = False
-            return
-        if tag in self.SKIP:
-            self.skip = max(0, self.skip - 1)
-            return
-        if self.skip:
-            return
-        if tag in self.BLOCK:
-            self._flush()
-        if tag == "pre":
-            self.pre = max(0, self.pre - 1)
-
-    def handle_data(self, data):
-        self._tick()
-        if self.in_title:
-            self.title_parts.append(data)
-        elif not self.skip:
-            self.cur.append(data)
-
-    def handle_comment(self, data):
-        self._tick()
-
-    def handle_decl(self, decl):
-        self._tick()
-
-    def handle_pi(self, data):
-        self._tick()
-
-    def unknown_decl(self, data):
-        self._tick()
-
-    def _flush(self):
-        text = "".join(self.cur)
-        self.cur = []
-        text = text.strip("\n") if self.pre else " ".join(text.split())
-        if text.strip():
-            self.blocks.append(self.prefix + text)
-        self.prefix = ""
-
-    def result(self):
-        self._flush()
-        body = "\n\n".join(self.blocks)
-        title = self.title or next((b[2:] for b in self.blocks if b.startswith("# ")), "")
-        return title, body
-
-
-def html_to_text(html):
-    """(title, markdown) of an HTML page. Raises TimeoutError when the parse takes longer than HTML_SECONDS: the
-    standard parser takes time growing with the square of the length on some broken input on Python 3.9 (a crafted
-    page could take hours), so no page holds the run up longer."""
-    p = _HtmlText()
+def _as_text(run, body, content_type):
+    """The title and text of a page's bytes, as a child.Text, made in a reader's own process (readers/fetched.py): the
+    site wrote them, and this process never parses them. None when nothing can be said of the page now: it waits, as it
+    is, for the next run. Raises runner.NotRead for a page that can't be read, and EngineError when no page can be."""
+    path = None
     try:
-        p.feed(html)
-        p.close()
-    except TimeoutError:
+        _private_folder(run)
+        fd, path = tempfile.mkstemp(suffix=".page", dir=str(run.incoming))
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(body)
+        return RUN.text("fetched", path, content_type)
+    except RUN.NotRead:
         raise
-    except Exception:                          # a page too broken to parse to its end (3.9's parser raises
-        pass                                   # NotImplementedError on some): keep what was read
-    return p.result()
+    except RUN.NotLooked as e:
+        if RUN.PYTHON in RUN.troubles() and not isinstance(e, RUN.Stopped):
+            raise EngineError("no page can be read now: %s" % e) from None
+        C.log_event("page-waits", run=run.run_id, error=C.log_words(_one_line(e, 1000)))
+        return None
+    except OSError as e:                         # the disk, not the page
+        raise EngineError("a page can't be written: %s" % e) from None
+    finally:
+        if path is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(path)
+
+
+def _private_folder(run):
+    for d in (C.P.pages, C.P.pages / ".incoming", run.incoming):
+        _mkdir_private(d)
 
 
 def _plain_snapshot(run, url, final_url, title, body):
@@ -1381,9 +1400,7 @@ def _plain_snapshot(run, url, final_url, title, body):
           ("fetched_at", _now().astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")), ("fetch", "plain"),
           ("extractor", "html.parser"), ("words", words), ("notes", ["thin"] if words < THIN_WORDS else [])]
     text = "---\n" + "".join("%s: %s\n" % (k, _yaml(v)) for k, v in fm) + "---\n\n" + body.strip() + "\n"
-    _mkdir_private(C.P.pages)
-    _mkdir_private(C.P.pages / ".incoming")
-    _mkdir_private(run.incoming)
+    _private_folder(run)
     path = run.incoming / pf_name(url)
     fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -1391,9 +1408,20 @@ def _plain_snapshot(run, url, final_url, title, body):
     return path, words
 
 
+def _target(cur, location):
+    """The URL a redirect goes to, None for one that can't be read."""
+    if len(location) > MAX_LOCATION:
+        return None
+    try:
+        return C.normalize_url(urllib.parse.urljoin(cur, location))
+    except ValueError:
+        return None
+
+
 def plain_get(run, url):
     """One page the core's own way, as a result shaped like the in-place fetcher's (status OK, ERROR, BLOCKED,
-    NO_TEXT or ROUTED), or None when the run's deadline cut the call (the page did nothing wrong).
+    NO_TEXT or ROUTED), or None when the page did nothing wrong and waits: the run's deadline cut the call, or the page
+    couldn't be read now (_as_text).
 
     curl (through RUNNER) with no automatic redirects: each redirect is followed here, at most PLAIN_REDIRECTS,
     and its target goes through the skip list and the routes first. Every address the host resolves to must be
@@ -1409,19 +1437,21 @@ def plain_get(run, url):
         except ValueError:
             return {"status": "ERROR", "message": "not a valid port"}
         try:
-            addrs = _resolve(host, port)
-        except (OSError, UnicodeError) as e:
+            asked, p, host, _ = _asked(cur)
+            asked = _request(asked, p, host, port)
+            addrs = [host] if lan_host(host) else _resolve(host, port)
+        except (OSError, ValueError) as e:       # ValueError: what can't be a name
             return {"status": "ERROR", "message": "DNSError: %s" % _one_line(e, 160)}
         if not addrs:
             return {"status": "ERROR", "message": "DNSError: no address"}
         local = [a for a in addrs if lan_host(a)]
         if local:
             return {"status": "ERROR", "message": "refusing a private/local address (%s)" % local[0]}
-        pin = "%s:%d:%s" % (host, port, "[%s]" % addrs[0] if ":" in addrs[0] else addrs[0])
+        pin = "%s:%d:%s" % tuple("[%s]" % x if ":" in str(x) else x for x in (host, port, addrs[0]))
         timeout, cut = run.budget(PF_TIMEOUT)
         argv = [_curl(), "-q", "-g", "-sS", "-i", "--max-time", str(int(timeout)), "--connect-timeout", "15",
                 "--proto", "=http,https", "--max-filesize", str(PLAIN_MAX_BYTES), "--resolve", pin,
-                "-A", settings().user_agent, "-H", "Accept: " + PLAIN_ACCEPT, "-w", _CODE_MARK + "%{http_code}", cur]
+                "-A", settings().user_agent, "-H", "Accept: " + PLAIN_ACCEPT, "-w", _CODE_MARK + "%{http_code}", asked]
         rc, out, err = RUNNER.run(argv, timeout + 15)
         if rc is None or rc == 28:
             if run.cut_by_deadline(cut):
@@ -1436,7 +1466,7 @@ def plain_get(run, url):
             return {"status": "ERROR", "message": _one_line((err or b"").decode("utf-8", "replace"), 200)
                     or h.error or "curl exit %s" % rc}
         if 300 <= h.code < 400 and h.headers.get("location"):
-            target = C.normalize_url(urllib.parse.urljoin(cur, h.headers["location"]))
+            target = _target(cur, h.headers["location"])
             if not target:
                 return {"status": "ROUTED", "pointer": "redirected to a URL it can't read"}
             kind, arg = classify(target)
@@ -1455,18 +1485,21 @@ def plain_get(run, url):
         ctype = (h.headers.get("content-type") or "").split(";")[0].strip().lower()
         if ctype and ctype not in PLAIN_TYPES:
             return {"status": "NO_TEXT", "message": "not a text page (%s)" % _one_line(ctype, 80), "http_status": 200}
-        text = _decode(h.body[:PLAIN_MAX_BYTES], h.headers.get("content-type"))
-        if ctype == "text/plain":
-            title, body = "", text.strip()
-        else:
-            try:
-                title, body = html_to_text(text)
-            except TimeoutError:
-                return {"status": "ERROR", "message": "timed out"}
-        if not body.strip():
+        try:
+            t = _as_text(run, h.body[:PLAIN_MAX_BYTES], h.headers.get("content-type") or "")
+        except RUN.NotRead:
+            return {"status": "NO_TEXT", "message": "the page can't be read", "http_status": 200}
+        if t is None:
+            return None
+        if t.late:
+            return {"status": "ERROR", "message": "timed out"}
+        if not t.text.strip():
             return {"status": "NO_TEXT", "message": "no text on the page", "http_status": 200}
-        path, words = _plain_snapshot(run, url, cur, title, body)
-        return {"status": "OK", "path": str(path), "title": title, "words": words,
+        try:
+            path, words = _plain_snapshot(run, url, cur, t.title, t.text)
+        except OSError as e:                     # the disk, not the page
+            raise EngineError("a page can't be written: %s" % e) from None
+        return {"status": "OK", "path": str(path), "title": t.title, "words": words,
                 "notes": ["thin"] if words < THIN_WORDS else [], "http_status": 200}
     return {"status": "ERROR", "message": "more than %d redirects" % PLAIN_REDIRECTS}
 
@@ -1481,13 +1514,18 @@ def plain_live(run, rows):
         except EngineError as e:
             run.engine_error(str(e))
             return
-        if res is None:
-            return                               # the deadline: this page and the rest wait for the next run
-        handle_pf(run, row, res, "plain")
+        except sqlite3.Error:
+            raise
+        except Exception as e:                   # noqa: BLE001: whatever one page does, the next ones are read
+            C.log_event("page-failed", run=run.run_id, error=C.log_words(e))
+            live_failure(run, row, "error", "the page can't be read (%s)" % type(e).__name__)
+            continue
+        if res is not None:                      # None: this page waits; past the deadline so do the rest
+            handle_pf(run, row, res, "plain")
 
 
 def plain_capture(run, url):
-    """One Wayback capture (its id_ URL): ([result], False), or ([], False) when the deadline cut the call."""
+    """One Wayback capture (its id_ URL): ([result], False), or ([], False) when the page waits (plain_get)."""
     res = plain_get(run, url)
     return ([res] if res is not None else []), False
 
@@ -1524,7 +1562,7 @@ def _archive_get(run, url):
         if wait > 0:
             _sleep(wait)
     try:
-        return curl_get(url)
+        return curl_get(url, most=MAX_ANSWER)
     finally:
         run.last_archive = _mono()
 
@@ -1559,7 +1597,7 @@ def wayback_gap(row, ra=None):
 
 def wayback_lookup(run, row):
     """The Outcome of asking Wayback for this page (see the module docstring)."""
-    target, ts = row["url"], wb_date(row.get("first_linked"))
+    target, ts = _asked(row["url"])[0], wb_date(row.get("first_linked"))
     made = [False]
 
     def get(u):
@@ -1619,7 +1657,7 @@ def fetch_capture(run, row, ts, queued, retry):
         if wait > 0:
             _sleep(wait)
     try:
-        results, timed_out = run.fetcher().capture(run, id_url(row["url"], ts))
+        results, timed_out = run.fetcher().capture(run, id_url(_asked(row["url"])[0], ts))
     finally:
         run.last_archive = _mono()
     if not results:
@@ -1666,6 +1704,12 @@ def wayback_step(run, extra_rows=()):
         except (ValueError, OSError) as e:
             run.engine_error("wayback %s: %s" % (row["url"], e))
             continue
+        except sqlite3.Error:
+            raise
+        except Exception as e:                   # noqa: BLE001: whatever one page does, the next ones are asked for
+            C.log_event("page-failed", run=run.run_id, error=C.log_words(e))
+            out = Outcome("pending", "wayback-retry", http_status=row.get("http_status"),
+                          next_try=_after(wayback_gap(row)), note="failed: %s" % type(e).__name__)
         record(run, row, out)
 
 # ------------------------------------------------------------------ fetch
@@ -1695,6 +1739,7 @@ def _select(db, new, retry):
 def fetch(run, new=True, retry=False, rows=None, off=()):
     """Request every selected page once (rows=None: select by new/retry), but none that only the documents of an app
     that's off link to (`off`), however it was selected."""
+    RUN.begin()
     rows = _select(run.db, new, retry) if rows is None else rows
     shown = _shown(run.db, off)
     rows = [r for r in rows if shown(r["url_norm"])]
@@ -1851,7 +1896,7 @@ def main(argv=None, profile=None):
     with activated(st) as pc:
         for why in pc.refused:
             print(term_text("pages: plug-in refused: %s" % _one_line(why, 300)), file=sys.stderr)
-            C.log_event("pages-plugin-refused", error=_one_line(why, 500))
+            C.log_event("pages-plugin-refused", error=C.log_words(_one_line(why, 1000)))
         if pc.refused and a.cmd in ("fetch", "refetch"):
             # Fail closed: a module that didn't load, or a route that was refused, could be one that skips pages.
             print("pages: nothing was requested: a plug-in folder has a problem (above); fix it or take the folder "

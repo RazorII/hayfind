@@ -10,7 +10,7 @@ own session as the run's own.
 
     scripts/run-tests.sh test_v_bench_files
 
-The venv suite: embed and the server run on this interpreter, which holds the store extra. Collect needs gitleaks
+The venv suite: embed and the server run on this interpreter, which holds the store extra. Collect needs Betterleaks
 and the set needs poppler's pdftotext; without either, this file skips. Nothing reaches the network; the run's
 sandbox is left off because the test runner may run this file inside one already.
 """
@@ -121,7 +121,7 @@ class WholeRun(object):
         self.assertEqual(r["profile"]["tier"], self.TIER)
         self.assertEqual(r["profile"]["gpu_lock"], "the test home's own")
         self.assertEqual(set(r["machine"]), {"model", "chip", "memory_gb", "macos", "macos_build", "arch"})
-        self.assertEqual(set(r["tools"]), {"pdftotext", "pdfinfo"})
+        self.assertEqual(set(r["tools"]), {"pdftotext", "pdfinfo", "scanner"})
         self.assertEqual(r["install"], {"measured": None, "sizes_kib": None})
         self.assertEqual(r["groups"]["kind"], [c.kind for c in self.set.slots])
         text = json.dumps(r, ensure_ascii=False)
@@ -133,6 +133,8 @@ class WholeRun(object):
             self.assertNotIn(q, text)
 
     def test_collect_takes_the_set_whole(self):
+        self.assertRegex(self.result["tools"]["scanner"],
+                         "^%s [0-9]" % ("betterleaks" if have("betterleaks") else "gitleaks"))
         idx = self.result["index"]
         c = idx["collect"]
         self.assertEqual(c["docs_changed"], len(self.set.docs))
@@ -205,10 +207,10 @@ class WholeRun(object):
 
 
 def runnable():
-    return B is not None and store_extra() and bool(have("gitleaks")) and bool(have("pdftotext"))
+    return B is not None and store_extra() and bool(have("betterleaks") or have("gitleaks")) and bool(have("pdftotext"))
 
 
-@unittest.skipUnless(runnable(), "needs the script, the store extra, gitleaks and poppler's pdftotext")
+@unittest.skipUnless(runnable(), "needs the script, the store extra, Betterleaks or gitleaks, and poppler's pdftotext")
 class TestASmallSet(WholeRun, unittest.TestCase):
     """A few documents of each kind and twenty questions, tier large: fast, exact and full."""
     TIER = "large"
@@ -245,7 +247,7 @@ PUBLISHED = ((ROOT / "scripts" / "bench_files_text.json").is_file()
              and (ROOT / "scripts" / "bench_files_questions.json").is_file())
 
 
-@unittest.skipUnless(runnable(), "needs the script, the store extra, gitleaks and poppler's pdftotext")
+@unittest.skipUnless(runnable(), "needs the script, the store extra, Betterleaks or gitleaks, and poppler's pdftotext")
 @unittest.skipIf(PUBLISHED, "the published set's run takes its place")
 class TestTheWholeStandIn(WholeRun, unittest.TestCase):
     """The stand-in text file at the set's size (392 documents, 300 questions, section 5's plan), tier small, until
@@ -259,7 +261,7 @@ class TestTheWholeStandIn(WholeRun, unittest.TestCase):
         return write_data(folder, fixture_bank(), questions_for(folder, None))
 
 
-@unittest.skipUnless(runnable(), "needs the script, the store extra, gitleaks and poppler's pdftotext")
+@unittest.skipUnless(runnable(), "needs the script, the store extra, Betterleaks or gitleaks, and poppler's pdftotext")
 @unittest.skipUnless(PUBLISHED, "the set's text and questions files aren't written yet")
 class TestThePublishedSet(WholeRun, unittest.TestCase):
     """The set itself, from the script's own data files, tier small."""
@@ -323,7 +325,7 @@ class Recorded(object):
         self.assertGreater(len(rows), 2)
 
 
-@unittest.skipUnless(runnable(), "needs the script, the store extra, gitleaks and poppler's pdftotext")
+@unittest.skipUnless(runnable(), "needs the script, the store extra, Betterleaks or gitleaks, and poppler's pdftotext")
 @unittest.skipUnless(ps_runs(), "the recorder reads the Mac's processes with /bin/ps, which a sandbox won't start")
 class TestTheConditionsAreRecorded(Recorded, unittest.TestCase):
     """The small set's run, tier small, with its conditions recorder on."""

@@ -1,12 +1,26 @@
 # Third-party notices
 
-hayfind is under the MIT licence (LICENSE). Two parts of it come from other projects and stay under their own licences, which follow: a few gitleaks rules, and voyage-4-nano's model class.
+hayfind is under the MIT licence (LICENSE). Four parts of it come from other projects and stay under their own licences: xlrd and olefile, which read old Office files, more than a hundred of gitleaks' rules, and voyage-4-nano's model class. The licences of the first two are files beside their code, named below; the other two follow in full.
+
+## xlrd
+
+http://www.python-excel.org/
+
+hayfind includes xlrd 2.0.2, which reads old Excel workbooks (`.xls`): the library's own ten modules, unchanged, in `src/hayfind/_vendor/xlrd`. It comes under two licences, both in full in `src/hayfind/_vendor/xlrd/LICENSE`: a BSD licence with three clauses for most of it, and David Giffin's, which asks for this line:
+
+This product includes software developed by David Giffin <david@giffin.org>.
+
+## olefile
+
+https://www.decalage.info/olefile
+
+hayfind includes olefile 0.47, which opens the container that old Office files share: the library's own two modules, unchanged, in `src/hayfind/_vendor/olefile`. It comes under a BSD licence with two clauses, and the part taken from the Python Imaging Library under that library's licence, both in full in `src/hayfind/_vendor/olefile/LICENSE.txt`.
 
 ## gitleaks
 
 https://github.com/gitleaks/gitleaks
 
-hayfind doesn't include gitleaks: you install it yourself, as the README's What you need says. But `src/hayfind/redact_rules.py`, which is in the wheel, adapts a few of gitleaks 8.30.1's default rules: the allowlist of its `curl-auth-user` rule, anchored and widened, and the host its `sidekiq-sensitive-url` rule looks for. Those parts come under gitleaks' licence:
+hayfind includes neither Betterleaks nor gitleaks. You install Betterleaks yourself, as the README's What you need says. But two files in the wheel adapt gitleaks' default rules, those of 8.30.1. `src/hayfind/gitleaks_rules.py` holds the 132 rules Betterleaks has no equal of, each with gitleaks' own regular expression, entropy floor, keywords and allowlists, which hayfind gives to Betterleaks beside its own. `src/hayfind/redact_rules.py` takes the allowlist of its `curl-auth-user` rule, anchored and widened, and the host its `sidekiq-sensitive-url` rule looks for. Those parts come under gitleaks' licence:
 
 MIT License
 

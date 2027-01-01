@@ -307,6 +307,8 @@ class TestEndToEnd(unittest.TestCase):
         self.assertEqual(resp["mode_used"], "fast")
         self.assertEqual(self.ids(resp)[0], "convo:" + B.SID2)
         self.assertEqual(resp["results"][0]["session"]["id"], B.SID2)
+        told = [r["doc_id"] for r in resp["results"] if {"reopen", "reopen_note"} & set(r.get("session") or {})]
+        self.assertEqual(told, ["convo:" + B.SID2])              # the first conversation says how to open it again
 
     def test_b_each_source_answers(self):
         cases = [("zirconia burr calibration hexagonal key", "page:" + REVIEW_URL),

@@ -25,7 +25,7 @@ from test_s_cmd_tier import PY, World             # noqa: E402
 
 WHEEL = os.environ.get("HAYFIND_TEST_OLD_WHEEL")
 NEW_KEYS = {"schedule.big": "night", "schedule.new": "now", "schedule.night": "01:00-05:00", "scans.answer": "pdf",
-            "names.search": True, "suggest.share": "names", "order.first": ["~/Papers", "notes"]}
+            "names.search": True, "archives": False, "suggest.share": "names", "order.first": ["~/Papers", "notes"]}
 
 
 class Both(unittest.TestCase):

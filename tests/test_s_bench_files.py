@@ -19,7 +19,7 @@ checks once its text file is written.
     scripts/run-tests.sh test_s_bench_files
 
 Standard library only. Nothing reaches the network; what is written goes into temp folders under /tmp. The
-redaction check needs gitleaks and the pdftotext checks poppler; each skips without it.
+redaction check needs Betterleaks or gitleaks and the pdftotext checks poppler; each skips without it.
 """
 from __future__ import annotations
 
@@ -995,7 +995,7 @@ class SetChecks(object):
             for t in (d.text, d.title or "", d.path):
                 self.assertIsNone(redact._CARD.search(t), d.path)
 
-    @unittest.skipUnless(os.path.isabs(redact.GITLEAKS) and os.access(redact.GITLEAKS, os.X_OK), "needs gitleaks")
+    @unittest.skipUnless(redact.SCANNER.there(), "needs a secret scanner")
     def test_hayfinds_redaction_finds_nothing(self):
         staging = Path(os.path.realpath(tempfile.mkdtemp(prefix="hf-bf-st-", dir="/tmp")))
         self.addCleanup(shutil.rmtree, str(staging), True)
@@ -1324,7 +1324,7 @@ def run_result(label, **kw):
          "machine": {"model": "Mac16,7", "chip": "Apple M4 Pro", "memory_gb": 48, "macos": "27.1",
                      "macos_build": "27B1", "arch": "arm64"},
          "hayfind": {"wheel_sha256": "a" * 64, "version": "0.1.5"},
-         "tools": {"pdftotext": "26.01.0", "pdfinfo": "26.01.0"},
+         "tools": {"pdftotext": "26.01.0", "pdfinfo": "26.01.0", "scanner": "betterleaks 2.0.3"},
          "dataset": {"set": "hayfind-files-1", "corpus_sha256": "c" * 64, "text_sha256": "d" * 64,
                      "questions_sha256": "e" * 64, "ids_sha256": "f" * 64, "hashes_match": "match", "documents": 392,
                      "pdfs": 162, "files": 230, "questions": 4},

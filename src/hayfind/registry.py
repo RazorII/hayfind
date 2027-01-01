@@ -3,7 +3,8 @@
 A reader module declares ``READER = ReaderSpec(...)``, or ``READERS = [...]`` when one module serves
 two sources. ``discover()`` finds readers in three places, in this order:
 
-1. the built-in ``hayfind.readers`` package (``pkgutil.iter_modules``, sorted by module name);
+1. the built-in ``hayfind.readers`` package (the modules its ``READER_MODULES`` names, sorted; a package without that
+   list: every module in it, by ``pkgutil.iter_modules``);
 2. the Python entry-point group ``hayfind.readers`` (sorted by distribution, then entry-point name; read from
    ``importlib.metadata.distributions()``, one distribution per normalised name, the first on sys.path, so
    3.9 and 3.10+ load the same entry points in the same order and name the same distributions);
@@ -43,7 +44,8 @@ NAME_RE = re.compile(r"[a-z][a-z0-9_]{1,23}\Z")
 # The keys every result carries (docs/contracts.md 3.3). A reader's result_field may not reuse one.
 RESERVED_RESULT_KEYS = ("rank", "doc_id", "source", "title", "date", "path", "locations", "snippet",
                         "chunk_seq", "chunk_date", "score_vec", "score_rr", "state", "flags",
-                         "full_path", "where", "link", "folder_link", "called", "mentions")
+                         "full_path", "where", "link", "folder_link", "mac_link", "called", "mentions", "place",
+                        "inside")
 PROBE_RESULTS = ("ok", "denied", "evicted", "missing")
 ON_GONE = ("delete", "missing")
 WITHHELD_TITLES = ("id", "path")      # what a withheld document shows after its label
@@ -648,6 +650,9 @@ def discover(plugin_paths=(), entry_points=True, builtin_package="hayfind.reader
         else:
             found = sorted(info.name for info in pkgutil.iter_modules(getattr(pkg, "__path__", []) or [])
                            if not info.name.startswith("_"))
+            named = getattr(pkg, "READER_MODULES", None) # the package's own word on which of them hold a reader
+            if named is not None:
+                found = sorted(named)
         for short in found:
             modname = "%s.%s" % (builtin_package, short)
             origin = "builtin:%s" % modname

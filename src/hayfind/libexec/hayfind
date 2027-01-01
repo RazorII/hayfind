@@ -17,6 +17,8 @@ if sys.path and sys.path[0] and os.path.realpath(sys.path[0]) == _HERE:
 else:
     sys.path.insert(0, ROOT)
 
+from hayfind import stopped  # noqa: E402
+stopped.quietly()                                        # Ctrl-C from here on, while the rest loads, too
 from hayfind import cli  # noqa: E402
 
 if __name__ == "__main__":

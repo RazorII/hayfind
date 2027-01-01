@@ -44,7 +44,9 @@ require_temp_home("test_s_unsliceable_meta")
 from hayfind import common as C            # noqa: E402
 from hayfind import redact as X            # noqa: E402
 
-REAL = X.GITLEAKS                          # what the package runs, resolved before any test patches it
+import _scanners as SC                     # noqa: E402
+
+REAL = SC.SCANNER.path                     # what the package runs, resolved before any test patches it
 HAVE_GITLEAKS = os.path.isabs(REAL) and os.path.isfile(REAL) and os.access(REAL, os.X_OK)
 SLICES = hasattr(X, "UNSLICEABLE")         # whether this tree's scan stages big items as slices
 RULE = getattr(X, "UNSLICEABLE", "ls-unsliceable")   # its rule id (that value, on a tree whose scan doesn't slice)

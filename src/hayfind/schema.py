@@ -408,8 +408,14 @@ def _migrate(db):
 # name there. A row goes once that is done.
 # mentions: the files a document's text names, as it writes them; `whole` 1 for a link's target, 0 for the end of
 # running text (hayfind.mentions). mention_marks: from which text of the document they were taken.
-# scan_again: the documents whose stored text is still to go through today's secret scan (collect._marks_again), `tried`
-# when that failed last (seconds since 1970), `reader` 1 when it was the reader's own try. A row goes once that is done.
+# scan_again: the documents whose stored text is still to go through today's secret scan (collect._marks_again and
+# _other_scanner), `tried` when that failed last (seconds since 1970),
+# `reader` 1 when it was the reader's own try. A row goes once that is done.
+# places: where in its file a piece is (hayfind.places). By the piece's id, never by its text's hash: two files may hold
+# the same text on other pages. An older version deletes and adds pieces without a word about it: the row goes with its
+# piece (every version opens the index with foreign keys on), and no id is given twice (chunks counts on, AUTOINCREMENT).
+# members: the documents that are files in an archive (hayfind.members), each with the archive's id, its name inside, and
+# what it took of the archive's limits: rows with a piece of their own, and characters.
 EXTRA = {
     "link_targets": """CREATE TABLE IF NOT EXISTS link_targets(
   doc_id TEXT PRIMARY KEY REFERENCES documents(doc_id) ON DELETE CASCADE,
@@ -443,6 +449,20 @@ EXTRA = {
   doc_id TEXT PRIMARY KEY REFERENCES documents(doc_id) ON DELETE CASCADE,
   tried  REAL,
   reader INTEGER NOT NULL DEFAULT 0)""",
+    "places": """CREATE TABLE IF NOT EXISTS places(
+  chunk_id INTEGER PRIMARY KEY REFERENCES chunks(chunk_id) ON DELETE CASCADE,
+  kind     TEXT NOT NULL,
+  first    INTEGER,
+  last     INTEGER,
+  name     TEXT,
+  hidden   INTEGER NOT NULL DEFAULT 0)""",
+    "members": """CREATE TABLE IF NOT EXISTS members(
+  doc_id  TEXT PRIMARY KEY REFERENCES documents(doc_id) ON DELETE CASCADE,
+  archive TEXT NOT NULL,
+  name    TEXT NOT NULL,
+  rows    INTEGER NOT NULL,
+  chars   INTEGER NOT NULL,
+  cut     INTEGER NOT NULL)""",
     "names": """CREATE TABLE IF NOT EXISTS names(
   name_id  INTEGER PRIMARY KEY,
   key      TEXT NOT NULL UNIQUE,

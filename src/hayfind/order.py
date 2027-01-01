@@ -1,4 +1,7 @@
-"""order.py: what is prepared for search by meaning first, and how far that is.
+"""order.py: what is prepared for search by meaning first, and how far that is; and how many places tables get.
+
+    mark(source, extra)         TABLE, MEMBER or OTHERS: what a document is besides its source. Nothing else reads it
+    places(rows, pool)          the best `pool` of a ranked list, few of them from tables: for both ways to search
 
     arrange(ix, missing, first, since, today, rules)    the texts still without a vector, in the order embed takes them
     Plan.facts(done)            what is ready once the first `done` of them are, for coverage.json
@@ -13,6 +16,11 @@ A text goes into the first of these that fits, and one that several documents ho
     1. new or changed since this backlog began (`since`: the day embed first found work, kept in the space's vec.db)
     2. what the person chose, order.first, in the order of their list
     3. to 5.  KINDS by their turn: notes and reminders, then files and chats and whatever KINDS doesn't name, then pages
+    6. what lies in archives, new or not
+    7. tables, new or not, those in archives too
+
+A folder the person chose brings its tables and archives along: there they count as any other file, new ones too. The
+word "files" doesn't bring them.
 
 The texts of 1 follow 2 to 5 again. Inside each the newest go first, in blocks of BLOCK texts, and in a block the
 shortest first, because texts of one length pad less. No date is the oldest; a date still to come counts as today, and
@@ -38,6 +46,11 @@ from datetime import date
 
 from hayfind import config
 
+# What a document is besides its source: `kind` in documents.extra, which the files reader writes. Tables are files.
+MARK, TABLE, MEMBER, OTHERS = "kind", "table", "member", "other"
+IN_ARCHIVES, TABLES = "file:member", "file:table"      # their names in KINDS and coverage.json; no source has a ":"
+_KIND = {MEMBER: IN_ARCHIVES, TABLE: TABLES}
+
 # (a document's source, its word in order.first or None, its turn when nobody chose). A new kind is one line here.
 KINDS = (
     ("note", "notes", 1),
@@ -45,13 +58,53 @@ KINDS = (
     ("file", "files", 2),
     ("convo", "chats", 2),
     ("page", "pages", 3),
+    (IN_ARCHIVES, None, 4),
+    (TABLES, None, 5),
 )
 OTHER = 2                                  # the turn of a source that isn't there: a plug-in's
+LAST = (IN_ARCHIVES, TABLES)               # never go before the rest for being new
 WORDS = {word: source for source, word, _turn in KINDS if word}
 BLOCK = 1024                               # texts; two of embed's slices. Smaller blocks pad more
 MOST = 20                                  # entries of order.first
 FEW = 20000                                # so many texts are looked up one by one; more take one pass over the chunks
 STATES = "('live','evicted','missing')"    # as embed.referenced: a missing transcript stays searchable
+OF_ONE_TABLE, OF_ALL_TABLES = 10, 100      # places among the candidates of a search (common.POOL)
+
+# ------------------------------------------------------------------ tables
+
+
+def mark(source, extra):
+    """TABLE, MEMBER or OTHERS for a document's source and its `extra` as the index stores it. OTHERS too for one that
+    says nothing (every document before 0.2.0), something else, or can't be read, and for all that isn't a file."""
+    if source != "file" or not isinstance(extra, str) or '"%s"' % MARK not in extra:
+        return OTHERS
+    try:
+        said = json.loads(extra)
+    except (ValueError, RecursionError):
+        return OTHERS
+    said = said.get(MARK) if isinstance(said, dict) else None
+    return said if said in (TABLE, MEMBER) else OTHERS
+
+
+def places(rows, pool):
+    """The best `pool` of `rows`: (chunk, its document, whether that is a table), best first, read as far as needed.
+    At most OF_ONE_TABLE of one table and OF_ALL_TABLES of all of them, so that rows leave room for what matches a
+    little less. Places that nothing else is left to fill go to tables after all, behind the others: first to more
+    tables, then to more rows of each."""
+    taken, more_tables, more_rows, held, n = [], [], [], {}, 0
+    for chunk, doc, table in rows:
+        if table:
+            held[doc] = held.get(doc, 0) + 1
+            if held[doc] > OF_ONE_TABLE or n == OF_ALL_TABLES:
+                spare = more_rows if held[doc] > OF_ONE_TABLE else more_tables
+                if len(spare) < pool:
+                    spare.append(chunk)
+                continue
+            n += 1
+        taken.append(chunk)
+        if len(taken) >= pool:
+            break
+    return (taken + more_tables + more_rows)[:pool]
 
 # ------------------------------------------------------------------ the setting
 
@@ -150,7 +203,7 @@ def comes(value, quote=False, names=None):
         return "Sets order.first to a value it can't have."
     turns = {}
     for _source, word, turn in KINDS:
-        if word not in value:
+        if word and word not in value:
             turns.setdefault(turn, []).append("web pages" if word == "pages" else word)
     rest = ", then ".join(" and ".join(turns[t]) for t in sorted(turns))
     if not value:
@@ -282,15 +335,17 @@ def arrange(ix, missing, first=(), since=None, today=0, rules=None):
     turns = {source: turn for source, _word, turn in KINDS}
     since = today + 1 if since is None else since
     docs, days, rank = {}, {}, {}
-    for d, source, last, born, path in ix.execute(
-            "SELECT doc_id, source, date_last, date, path FROM documents WHERE state IN " + STATES):
+    for d, source, last, born, path, extra in ix.execute(
+            "SELECT doc_id, source, date_last, date, path, extra FROM documents WHERE state IN " + STATES):
         if (last, born) not in days:
             days[(last, born)] = day(last) or day(born)
         real = days[(last, born)]
         chosen = folders.holding(path or d[len("file:"):]) if folders is not None and source == "file" else ()
+        source = _KIND.get(mark(source, extra), source)
         if source in words:
             chosen = tuple(sorted(chosen + (words[source],)))
-        group = (0 if since <= real <= today else 1, chosen[0] if chosen else MOST + turns.get(source, OTHER))
+        new = since <= real <= today and (bool(chosen) or source not in LAST)
+        group = (0 if new else 1, chosen[0] if chosen else MOST + turns.get(source, OTHER))
         seen = min(real, today)
         docs[d] = ((group, -seen), seen, (source,) + chosen)
     pairs = _pairs(ix, missing, docs)
@@ -333,7 +388,7 @@ def progress(cov, gen, first=(), off=()):
         o, first = cov["order"], list(first or ())
         if str(cov["index_gen"]) != str(gen) or o["choice"] != digest(first) or not o["texts"] > BLOCK:
             return None
-        kinds = {s: v for s, v in o["kinds"].items() if s not in off}
+        kinds = {s: v for s, v in o["kinds"].items() if s.partition(":")[0] not in off}
         rows = []
         for x, slot in zip(first, o["first"]):
             if x in WORDS:
@@ -375,6 +430,8 @@ def words(p, shown):
     """What follows "search by meaning: " for progress(). `shown` writes a folder or a plug-in's name."""
     called = {source: word for source, word, _turn in KINDS}
     called["page"] = "web pages"
+    called[IN_ARCHIVES] = "files in archives"
+    called[TABLES] = "spreadsheets"
 
     def name(x):
         return called.get(x) or shown(x)

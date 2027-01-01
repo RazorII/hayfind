@@ -66,13 +66,15 @@ def _row(id, version, group, units, text, listed=None, keys=(), new=None, old=No
 
 
 ROWS = (
-    _row("collect", "0.1.4", NEEDS, (), "Run hayfind collect --all once. It takes a while.",
+    # Before the full read, which goes over everything with the scanner that is there by then.
+    _row("betterleaks", "0.2.0", NEEDS, (), "{betterleaks}"),
+    _row("collect", "0.2.0", NEEDS, (), "Run hayfind collect --all once. It takes a while.",
          commands=("hayfind collect --all",)),
     _row("restart", "0.1.6", NEEDS, (),
          "Claude Desktop and Osaurus, if they use hayfind: quit them once and open them again."),
-    _row("desktop", "0.1.7", NEEDS, ("L3",),
-         "Claude Desktop: quit it once and open it again. Until then it doesn't have the new tool for links."),
-    _row("osaurus", "0.1.7", NEEDS, ("L3",), "{osaurus}",
+    _row("desktop", "0.2.0", NEEDS, (), "Claude Desktop: quit it once and open it again."),
+    # What its agent is given hasn't changed since 0.1.7.
+    _row("osaurus", "0.1.7", NEEDS, (), "{osaurus}",
          commands=("hayfind mcp connect osaurus --apply",)),
 
     _row("names", "0.1.7", SET, ("N1b",), "Find photos, videos and other files by their name",
@@ -100,9 +102,19 @@ ROWS = (
     _row("suggest", "0.1.7", SET, ("G1", "H1a", "I3"), "Let an app prepare changes to your settings",
          keys=("suggest.share",), new={"suggest.share": "counts"}, old={"suggest.share": "counts"},
          commands=("hayfind mcp connect claude-desktop --setup",)),
+    _row("archives", "0.2.0", SET, (), "Look into zip and tar archives",
+         keys=("archives",), new={"archives": True}, old={"archives": True},
+         commands=("hayfind config set archives=off",), said="archives"),
     _row("model", "0.1.6", SET, (), "The search model. voyage-4-nano is better on files",
          commands=("hayfind models check", "hayfind models set embedder voyage-4-nano")),
 
+    _row("kinds", "0.2.0", WORKS, (),
+         "hayfind reads spreadsheets, presentations, Pages, Numbers and Keynote documents, saved mail and "
+         "Safari's web archives."),
+    _row("where", "0.2.0", WORKS, (),
+         "A result says where in its file it is: page, slide, or sheet and rows."),
+    _row("reopen", "0.2.0", WORKS, (),
+         "hayfind show gives the command that opens a Claude Code conversation again."),
     _row("search_in", "0.1.6", WORKS, (), "hayfind search --in FOLDER searches one folder only.",
          commands=("hayfind search --in FOLDER",)),
     _row("places", "0.1.7", WORKS, ("L1",),
@@ -152,6 +164,7 @@ EXCEPTIONS = {
     "apps on": "switching an app on or off isn't new; that one that's off is hidden has a row",
     "schedule": "shows when hayfind works; it changes nothing",
     "whats-new": "it shows this page itself",
+    "status --files": "names the files behind the numbers of `hayfind status`, which names it; it changes nothing",
     "setup --yes": "for a first setup, and named wherever something is missing",
     "mcp --setup": "an app starts it, nobody types it",
     "mcp connect claude-desktop --mcpb": "another way to do what the row about apps does",
@@ -190,13 +203,17 @@ NOTICE = ("hayfind was updated to %s. To see what's new and what you can set, ty
 
 JOB = "The background job is still the one from %s. Run `hayfind setup --load all` to bring it up to date."
 PLUGIN = "The plug-in for Claude Code is %s. Update it with `claude plugin update hayfind@razorii`."
-OSAURUS = "%s its hayfind agent doesn't have the new tool for links yet. %s"
+BETTERLEAKS = ("Betterleaks: run brew install betterleaks%s. It knows more kinds of passwords and keys than gitleaks, "
+               "which hayfind uses until then.")
+BETTERLEAKS_NAMED = ", and take tools.gitleaks out of the profile"
+OSAURUS = "%s to give its hayfind agent the current tools and instructions, %s"
 OSAURUS_SURE, OSAURUS_IF = "Osaurus:", "If you use Osaurus with hayfind:"
-OSAURUS_RUN = "Run\nhayfind mcp connect osaurus --apply"
-OSAURUS_STEPS = "To add it, do steps 7 and 8 of docs/other-apps.md again."
+OSAURUS_RUN = "run\nhayfind mcp connect osaurus --apply"
+OSAURUS_STEPS = "do steps 7 and 8 of docs/other-apps.md again."
 
 THAI = "PDFs and mail are read again with the big jobs, for the Thai fixes."
-THAI_NOT = "PDFs and mail aren't read again for the Thai fixes, because big jobs never run%s."
+THAI_NOT = ("PDFs and mail are read again only by hayfind collect --all, for the Thai fixes, because big jobs never "
+            "run%s.")
 
 NAMES = ("hayfind can also find files it can't read, such as photos and videos, by their name. For that, it keeps a list "
          "of their names and places on this Mac. It opens none of them. Apps connected to hayfind can then find those "
@@ -205,6 +222,10 @@ NAMES_ON, NAMES_OFF = "Turn it on?", "Turn it off?"
 NAMES_IS_ON = ("Turned on. The next index run lists the names. To turn it off: "
                "hayfind config set names.search=off --apply")
 NAMES_IS_OFF = "Turned off."
+ARCHIVES = ("hayfind looks into zip and tar archives, within limits, so the documents inside them can be found, by the "
+            "apps connected to hayfind too. Old archives often hold things you've forgotten about. What you leave out "
+            "stays out inside them, and files with a password are never opened.")
+ARCHIVES_IS_ON = "Turned on. The next index run looks into them."
 BIG_QUESTION = ("When should big jobs run? Those are a new index after you change the model, and reading files again after "
                 "an upgrade.")
 BIG = ("When you're away and the Mac is on power (recommended).", "At night, %s.",
@@ -433,6 +454,12 @@ def mark_shown(env=None):
         pass
 
 
+def upgraded_at(env=None):
+    """When this version came after an older one, in seconds since 1970; None when it didn't, or nothing says so."""
+    got = _quiet(_read, env)
+    return got["since"] if got and release(got["before"]) < release(got["version"]) else None
+
+
 def _unseen_from(env):
     """The version whose news was last shown, when this one is newer; else None."""
     if not _set_up(env) or release(own()) is None:
@@ -477,7 +504,7 @@ class Look(object):
 
     def _applies(self, r):
         check = {"apps_off": self._hidden, "model": self._old_model, "osaurus": self._osaurus,
-                 "desktop": self._desktop}.get(r.id)
+                 "desktop": self._desktop, "betterleaks": self._gitleaks}.get(r.id)
         if check is None:
             return True
         self.facts[r.id] = _quiet(check)
@@ -503,6 +530,15 @@ class Look(object):
         return (now.get("tier") == 1 and now.get("main") == "f2llm-v2-0.6b" and not now.get("next")
                 and tiers.embedder_for(1, tiers.memsize_bytes())[0] == "voyage-4-nano")
 
+    def _gitleaks(self):
+        """"yes" while hayfind scans for secrets with gitleaks, "named" when that's because the profile names it."""
+        from hayfind import common as C
+        from hayfind import scanner
+        one = scanner.pick()
+        if one.name != scanner.GITLEAKS or not one.there():
+            return None
+        return "named" if C.SETTINGS.get("tools.gitleaks") else "yes"
+
     def _osaurus(self):
         """"yes" when it's connected, "maybe" when it's on this Mac, None when neither can be seen."""
         from hayfind import guided
@@ -527,7 +563,7 @@ class Look(object):
             out.append((PLUGIN % plugin, True))
         for r in self.rows:
             if r.group == NEEDS:
-                out.append((self.text(r), r.id == "collect" or self.facts.get(r.id) == "yes"))
+                out.append((self.text(r), r.id == "collect" or self.facts.get(r.id) in ("yes", "named")))
         return out
 
     def _old_job(self):
@@ -563,12 +599,17 @@ class Look(object):
 
     def value(self, r):
         """What the setting of row `r` is now."""
-        return _quiet({"names": self._names, "big": self._big, "new": self._new, "night": self._night,
+        return _quiet({"names": self._names, "archives": self._archives, "big": self._big, "new": self._new,
+                       "night": self._night,
                        "folders": self._folders, "scans": lambda: SCANS_NOW[self.prof.get("scans.answer")],
                        "suggest": lambda: NOT_CONNECTED, "model": lambda: "F2LLM-v2-0.6B"}[r.id]) or ""
 
     def _names(self):
         return "on" if self.prof.get("names.search") else "off"
+
+    def _archives(self):
+        from hayfind.locations import archives_on
+        return "on" if archives_on(self.prof.get) else "off"
 
     def _big(self):
         from hayfind import when
@@ -597,6 +638,8 @@ class Look(object):
             sure = self.facts[r.id] == "yes"
             fill["osaurus"] = OSAURUS % (OSAURUS_SURE if sure else OSAURUS_IF,
                                          OSAURUS_STEPS if "I3" in missing_units() else OSAURUS_RUN)
+        elif r.id == "betterleaks":
+            fill["betterleaks"] = BETTERLEAKS % (BETTERLEAKS_NAMED if self.facts[r.id] == "named" else "")
         elif r.id == "thai":
             fill["thai"] = THAI if self.sched["big"] not in ("never", "off") else THAI_NOT % (
                 " (%s)" % fill["big"] if fill["big"] and not listing else "")
@@ -781,6 +824,16 @@ def _change_names(tty, news, who):
                      NAMES_OFF if on else NAMES_ON)
 
 
+def _change_archives(tty, news, who):
+    """Off takes the documents inside out of the index, so the plan with their number comes before the question. While
+    it's off and the index still has some, they are what is asked about."""
+    from hayfind import plan
+    on = news.value(next(r for r in ROWS if r.id == "archives")) == "on" or bool(_quiet(lambda: any(
+        i["what"] == "archives" for i in plan.build([plan.set_key("archives", False)], news.env).items)))
+    _para(tty, ARCHIVES)
+    return _write_it(tty, news, who, [plan.set_key("archives", not on)], NAMES_IS_OFF if on else ARCHIVES_IS_ON)
+
+
 def _ask_big(run):
     from hayfind import guided, when
     now = {"off": "off", "night": "at night, " + when.hours(run.night)}.get(run.big) or when.big_words(
@@ -860,7 +913,8 @@ def _tell(text):
     return tell
 
 
-CHANGE = {"names": _change_names, "big": _change_big, "new": _change_new, "night": _change_night,
+CHANGE = {"names": _change_names, "archives": _change_archives, "big": _change_big, "new": _change_new,
+          "night": _change_night,
           "folders": _change_folders, "scans": _change_scans, "suggest": _tell(SUGGEST), "model": _tell(MODEL)}
 
 # ------------------------------------------------------------------ where it's shown

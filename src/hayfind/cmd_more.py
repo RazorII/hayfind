@@ -6,7 +6,8 @@
   apps off         hides an app at once. Deleting what hayfind read from it is a second question, asked at every run of
                    the command, and Enter is no. The yes stands in the state folder (removal.app_delete): what a stop
                    leaves over goes with the next index run, and switching the app on again ends it.
-  run now PATH     one folder, by the rules of the settings and with the same limits as `run now`
+  run now PATH     one folder, by the rules of the settings. The ten minutes a run gives to slow kinds (files.BUDGET_S)
+                   don't hold here: a person asked for this folder and waits for it
 
 stdlib only; runs on /usr/bin/python3 3.9.
 """
@@ -131,7 +132,7 @@ def move_folder(old, new, env=None):
                         "add %s" % (P.shown(real), P._arg(real)))
         P._can_index(real, p, env)
         raise P.Sorry("hayfind can't look at %s now. Nothing was changed." % P.shown(real))
-    gone, hidden, out = 0, 0, 0
+    gone, hidden, out, shut = 0, 0, 0, 0
     for q in docs:
         try:
             os.lstat(q)
@@ -142,16 +143,18 @@ def move_folder(old, new, env=None):
             hidden += 1
             continue
         a = now.read(q)
-        out += a.known and not a.yes
+        if a.known and not a.yes:
+            out, shut = out + 1, shut + held.inside.get(q, 0)
     if docs and gone == len(docs):
         raise P.Sorry("None of the %s hayfind has from %s is in %s. Look at the two names again." % (
             P._n(len(docs), "document"), P.shown(old), P.shown(real)))
     p.items.insert(0, {"what": "moved", "old": old, "path": real, "again": held.again,
-                       "n": None if left_out else len(docs) - out})
+                       "n": None if left_out else len(docs) - out, "in_archives": sum(held.inside.values()) - shut})
     for what, n, closes in (("leaves", out, True), ("forgotten_go", held.shut, True), ("not_there", gone, False),
                             ("cannot_look", hidden, False)):
         if n:
-            p.items.append({"what": what, "path": real, "n": n, "closes": closes})
+            p.items.append({"what": what, "path": real, "n": n, "closes": closes,
+                            "in_archives": shut if what == "leaves" else 0})
     missing = None if same else _missing_above(old)
     if missing:
         p.items.append({"what": "place_gone", "path": missing, "old": old, "n": None})
@@ -299,13 +302,12 @@ def cmd_locations_move(a):
 
     def done(p, applied):
         i = next(i for i in p.items if i["what"] == "moved")
-        n = applied.docs if applied else 0
         out = ["Done. %s" % ("%s stays left out." % P.shown(new) if i["n"] is None else
                              "The index job reads %s again at its next runs. Until then searches find what hayfind "
                              "had read." % P.shown(new) if i["again"] else
                              "Searches find the documents in %s as before." % P.shown(new))]
-        if n:
-            out.append("%s can't be found any more." % P._n(n))
+        if P.went(applied):
+            out.append("%s can't be found any more." % P.went(applied))
         back = next(i for i in p.items if i["what"] == "moved")["path"]
         return out + ["To take it back, move the folder back, then run this: hayfind locations move %s %s" % (
             P._arg(back), P._arg(old))]
@@ -360,7 +362,8 @@ def _app_plan(source, on, count=None):
         return p
     p.items = [i for i in p.items if not (i["what"] in ("app", "setting") and i["key"].startswith("sources."))]
     if count is None:
-        count = _held(source, p.after)
+        with contextlib.suppress(_Silent):
+            count = _held(source, p.after)
     n = count.docs.get(source, 0) if count else None
     p.items.append({"what": "app", "key": key, "value": on, "n": n, "pages": count.pages if count else 0})
     if not on or key in P.APPS:
@@ -373,13 +376,18 @@ def _app_plan(source, on, count=None):
 _LIST = config.FOLDER_KEYS + ("roots", "exclude.paths", "contract_version")   # what makes the folder list
 
 
+class _Silent(Exception):
+    """The folder an app's data is in, whose drive doesn't answer."""
+
+
 def _held(source, profile):
     """removal.Count of what the index holds of one app: how many entries, how many of them exist only there, and how
     many web pages only they link to. None when it can't be read now. All entries of the app count, whatever the folder
-    list says, so it's counted without one: a folder whose drive doesn't answer would hold the count up."""
+    list says, so it's counted without one: a folder whose drive doesn't answer would hold the count up. Such a one of
+    the app's own is an error, _Silent."""
     from hayfind import removal as R
     if source == "convo" and P.store.Looks().there(str(R.C.PROJECTS)) is None:
-        return None
+        raise _Silent(str(R.C.PROJECTS))
     bare = types.SimpleNamespace(get=lambda k: None if k in _LIST else profile.get(k))
     return R.count(bare, apps=(source,), only=(source,))
 
@@ -437,7 +445,12 @@ def _second_question(source, was_off, only_plan, typed):
     name = name[:1].upper() + name[1:] if was_off else name
     text = None
     for turn in range(P.ROUNDS):
-        c = _held(source, config.load())
+        try:
+            c = _held(source, config.load())
+        except _Silent as e:
+            return die(EXIT_REFUSED, "%s %s off. hayfind can't ask about deleting what it has from there now, because "
+                       "the drive with %s isn't answering. Run this again when it answers: %s" % (
+                           name[:1].upper() + name[1:], _are(key), P.shown(str(e)), typed))
         if c is None:
             if R.C.P.index_db.exists():
                 return die(EXIT_REFUSED, "%s %s off. The index can't be read now, so hayfind can't ask about deleting "
@@ -483,7 +496,7 @@ def _second_question(source, was_off, only_plan, typed):
     with contextlib.suppress(KeyboardInterrupt, P.Sorry):    # the yes is written: the next run does what is left
         P.answering(dict(os.environ), P.store.read().data or {})        # all of it while a drive doesn't answer
         done = R.apply_now(say=busy)
-    P._print(P.said_done(None, done, "", done.pages) if done.done else [
+    P._print(P.said_done(None, done, "") if done.done else [
         "They aren't deleted yet. The next index run does it, and until then they stay hidden."])
     return 0
 
@@ -553,23 +566,20 @@ def cmd_run_now_path(a):
             if not waits:
                 print(when.AFTER_THIS, flush=True)
             waits = True
-        except KeyboardInterrupt:
-            return 130
         except collect.NoFolder:
             return die(EXIT_REFUSED, "\n".join(overview.why_lines(overview.why(path))))
         except collect.MakeWay:
             return die(EXIT_REFUSED, "Your settings were just changed, so nothing was read. Run it again.")
         except (collect.G.Refused, collect.schema.SchemaError, collect.X.SecretScanError) as e:
             return die(EXIT_REFUSED, term_text("Nothing was read: %s" % collect._one_line(e)))
-        try:
-            time.sleep(WAIT_S)
-        except KeyboardInterrupt:
-            return 130
+        time.sleep(WAIT_S)
     if not res["ok"]:
         return die(EXIT_REFUSED, "%s couldn't be read now%s. Nothing of it was taken out of the index." % (
             P.shown(path), "" if res.get("failed") != "skipped" else ": macOS doesn't let hayfind look, or it isn't "
             "there any more"))
     read, gone = res.get("docs_changed", 0), res.get("docs_deleted", 0) + res.get("docs_removed", 0)
+    inside, out = res.get("members_changed", 0), res.get("members_deleted", 0)
     print("Done. " + ("Nothing had changed." if not read and not gone else ", ".join(
-        [P._n(read) + " read"] * bool(read) + [P._n(gone) + " taken out"] * bool(gone)) + "."))
+        [P.docs_words(read - inside - res.get("entries_twice", 0), inside) + " read"] * bool(read) + [
+            P.docs_words(gone - out, out) + " taken out"] * bool(gone)) + "."))
     return 0

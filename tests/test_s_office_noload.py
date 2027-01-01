@@ -2,8 +2,8 @@
 
     scripts/run-tests.sh test_s_office_noload
 
-textutil goes by content, not by name. A web archive named .doc, .docx or .odt is read as a web page, and without
--noload textutil fetches what the page names. The listener is on this Mac only, and every page here is made up.
+A property list named .doc, .docx or .odt is refused, and its name is all that is kept. The listener is on this Mac only,
+and every page here is made up.
 """
 from __future__ import annotations
 
@@ -34,9 +34,12 @@ def web_archive(url):
 
 class TestOfficeNoLoad(unittest.TestCase):
     def test_textutil_is_told_not_to_load(self):
-        with mock.patch.object(files, "_run", return_value="") as run:
-            files.office_text("/tmp/x.docx")
-        self.assertIn("-noload", run.call_args[0][0])
+        with tempfile.NamedTemporaryFile(suffix=".docx") as f, \
+                mock.patch.object(files.RUN, "convert", return_value=b"") as run:
+            f.write(b"{\\rtf1 words}")
+            f.flush()
+            files.office_text(f.name)
+        self.assertIn("-noload", run.call_args[0][1])
 
     def test_a_web_archive_with_a_word_ending_fetches_nothing(self):
         srv = socket.socket()
@@ -63,7 +66,11 @@ class TestOfficeNoLoad(unittest.TestCase):
                 with self.subTest(ext=ext):
                     p = Path(d) / ("invoice" + ext)
                     p.write_bytes(web_archive(url))
-                    self.assertIn("An invented invoice", files.office_text(str(p)))
+                    with self.assertRaises(files.RUN.NotRead):
+                        files.office_text(str(p))
+                    self.assertEqual(came, [], "looking at an office file opened a connection")
+                    with mock.patch.object(files.sniff, "word", return_value=("rtf", None)):
+                        self.assertIn("An invented invoice", files.office_text(str(p)))
                     self.assertEqual(came, [], "reading an office file opened a connection")
 
 

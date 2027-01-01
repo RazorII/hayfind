@@ -59,7 +59,12 @@ MAX_STUCK_FOLDERS = 4         # folder steps of one root that may be out at once
 
 
 class Refused(ValueError):
-    """A folder the server won't search; str(e) is the detail it sends."""
+    """A folder the server won't search; str(e) is the detail it sends the owner, and `others` the one anyone else
+    gets, the same unless str(e) names a root."""
+
+    def __init__(self, detail, others=None):
+        ValueError.__init__(self, detail)
+        self.others = others or detail
 
 
 # Each root as the guard resolves its links, kept for the process: a later root on a slow volume would otherwise
@@ -187,7 +192,8 @@ def _first_root(folder):
         return normalise(str(C.FIRST_ROOT))
     except ValueError:
         raise Refused("--in %s is refused: the first root %s is not an absolute path"
-                      % (folder, C.FIRST_ROOT)) from None
+                      % (folder, C.FIRST_ROOT),
+                      "--in %s is refused: the first root is not an absolute path" % folder) from None
 
 
 def _alone():
@@ -417,7 +423,8 @@ def resolve(folders, known, root_list=None, notes=None, leads=None):
                     if any(r not in _REAL_ROOTS for r in root_list):    # one couldn't be read in this call
                         raise Refused(_UNREADABLE % folder)    # not known to be outside the roots
                     raise Refused("--in %s is not a root, not inside one and holds none (roots: %s)"
-                                  % (folder, ", ".join(root_list) or "none in the profile"))
+                                  % (folder, ", ".join(root_list) or "none in the profile"),
+                                  "--in %s is not a root, not inside one and holds none" % folder)
         # 2. the deny list and Safari's folder by the text (_BY_TEXT): the reason is said
         if why and why.startswith(_BY_TEXT):
             raise Refused("--in %s is refused: %s" % (folder, why))

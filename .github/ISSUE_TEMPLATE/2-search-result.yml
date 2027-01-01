@@ -88,7 +88,7 @@ body:
       label: Where the document is
       options:
         - a file in a folder hayfind indexes
-        - a Claude conversation
+        - a Claude Code conversation
         - an Apple Note
         - a Reminder
         - a web page a conversation linked to

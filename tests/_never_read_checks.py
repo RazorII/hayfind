@@ -139,9 +139,11 @@ class NeverRead(NamesBase, Forms):
                 settings(self.home / "Docs", **self.on)
                 said = self.run_()
                 got = {os.path.basename(d) for d in self.docs()}
-                self.assertEqual(got, {"plan.md"} | {n for n in plain} | {"stays%d.md" % i for i in range(5)})
+                self.assertEqual(got, {"plan.md", "passwords.csv"} | {n for n in plain} | {"stays%d.md" % i for i in range(5)})
                 listed = {os.path.basename(str(x)) if isinstance(x, str) else x[1] for x in self.listed()}
-                self.assertEqual(listed, {"Talk.key", "myserver.key", "monkey.jpg", "passwords.csv"} |
+                (text,), = self.sql("SELECT text FROM chunks WHERE doc_id LIKE '%passwords.csv'")
+                self.assertRegex(text, r"\AFile: (Docs/)?passwords\.csv\Z")       # its name alone (denylist.just_passwords)
+                self.assertEqual(listed, {"Talk.key", "myserver.key", "monkey.jpg"} |
                                  {"stays%d.jpg" % i for i in range(5)})
                 for i, name in enumerate(NEVER_FILES):
                     self.assertFalse([p for _e, p in said if "/k%d/%s" % (i, name) in p], name)

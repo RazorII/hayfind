@@ -7,14 +7,14 @@ built with what it was tested with. hatchling 1.28 and later need Python 3.10 an
 so Python 3.9 takes an older hatchling behind a python_version marker: with one pin for every Python, a source
 build on 3.9 (an sdist, a git URL on the system Python) can't install its backend at all.
 
-The checks read pyproject.toml as text and evaluate each requirement's marker on every minor version
-requires-python admits. Every requirement is an exact pin, with at most one python_version comparison as its
-marker. On each minor, the pins that apply hold one version of each name; they are exactly the backend's
-dependency closure there (no package missing, none extra), each admits that Python and meets every lower bound the
-others set; and a minor takes the newest pinned version of a package unless that version can't run there, so an
-older backend goes only where it must. PINNED records each pinned version's Requires-Python and Requires-Dist (its
-extras left out) as its wheel's METADATA gives them: a pin with no row fails, so a new version's metadata is read
-before it is pinned, and a row nothing pins any more fails too.
+The checks read pyproject.toml as text and evaluate each requirement's marker on every minor version requires-python
+admits. Every requirement is an exact pin, with at most one python_version comparison as its marker. On each minor,
+the pins that apply hold one version of each name; they are exactly the dependency closure there of the backend and of
+the metadata hooks pyproject.toml sets up (no package missing, none extra), each admits that Python and meets every
+lower bound the others set; and a minor takes the newest pinned version of a package unless that version can't run
+there, so an older backend goes only where it must. PINNED records each pinned version's Requires-Python and
+Requires-Dist (its extras left out) as its wheel's METADATA gives them: a pin with no row fails, so a new version's
+metadata is read before it is pinned, and a row nothing pins any more fails too.
 
 stdlib only; runs on /usr/bin/python3 3.9.
 """
@@ -34,6 +34,7 @@ PINNED = {
                                          "trove-classifiers")),
     ("hatchling", "1.27.0"): (">=3.8", ("packaging>=24.2", "pathspec>=0.10.1", "pluggy>=1.0.0",
                                         "tomli>=1.2.2; python_version < '3.11'", "trove-classifiers")),
+    ("hatch-fancy-pypi-readme", "25.1.0"): (">=3.8", ("hatchling", "tomli; python_version < '3.11'")),
     ("packaging", "26.3"): (">=3.9", ()),
     ("pathspec", "1.1.1"): (">=3.9", ()),
     ("pluggy", "1.7.0"): (">=3.10", ()),
@@ -128,6 +129,8 @@ def problems(text, pinned=PINNED):
     if len(keys) != len(pins):
         out.append("a name and version pinned twice")
     root = norm(backend.split(".")[0])
+    # a hook's table is named after its package: hatch-fancy-pypi-readme registers "fancy-pypi-readme"
+    hooks = sorted({"hatch-" + h for h in re.findall(r"^\[+tool\.hatch\.metadata\.hooks\.([a-z0-9-]+)", text, re.M)})
     for minor in minors:
         here = [(n, v) for n, v, mk in pins if holds(mk, minor)]
         names = [n for n, _ in here]
@@ -146,7 +149,9 @@ def problems(text, pinned=PINNED):
         if root not in take:
             out.append("3.%d takes no %s, the build backend" % (minor, root))
             continue
-        need, todo = {root}, [root]
+        out.extend("3.%d takes no %s, whose metadata hook is set up" % (minor, h) for h in hooks if h not in take)
+        roots = [root] + [h for h in hooks if h in take]
+        need, todo = set(roots), list(roots)
         while todo:
             n = todo.pop()
             for req in pinned[(n, take[n])][1]:
@@ -251,6 +256,13 @@ class TestTheChecksCatchWhatTheyAreFor(unittest.TestCase):
                            "3.9 takes tomlkit==0.15.2, which nothing there needs")
         self.assertProblem(self.changed("tomli==2.5.0; python_version < '3.11'", "tomli==2.5.0"),
                            "3.11 takes tomli==2.5.0, which nothing there needs")
+
+    def test_a_hook_without_its_pin_and_a_pin_without_its_hook_are_caught(self):
+        self.assertProblem(self.changed("hatch-fancy-pypi-readme==25.1.0", None),
+                           "3.9 takes no hatch-fancy-pypi-readme, whose metadata hook is set up",
+                           {k: v for k, v in PINNED.items() if k[0] != "hatch-fancy-pypi-readme"})
+        bare = PYPROJECT.read_text(encoding="utf-8").replace("metadata.hooks.fancy-pypi-readme", "unused")
+        self.assertIn("3.9 takes hatch-fancy-pypi-readme==25.1.0, which nothing there needs", problems(bare))
 
     def test_two_pins_of_one_name_on_one_python_are_caught(self):
         self.assertProblem(self.changed("hatchling==1.27.0; python_version < '3.10'", "hatchling==1.27.0"),

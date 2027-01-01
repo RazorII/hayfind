@@ -88,7 +88,9 @@ from collections import Counter
 from datetime import datetime
 
 from hayfind import common as C
+from hayfind import members
 from hayfind import statefolder as SF
+from hayfind.readers import kinds
 
 SCHEMA_VERSION = "1"
 SAMPLE_N = 30                    # units a sample re-derives (1.5); here a unit is one document
@@ -117,7 +119,8 @@ KIND_RE = re.compile(r"[a-z][a-z0-9_]{0,23}\Z")
 # kind -> the module that makes that kind's text: its rederive(doc_id, staging) makes one document again with the
 # producer installed now, current_producers() names the producers it would use now ({kind: producer}), and
 # documents_of(index, kind) lists every document of the kind it holds.
-REDERIVERS = {"pdf": "hayfind.readers.files", "office": "hayfind.readers.files", "eml": "hayfind.readers.files"}
+REDERIVERS = dict.fromkeys(["pdf", "office", "eml"] + sorted({k.kind for k in kinds.KINDS.values()} - {kinds.ARCHIVE}),
+                           "hayfind.readers.files")
 
 DDL = """
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -843,6 +846,8 @@ class _Staging(object):
 
     def __exit__(self, *a):
         from hayfind import collect as L
+        if "hayfind.readers.in_archive" in sys.modules:
+            sys.modules["hayfind.readers.in_archive"].let_go()
         shutil.rmtree(str(self.dir), ignore_errors=True)
         L._unlock(self.lock)
 
@@ -1022,7 +1027,7 @@ def lost_text(old, new, kind=None):
     charset it was up to that many characters, and the right text isn't the poorer one for being shorter.
     A mail's body, what follows its first empty line, is also measured alone: its From, To and Subject can be longer."""
     old, new = _body(old), _body(new)
-    return _lost(old, new) or (kind == "eml" and _lost(old.partition("\n\n")[2], new.partition("\n\n")[2]))
+    return _lost(old, new) or (kind in ("eml", "emlx") and _lost(old.partition("\n\n")[2], new.partition("\n\n")[2]))
 
 
 def _lost(old, new):
@@ -1343,6 +1348,7 @@ def apply(limit=None, minutes=None, out=say):
         try:
             with _Staging() as staging:
                 db = C.open_index()
+                L._other_scanner(db, whole=False)
                 batch = []                               # [(doc_id, to_key, Doc or None)]
 
                 def flush():
@@ -1351,6 +1357,7 @@ def apply(limit=None, minutes=None, out=say):
                         kept, _counters = X.redact_docs(docs, str(staging)) if docs else ([], {})
                         for nd in kept:
                             L.replace_doc(db, nd)
+                            members.made_again(db, nd.doc_id)
                     finally:
                         for doc in docs:
                             take(doc.doc_id, doc.content_hash)
@@ -1579,4 +1586,5 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    from hayfind.derived import main as _main            # the module the readers hand their producers to (_MADE)
+    sys.exit(_main())

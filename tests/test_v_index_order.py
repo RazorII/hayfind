@@ -1,5 +1,5 @@
 """test_v_index_order.py: embed takes the texts in hayfind.order's order, each once, over cut-off runs and a changed
-order.first, and keeps the day the backlog began.
+order.first, keeps the day the backlog began, and stores no vector with a value that is no finite number.
 
     scripts/run-tests.sh test_v_index_order
 
@@ -21,11 +21,12 @@ require_temp_home("test_v_index_order")
 
 from test_v_coverage_gen import VPY, World    # noqa: E402
 
-# argv: the source tree, how many slices until the time is up (0: never), run or full
+# argv: the source tree, how many slices until the time is up (0: never), run or full, {a part of a text: what the
+# model puts into its vector}
 CHILD = r"""
 import json, sys
 sys.path.insert(0, sys.argv[1])
-slices, full = int(sys.argv[2]), sys.argv[3] == "full"
+slices, full, spoilt = int(sys.argv[2]), sys.argv[3] == "full", json.loads(sys.argv[4])
 from hayfind import common as C
 from hayfind import embed as E
 from hayfind import models as M
@@ -46,14 +47,45 @@ def fetch_texts(*a):
     return real_fetch(*a)
 
 
-E.commit_vectors, E.fetch_texts = commit_vectors, fetch_texts
+missing, counted = [], E.write_coverage
+
+
+def write_coverage(*a, **kw):
+    cov = counted(*a, **kw)
+    missing.append(cov["missing"])
+    return cov
+
+
+loads = []
+
+
+def load(key, real=M.load_embedder):
+    loads.append(key)
+    emb = real(key)
+    encode = emb.encode_docs
+
+    def encode_docs(texts, **kw):
+        vecs = encode(texts, **kw)
+        for v, text in zip(vecs, texts):
+            for part, value in spoilt.items():
+                if part in text:
+                    v[5] = float(value)
+        return vecs
+    emb.encode_docs = encode_docs
+    return emb
+
+
+M.load_embedder = load
+E.commit_vectors, E.fetch_texts, E.write_coverage = commit_vectors, fetch_texts, write_coverage
 C.deadline_passed = lambda d: bool(slices) and len(begun) >= slices or real_passed(d)
 code = E.run("main", full=full)
 folder = M.vec_folder(M.MAIN)
 db = E.open_vec(M.MAIN)
-print("RESULT " + json.dumps({"code": code, "took": took, "backlog": E.state_get(db, "backlog"), "at_first": at_first[:1],
+print("RESULT " + json.dumps({"code": code, "took": took, "loads": len(loads), "missing": missing,
+                              "at_first": at_first[:1], "backlog": E.state_get(db, "backlog"),
                               "cov": json.loads((folder / "coverage.json").read_text())}))
 """
+GC = "import sys; sys.path.insert(0, sys.argv[1]); from hayfind import embed; embed.gc_run()"
 DAY = 86400
 
 
@@ -84,9 +116,9 @@ class Base(unittest.TestCase):
         p["order"] = {"first": list(chosen)}
         self.w.profile_path.write_text(json.dumps(p), encoding="utf-8")
 
-    def embed(self, slices=0, how="run"):
-        r = subprocess.run([VPY, "-I", "-B", "-c", CHILD, str(SRC), str(slices), how], env=self.w.env(), timeout=180,
-                           capture_output=True, text=True, cwd=str(self.w.home))
+    def embed(self, slices=0, how="run", spoilt=None):
+        r = subprocess.run([VPY, "-I", "-B", "-c", CHILD, str(SRC), str(slices), how, json.dumps(spoilt or {})],
+                           env=self.w.env(), timeout=180, capture_output=True, text=True, cwd=str(self.w.home))
         self.assertEqual(r.returncode, 0, r.stderr[-2500:])
         out = json.loads(r.stdout.split("RESULT ", 1)[1])
         out["said"] = r.stdout.split("RESULT ", 1)[0] + r.stderr
@@ -110,6 +142,65 @@ class Base(unittest.TestCase):
 
     def all_hashes(self):
         return sorted(h for (h,) in self.sql("SELECT DISTINCT text_hash FROM chunks"))
+
+
+class TestNoFiniteNumber(Base):
+    """A vector no search could rank isn't stored; its text waits, and every other text gets its own."""
+    SPOILT = {"number 3 ": "nan", "number 7 ": "inf", "number 8 ": "-inf"}
+
+    def test_its_text_waits_for_the_next_run(self):
+        for how in ("run", "full"):                      # a full run takes up what is still missing, and has to end
+            out = self.embed(how=how, spoilt=self.SPOILT)
+            self.assertEqual((out["cov"]["missing"], out["cov"]["missing_docs"]), (3, 3))
+            self.assertEqual(out["missing"][-2:], [3, 3])           # already while the run goes on: it may be killed
+            self.assertEqual(out["backlog"], time.strftime("%Y-%m-%d"))
+            self.assertIn("no usable vector for 3 texts", out["said"])
+        self.assertEqual(len(self.vectors()), len(self.all_hashes()) - 3)
+        out = self.embed()
+        self.assertEqual((out["cov"]["missing"], self.vectors()), (0, self.all_hashes()))
+        self.assertNotIn("usable", out["said"])
+
+    def tries(self):
+        db = sqlite3.connect(str(next((self.w.state / "vec").glob("*/vec.db"))))
+        try:
+            return sorted(n for (n,) in db.execute("SELECT runs FROM unusable"))
+        finally:
+            db.close()
+
+    def test_after_three_runs_it_rests_until_it_changes(self):
+        for i in range(3):
+            out = self.embed(spoilt={"number 3 ": "nan"})
+            self.assertEqual((out["loads"], self.tries()), (1, [i + 1]))
+            self.assertIn("no usable vector for 1 text; after", out["said"])
+        self.assertEqual((out["cov"]["missing"], out["cov"]["resting"], out["backlog"]), (0, 1, None))
+        self.assertTrue(out["cov"]["completed"])         # one text never keeps a space from being whole
+        out = self.embed()
+        self.assertEqual((out["loads"], out["took"]), (0, []))
+        self.assertIn("nothing to embed; 1 text has no usable vector and is found by its words only", out["said"])
+        self.assertEqual((self.embed(how="full", spoilt={"number 3 ": "nan"})["loads"], self.tries()), (1, [1]))
+        for _i in range(2):
+            self.embed(spoilt={"number 3 ": "nan"})
+        (self.w.root / "new.md").write_text("# New\n\nsomething else about a lighthouse by the sea\n", encoding="utf-8")
+        self.old(self.w.root)
+        self.w.collect()
+        out = self.embed()                               # another text gets its vector, and this one isn't asked for
+        self.assertEqual((out["loads"], [len(s) for s in out["took"]], out["cov"]["resting"]), (1, [1], 1))
+        path = next(f for f in self.w.root.glob("*.md") if "number 3 " in f.read_text(encoding="utf-8"))
+        path.write_text(path.read_text(encoding="utf-8").replace("number 3 ", "number 3 now "), encoding="utf-8")
+        self.old(self.w.root)
+        self.w.collect()
+        out = self.embed()
+        self.assertEqual((out["cov"]["missing"], out["cov"].get("resting"), self.vectors() == self.all_hashes()),
+                         (0, 0, True))
+        r = subprocess.run([VPY, "-I", "-B", "-c", GC, str(SRC)], env=self.w.env(), capture_output=True, text=True,
+                           timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr[-900:])
+        self.assertEqual(self.tries(), [])               # nothing is kept of a text that is gone
+
+    def test_a_good_one_ends_the_count(self):
+        for spoilt in ({"number 3 ": "nan"}, {"number 3 ": "nan"}, {}):
+            self.embed(spoilt=spoilt)
+        self.assertEqual((self.tries(), self.vectors()), ([], self.all_hashes()))
 
 
 class TestTheRun(Base):

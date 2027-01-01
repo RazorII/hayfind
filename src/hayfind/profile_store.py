@@ -707,8 +707,10 @@ def _ask_index(table, sql, env):
 
 
 def _forgotten(env):
-    """The names (documents.path) of the files the person has forgotten, sorted; None when the index can't be read."""
-    rows = _ask_index("forgotten", "SELECT path, doc_id FROM forgotten WHERE doc_id LIKE 'file:%'", env)
+    """The names (documents.path) of the files the person has forgotten, sorted, without those in archives, which 0.1.6
+    doesn't read; None when the index can't be read."""
+    rows = _ask_index("forgotten", "SELECT path, doc_id FROM forgotten WHERE doc_id LIKE 'file:%' "
+                      "AND doc_id NOT LIKE '%//%'", env)
     return rows if rows is None else tuple(sorted({unicodedata.normalize("NFC", p or d[len("file:"):])
                                                    for p, d in rows}))
 
@@ -724,7 +726,7 @@ def waiting(env=None):
         return None
     if seen.data.get("locations") is None:
         return False                                     # 0.1.6 goes by the same rules, and removes it itself
-    from hayfind import locations, settled
+    from hayfind import locations, members, settled
     try:
         told = _ask_index("documents", settled.ASK, env)
         links = _ask_index("link_targets", settled.LINKS, env)
@@ -737,9 +739,18 @@ def waiting(env=None):
     if rows is None:
         return None
     try:
+        archives = {}                                    # id -> the answer for the archive that files inside lie in
         for p, d in rows:
-            place = rules.where(p or d[len("file:"):])
-            a = None if place is None else rules.read(place)
+            place, whole = rules.where(p or d[len("file:"):]), members.archive_of(d)
+            if whole not in archives or whole == d:
+                a = None if place is None else rules.read(place)
+                if whole != d:
+                    archives[whole] = a
+            else:
+                a = archives[whole]
+            if a is not None and a.known and a.yes:
+                inner = rules.left_inside(place, d)
+                a = a if inner is None else inner
             if a is None or not a.known:
                 sure = False
             elif not a.yes:

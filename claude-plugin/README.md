@@ -7,18 +7,18 @@ It searches by meaning, so you can describe what you remember rather than guess 
 ## Requirements
 
 - Claude Code on a Mac, ideally with Apple silicon, which hayfind's model tiers are measured on. The plugin can't run in claude.ai's cloud sandbox: the index and everything it reads are on your Mac.
-- hayfind 0.1.7 or newer, installed and set up on that Mac as [its README says](https://github.com/RazorII/hayfind#install). The plugin doesn't install it. hayfind needs the Command Line Tools (`xcode-select --install`), whose system Python runs the parts of hayfind that read your files. Searching by meaning needs its model environment (`hayfind setup --venv`); exact search needs nothing more.
-- [gitleaks](https://github.com/gitleaks/gitleaks), which hayfind scans every document for secrets with before it stores anything, and poppler, whose `pdftotext` reads PDFs: install both with [Homebrew](https://brew.sh), as hayfind's README says, or name your copies in the profile's `tools`. Without gitleaks `hayfind doctor` fails, and nothing is indexed; without poppler, PDFs are left out.
+- hayfind 0.2.0 or newer, installed and set up on that Mac as [its README says](https://github.com/RazorII/hayfind#install). The plugin doesn't install it. hayfind needs the Command Line Tools (`xcode-select --install`), whose system Python runs the parts of hayfind that read your files. Searching by meaning needs its model environment (`hayfind setup --venv`); exact search needs nothing more.
+- [Betterleaks](https://github.com/betterleaks/betterleaks), which hayfind scans every document for secrets with before it stores anything, and poppler, whose `pdftotext` reads PDFs: install both with [Homebrew](https://brew.sh), as hayfind's README says, or name your copies in the profile's `tools`. Without Betterleaks, or gitleaks in its place, `hayfind doctor` fails, and nothing is indexed; without poppler, PDFs are left out.
 
 ## What the plugin runs and connects to
 
 - **The plugin is one skill**: instructions that tell Claude how to use the `hayfind` command. It has no hooks, no MCP servers and no background processes of its own.
-- **It runs one command, `hayfind`**, MIT licensed with one file under the Apache License 2.0, source at [github.com/RazorII/hayfind](https://github.com/RazorII/hayfind): `search`, `show`, `mark`, `history`, `doctor` and, when you ask about your settings, `config` and `config why`. It never changes a setting: it tells you the command, and you run it. When Claude runs `hayfind config` for you, it reads the names of the folders you index and leave out. Search results can also hold the names of files hayfind can't read: those a document mentions, and, while finding files by name is on, those whose name fits. The plugin doesn't install it: if it's missing, Claude tells you and points you to the install instructions in hayfind's README.
+- **It runs one command, `hayfind`**, MIT licensed apart from the parts [THIRD-PARTY.md](https://github.com/RazorII/hayfind/blob/main/THIRD-PARTY.md) names, source at [github.com/RazorII/hayfind](https://github.com/RazorII/hayfind): `search`, `show`, `mark`, `history`, `doctor` and, when you ask about your settings, `config` and `config why`. It never changes a setting: it tells you the command, and you run it. When Claude runs `hayfind config` for you, it reads the names of the folders you index and leave out. Search results can also hold the names of files hayfind can't read: those a document mentions, and, while finding files by name is on, those whose name fits. The plugin doesn't install it: if it's missing, Claude tells you and points you to the install instructions in hayfind's README.
 - **Searching never goes online.** The index, the model and the search log are on your Mac, and only your own user account can read the log back.
 - **Only installing and setting up hayfind downloads**, from these hosts and no others:
   - Installing hayfind, as its README says: from `pypi.org`, which sends the file from `files.pythonhosted.org`, or, if you install the GitHub release's file, from `github.com`, which sends it from `release-assets.githubusercontent.com`. When the Mac has no Python 3.14 uv can use, uv downloads one from `releases.astral.sh`, Astral's mirror of the Python builds, and only if that fails from `github.com` and `release-assets.githubusercontent.com`.
   - `hayfind setup --venv`, the model environment for searching by meaning: a Python 3.14.8 that uv manages, downloaded the same way when uv doesn't have that version yet (this needs uv 0.12.22 or later; with an older uv, setup stops before it makes anything and says how to update it), the model libraries from `pypi.org` and `files.pythonhosted.org`, and then the profile's models from `huggingface.co` and the download hosts it sends their files from, under `hf.co`. `hayfind setup --models` downloads only the models.
-  - gitleaks and poppler, when you install them with Homebrew: from `formulae.brew.sh` and `ghcr.io`, which sends the files from `pkg-containers.githubusercontent.com`.
+  - Betterleaks and poppler, when you install them with Homebrew: from `formulae.brew.sh` and `ghcr.io`, which sends the files from `pkg-containers.githubusercontent.com`.
 - **Fetching the web pages your conversations link to is off** unless you turn it on in hayfind's profile (`pages.fetch`); then those pages' addresses go to their sites, a page that can't be fetched goes to the Internet Archive (archive.org) to find a saved copy, and each run first checks that the Mac is online with one request to `www.apple.com`.
 
 ## Install
@@ -37,7 +37,7 @@ claude plugin marketplace add RazorII/claude-plugins
 claude plugin install hayfind@razorii
 ```
 
-Install hayfind itself, with gitleaks and poppler, and set it up as [hayfind's README says](https://github.com/RazorII/hayfind#install): the plugin doesn't install it, and if it's missing, Claude points you back there.
+Install hayfind itself, with Betterleaks and poppler, and set it up as [hayfind's README says](https://github.com/RazorII/hayfind#install): the plugin doesn't install it, and if it's missing, Claude points you back there.
 
 To let Claude search without asking each time, allow the five commands the skill runs, in both forms it uses, in your Claude Code permission settings (`permissions.allow` in `~/.claude/settings.json`):
 
@@ -70,4 +70,4 @@ Every other hayfind command stays on ask, so in Claude Code's default permission
 - "That second result was it." Claude records that result as the answer, so your searches can later judge the models.
 - "What have I searched for lately?" Claude shows your newest searches, newest first, with what answered each one.
 
-Source, issues and the full documentation: [github.com/RazorII/hayfind](https://github.com/RazorII/hayfind). MIT licensed, with one file under the Apache License 2.0.
+Source, issues and the full documentation: [github.com/RazorII/hayfind](https://github.com/RazorII/hayfind). MIT licensed, apart from the parts [THIRD-PARTY.md](https://github.com/RazorII/hayfind/blob/main/THIRD-PARTY.md) names.

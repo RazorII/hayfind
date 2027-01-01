@@ -43,6 +43,7 @@ import unicodedata
 from datetime import datetime
 
 from hayfind import config
+from hayfind import members
 from hayfind import profile_store as store
 
 DAY = 86400
@@ -55,7 +56,7 @@ QUIET = ("names.search", "scans.answer", "timezone", "log.owner_initiator", "log
          "memory.reranker_min_free_gib", "memory.max_model_procs", "schedule.idle_min_s", "schedule.heavy_needs_ac",
          "schedule.light_on_battery", "schedule.thermal_max", "schedule.pressure_max", "schedule.quiet_hours",
          "schedule.big", "schedule.new", "schedule.night", "models.embedder", "order.first",
-         "sources.claude_transcripts", "sources.apple_notes", "sources.apple_reminders")
+         "sources.claude_transcripts", "sources.apple_notes", "sources.apple_reminders", "archives")
 # scans.answer in words, as in "Now: left alone." (SETUP-22)
 SCANS_SAID = {None: "not answered", "index": "only into hayfind's index", "pdf": "into the PDFs",
               "none": "left alone"}
@@ -79,6 +80,7 @@ ELSEWHERE = (
     ("exclude", "hayfind exclude PATH"), ("tier", "hayfind profile set-tier TIER"),
 )
 FOLDER_KEYS = ("locations", "roots", "id_roots", "exclude")          # what decides which files are read
+ARCHIVES = "archives"                      # and this, which leaves out what lies in archives
 CHATS = "sources.claude_transcripts"
 APPS = {"sources.claude_transcripts": "Claude Code chats", "sources.apple_notes": "Apple Notes",
         "sources.apple_reminders": "Apple Reminders"}
@@ -148,6 +150,31 @@ def _arg(path):
 
 def _n(n, noun="document"):
     return "{:,} {}{}".format(n, noun, "" if n == 1 else "s")
+
+
+def docs_words(n, inside=0):
+    """n documents, an archive among them counted as one, and how many files in archives go or come along."""
+    return " and ".join([_n(n)] * bool(n or not inside) + [
+        "1 file in an archive" if inside == 1 else "{:,} files in archives".format(inside)] * bool(inside))
+
+
+def archives_words(n, inside=0):
+    """n archives and how many files in them, where every document counted in `n` is an archive."""
+    return "%s and %s in %s" % (_n(n, "archive"), _n(inside, "file"), "it" if n == 1 else "them") if n and inside else (
+        _n(n, "archive") if n or not inside else docs_words(0, inside))
+
+
+def _archives_off(n, inside, names):
+    """`names`: finding files by name is on, so the next index run lists the archives among the names of files."""
+    text = "Stops looking into archives: %s can't be found any more once this is applied%s. %sNothing on your disk " \
+           "changes."
+    itself, name = ("archive itself", "its name") if n == 1 else ("archives themselves", "their names")
+    if not (names and n):
+        return text % (archives_words(n, inside), "", "")
+    if not inside:
+        return text % (archives_words(n), ", until the next index run lists " + name, "")
+    return text % ("%s in %s" % (_n(inside, "file"), _n(n, "archive")), "",
+                   "The %s can be found by %s after the next index run. " % (itself, name))
 
 
 def _time(at):
@@ -420,6 +447,7 @@ class Plan(object):
     asked     what the app asked for (asked_for), () for an undo. None until prepare() or prepare_undo() says it: facts.py
               then tells an app nothing of the plan
     move      the journal of a folder that was moved (moving.journal), for carry_out()
+    archives_off  a step says that hayfind doesn't look into archives, whether the settings said so before or not
     """
 
     def __init__(self, seen, new, after, **more):
@@ -427,7 +455,7 @@ class Plan(object):
         self.items, self.count, self.inside, self.asks = [], None, (), set()
         self.first = self.rules = self.broken = self.listed_only = self.back = self.learn = self.quote = False
         self.taken, self.said, self.names, self.asked, self.beyond = None, {}, (), None, []
-        self.move = None
+        self.move, self.archives_off = None, False
         self.__dict__.update(more)
 
     @property
@@ -487,7 +515,8 @@ def build(ops, env=None, seen=None, disk=True, keep=(), always=False, target=Non
     changes = p.changes
     if target is None:
         store._check(after, changes)
-    p.rules = listed or bool(_changed_keys(changes, FOLDER_KEYS))
+    p.archives_off = any(op["op"] == "set" and op["key"] == ARCHIVES and op["value"] is False for op in ops)
+    p.rules = listed or p.archives_off or bool(_changed_keys(changes, FOLDER_KEYS + (ARCHIVES,)))
     # An undo, or a key such as exclude.marker_file. Not from a profile that can't be used: common can't be loaded beside
     # one, and without it a look may download from iCloud. Nothing is counted then either.
     if disk and p.rules and not listed and not broken:
@@ -594,6 +623,9 @@ def _folders(p, old, new, env, disk, counts=None):
         if g not in a.s.patterns:
             add("names_out", path=None, name=g, closes=True)
     _openings(p, old, new, a, b, env, disk)
+    if ARCHIVES in p.changes or p.archives_off and disk:
+        on = L.archives_on(p.after.get)
+        add("archives", on=on, closes=not on, names=p.after.get("names.search") is True)
     if old.get("locations") is not None and new.get("locations") is None:
         add("old_form", opens=True)
     if disk:
@@ -601,6 +633,8 @@ def _folders(p, old, new, env, disk, counts=None):
             if prob.rule == L.CANT_TELL and a._fold(a.follow(prob.row.path).stored) not in y:
                 add("later", path=prob.row.path)
         _count_going(p, old, new, mid, env)
+        if ARCHIVES not in p.changes:                    # it was off already: a line only for what is still there
+            items[:] = [i for i in items if i["what"] != "archives" or (i["n"] or 0) + i.get("in_archives", 0)]
         for i in items:
             if i.get("opens") and counts is None:
                 _count_coming(i, p, (_loads(mid, env), a), b, env)
@@ -685,6 +719,8 @@ def _count_coming(i, p, before, rules, env):
         row = {"path": i["path"], "index": True, "skip": [g for g, x in r.patterns_at(i["path"]) if x is not None]}
         return E.count([row], profile, env)["folders"][0]
     got = count(p.after, rules)
+    if i["what"] != "names_in":
+        i["archives"] = E.archives(got)
     i["state"], i["only_person"], i["n"] = got["state"], got["only_person"], got["documents"]
     if i["what"] == "names_in" and got["documents"] is not None:
         less = count(*before)["documents"]
@@ -704,7 +740,7 @@ def _count_known(i, counts, rules, env):
     skip = {g for g, x in rules.patterns_at(i["path"]) if x is not None}
     if got["state"] != E.COUNTED or set(got.get("skip") or ()) != skip:
         return
-    i.update(state=got["state"], only_person=bool(got.get("only_person")), n=got["documents"],
+    i.update(state=got["state"], only_person=bool(got.get("only_person")), n=got["documents"], archives=E.archives(got),
              seconds=E.estimate(got, E.read_pace())["seconds"] or None)
 
 
@@ -729,6 +765,9 @@ def _asker(db, rules, before):
             a = rules.read(p) if p is not None else None
             if a is None or not a.known:
                 return R.UNSURE
+            inner = rules.left_inside(p, doc_id) if a.yes else None
+            if inner is not None:
+                return R.REFUSED if inner.rule == L.DENIED else R.RULE
             if a.gone or a.yes:
                 return None
             why = judge._why(p, a, doc_id)
@@ -784,8 +823,17 @@ def _count_going(p, old, new, mid, env):
     try:
         docs, n, here, sids = collections.Counter(), collections.Counter(), 0, set()
         judged, extra_n = R.Judge(db, was), collections.Counter()
-        groups = collections.OrderedDict()
+        groups = collections.OrderedDict()               # {line: [documents, those only here, a file, files in archives]}
+        units = {}                                       # an archive and the files in it count as one
         for d, source, name, path, extra, why, gone in _going(now, was, db):
+            unit = members.archive_of(d)
+            inside = members.is_member(d)
+            if unit in units or (unit, why) in units:
+                if why != R.UNSURE and unit in units:
+                    units[unit][3 if inside else 0] += 1
+                continue
+            if why == R.UNSURE:
+                units[unit, why] = None
             n[why] += 1
             if why == R.UNSURE:
                 continue
@@ -794,17 +842,18 @@ def _count_going(p, old, new, mid, env):
             if source == "convo":
                 sids.add(d[len("convo:"):])
             key = _line_of(p, now, was, first, judged, (d, source, name, path, extra), extra_n, R, L)
-            i = groups.setdefault(key, [0, 0, False])
-            i[0], i[1], i[2] = i[0] + 1, i[1] + gone, bool(key[0] != "item" and key[1] and _is_file(key[1], path, now))
+            i = units[unit] = groups.setdefault(key, [0, 0, False, 0])
+            i[3 if inside else 0] += 1
+            i[1], i[2] = i[1] + gone, bool(key[0] != "item" and key[1] and _is_file(key[1], path, now))
         if now.old:
             pages = sum(1 for has in R.only_linked(db, sids).values() if has) if sids else 0
             p.count = R.Count(dict(docs), here, n[R.ONLY_HERE], pages, n[R.DISK], n[R.REFUSED], n[R.UNSURE], {})
         for i in p.items:
             if i.get("closes"):
-                i["n"], i["gone"] = groups.pop(("item", id(i)), (0, 0, False))[:2]
-        for key, (many, gone, file) in groups.items():
+                i["n"], i["gone"], _file, i["in_archives"] = groups.pop(("item", id(i)), (0, 0, False, 0))
+        for key, (many, gone, file, inside) in groups.items():
             p.items.append({"what": key[0], "path": key[1], "rule": key[2] if len(key) > 2 else None, "n": many,
-                            "gone": gone, "closes": True, "file": file})
+                            "in_archives": inside, "gone": gone, "closes": True, "file": file})
         if extra_n["blind"]:
             p.items.append({"what": "blind", "n": extra_n["blind"]})
         _chats(p, db, now)
@@ -816,10 +865,22 @@ def _line_of(p, now, was, first, judged, doc, extra_n, R, L):
     """The key of the line a document that goes belongs to: ("item", id) for one of the plan's own, else (what, folder,
     rule) of a group."""
     d, source, name, path, extra = doc
-    a = now.read(path) if source == "file" else now.left_out(path) if path else None
+
+    def by(rules):
+        if source != "file":
+            return rules.left_out(path) if path else None
+        a = rules.read(path)
+        inner = rules.left_inside(path, d) if a.known and a.yes else None
+        return a if inner is None else inner
+
+    a = by(now)
     before = judged.ask(d, source, name, extra)
     if before == R.UNSURE:
         extra_n["blind"] += 1
+    kept = by(was) if before in (R.RULE, R.REFUSED, R.DISK) and source == "file" else None
+    if L.ARCHIVES_OFF in (x.rule for x in (a, kept) if x is not None):       # also what a run held back
+        item = next((id(i) for i in p.items if i["what"] == "archives"), None)
+        return ("archives_kept", None) if item is None else ("item", item)
     if before not in (R.RULE, R.REFUSED, R.DISK):
         fits = [i for i in p.items if i.get("closes") and i["what"] == "names_out" and a is not None
                 and a.rule == L.PATTERN and i["name"] == a.pattern
@@ -911,7 +972,8 @@ def _chats(p, db, rules):
 
 def _other_keys(p, old, new, changes, env, disk):
     """The settings beside the folders, one item each; the schedule in E1's words."""
-    plain = [k for k in changes if k not in ("contract", "contract_version") and not _changed_keys([k], FOLDER_KEYS)]
+    plain = [k for k in changes if k not in ("contract", "contract_version") and not _changed_keys(
+        [k], FOLDER_KEYS + (() if p.broken else (ARCHIVES,)))]
     if any(k.startswith("schedule") for k in plain) and not p.broken:
         from hayfind import when
         with contextlib.suppress(config.ProfileError, KeyError, ValueError):
@@ -939,7 +1001,9 @@ def switches_on(key, value):
 
 
 def _switched_on(p, i):
-    """Whether the item `i` of the plan is an app, or finding files by name, that is switched on."""
+    """Whether the item `i` of the plan is an app, finding files by name or looking into archives, that is switched on."""
+    if i["what"] == "archives":
+        return i["on"]
     return i["what"] in ("app", "setting") and switches_on(i["key"], p.after.get(i["key"]))
 
 
@@ -1068,6 +1132,11 @@ def _facts(i, back=False):
         more = {"old": i["old"]}
     elif what == "app" and i["value"] is False and i["key"] == CHATS and i.get("n") is not None:
         return [{"what": "chats_off", "n": i["n"], "pages": i["pages"]}]
+    elif what == "archives":
+        if i["on"] or not (n or i.get("in_archives")):
+            return [{"what": "archives_on" if i["on"] else "archives_shut"}]
+        kind = "archives_off"
+        more = {"names": True} if i.get("names") else {}
     elif what == "app_asks":
         return [{"what": what, "n": i["n"]}] + ([{"what": "only_here", "n": i["only_here"]}] if i["only_here"] else [])
     elif what in ("app", "setting"):
@@ -1084,9 +1153,13 @@ def _facts(i, back=False):
         n = None
     if i.get("by_text"):
         more["by_text"] = True
+    if i.get("in_archives") and n is not None:
+        more["in_archives"] = i["in_archives"]
     out = [{k: v for k, v in dict({"what": kind, "path": path, "n": n}, **more).items() if v is not None}]
     if i.get("state") not in (None, "counted") and kind != "not_counted":
         out.append({"what": "no_count", "path": path, "state": i["state"], "only_person": bool(i.get("only_person"))})
+    if i.get("archives") and i.get("opens"):
+        out.append({"what": "holds_archives", "archives": i["archives"]})
     if i.get("by"):
         out.append(dict({"what": "closed_by", "path": path}, **i["by"]))
     if i.get("chats"):
@@ -1104,6 +1177,8 @@ def _move_facts(p):
         where = {"kind": i["path"][1:]} if i["path"].startswith("=") else {"path": i["path"]}
         if i.get("file"):
             where["file"] = True
+        if i.get("in_archives"):
+            where["in_archives"] = i["in_archives"]
         out.append(dict({"what": "new_list_leaves_out" if i["what"] == "move" else "held_until_now", "n": i["n"],
                          "rule": i.get("rule")}, **where))
     gone = sum(i["gone"] for i in goes)
@@ -1118,7 +1193,8 @@ def _move_facts(p):
 
 
 def _num(line, noun="document"):
-    return _n(line["n"], noun) if line.get("n") else None
+    inside = line.get("in_archives") if noun == "document" else None
+    return docs_words(line["n"], inside) if inside else _n(line["n"], noun) if line.get("n") else None
 
 
 def _ending(line, more=""):
@@ -1127,7 +1203,7 @@ def _ending(line, more=""):
 
 
 def _cant_find(line, more=""):
-    return ": %s can't be found any more once this is applied.%s" % (_num(line), more) if line.get("n") else "."
+    return ": %s can't be found any more once this is applied.%s" % (_num(line), more) if _num(line) else "."
 
 
 def words(line, quote=False):
@@ -1150,6 +1226,12 @@ def words(line, quote=False):
             " a download, hayfind doesn't know how big, then" if line.get("fetch") else "")
         return "Changes the model to %s:%s a new first index. Search uses the old one until the new one is ready." % (
             _name(line["model"], quote), size)
+    if what == "archives_off":
+        return _archives_off(n or 0, line.get("in_archives") or 0, line.get("names"))
+    if what == "holds_archives":
+        m = line["archives"]
+        return "  It holds %s. The documents inside %s become searchable too; hayfind hasn't counted those." % (
+            _n(m, "archive"), "it" if m == 1 else "them")
     if what == "chats_off":
         pages = ", and %s only %s to," % (_num(dict(line, n=line["pages"]), "web page"),
                                          "it links" if n == 1 else "they link") if line.get("pages") else ""
@@ -1182,8 +1264,15 @@ def words(line, quote=False):
         return ("This takes back the change of %s: %s." if what == "undoes" else
                 "It also takes back what you changed in the profile by hand on %s: %s.") % (
                     _day(line["date"]), said_changes(line["changes"], quote=quote))
-    one = n == 1
+    one = (n or 0) + (line.get("in_archives") or 0) == 1
+    docs = _num(line) or _n(n or 0)
     return {
+        "archives_on": lambda: "Looks into the archives in your folders. The documents inside them become searchable "
+                               "too; hayfind hasn't counted those.",
+        "archives_shut": lambda: "Stops looking into archives.",
+        "archives_kept": lambda: "You had switched off looking into archives, and hayfind had kept %s. %s with this "
+                                 "change." % (archives_words(n or 0, line.get("in_archives") or 0),
+                                              "It goes" if one else "They go"),
         "needs_access": lambda: "Indexes %s: it needs Full Disk Access, so it waits until the index job has it." % path,
         "not_counted": lambda: "Indexes %s: not counted, macOS didn't allow it." % path,
         "brings_back": lambda: "Brings back %s, inside %s, which stays left out%s" % (path, outer, _ending(line)),
@@ -1193,9 +1282,9 @@ def words(line, quote=False):
         "reads_names": lambda: "Reads files and folders named %s in %s again%s You had left them out by name." % (
             name, path, _ending(line)),
         "moved_stays": lambda: "%s is now %s: its %s stay%s in the index as %s." % (
-            shown(line["old"], quote), path, _n(n or 0), "s" if one else "", "it is" if one else "they are"),
+            shown(line["old"], quote), path, docs, "s" if one else "", "it is" if one else "they are"),
         "moved_again": lambda: "%s is now %s: hayfind reads its %s again. Your marks and what you told it to forget "
-                               "move along." % (shown(line["old"], quote), path, _n(n or 0)),
+                               "move along." % (shown(line["old"], quote), path, docs),
         "leaves_out": lambda: "Leaves out %s%s" % (path, _cant_find(
             line, " The files themselves stay where they are.")),
         "leaves_names": lambda: "Leaves out files and folders named %s, in every folder%s" % (name, _cant_find(line)),
@@ -1206,7 +1295,7 @@ def words(line, quote=False):
             "{:,}".format(n), "s" if one else ""),
         "lost": lambda: "%s can't be brought back: %s existed only in hayfind." % (_num(line), "it" if one else "they"),
         "by_hand": lambda: "%s left your list by hand earlier, and hayfind had kept its %s. %s with this change." % (
-            path, _n(n, "document"), "It goes" if one else "They go"),
+            path, docs, "It goes" if one else "They go"),
         "schedule": lambda: _t(line["text"]),
         "leads_to": lambda: "%s leads to %s." % (path, shown(line["target"], quote)),
         "app_asks": lambda: "Deleting %s from the index is a separate question, asked right after." % (
@@ -1291,8 +1380,8 @@ RULES = {"default": "left out by default from now on", "hidden": "left out by de
 
 def _move_lines(facts, quote=False):
     """SETUP-18, of _move_facts()'s lines."""
-    out = ["This is the first change to your folders with 0.1.7. hayfind puts your folders and what you leave out into "
-           "one list. That list does some things differently.", ""]
+    out = ["This is the first change to your folders since the upgrade. hayfind puts your folders and what you leave "
+           "out into one list. That list does some things differently.", ""]
     by = collections.defaultdict(list)
     for x in facts:
         by[x["what"]].append(x)
@@ -1303,9 +1392,10 @@ def _move_lines(facts, quote=False):
         return x["kind"] if x.get("kind") else shown(x["path"], quote)
     if goes:
         out.append("Can't be found any more once this is applied:")
-        out += _table([(name(x), _n(x["n"]), RULES.get(x["rule"], "left out by the new rules")
+        out += _table([(name(x), _num(x) or _n(0), RULES.get(x["rule"], "left out by the new rules")
                         if x["what"] == "new_list_leaves_out" else
-                        "you had left it out before, and hayfind had kept them to be safe") for x in goes])
+                        "you had left it out before, and hayfind had kept %s to be safe" % (
+                            "it" if (x["n"] or 0) + (x.get("in_archives") or 0) == 1 else "them")) for x in goes])
         out += [words(x) for x in by["only_here"]] + [""]
     if by["second_entries"]:
         out.append("In your list twice until now, so its files were in the index twice:")
@@ -1393,7 +1483,8 @@ def reads_now(p):
     """What the plan opens, in one sentence, "" when it opens nothing."""
     opens = [i for i in p.items if i.get("opens") and i["what"] != "old_form"]
     opens.sort(key=lambda i: i["what"] in ("names_in", "folders_in", "marker_in"))
-    on = [APPS.get(i["key"], "the names of files it can't read") for i in p.items if _switched_on(p, i)]
+    on = ["what lies in archives" if i["what"] == "archives" else APPS.get(i["key"], "the names of files it can't read")
+          for i in p.items if _switched_on(p, i)]
     if not (opens or on):
         return ""
     names = on + [_cut(_opening_names([i], p.quote)) for i in opens[:OPENS_MOST]]
@@ -1584,7 +1675,7 @@ def carry_out(p, who, typed, say=print, env=None, gate=None, wrote=None, wait=No
         say({"busy": "An index run is busy. Waiting for it to stop, then %s is taken out.",
              "old": "An index run from before the upgrade is still busy. Waiting until it's done, then %s is taken "
                     "out."}[what] % name)
-    old_form, took = p.rules and p.new.get("locations") is None, 0
+    old_form, took = p.rules and p.new.get("locations") is None, (0, 0, 0)
     try:
         if old_form and not p.broken:
             got, took = _take_out_old(p, _rules(p.seen.data or {}, env), busy, env, write)
@@ -1616,7 +1707,7 @@ def carry_out(p, who, typed, say=print, env=None, gate=None, wrote=None, wait=No
         say("Your settings are saved, but %s isn't taken out yet. The next index run does it. Until then a search may "
             "still find it." % name)
         return done
-    return done._replace(docs=done.docs + took)
+    return done._replace(docs=done.docs + took[0], in_archives=done.in_archives + took[1], pages=done.pages + took[2])
 
 
 def _carry_move(p, write, say, env):
@@ -1658,17 +1749,17 @@ def _learn(env):
 
 
 def _take_out_old(p, before, busy, env, write=None):
-    """Takes out what an undo to the old form leaves out, from the list of file names too: (what `write` gave, the
-    number of documents). Asked again now, by the rules, and left where the disk doesn't say. With `write`, which writes
-    the settings, everything happens while no index run can begin, and nothing at all when the settings are others by
-    now."""
+    """Takes out what an undo to the old form leaves out, from the list of file names too: (what `write` gave, (the
+    number of documents, that of files in archives, that of web pages)). Asked again now, by the rules, and left where the
+    disk doesn't say. With `write`, which writes the settings, everything happens while no index run can begin, and
+    nothing at all when the settings are others by now."""
     from hayfind import common as C
     from hayfind import removal as R
     from hayfind.readers import names
     with R.make_way(None, busy):
-        n = 0
+        n = 0, 0, 0
         if write is not None and store.read(env=env).digest != p.seen.digest:
-            return write(), 0                            # which says so
+            return write(), n                            # which says so
         with _no_ctrl_c() as begin:
             if C.P.index_db.exists():
                 db = C.open_index()
@@ -1681,7 +1772,7 @@ def _take_out_old(p, before, busy, env, write=None):
                     begin()
                     if ids:
                         gone = R.remove(db, ids, pages_too=True)
-                        n = gone.docs - gone.pages
+                        n = gone.docs - gone.pages - gone.members, gone.members, gone.pages
                         C.bump(db, "index_gen")
                         db.commit()
                 finally:
@@ -1690,10 +1781,10 @@ def _take_out_old(p, before, busy, env, write=None):
             try:
                 return write() if write is not None else None, n
             except (Sorry, store.Refused, store.Busy, config.ProfileError, OSError) as e:
-                if not n:
+                if not any(n):
                     raise
                 raise Sorry("%s hayfind had taken out %s by then. The next index run reads what your settings still "
-                            "have." % (e, _n(n)))
+                            "have." % (e, docs_words(*n[:2])))
 
 
 @contextlib.contextmanager
@@ -1826,12 +1917,20 @@ def _print(out):
 UNDO = "`hayfind config undo` shows how to take this back."
 
 
-def said_done(p, applied, back=UNDO, pages=0):
-    """The closing lines. `back`: how it's taken back, "" for what can't be. `pages`: web pages that went as well."""
-    n = applied.docs if applied else 0
-    what = " and ".join([_n(n)] * bool(n) + [_n(pages, "web page")] * bool(pages))
+def went(applied):
+    """What a change took out, in words, "" for nothing: documents, files in archives and web pages."""
+    n, inside, pages = (applied.docs, applied.in_archives, applied.pages) if applied else (0, 0, 0)
+    out = [docs_words(n, inside)] * bool(n + inside) + [_n(pages, "web page")] * bool(pages)
+    return (out[0].replace(" and ", ", ") if n and inside and pages else out[0]) + " and " + out[1] if len(
+        out) == 2 else "".join(out)
+
+
+def said_done(p, applied, back=UNDO):
+    """The closing lines. `back`: how it's taken back, "" for what can't be."""
+    what = went(applied)
+    one = applied and applied.docs + applied.in_archives + applied.pages == 1
     out = [" ".join(["Done."] + ["%s can't be found any more. A later index run also cleans %s text out of hayfind's "
-                                 "files." % (what, "its" if n + pages == 1 else "their")] * bool(what) + [
+                                 "files." % (what, "its" if one else "their")] * bool(what) + [
                                      back] * bool(back))]
     if applied and sum(applied.held.values()):
         out.append("%s stay for now: only a marker file or a link that changed leaves them out, and they're many at "
@@ -1907,8 +2006,7 @@ def _when(p, path, needs, env):
 def _added(path):
     def done(p, applied):
         out = ["Added. %s is read %s." % (shown(path), p.when)]
-        n = applied.docs if applied else 0
-        return out + ([said_done(p, applied)[0]] if n else [UNDO])
+        return out + ([said_done(p, applied)[0]] if went(applied) else [UNDO])
     return done
 
 

@@ -1,8 +1,8 @@
 """_upgrade_harness.py: from an installed 0.1.6 to this version, back to 0.1.6 and forward again, step by step.
 
 test_v_upgrade_and_back runs the STEPS about the index, test_v_upgrade_settings those about the profile and
-test_v_upgrade_folders those that follow README.md's part about going back with folders of every kind (three files, so
-that each stays well under the runner's time limit). Each step is one thing a person does (or 0.1.6 does after
+test_v_upgrade_folders those that follow docs/upgrading.md's part about going back with folders of every kind (three
+files, so that each stays well under the runner's time limit). Each step is one thing a person does (or 0.1.6 does after
 them) with a check of its own, on a throwaway home folder that starts from the same saved state, so a step that fails
 says what broke and doesn't take the others with it.
 
@@ -21,8 +21,8 @@ says what broke and doesn't take the others with it.
   takes (a photo, a mind map). A folder, a folder of conversations, a folder's name and a folder that holds a marker
   file are left out from the start, in 0.1.6's own settings; what lies there may never be indexed or found, by either
   version.
-- Going back follows README.md's commands. While it has none and nothing writes a file for going back yet, the harness
-  uses its own; from then on a missing or renamed part fails.
+- Going back follows docs/upgrading.md's commands. While it has none and nothing writes a file for going back yet, the
+  harness uses its own; from then on a missing or renamed part fails.
 - KEEP_VAR=1 keeps the home every step left, under <world>/kept/, and the step's message names it.
 
 A step can wait for a unit that isn't built yet (Step.waits names keys of UNITS). It is written already, from the
@@ -66,7 +66,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 PKG = (ROOT / "src" if (ROOT / "src" / "hayfind").is_dir() else ROOT) / "hayfind"
-README = ROOT / "README.md"
+UPGRADING = ROOT / "docs" / "upgrading.md"
 
 OLD = "0.1.6"
 OLD_WHEEL_VAR = "HAYFIND_TEST_OLD_WHEEL"
@@ -442,7 +442,7 @@ class Side(object):
 
 
 class World(object):
-    def __init__(self, wheel):
+    def __init__(self, wheel, version=OLD):
         self.root = os.path.realpath(tempfile.mkdtemp(prefix="hf-up-", dir="/tmp"))      # short: socket paths
         need(self.root.startswith(TEMP), "the throwaway folder isn't in a temp folder: %s" % self.root)
         self.keep = os.environ.get(KEEP_VAR) == "1"
@@ -455,15 +455,30 @@ class World(object):
             p = Path(self.root) / "bin" / name
             p.write_text(text)
             p.chmod(0o755)
-        old, new = Path(self.root) / OLD, Path(self.root) / "new"
+        old, new = Path(self.root) / version, Path(self.root) / "new"
         with zipfile.ZipFile(str(wheel)) as z:
             z.extractall(str(old))
         shutil.copytree(str(PKG), str(new / "hayfind"), ignore=shutil.ignore_patterns("__pycache__", "*.pyc",
                                                                                      ".DS_Store"))
-        self.old = Side(self, OLD, old / "hayfind")
+        self._open_wall(new / "hayfind" / "readers" / "runner.py")
+        self.old = Side(self, version, old / "hayfind")
         self.new = Side(self, "this version", new / "hayfind")
         self.files = {side: self._hashes(side.package) for side in (self.old, self.new)}
         need(self.files[self.old] != self.files[self.new], "the wheel and this tree hold the same package")
+
+    def _open_wall(self, runner):
+        """No sandbox starts in another: where the suite runs in one, this version's copy starts its readers' processes
+        without theirs, each with its own reader as ever. Elsewhere it is left as it is."""
+        wall = "/usr/bin/sandbox-exec"
+        if subprocess.run([wall, "-p", "(version 1)(allow default)", "/usr/bin/true"],
+                          stderr=subprocess.DEVNULL).returncode == 0:
+            return
+        p, line = Path(self.root) / "bin" / "open-wall", 'SANDBOX_EXEC = "%s"\n'
+        p.write_text('#!/bin/sh\nshift 2\nexec "$@"\n')
+        p.chmod(0o755)
+        text = runner.read_text(encoding="utf-8")
+        need(text.count(line % wall) == 1, "readers/runner.py names sandbox-exec another way")
+        runner.write_text(text.replace(line % wall, line % p), encoding="utf-8")
 
     def env(self, **more):
         root = Path(self.root)
@@ -627,14 +642,14 @@ class World(object):
             shutil.rmtree(self.root, ignore_errors=True)
 
 
-def check_wheel(path):
-    """The 0.1.6 wheel at `path`, after its SHA-256 matched the published one."""
+def check_wheel(path, var=OLD_WHEEL_VAR, version=OLD, sha256=OLD_WHEEL_SHA256):
+    """The wheel of `version` at `path`, which `var` names, after its SHA-256 matched the published one."""
     try:
         got = hashlib.sha256(Path(path).read_bytes()).hexdigest()
     except OSError as e:
-        raise StepFailed("%s names %s, which can't be read: %s" % (OLD_WHEEL_VAR, path, e.strerror))
-    need(got == OLD_WHEEL_SHA256, "%s names %s, which isn't the published %s wheel: its SHA-256 is %s, not %s"
-         % (OLD_WHEEL_VAR, path, OLD, got, OLD_WHEEL_SHA256))
+        raise StepFailed("%s names %s, which can't be read: %s" % (var, path, e.strerror))
+    need(got == sha256, "%s names %s, which isn't the published %s wheel: its SHA-256 is %s, not %s"
+         % (var, path, version, got, sha256))
     return path
 
 
@@ -770,32 +785,34 @@ def indexes(w, side, note):
 GOING_BACK = "### Going back to 0.1.6"
 UV_LINE = "uv tool install --force --python 3.14 hayfind==0.1.6"
 SETUP_LINE = "hayfind setup --load all"
+DELETES_LINE = "hayfind collect --source file --allow-deletes"
 
 
-def going_back_lines(package=PKG, readme=README):
-    """The commands README.md gives for going back; None while it has no such part and doesn't need one, since nothing
-    writes the file for going back yet."""
+def going_back_lines(package=PKG, guide=UPGRADING):
+    """The commands docs/upgrading.md gives for going back; None while it has no such part and doesn't need one, since
+    nothing writes the file for going back yet."""
     try:
-        text = readme.read_text(encoding="utf-8")
+        text = guide.read_text(encoding="utf-8")
     except OSError:
         text = ""
     if "\n%s\n" % GOING_BACK not in text:
         need(not UNITS["RW"].present(Path(package)),
-             "README.md has no part %r, so nobody learns how to go back" % GOING_BACK)
+             "docs/upgrading.md has no part %r, so nobody learns how to go back" % GOING_BACK)
         return None
     m = re.search(r"\n```[a-z]*\n(.*?)\n```", re.split(r"\n#+ ", text.split("\n%s\n" % GOING_BACK, 1)[1])[0], re.S)
     lines = [line for line in m.group(1).splitlines() if line.strip()] if m else []
-    need(len(lines) == 3 and lines[1:] == [UV_LINE, SETUP_LINE]
+    need(len(lines) == 4 and lines[1:] == [UV_LINE, SETUP_LINE, DELETES_LINE]
          and re.match(r"cp ~/\.hayfind/\S+ ~/\.config/hayfind/profile\.json$", lines[0]),
-         "README.md's commands for going back aren't the three this harness follows: %s" % lines)
+         "docs/upgrading.md's commands for going back aren't the four this harness follows: %s" % lines)
     return lines
 
 
 def go_back(w):
-    """Back to 0.1.6 as README.md's text says, its commands run as printed; before the text is there, the last two of
-    them. The uv line stands for the switch to the unzipped wheel. The file to copy is the one the text names, whatever
-    else the state folder keeps. The first line is left out only when that file isn't there, as the text allows, and it
-    has to be there once the folder list was moved."""
+    """Back to 0.1.6 as docs/upgrading.md's text says, its commands run as printed; before the text is there, the last
+    two of them, but for the one that takes out what the old version can't read: no step here has such a file, and
+    test_v_upgrade_kinds runs it. The uv line stands for the switch to the unzipped wheel. The file to
+    copy is the one the text names, whatever else the state folder keeps. The first line is left out only when that
+    file isn't there, as the text allows, and it has to be there once the folder list was moved."""
     w.new.stop()
     lines = going_back_lines()
     kept = lines and Path(str(w.home) + lines[0].split()[1][1:])
@@ -1551,7 +1568,7 @@ def list_rows(w):
     return [r for t in tables for r in w.rows('SELECT * FROM "%s"' % t.replace('"', '""'))]
 
 
-# ---- README.md's part about going back, with folders of every kind
+# ---- docs/upgrading.md's part about going back, with folders of every kind
 
 APPS_INSIDE = {         # what 0.1.6 reads there: a text file of an app, of a photo library and of a music library
     TRAVEL + "/Planner.app/Contents/readme.txt": ("gondola", "gondola timetable planner"),
@@ -1584,7 +1601,7 @@ def apps_and_libraries_inside(w):
     for rel, (word, question) in APPS_INSIDE.items():
         got = {r[0] for r in w.rows("SELECT DISTINCT doc_id FROM chunks WHERE text LIKE ?", ("%" + word + "%",))}
         need(len(got) == 1 and got <= set(w.old.finds(question)), "0.1.6 doesn't read %s after going back (it has %s); "
-             "README.md says it does" % (rel, names(got) or "nothing"))
+             "docs/upgrading.md says it does" % (rel, names(got) or "nothing"))
         more |= got
     same_documents(w, w.old, w.old_facts, more=more)
     go_forward(w)
@@ -1646,7 +1663,7 @@ def first_folder_narrowed(w):
                  == {"attic.md", "ferry.md", "kettle.md"}, "0.1.6 has %s after the first folder was narrowed; it was %s"
                  % (names(now), names(here["ids"])))
             need(mark in used_ids(w) and mark not in now, "the mark on %s counts in 0.1.6 after all, or is gone; "
-                 "README.md says it doesn't count there" % mark)
+                 "docs/upgrading.md says it doesn't count there" % mark)
         go_forward(w)
         w.new.collect()
         same_documents(w, w.new, here)
@@ -1711,8 +1728,9 @@ def to_be_removed(w):
 
 
 @step(FOLDERS,
-      "README.md's text followed word for word: a folder left out by command, one of conversations by hand, files by "
-      "name, an app off and hours at night; what it says of 0.1.6 is so, and forward again all of it is as before",
+      "docs/upgrading.md's text followed word for word: a folder left out by command, one of conversations by hand, "
+      "files by name, an app off and hours at night; what it says of 0.1.6 is so, and forward again all of it is as "
+      "before",
       "RU", "RC", "RW", "RP", "RR", "RM", "A1", "E1")
 def text_word_for_word(w):
     upgraded(w)
@@ -2132,7 +2150,8 @@ def main(argv):
     print("%d of %d steps wait" % (len(left), len(STEPS)))
     own = going_back_lines() is None
     if own:
-        print("README.md has no part %r yet: the steps that go back use the harness's own commands" % GOING_BACK)
+        print("docs/upgrading.md has no part %r yet: the steps that go back use the harness's own commands"
+              % GOING_BACK)
     return 1 if left or own else 0
 
 

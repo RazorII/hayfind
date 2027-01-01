@@ -46,6 +46,9 @@ CREDENTIAL_PATHS = [
     "~/.claude/.credentials.json", "~/.claude/shell-snapshots", "~/.claude/session-env",
     "~/.claude.json", "~/.claude.json.backup", "~/.zsh_history", "~/.zsh_sessions",
     "~/.netrc", "~/.npmrc", "~/.pypirc", "~/.git-credentials",
+    # No logins: Apple Mail's own store and its other places, all of a person's live mail.
+    "~/Library/Mail", "~/Library/Mail Downloads", "~/Library/Containers/com.apple.mail",
+    "~/Library/Group Containers/group.com.apple.mail",
 ]
 # A folder whose name contains one of these (case-insensitive) is a password manager's store.
 CREDENTIAL_NAME_PARTS = ["1password", "agilebits", "bitwarden", "keepass", "lastpass", "dashlane",
@@ -94,6 +97,25 @@ AV_EXT = {"mov", "mp4", "m4v", "mkv", "avi", "m4a", "mp3", "wav", "aac", "flac",
           "opus", "ogg", "qta", "webm"}
 CODE_EXT = {"py", "pyc", "js", "mjs", "cjs", "ts", "tsx", "map", "go", "rs", "php", "rb", "java", "swift",
             "c", "h", "cc", "cpp", "m", "sh", "zsh", "lua", "kt", "cs", "css", "scss", "vue"}
+
+# A table, a presentation, a Pages, Numbers or Keynote file or an archive called just this isn't opened, whatever is in
+# it: only its name is kept (just_passwords; which files it's asked of: readers.files). One word or phrase each, which is
+# "passwords", "logins", "secrets" or "credentials", one or many, in languages the check for password tables knows.
+# The core's own. tables_guard has the Thai ones (FILE_NAMES, FILE_COPIES), which readers.files hands over.
+JUST_PASSWORDS = {
+    "en": "password, passwords, login, logins, login data, login details, secret, secrets, credential, credentials",
+    "de": "Passwort, Passwörter, Passwoerter, Kennwort, Kennwörter, Kennwoerter, Zugangsdaten, Anmeldedaten, Logindaten, "
+          "Login-Daten, Geheimnis, Geheimnisse",
+    "hu": "jelszó, jelszavak, jelszavaim, belépési adatok, bejelentkezési adatok, hozzáférési adatok, bejelentkezés, "
+          "bejelentkezések, titok, titkok",
+    "es": "contraseña, contraseñas, clave, claves, datos de acceso, inicio de sesión, inicios de sesión, secreto, "
+          "secretos, credencial, credenciales",
+    "fr": "mot de passe, mots de passe, données de connexion, identifiant, identifiants, secret, secrets",
+    "no": "passord, passordet, passordene, innlogging, innlogginger, hemmelighet, hemmeligheter",
+}
+# What doesn't count beside them, with numbers, dates and brackets.
+COPY_WORDS = ("copy, copies, copy of, Kopie, Kopien, Kopie von, copia, copias, copia de, copie, copies, copie de, "
+              "másolat, másolata, kopi, kopi av")
 
 # The sixteen lists guard.py reads, and the ones a plug-in may add to.
 NAMES = ("CREDENTIAL_PATHS", "CREDENTIAL_NAME_PARTS", "BROWSER_STORE_DIRS", "BROWSER_PROFILE_MARKERS",
@@ -181,6 +203,62 @@ def folded(name):
     if name.isascii():
         return name.lower()                             # what the four steps give an ASCII name, without them
     return unicodedata.normalize("NFC", unicodedata.normalize("NFD", unicodedata.normalize("NFD", name).casefold()))
+
+
+_UNSEEN = frozenset([0x34F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x180B, 0x180C, 0x180D, 0x180F, 0x3164, 0xFFA0]
+                    + list(range(0xFE00, 0xFE10)) + list(range(0xE0100, 0xE01F0)))
+
+
+def _shown(text):
+    """`text` without what nobody sees in it (a zero-width space, a soft hyphen, a variation selector), and with the
+    letters of another width or shape as the usual ones."""
+    for form in ("NFC", "NFKC"):                         # what is unseen can come out of the second
+        text = unicodedata.normalize(form, "".join(
+            c for c in text if ord(c) not in _UNSEEN and unicodedata.category(c) != "Cf"))
+    return text
+
+
+def _spoken(text):
+    """The words of a name as a tuple: runs of letters with the marks on them, folded, as they are seen."""
+    text = text if text.isascii() else _shown(text)
+    return tuple("".join(c if unicodedata.category(c)[0] in "LM" else " " for c in folded(text)).split())
+
+
+def phrases(lists):
+    """{phrase} of comma-separated lists, each as _spoken() has it, also with its Latin letters bare."""
+    out = set()
+    for w in ",".join(lists).split(","):
+        out.add(_spoken(w))
+        out.add(_spoken("".join(c for c in unicodedata.normalize("NFD", w) if not 0x300 <= ord(c) < 0x370)))
+    return frozenset(out - {()})
+
+
+_JUST, _COPY = phrases(JUST_PASSWORDS.values()), phrases((COPY_WORDS,))
+
+
+def _apart(word, glued):
+    """`word` as two when it begins with one of `glued`: Thai has no blanks."""
+    for w in glued:
+        if len(w) == 1 and word.startswith(w[0]) and word != w[0]:
+            return w[0], word[len(w[0]):]
+    return (word,)
+
+
+def just_passwords(stem, more=frozenset(), glued=frozenset()):
+    """Whether a file's name, handed over without its ending, says "passwords" and nothing else: only phrases of
+    JUST_PASSWORDS or `more` (phrases()), one at least, beside COPY_WORDS and what isn't a letter. `glued` are more
+    words like COPY_WORDS, which may be written together with the next one. Compared as folded() compares names."""
+    words = tuple(x for w in _spoken(stem) for x in _apart(w, glued))
+    just, copy = _JUST | more, _COPY | glued
+    held, longest = {0: False}, max(len(p) for p in just | copy)     # words taken so far: whether one was of `just`
+    for i in range(len(words)):
+        if i in held:
+            for j in range(i + 1, min(i + longest, len(words)) + 1):
+                if words[i:j] in just:
+                    held[j] = True
+                elif words[i:j] in copy:
+                    held[j] = held.get(j, False) or held[i]
+    return held.get(len(words), False)
 
 
 def is_normal(p):

@@ -86,7 +86,8 @@ already: sandboxes don't nest), so nothing downloads during a run. It loads no j
 
 result.json (contract "hayfind-bench-scifact", version 2):
     run, fake_models, started_utc, ended_utc, wall_s, machine{model, chip, memory_gib, macos, macos_build, arch},
-    hayfind{wheel_sha256, version}, dataset{repos, revisions, files{name: sha256}, counts, hashes_match},
+    hayfind{wheel_sha256, version}, tools{scanner},
+    dataset{repos, revisions, files{name: sha256}, counts, hashes_match},
     profile{tier, embedder, reranker, gpu_lock}, install{measured, reported, sizes_kib},
     builds[{n, collect{wall_s, docs_changed, chunks, docs_per_s, max_rss_mb, peak_footprint_mb},
             embed{wall_s, run_s, waited_s, attempts, exits, docs_per_s, chunks, tokens, tok_s, load_s, encode_s,
@@ -101,8 +102,11 @@ result.json (contract "hayfind-bench-scifact", version 2):
     conditions{schema, recorder_version, machine, setup, start{date, gate}, idle_before, run, sensors, work, clean,
                not_clean, published} (bench_conditions.py's block, reduced; only a run that recorded them)
 
-script_sha256 is the SHA-256 of this script's own file as it ran, so a run says which version of the script made it.
-The version goes up whenever a change to this script measures or judges differently, so runs of one version compare.
+tools.scanner is the program collect looked for secrets with and its version ("betterleaks 2.0.3"); a result without it
+ran with gitleaks. script_sha256 is the SHA-256 of this script's own file as it ran, so a run says which version of the
+script made it. The version goes up whenever a change to this script measures or judges differently, so runs of one
+version compare. One exception within version 2: from hayfind 0.2.0 on it looks every 2 ms whether a search is over (or
+after another 0.2 % of its time); it looked every 0.1 s before, so the earlier search times are rounded up.
 
 The published set. `combine` puts several runs' result.json files into one file, the one to attach to a SciFact
 report: {"contract": "hayfind-bench-scifact-set", "version": 1, "runs": [result, ...]}, the runs in the order of
@@ -1127,7 +1131,7 @@ class Runner(object):
                 status, ru = st, r
                 pr.err = "timed out after %d s\n" % timeout
                 break
-            time.sleep(0.1)
+            time.sleep(min(0.1, max(0.002, (time.monotonic() - t0) / 500)))      # timed to 2 ms or 0.2 %
         done.set()
         p.returncode = os.waitstatus_to_exitcode(status) if hasattr(os, "waitstatus_to_exitcode") else (
             os.WEXITSTATUS(status) if os.WIFEXITED(status) else -os.WTERMSIG(status))
@@ -1160,14 +1164,30 @@ class Runner(object):
     # -- the steps
 
     def profile(self):
-        """make_profile's, with the gitleaks this run's PATH or the caller's finds named in tools.gitleaks (collect
-        refuses to store text it couldn't scan)."""
+        """make_profile's, with Betterleaks and gitleaks, as this run's PATH or the caller's finds them, named in tools
+        (collect refuses to store text it couldn't scan)."""
         prof = make_profile(self.th, self.a.tier, self.lock_dir, self.embedder)
-        path = os.pathsep.join([self.env()["PATH"], os.environ.get("PATH", "")])
-        found = shutil.which("gitleaks", path=path)
-        if found and os.path.isabs(found):
-            prof["tools"] = {"gitleaks": found}
+        tools = self.scanners()
+        if tools:
+            prof["tools"] = tools
         return prof
+
+    def scanners(self):
+        """{name: path} of the programs there are that look for secrets."""
+        path = os.pathsep.join([self.env()["PATH"], os.environ.get("PATH", "")])
+        found = {name: shutil.which(name, path=path) for name in ("betterleaks", "gitleaks")}
+        return {name: p for name, p in found.items() if p and os.path.isabs(p)}
+
+    def scanner_said(self):
+        """The one collect looks for secrets with, and what it says its version is ("betterleaks 2.0.3"), for
+        result.json: Betterleaks when it is there and the hayfind measured knows it (one before 0.2.0 doesn't), else
+        gitleaks; None with neither."""
+        tools = self.scanners()
+        if not os.path.isfile(os.path.join(self.hayfind_src(), "hayfind", "scanner.py")):
+            tools.pop("betterleaks", None)
+        for name, exe in tools.items():             # Betterleaks first
+            return ("%s %s" % (name, _text([exe, "version"]).strip())).strip()
+        return None
 
     def make_home(self):
         os.makedirs(self.th, mode=0o700, exist_ok=True)
@@ -1479,6 +1499,7 @@ class Runner(object):
                 if a.dry_run:
                     result["dry_run"] = True
                     return self.finish(result)
+            result["tools"] = {"scanner": self.scanner_said()}
             rec = self.recorder()
             if rec is not None:
                 self.phase = "cool"
@@ -1548,11 +1569,18 @@ class Runner(object):
         write_result(self.out / name, result, [self.home, self.th, os.path.realpath(self.th)])
         return result
 
-    def _installed_version(self):
+    def hayfind_src(self):
+        """The folder that holds the package measured: --hayfind-src's, or the installed one's ("" when none is)."""
+        if self.a.fake_models:
+            return self.a.hayfind_src
         for p in (Path(self.th) / ".local" / "share" / "uv" / "tools" / "hayfind").glob(
                 "lib/python*/site-packages/hayfind/__init__.py"):
-            return _version_of(str(p.parent.parent))
-        return None
+            return str(p.parent.parent)
+        return ""
+
+    def _installed_version(self):
+        src = self.hayfind_src()
+        return _version_of(src) if src else None
 
 
 def _version_of(src):

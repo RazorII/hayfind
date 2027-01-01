@@ -153,14 +153,14 @@ class Settled(SettledBase):
 
     def test_a_name_that_may_become_a_file(self):
         """While a mentioned name is no file (a pipe here), no run is a quiet one: the walk sees the same name after."""
-        p = self.home / "Docs/a/pipe.key"
+        p = self.home / "Docs/a/pipe.sketch"
         os.mkfifo(str(p))
-        self.note("Docs/n.md", "`plan.key` `pipe.key`")
+        self.note("Docs/n.md", "`plan.key` `pipe.sketch`")
         for _ in range(3):
             self.assertEqual(self.asks()[0], 1)
         os.unlink(str(p))
-        self.put("Docs/a/pipe.key")
-        self.then("Docs/a/pipe.key", "Docs/a/plan.key")
+        self.put("Docs/a/pipe.sketch")
+        self.then("Docs/a/pipe.sketch", "Docs/a/plan.key")
 
     def test_a_run_of_a_part_settles_nothing(self):
         self.note("Docs/n.md", "plan.key and `deck.key`")

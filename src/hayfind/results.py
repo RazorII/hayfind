@@ -6,6 +6,8 @@ from __future__ import annotations
 import json
 
 from hayfind import file_links as FL
+from hayfind import members
+from hayfind import places
 from hayfind import sources as S
 
 
@@ -19,8 +21,9 @@ def fold_and_group(db, ranked_chunk_ids, scores, k):
     list (so a scope that excluded a copy never brings it back). Every document of any other source (a
     convo, a note, a reminder, a plug-in reader's document) stays its own hit, so two recurring reminders or two
     notes with the same text are two results.
-    A group's representative: a path outside _archive*/_archived first, then the newest date_last, then the
-    shortest path. Returns [{"rep", "docs", "best_chunk", "score"}] in rank order, at most k."""
+    A group's representative: a file on the disk before one in an archive, then a path outside _archive*/_archived, then
+    the newest date_last, then the shortest path. Returns [{"rep", "docs", "best_chunk", "score"}] in rank order, at
+    most k."""
     ids = [int(c) for c in ranked_chunk_ids]
     doc_of = {}
     for part in _batched(set(ids)):
@@ -59,6 +62,7 @@ def fold_and_group(db, ranked_chunk_ids, scores, k):
         docs = sorted(g["docs"], key=lambda d: (len(info[d][2]), info[d][2], d))
         docs.sort(key=lambda d: info[d][3], reverse=True)          # newest date_last first (stable)
         docs.sort(key=lambda d: _is_archive(info[d][2]))           # outside _archive* first (stable)
+        docs.sort(key=members.is_member)                           # whatever the dates: a link opens it itself (stable)
         out.append({"rep": docs[0], "docs": docs, "best_chunk": g["best_chunk"], "score": g["score"]})
     return out
 
@@ -88,12 +92,19 @@ def _snippet(text, needle=None, width=300):
     return cut + " …"
 
 
-def result_for(db, group, rank, snippet_from=None):
+def places_for(db, groups):
+    """Where the best chunks of these groups are: one look for a whole list of results (result_for's `where`)."""
+    return places.of(db, [g.get("best_chunk") for g in groups])
+
+
+def result_for(db, group, rank, snippet_from=None, where=None):
     """The result dict for one group. score_vec is group["score_vec"] or group["score"], score_rr
     is group["score_rr"] (the server adds it in full mode). snippet_from (exact mode) picks the line that
     holds that string instead of the chunk's opening. `flags` are the document's quality flags (doc_flags); where the
     file is and the links to it are file_links.fields', for the document `path` names; `mentions` holds the first files
-    it mentions (mentions.of).
+    it mentions (mentions.of); `place` says where in the file the chunk is (places.field), for an exact search the page
+    the string stands on; `inside` is the name of a file in an archive there, whose path is the archive's. `where`:
+    places.of() for all the results of a search, looked up here when there is none.
     Every installed reader's result_field is a key (None but for the document's own reader, whose object its
     spec builds: source_object); a document whose reader is no longer installed carries no source object."""
     rep = group["rep"]
@@ -112,7 +123,7 @@ def result_for(db, group, rank, snippet_from=None):
                             docs).fetchall())
     res = {
         "rank": rank, "doc_id": doc_id, "source": source, "title": title, "date": date, "path": path,
-        "locations": [paths.get(d) for d in docs if paths.get(d)],
+        "locations": [members.shown(d, paths[d]) for d in docs if paths.get(d)],
         "snippet": _snippet(ch[2], snippet_from) if ch else "",
         "chunk_seq": ch[0] if ch else None, "chunk_date": ch[1] if ch else None,
         "score_vec": _round(group.get("score_vec", group.get("score"))),
@@ -122,6 +133,10 @@ def result_for(db, group, rank, snippet_from=None):
     res.update(FL.fields(db, doc_id, source, path, state))
     from hayfind import mentions                         # late: it loads common, which loads a reader that needs this
     res["mentions"] = mentions.of(db, doc_id, source, path)
+    where = places_for(db, [group]) if where is None else where
+    place = where.get(group.get("best_chunk")) if ch else None
+    res["place"] = places.field(places.on_page(place, ch[2], snippet_from) if place else None)
+    res["inside"] = members.inner(doc_id) or None
     for f in S.result_fields():
         res[f] = None
     field, obj = source_object(db, doc_id, source, extra)

@@ -1,10 +1,11 @@
 """exact.py: exact mode, an FTS5 phrase search with Thai bigrams. No model, no server,
 no GPU lock, so it works as soon as `collect` has run, before any vector exists, and on battery.
 
-exact_strings() is the model benchmark's router regex, verbatim: quoted runs, file names, IDs that mix letters and
-digits, `#N`, numbers of 6+ digits. Each string becomes an FTS5 phrase of fts_text(string): thai_bigrams with
-each Thai run space-padded, as the FTS body is. All phrases with AND first, then OR; ordered by bm25; POOL chunks;
-then common.fold_and_group.
+exact_strings() finds what the model benchmark's router regex finds: quoted runs («so» too), file names, IDs that mix
+letters and digits, `#N`, numbers of 6+ digits. A file name may also end as any file in readers/kinds.py does. Each
+string becomes an FTS5 phrase of fts_text(string): thai_bigrams with each Thai run space-padded, as the FTS body is.
+All phrases with AND first, then OR; ordered by bm25; POOL chunks, tables held to their places among them
+(order.places); then common.fold_and_group.
 
 stdlib only; runs on /usr/bin/python3 3.9.6.
 """
@@ -14,18 +15,40 @@ import re
 import sqlite3
 
 from hayfind import common as C
+from hayfind import order
+from hayfind.readers import kinds
 
-# eval_a2.py's router, verbatim: what counts as an exact string.
-_QUOTED = re.compile(r'"([^"]{3,})"|“([^”]{3,})”|`([^`]{3,})`|„([^“”]{3,})[“”]')
-_FILE = re.compile(r"\b[\w\-]+\.(?:md|pdf|py|sh|json|jsonl|txt|plist|xlsx|csv|docx|swift|log|mkv|mp4|html|zip|7z|png|jpg)\b", re.I)
+# eval_a2.py's router: what counts as an exact string, with the endings kinds.py adds and one more pair of quotes.
+_ENDINGS = ("md pdf py sh json jsonl txt plist xlsx csv docx swift log mkv mp4 html zip 7z png jpg").split()
+_ENDINGS = "|".join(re.escape(e) for e in sorted(set(_ENDINGS) | set(kinds.endings()), key=lambda e: (-len(e), e)))
+_QUOTED = re.compile(r'"([^"]{3,})"|“([^”]{3,})”|`([^`]{3,})`|„([^“”]{3,})[“”]|«([^«»]{3,})»')
+_CLOSES = (("“", "”", "”"), ("„", "“”", " "), ("«", "»", " "))       # opens, closes, instead: “ also closes „
+# Group 1 is a file's name: from a letter or digit, or right behind another name. Any other run of letters and dashes
+# matches without it, so none is looked at more than once.
+_FILE = re.compile(r"(?:(?<=\w)|-*(?=\w))(?:([\w\-]+\.(?:%s)\b)|[\w\-]+)|-+" % _ENDINGS, re.I)
 _ID = re.compile(r"(?<![\w-])(?=[\w-]*\d)(?=[\w-]*[A-Za-z])[A-Za-z0-9][\w-]{4,}(?![\w-])|#\d+|\b\d{6,}\b")
 
 
+def _pairs(q):
+    """`q` as _QUOTED reads it, each mark still in its place. Of « and », the one that comes first opens a quote, the
+    other closes it (»so« is German and Danish). An opening mark that nothing closes becomes another
+    character: _QUOTED would look for its other half up to the end of the text, for every such mark again."""
+    if 0 <= q.find("»") < q.find("«"):
+        q = q.translate({0xab: "»", 0xbb: "«"})
+    for opens, closes, instead in _CLOSES:
+        end = max(q.rfind(c) for c in closes) + 1
+        if opens in q[end:]:
+            q = q[:end] + q[end:].replace(opens, instead)
+    return q
+
+
 def _router_strings(q):
-    """eval_a2.exact_strings, verbatim."""
-    found = [next(g for g in m.groups() if g) for m in _QUOTED.finditer(q)]
-    rest = _QUOTED.sub(" ", q)
-    found += _FILE.findall(rest) + [m.group(0) for m in _ID.finditer(_FILE.sub(" ", rest))]
+    """eval_a2.exact_strings, in a time that grows with the text's length and no faster."""
+    pairs = _pairs(q)
+    found = [q[slice(*m.span(m.lastindex))] for m in _QUOTED.finditer(pairs)]
+    rest = _QUOTED.sub(" ", pairs)
+    found += [m.group(1) for m in _FILE.finditer(rest) if m.group(1)]
+    found += [m.group(0) for m in _ID.finditer(_FILE.sub(lambda m: " " if m.group(1) else m.group(0), rest))]
     return [s.strip() for s in found if s.strip()]
 
 
@@ -54,7 +77,8 @@ def _terms_query(q):
     was the phrase and it matched nothing, so a natural question asked in exact mode (the --fallback-exact
     path while the GPU is busy) still gets the chunks that share its words, ranked by bm25."""
     forms = [[t for t in re.findall(r"\w+", C.fts_text(f).lower()) if len(t) > 1] for f in _forms(q)]
-    terms = forms[0] + [t for t in forms[-1] if t not in forms[0]]       # and what the cleaned query adds
+    first = set(forms[0])
+    terms = forms[0] + [t for t in forms[-1] if t not in first]          # and what the cleaned query adds
     return " OR ".join('"%s"' % t.replace('"', "") for t in terms) if terms else None
 
 
@@ -100,16 +124,41 @@ def scope_sql(scope, doc_alias="d", chunk_alias="c", known=()):
     return where, args
 
 
+def _crowded(db, chunks):
+    """Whether tables hold more of these places than order.places lets them."""
+    held = {}
+    for part in C._batched(chunks):
+        for doc, source, extra in db.execute(
+                "SELECT c.doc_id, d.source, d.extra FROM chunks c JOIN documents d ON d.doc_id = c.doc_id "
+                "WHERE c.chunk_id IN (%s)" % ",".join("?" * len(part)), part):
+            if order.mark(source, extra) == order.TABLE:
+                held[doc] = held.get(doc, 0) + 1
+    return sum(held.values()) > order.OF_ALL_TABLES or max(held.values(), default=0) > order.OF_ONE_TABLE
+
+
 def _match(db, match, scope, pool, off=()):
+    """[(chunk_id, bm25)]: the best `pool`, best first, tables held to their places. Only when they crowd the best ones
+    is everything that matches ranked, and read as far as it takes to fill the places."""
     from hayfind import sources as S
     where, args = scope_sql(scope, known=S.known(db))
     shown, more = S.visible_sql(off)                  # an app that's off: left out before the ranking, never after it
     where, args = where + shown, args + more
-    sql = ("SELECT fts.rowid, bm25(fts) FROM fts JOIN chunks c ON c.chunk_id = fts.rowid "
+    sql = (" FROM fts JOIN chunks c ON c.chunk_id = fts.rowid "
            "JOIN documents d ON d.doc_id = c.doc_id WHERE fts MATCH ?"
-           + "".join(" AND " + w for w in where) + " ORDER BY bm25(fts) LIMIT ?")
+           + "".join(" AND " + w for w in where) + " ORDER BY bm25(fts)")
     try:
-        return db.execute(sql, [match] + args + [pool]).fetchall()
+        rows = db.execute("SELECT fts.rowid, bm25(fts)" + sql + " LIMIT ?", [match] + args + [pool]).fetchall()
+        if not _crowded(db, [r[0] for r in rows]):
+            return rows
+        known = {}
+
+        def ranked():
+            for cid, bm, doc in db.execute("SELECT fts.rowid, bm25(fts), c.doc_id" + sql, [match] + args):
+                if doc not in known:
+                    known[doc] = order.mark(*db.execute("SELECT source, extra FROM documents WHERE doc_id=?",
+                                                        (doc,)).fetchone()) == order.TABLE
+                yield (cid, bm), doc, known[doc]
+        return order.places(ranked(), pool)
     except sqlite3.OperationalError:            # an FTS5 syntax error (a phrase of punctuation): no hits
         return []
 
@@ -155,11 +204,11 @@ def snippet_needle(db, group, strings):
 
 
 def results(db, groups, strings, k):
-    out = []
+    out, where = [], C.places_for(db, groups[:k])
     for i, g in enumerate(groups[:k], 1):
         g = dict(g, score_vec=None)                       # exact mode has no vector score
         needle = snippet_needle(db, g, strings)
-        res = C.result_for(db, g, i, snippet_from=needle)
+        res = C.result_for(db, g, i, snippet_from=needle, where=where)
         res["score_bm25"] = None if g.get("bm25") is None else round(float(g["bm25"]), 4)
         res["matched"] = needle
         out.append(res)

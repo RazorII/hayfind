@@ -93,8 +93,8 @@ def room_fields_in(value):
 @unittest.skipUnless((DOCS / "benchmarks.md").is_file(), "docs/ is only in a work tree")
 class TestTheRepositorysFiles(unittest.TestCase):
     def run_files(self):
-        top = DOCS / "benchmarks"
-        return sorted(p for p in top.rglob("*") if p.is_file()) if top.is_dir() else []
+        top = DOCS / "benchmarks"                        # but for the chart, whose figures history.json holds too
+        return sorted(p for p in top.rglob("*") if p.is_file() and p != top / "history.svg") if top.is_dir() else []
 
     def test_no_run_file_holds_a_room_field(self):
         for p in self.run_files():

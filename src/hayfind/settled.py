@@ -20,6 +20,8 @@ import json
 import os
 import stat
 
+from hayfind import members
+
 KEY = "nothing_left_out"                   # meta
 HELD = "held_back"                         # meta: what a run left in the index because of the cap (removal.note_held)
 ASK = ("SELECT 'note', value, NULL FROM meta WHERE key='%s' UNION ALL "
@@ -70,12 +72,12 @@ def holds(rows, links, rules_now, s, where):
     `s` their locations.Settings, and `where` gives a file's path for its name in the index."""
     note = _note(next((v for k, v, _d in rows if k == "note"), None))
     run = next((v for k, v, _d in rows if k == "run"), None)
-    files = [(v, d) for k, v, d in rows if k == "file"]
+    files = [(v, members.archive_of(d)) for k, v, d in rows if k == "file"]
     if note is None or run is None or note.get("run") != run or note.get("files") != len(files) or (
             note.get("rules") != rules_now):
         return False
     try:
-        return _same_disk(files, dict(links), s, where)
+        return _same_disk(set(files), dict(links), s, where)       # the files in an archive have its place
     except (OSError, ValueError, TypeError):
         return False
 
