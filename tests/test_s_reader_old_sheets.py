@@ -7,6 +7,7 @@ read in a process of their own (_old_office.alone).
 """
 from __future__ import annotations
 
+import gc
 import io
 import os
 import random
@@ -231,9 +232,12 @@ class TestTheLimits(Case):
         self.assertLess(len(b.cells), 8)
 
     def test_the_time(self):
-        path = O.xls(self.path(), [Sheet("One", [[i] for i in range(60000)])])
-        r, = O.alone(SRC, [(path, "a.xls")], seconds=0.01).files
-        self.assertEqual((r.flags, r.parts), ("unreadable", 0))
+        """After a first workbook, and with that one cleared away: Python can lose the stop while it loads xlrd, which
+        takes longer than this limit, and while it clears away an old file."""
+        self.assertEqual(self.xls([Sheet("One", ROWS)]).flags, ())
+        gc.collect()
+        with mock.patch.object(L, "SECONDS", 0.01):
+            self.assertEqual(self.xls([Sheet("One", [[i] for i in range(60000)])]), UNREADABLE)
 
 
 class TestLocked(Case):
@@ -894,7 +898,7 @@ class TestInAProcessOfItsOwn(Case):
             with self.subTest(what):
                 self.assertIn(r.flags, ("", "cut", "unreadable"))
                 self.assertLess(r.seconds, 20)
-        self.assertLess(max(got.mb, last.mb), 250)
+        self.assertLess(max(got.mb, last.mb), runner.MAX_MEMORY / 1e6)        # where runner.py would end it
         said = dict(zip(names, got.files))
         self.assertEqual(said["a million records nobody reads"][:3], ("", 1, 1))
         self.assertEqual(said["names"][:3], ("", 1, 3))

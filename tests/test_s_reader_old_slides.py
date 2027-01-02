@@ -24,7 +24,7 @@ require_temp_home("test_s_reader_old_slides")
 from _decks import Slide  # noqa: E402
 from _old_office import atom, box, group, said, shape, table  # noqa: E402
 
-from hayfind.readers import child as R, kinds as K, legacy as L, slides as S, sniff, tables_guard  # noqa: E402
+from hayfind.readers import child as R, kinds as K, legacy as L, runner, slides as S, sniff, tables_guard  # noqa: E402
 from hayfind.readers.child import Part, Record, Table  # noqa: E402
 
 UNREADABLE, LOCKED = Record(flags=("unreadable",)), Record(flags=("locked",))
@@ -482,7 +482,7 @@ class TestInAProcessOfItsOwn(Case):
             with self.subTest(what):
                 self.assertIn(r.flags, ("", "cut", "unreadable"))
                 self.assertLess(r.seconds, 20)
-        self.assertLess(got.mb, 400)
+        self.assertLess(got.mb, runner.MAX_MEMORY / 1e6)        # where runner.py would end it
         flags = {what: r.flags for what, r in zip(files, got.files)}
         self.assertEqual(flags["groups without an end"], "unreadable")
         self.assertEqual(flags["a hundred thousand saves"], "")
