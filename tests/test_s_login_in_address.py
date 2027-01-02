@@ -9,6 +9,8 @@ letter left of them shows. stdlib only.
 """
 from __future__ import annotations
 
+import collections
+import math
 import re
 import secrets
 import shutil
@@ -58,7 +60,22 @@ WHOLE = (("postgresql://mira:ro@%s#%s@h1.net/shop", "", "h1.net/shop"),
 
 
 def piece():
-    return "".join(secrets.choice("BCDFGHJKMNPQRSTVWXZ") for _ in range(6))
+    """Six different letters, so that it is always random enough for ls-url-userinfo."""
+    return "".join(secrets.SystemRandom().sample("BCDFGHJKMNPQRSTVWXZ", 6))
+
+
+def key(make):
+    """What make() gives, once it is random enough: ls-url-user-token wants an entropy over 3.5, measured with the sign
+    after the key, and about one random key in eighty has less."""
+    while True:
+        k = make()
+        size = len(k) + 1
+        if -sum(n / size * math.log2(n / size) for n in collections.Counter(k + "@").values()) > 3.5:
+            return k
+
+
+def letters_and_digits():
+    return "".join(secrets.choice("BCDFGHJKMNPQRSTVWXZ") + secrets.choice("23456789") for _ in range(12))
 
 
 def filled(form):
@@ -104,12 +121,12 @@ class Addresses(unittest.TestCase):
     def test_a_key_as_the_user_alone(self):
         """What generic-api-key takes for a key, with no name beside it that says so. A person's name, git, a short
         user and an image before its digest stay."""
-        key = "".join(secrets.choice("BCDFGHJKMNPQRSTVWXZ") + secrets.choice("23456789") for _ in range(12))
+        token = key(letters_and_digits)
         digest = secrets.token_hex(32)
         for before, after in (("https", "h1.net/x.git"), ("a%20b https", "h1.net/x%20y"), ("https", "[::1]/x")):
             for scanner in filter(SC.have, (SC.BETTERLEAKS, SC.GITLEAKS)):
                 with self.subTest(after=after, scanner=scanner), SC.use(scanner):
-                    got = X.scan_and_redact([("a", "see %s://%s@%s now\n" % (before, key, after))], self.d)["a"]
+                    got = X.scan_and_redact([("a", "see %s://%s@%s now\n" % (before, token, after))], self.d)["a"]
                     self.assertEqual(got, ("see %s[redacted: ls-url-user-token]%s now\n" % (before, after), 1,
                                            ["ls-url-user-token"]))
         stay = ["see ssh://git@h1.net/x now\n", "see https://mira.kettle-spout_blue@h1.net/x now\n",
@@ -120,19 +137,18 @@ class Addresses(unittest.TestCase):
 
     def test_a_key_as_the_user_with_a_password_that_is_none(self):
         """Empty, very short or a placeholder; with a real one the login goes once, under that password's rule."""
-        ucase, digits = "BCDFGHJKMNPQRSTVWXZ", "23456789"
-        keys = ("".join(secrets.choice(ucase) + secrets.choice(digits) for _ in range(12)), secrets.token_hex(20),
-                "-".join(secrets.token_hex(n) for n in (4, 2, 2, 2, 6)))
+        keys = (key(letters_and_digits), key(lambda: secrets.token_hex(20)),
+                key(lambda: "-".join(secrets.token_hex(n) for n in (4, 2, 2, 2, 6))))
         words = ("", "x", "ab", "password", "changeme", "${PW}", "$PASS", "<password>", "x-oauth-basic", piece() + "7q")
         items = [((k, w), "see https://%s:%s@h1.net/x now\n" % (k, w)) for k in keys for w in words]
         for scanner in filter(SC.have, (SC.BETTERLEAKS, SC.GITLEAKS)):
             with SC.use(scanner):
                 out = X.scan_and_redact(items, self.d)
-            for (key, word), _t in items:
-                with self.subTest(word=word, key=len(key), scanner=scanner):
-                    rule = out[key, word][2][0]              # generic-credential-uri knows a login by a plain password
+            for (k, word), _t in items:
+                with self.subTest(word=word, key=len(k), scanner=scanner):
+                    rule = out[k, word][2][0]              # generic-credential-uri knows a login by a plain password
                     self.assertIn(rule, (OWN,) if word in words[-2:] else ("ls-url-user-token", URI))
-                    self.assertEqual(out[key, word], ("see https[redacted: %s]h1.net/x now\n" % rule, 1, [rule]))
+                    self.assertEqual(out[k, word], ("see https[redacted: %s]h1.net/x now\n" % rule, 1, [rule]))
         stay = ["see https://mira42:@h1.net/x now\n", "see https://mira.kettle-spout_blue:@h1.net/x now\n"]
         self.assertEqual(X.scan_and_redact(list(enumerate(stay)), self.d),
                          {i: (t, 0, []) for i, t in enumerate(stay)})
