@@ -363,7 +363,10 @@ def _taken_out(db):
     path = db.execute("PRAGMA database_list").fetchone()[2]
     parts = ("data", "idx", "content", "docsize", "config")
     work = [schema.EXTRA["names_fts"].replace(" names_fts ", " names_fts_new ", 1)]
-    work += ["CREATE TABLE IF NOT EXISTS names_fts_%s AS SELECT * FROM names_fts_new_%s WHERE 0" % (t, t) for t in parts]
+    # `data` with its key, by which the word index looks its blocks up: without them macOS 15's SQLite doesn't open it.
+    work += ["CREATE TABLE IF NOT EXISTS names_fts_data(id INTEGER PRIMARY KEY, block BLOB)"]
+    work += ["CREATE TABLE IF NOT EXISTS names_fts_%s AS SELECT * FROM names_fts_new_%s WHERE 0" % (t, t)
+             for t in parts[1:]]
     work += ["DELETE FROM names_fts_%s; INSERT INTO names_fts_%s SELECT * FROM names_fts_new_%s" % (t, t, t) for t in parts]
     work += ["DROP TABLE names_fts_new", "DROP TABLE names_fts"]
     argv = [SQLITE3, "-init", "/dev/null", "-batch", "-bail", path, ".timeout 30000", ".dbconfig defensive off",
