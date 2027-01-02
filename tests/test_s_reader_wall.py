@@ -324,13 +324,13 @@ class TestTheWall(unittest.TestCase):
             if not os.path.exists(where + "/usr/bin/python3"):
                 continue
             found += 1
-            code = ("import sys; sys.path.insert(0, %r)\nfrom hayfind.readers import runner as R\n"
-                    "print(sys.executable, R._python_works(%r), R.troubles())" % (str(SRC), str(self.staging)))
+            code = ("import os, sys; sys.path.insert(0, %r)\nfrom hayfind.readers import runner as R\n"
+                    "print(os.path.realpath(sys.executable), R._python_works(%r), R.troubles())" % (str(SRC), str(self.staging)))
             r = subprocess.run(["/usr/bin/python3", "-B", "-c", code], env=dict(os.environ, DEVELOPER_DIR=where),
                                stdout=subprocess.PIPE, universal_newlines=True)
             with self.subTest(where):
                 self.assertIn(" True {}", r.stdout)
-                self.assertTrue(r.stdout.startswith(where), r.stdout)
+                self.assertTrue(r.stdout.startswith(os.path.realpath(where) + "/"), r.stdout)   # Xcode.app can be a link
         self.assertTrue(found or not sys.executable.startswith("/usr"), "no system Python here")
 
 
